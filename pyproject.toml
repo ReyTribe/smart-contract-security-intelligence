@@ -9,11 +9,25 @@ description = "Security evidence ingestion and knowledge pipeline for smart-cont
 requires-python = ">=3.11"
 dependencies = [
   "pydantic>=2.7",
-  "typer>=0.12",
-  "rich>=13.7",
+  "typer>=0.12",           # currently unused; removal deferred
+  "rich>=13.7",            # currently unused; removal deferred
   "httpx>=0.27",
-  "beautifulsoup4>=4.12",
+  "beautifulsoup4>=4.12",  # currently unused; removal deferred
+  "fastapi>=0.110",
+  "uvicorn>=0.29",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+ml = [
+  "numpy>=1.26",
+  "torch>=2.2",
+  "sentence-transformers>=2.6",
+  "scikit-learn>=1.4",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Restates pytest's defaults (setting this option replaces them); "fixtures" keeps pytest out of the Foundry libraries.
+norecursedirs = [".*", "*.egg", "*.egg-info", "build", "dist", "node_modules", "venv", ".venv", "fixtures"]
+markers = ["forge: requires the Foundry `forge` executable"]

@@ -2,6 +2,8 @@ import hashlib
 import sqlite3
 from pathlib import Path
 
+from src.config import db_path
+
 from .models import SourceItemRecord
 
 
@@ -85,10 +87,10 @@ CREATE TABLE IF NOT EXISTS security_findings (
 
 
 def connect(
-    path: str = "data/security_intelligence.db",
+    path: str | Path | None = None,
 ):
 
-    p = Path(path)
+    p = Path(path) if path is not None else db_path()
 
     p.parent.mkdir(
         parents=True,

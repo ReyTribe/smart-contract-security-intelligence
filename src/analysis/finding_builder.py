@@ -1,88 +1,75 @@
-from src.analysis.finding import FinalFinding
+from src.analysis.finding import (
+    CONFIRMED,
+    REJECTED,
+    UNVERIFIED,
+    FinalFinding,
+)
 from src.analysis.models import DetectionResult
+from src.verification.models import (
+    VerificationOutcome,
+    VerificationResult,
+)
 
 
 def build_final_finding(
     detection: DetectionResult,
-    verification: dict,
+    verification: VerificationResult,
 ) -> FinalFinding:
     """
-    Combine static detection and dynamic verification
-    into one final security finding.
+    Combine a static candidate with the verification of its claim.
+
+    CONFIRMED  verification PROVED the claim for this exact contract.
+    REJECTED   verification DISPROVED it (protective revert observed).
+    UNVERIFIED everything else; the static candidate, its severity and
+               confidence are kept so the uncertainty stays visible.
     """
 
-    verification_status = verification.get(
-        "status",
-        "INCONCLUSIVE",
-    )
+    outcome = verification.outcome
 
-    if verification_status == "CONFIRMED":
-        final_status = "CONFIRMED"
+    if outcome is VerificationOutcome.PROVEN:
+        status = CONFIRMED
+        severity = detection.severity
         explanation = (
-            f"{detection.explanation} "
-            f"Dynamic verification confirmed the security issue: "
-            f"{verification.get('explanation', '')}"
+            f"{detection.explanation} Verification proved the claim: "
+            f"{verification.reason}"
         )
 
-    elif verification_status == "REJECTED":
-        final_status = "REJECTED"
+    elif outcome is VerificationOutcome.DISPROVEN:
+        status = REJECTED
+        severity = None
         explanation = (
-            "Static analysis produced a candidate, but dynamic "
-            "verification did not reproduce the expected attack."
+            "Static analysis produced a candidate, but verification "
+            f"disproved it: {verification.reason}"
         )
 
     else:
-        final_status = "INCONCLUSIVE"
+        status = UNVERIFIED
+        severity = detection.severity
         explanation = (
-            "Static analysis produced a candidate, but dynamic "
-            "verification did not provide enough evidence to confirm "
-            "or reject the issue."
+            f"{detection.explanation} Not verified "
+            f"({outcome.value}): {verification.reason}"
         )
 
     verification_evidence = [
-        {
-            "type": "vulnerable_attack_proven",
-            "value": verification.get(
-                "vulnerable_attack_proven",
-                False,
-            ),
-        },
-        {
-            "type": "safe_protection_proven",
-            "value": verification.get(
-                "safe_protection_proven",
-                False,
-            ),
-        },
-        {
-            "type": "vulnerable_test",
-            "value": verification.get(
-                "vulnerable_test",
-            ),
-        },
-        {
-            "type": "safe_test",
-            "value": verification.get(
-                "safe_test",
-            ),
-        },
+        {"type": "outcome", "value": outcome.value},
+        {"type": "reason", "value": verification.reason},
+        {"type": "test", "value": verification.test_id},
+        {"type": "tests_run", "value": verification.tests_run},
     ]
+
+    if verification.failure_reason:
+        verification_evidence.append(
+            {"type": "failure_reason", "value": verification.failure_reason}
+        )
 
     return FinalFinding(
         pattern_id=detection.pattern_id,
         pattern_name=detection.pattern_name,
-        status=final_status,
-        severity=(
-            detection.severity
-            if final_status == "CONFIRMED"
-            else None
-        ),
-        confidence=(
-            detection.confidence
-            if final_status == "CONFIRMED"
-            else 0.0
-        ),
+        status=status,
+        severity=severity,
+        confidence=detection.confidence,
         static_evidence=detection.evidence,
         verification_evidence=verification_evidence,
         explanation=explanation,
+        verification_outcome=outcome.value,
     )

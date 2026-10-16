@@ -21,11 +21,12 @@ from src.analysis.finding_builder import (
 )
 
 from src.verification.specifications import (
-    PAT_004A_INITIALIZATION,
+    find_specification,
 )
 
 from src.verification.foundry_runner import (
-    verify_with_specification,
+    not_run,
+    run_specification,
 )
 
 
@@ -304,23 +305,30 @@ def analyze_project(
                 f"{contract_info['contract']}"
             )
 
-            if (
-                security_result.pattern_id
-                != PAT_004A_INITIALIZATION.pattern_id
-            ):
-
-                continue
-
-            print(
-                "Running Foundry verification..."
+            specification = find_specification(
+                security_result.pattern_id,
+                contract_info["source"],
+                contract_info["contract"],
             )
 
-            verification = (
-                verify_with_specification(
-                    project_path=project_path,
-                    specification=PAT_004A_INITIALIZATION,
+            if specification is None:
+
+                verification = not_run(
+                    security_result.pattern_id,
+                    "No verification test is bound to this contract.",
                 )
-            )
+
+            else:
+
+                print(
+                    f"Running Foundry verification: "
+                    f"{specification.test_id}"
+                )
+
+                verification = run_specification(
+                    project_path=project_path,
+                    specification=specification,
+                )
 
             final_finding = build_final_finding(
                 detection=security_result,
