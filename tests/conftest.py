@@ -18,6 +18,8 @@ def isolated_db(tmp_path, monkeypatch):
     """Every test gets its own database; the real one is never opened."""
     path = tmp_path / "test.db"
     monkeypatch.setenv("SCSI_DB_PATH", str(path))
+    monkeypatch.setenv("SCSI_KB_PATH", str(tmp_path / "knowledge.db"))
+    monkeypatch.setenv("SCSI_KB_RAW", str(tmp_path / "kb-raw"))
 
     from src.config import db_path
 

@@ -3,6 +3,7 @@ import argparse
 from src.compilation.foundry_build import BuildError
 from src.config import db_path
 from src.ingestion.sources.stubs import default_sources
+from src.knowledge import cli as kb_cli
 from src.pipeline.scan import ReportedFinding, scan_project
 from src.storage.db import connect
 
@@ -114,7 +115,12 @@ def main() -> int:
         help="Report static candidates without running Foundry verification",
     )
 
+    kb_cli.add_commands(sub)
+
     args = parser.parse_args()
+
+    if args.cmd == "kb":
+        return kb_cli.run(args)
 
     if args.cmd == "init-db":
         connect().close()
