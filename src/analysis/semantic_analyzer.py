@@ -1,42 +1,8 @@
-from pathlib import Path
-import json
-
-
-DEFAULT_BUILD_INFO = Path(
-    "tests/fixtures/initialization/out/build-info/f989b35905dc1802.json"
-)
-
-DEFAULT_TARGET = "src/VulnerableUUPSImplementation.sol"
-
-
-def load_build_info(build_info_path=None):
-
-    path = Path(
-        build_info_path
-        or DEFAULT_BUILD_INFO
-    )
-
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-def load_ast(
-    target=DEFAULT_TARGET,
-    build_info_path=None,
-):
-
-    data = load_build_info(
-        build_info_path
-    )
-
-    sources = data["output"]["sources"]
-
-    if target not in sources:
-        raise ValueError(
-            f"Target source not found in build info: {target}"
-        )
-
-    return sources[target]["ast"]
+"""
+Generic AST fact extraction for one Solidity contract (functions,
+modifiers, state variables, simple security facts). Patterns that need
+inheritance or cross-contract resolution use the ProjectIndex instead.
+"""
 
 
 def get_contract(ast, contract_name=None):
@@ -497,31 +463,3 @@ def analyze_contract(contract):
         },
         "functions": functions,
     }
-
-
-def main():
-
-    ast = load_ast()
-
-    contract = get_contract(
-        ast
-    )
-
-    result = analyze_contract(
-        contract
-    )
-
-    print("=" * 60)
-    print("STRUCTURED SECURITY FACTS")
-    print("=" * 60)
-
-    print(
-        json.dumps(
-            result,
-            indent=2
-        )
-    )
-
-
-if __name__ == "__main__":
-    main()

@@ -39,7 +39,15 @@ def _error(
 def build_command(
     project_path: str,
     specification: VerificationSpecification,
+    build_dir: Path | None = None,
 ) -> list[str]:
+    # Writing out/ and cache/ to build_dir keeps the target project clean.
+    build_args = (
+        ["--out", str(build_dir / "out"), "--cache-path", str(build_dir / "cache")]
+        if build_dir is not None
+        else []
+    )
+
     # forge matches --match-test against the full signature, e.g.
     # "test_x()", so the anchor ends at the opening parenthesis.
     return [
@@ -54,6 +62,7 @@ def build_command(
         "--match-test",
         f"^{re.escape(specification.test_name)}\\(",
         "--json",
+        *build_args,
     ]
 
 
@@ -194,8 +203,9 @@ def run_specification(
     project_path: str,
     specification: VerificationSpecification,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
+    build_dir: Path | None = None,
 ) -> VerificationResult:
-    command = build_command(project_path, specification)
+    command = build_command(project_path, specification, build_dir)
 
     try:
         completed = subprocess.run(

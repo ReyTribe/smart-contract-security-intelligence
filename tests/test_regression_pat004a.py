@@ -93,14 +93,14 @@ def test_helper_locked_contract_is_never_confirmed(first_scan):
     assert status_of(first_scan, "HelperLockSafe") != "CONFIRMED"
 
 
-@pytest.mark.xfail(strict=True, reason="detector does not follow internal calls from the constructor yet")
 def test_helper_locked_contract_is_not_flagged(first_scan):
     assert status_of(first_scan, "HelperLockSafe") is NOT_FLAGGED
 
 
-@pytest.mark.xfail(strict=True, reason="detector only inspects direct base contracts")
-def test_indirect_vulnerable_is_flagged(first_scan):
-    assert status_of(first_scan, "IndirectVulnerable") is not NOT_FLAGGED
+def test_indirect_vulnerable_is_flagged_but_unverified(first_scan):
+    # Flagged through the linearized inheritance chain. No exploit test is
+    # bound to it, so it must stay UNVERIFIED rather than CONFIRMED.
+    assert status_of(first_scan, "IndirectVulnerable") == "UNVERIFIED"
 
 
 @pytest.mark.xfail(strict=True, reason="security_findings has no de-duplication yet")

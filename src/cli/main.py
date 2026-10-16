@@ -1,453 +1,146 @@
 import argparse
-import json
-from pathlib import Path
 
-from src.storage.db import connect
-from src.storage.security_findings import save_final_finding
-
+from src.compilation.foundry_build import BuildError
+from src.config import db_path
 from src.ingestion.sources.stubs import default_sources
-
-from src.analysis.semantic_analyzer import (
-    analyze_contract,
-    get_contract,
-)
-
-from src.analysis.security_reasoner import (
-    detect_pattern,
-)
-
-from src.analysis.finding_builder import (
-    build_final_finding,
-)
-
-from src.verification.specifications import (
-    find_specification,
-)
-
-from src.verification.foundry_runner import (
-    not_run,
-    run_specification,
-)
+from src.pipeline.scan import ReportedFinding, scan_project
+from src.storage.db import connect
 
 
-def find_build_info(
-    project_path: str,
-) -> list[Path]:
-
-    project = Path(
-        project_path
-    )
-
-    if not project.exists():
-
-        raise FileNotFoundError(
-            f"Project path does not exist: {project}"
-        )
-
-    build_info_dir = (
-        project
-        / "out"
-        / "build-info"
-    )
-
-    if not build_info_dir.exists():
-
-        return []
-
-    return sorted(
-        build_info_dir.glob("*.json")
-    )
-
-
-def is_application_source(
-    source_path: str,
-) -> bool:
-
-    normalized = source_path.replace(
-        "\\",
-        "/",
-    )
-
-    return (
-        normalized.startswith("src/")
-        and normalized.endswith(".sol")
-    )
-
-
-def load_build_info(
-    build_info_path: Path,
-) -> dict:
-
-    with open(
-        build_info_path,
-        "r",
-        encoding="utf-8",
-    ) as f:
-
-        return json.load(f)
-
-
-def discover_contracts(
-    build_info_path: Path,
-) -> list[dict]:
-
-    data = load_build_info(
-        build_info_path
-    )
-
-    sources = (
-        data
-        .get("output", {})
-        .get("sources", {})
-    )
-
-    contracts = []
-
-    for source_path, source_data in sources.items():
-
-        if not is_application_source(
-            source_path
-        ):
-
-            continue
-
-        ast = source_data.get(
-            "ast"
-        )
-
-        if not ast:
-
-            continue
-
-        for node in ast.get(
-            "nodes",
-            [],
-        ):
-
-            if node.get(
-                "nodeType"
-            ) != "ContractDefinition":
-
-                continue
-
-            contracts.append({
-                "source": source_path,
-                "contract": node.get(
-                    "name"
-                ),
-                "kind": node.get(
-                    "contractKind"
-                ),
-                "ast": ast,
-            })
-
-    return contracts
-
-
-def print_final_finding(
-    contract_info: dict,
-    finding,
-):
+def print_final_finding(reported: ReportedFinding) -> None:
+    finding = reported.final
 
     print()
     print("=" * 60)
-    print("FINAL SECURITY FINDING")
+    print("SECURITY FINDING")
     print("=" * 60)
-
-    print(
-        f"Contract: "
-        f"{contract_info['contract']}"
-    )
-
-    print(
-        f"Source:   "
-        f"{contract_info['source']}"
-    )
-
+    print(f"Contract:     {reported.contract.name}")
+    print(f"Source:       {reported.contract.source_path}")
     print()
-
-    print(
-        f"Pattern:  "
-        f"{finding.pattern_id}"
-    )
-
-    print(
-        f"Name:     "
-        f"{finding.pattern_name}"
-    )
-
-    print(
-        f"Status:   "
-        f"{finding.status}"
-    )
-
-    print(
-        f"Severity: "
-        f"{finding.severity}"
-    )
-
-    print(
-        f"Confidence: "
-        f"{finding.confidence}"
-    )
-
+    print(f"Pattern:      {finding.pattern_id}")
+    print(f"Name:         {finding.pattern_name}")
+    print(f"Status:       {finding.status}")
+    print(f"Verification: {finding.verification_outcome}")
+    print(f"Severity:     {finding.severity}")
+    print(f"Confidence:   {finding.confidence}")
     print()
-
     print("Static evidence:")
 
     for evidence in finding.static_evidence:
-
-        print(
-            f"  - {evidence}"
+        location = (
+            f"  [{evidence['source_path']}:{evidence['line']}]"
+            if evidence.get("source_path")
+            else ""
         )
+        print(f"  - {evidence.get('signal')}: {evidence.get('value')}{location}")
 
     print()
-
     print("Verification evidence:")
 
     for evidence in finding.verification_evidence:
-
-        print(
-            f"  - {evidence}"
-        )
+        print(f"  - {evidence.get('type')}: {evidence.get('value')}")
 
     print()
-
     print("Explanation:")
+    print(f"  {finding.explanation}")
 
-    print(
-        f"  {finding.explanation}"
-    )
+    if reported.finding_id is not None:
+        print()
+        print(f"Saved as security finding #{reported.finding_id}")
 
 
 def analyze_project(
     project_path: str,
-):
-
-    build_infos = find_build_info(
-        project_path
-    )
-
+    use_existing_build: bool = False,
+    run_verification: bool = True,
+) -> int:
     print("=" * 60)
     print("SMART CONTRACT SECURITY INTELLIGENCE")
     print("=" * 60)
-
-    print(
-        f"Project: {project_path}"
-    )
-
-    if not build_infos:
-
-        print(
-            "No build-info files found."
-        )
-
-        print(
-            "Run forge build --build-info "
-            "inside the Solidity project first."
-        )
-
-        return
-
-    print(
-        f"Build-info files found: "
-        f"{len(build_infos)}"
-    )
-
-    application_contracts = []
-
-    for build_info in build_infos:
-
-        contracts = discover_contracts(
-            build_info
-        )
-
-        application_contracts.extend(
-            contracts
-        )
-
-    print()
-
-    print(
-        f"Application contracts: "
-        f"{len(application_contracts)}"
-    )
-
-    for contract_info in application_contracts:
-
-        print(
-            f"  - {contract_info['contract']} "
-            f"({contract_info['source']})"
-        )
+    print(f"Project:  {project_path}")
+    print(f"Database: {db_path()}")
 
     conn = connect()
 
     try:
-
-        for contract_info in application_contracts:
-
-            contract = get_contract(
-                contract_info["ast"],
-                contract_info["contract"],
-            )
-
-            security_result = detect_pattern(
-                contract
-            )
-
-            if not security_result.candidate:
-
-                continue
-
-            print()
-            print(
-                f"Candidate detected in "
-                f"{contract_info['contract']}"
-            )
-
-            specification = find_specification(
-                security_result.pattern_id,
-                contract_info["source"],
-                contract_info["contract"],
-            )
-
-            if specification is None:
-
-                verification = not_run(
-                    security_result.pattern_id,
-                    "No verification test is bound to this contract.",
-                )
-
-            else:
-
-                print(
-                    f"Running Foundry verification: "
-                    f"{specification.test_id}"
-                )
-
-                verification = run_specification(
-                    project_path=project_path,
-                    specification=specification,
-                )
-
-            final_finding = build_final_finding(
-                detection=security_result,
-                verification=verification,
-            )
-
-            print_final_finding(
-                contract_info=contract_info,
-                finding=final_finding,
-            )
-
-            finding_id = save_final_finding(
-                conn=conn,
-                project_path=project_path,
-                source_path=contract_info["source"],
-                contract_name=contract_info["contract"],
-                finding=final_finding,
-            )
-
-            print()
-            print(
-                "DATABASE"
-            )
-
-            print(
-                f"  Finding saved with ID: "
-                f"{finding_id}"
-            )
-
+        report = scan_project(
+            project_path,
+            conn=conn,
+            use_existing_build=use_existing_build,
+            run_verification=run_verification,
+        )
+    except BuildError as exc:
+        print()
+        print(f"Build failed: {exc}")
+        return 1
     finally:
-
         conn.close()
 
+    print(f"Build-info files: {len(report.build_info_files)}")
+    print()
+    print(f"Application contracts: {len(report.contracts)}")
 
-def main():
+    for contract in report.contracts:
+        print(f"  - {contract.name} ({contract.source_path})")
 
-    parser = argparse.ArgumentParser(
-        description=(
-            "Smart Contract Security Intelligence"
-        )
-    )
+    for reported in report.findings:
+        print_final_finding(reported)
 
-    sub = parser.add_subparsers(
-        dest="cmd",
-        required=True,
-    )
+    print()
+    print(f"Candidates: {len(report.findings)}")
+    return 0
 
-    sub.add_parser(
-        "init-db"
-    )
 
-    sub.add_parser(
-        "sources"
-    )
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Smart Contract Security Intelligence")
+    sub = parser.add_subparsers(dest="cmd", required=True)
 
-    ing = sub.add_parser(
-        "ingest"
-    )
+    sub.add_parser("init-db")
+    sub.add_parser("sources")
 
-    ing.add_argument(
-        "--dry-run",
-        action="store_true",
-    )
+    ingest = sub.add_parser("ingest")
+    ingest.add_argument("--dry-run", action="store_true")
 
-    analyze = sub.add_parser(
-        "analyze"
-    )
-
+    analyze = sub.add_parser("analyze")
+    analyze.add_argument("project", help="Path to a Foundry Solidity project")
     analyze.add_argument(
-        "project",
-        help=(
-            "Path to a Foundry Solidity project"
-        ),
+        "--use-existing-build",
+        action="store_true",
+        help="Use the project's out/build-info instead of compiling into a temporary directory",
+    )
+    analyze.add_argument(
+        "--no-verify",
+        action="store_true",
+        help="Report static candidates without running Foundry verification",
     )
 
     args = parser.parse_args()
 
     if args.cmd == "init-db":
-
-        connect()
-
-        print(
-            "Database initialized: "
-            "data/security_intelligence.db"
-        )
+        connect().close()
+        print(f"Database initialized: {db_path()}")
 
     elif args.cmd == "sources":
-
         for source in default_sources():
-
-            print(
-                source.name
-            )
+            print(source.name)
 
     elif args.cmd == "ingest":
-
         for source in default_sources():
-
-            items = list(
-                source.discover()
-            )
-
+            items = list(source.discover())
             print(
-                f"{source.name}: "
-                f"{len(items)} discovered"
-                + (
-                    " (dry run)"
-                    if args.dry_run
-                    else ""
-                )
+                f"{source.name}: {len(items)} discovered"
+                + (" (dry run)" if args.dry_run else "")
             )
 
     elif args.cmd == "analyze":
-
-        analyze_project(
-            args.project
+        return analyze_project(
+            args.project,
+            use_existing_build=args.use_existing_build,
+            run_verification=not args.no_verify,
         )
+
+    return 0
 
 
 if __name__ == "__main__":
-
-    main()
+    raise SystemExit(main())
