@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+data/*.db
+data/raw/*
+data/processed/*
+.env
+
+# --- added in Phase 0 (files remain on disk and in backups; just not versioned) ---
+data/backups/
+data/ml/findings_embeddings.npy
+data/ml/candidate_patterns.json
+*.egg-info/
+frontend/.next/
+tests/fixtures/*/lib/
+tests/fixtures/*/out/
+tests/fixtures/*/cache/
+.DS_Store

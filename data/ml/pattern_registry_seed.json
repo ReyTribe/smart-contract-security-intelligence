@@ -1,0 +1,86 @@
+[
+  {
+    "pattern_id": "PAT-001",
+    "name": "Fee-on-transfer token incompatibility",
+    "domain": "ASSET / TOKEN",
+    "vulnerability_family": "Token compatibility",
+    "status": "candidate"
+  },
+  {
+    "pattern_id": "PAT-002",
+    "name": "Slippage protection failure",
+    "domain": "MARKET / MEV",
+    "vulnerability_family": "Slippage",
+    "status": "candidate"
+  },
+  {
+    "pattern_id": "PAT-003",
+    "name": "Ineffective swap deadline",
+    "domain": "MARKET / MEV",
+    "vulnerability_family": "Deadline validation",
+    "status": "candidate"
+  },
+  {
+    "pattern_id": "PAT-004",
+    "name": "Unprotected implementation initialization",
+    "domain": "UPGRADE / INITIALIZATION",
+    "vulnerability_family": "Initialization",
+    "status": "candidate"
+  },
+  {
+    "pattern_id": "PAT-005",
+    "name": "Inflation attack",
+    "domain": "ARITHMETIC / ACCOUNTING",
+    "vulnerability_family": "Share accounting",
+    "status": "candidate"
+  },
+  {
+    "pattern_id": "PAT-006",
+    "name": "Oracle freshness failure",
+    "domain": "ORACLE",
+    "vulnerability_family": "Stale price",
+    "status": "candidate"
+  },
+  {
+    "pattern_id": "PAT-007",
+    "name": "Token decimal mismatch",
+    "domain": "ARITHMETIC / ACCOUNTING",
+    "vulnerability_family": "Decimal handling",
+    "status": "candidate"
+  },
+  {
+    "pattern_id": "PAT-008",
+    "name": "Signature malleability",
+    "domain": "AUTHORIZATION",
+    "vulnerability_family": "Signature validation",
+    "status": "candidate"
+  },
+  {
+    "pattern_id": "PAT-009",
+    "name": "Upgradeable storage gap failure",
+    "domain": "UPGRADE / INITIALIZATION",
+    "vulnerability_family": "Storage layout",
+    "status": "candidate"
+  },
+  {
+    "pattern_id": "PAT-010",
+    "name": "Unsafe token transfer assumption",
+    "domain": "EXTERNAL INTERACTION",
+    "vulnerability_family": "Token transfer compatibility",
+    "status": "candidate"
+  },
+  {
+    "pattern_id": "PAT-011",
+    "name": "Precision or rounding accounting error",
+    "domain": "ARITHMETIC / ACCOUNTING",
+    "vulnerability_family": "Precision loss",
+    "status": "candidate"
+  },
+  {
+    "pattern_id": "PAT-012",
+    "name": "Incorrect fee accounting",
+    "domain": "ARITHMETIC / ACCOUNTING",
+    "vulnerability_family": "Fee accounting",
+    "status": "candidate"
+  }
+]

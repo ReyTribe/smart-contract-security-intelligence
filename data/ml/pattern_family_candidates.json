@@ -1,0 +1,2567 @@
+[
+  {
+    "size": 31,
+    "findings": [
+      {
+        "finding_id": 52,
+        "severity": "L",
+        "title": "Users can avoid paying target token fees"
+      },
+      {
+        "finding_id": 58,
+        "severity": "L",
+        "title": "Unexpected behavior for fee on transfer tokens"
+      },
+      {
+        "finding_id": 236,
+        "severity": "L",
+        "title": "Recipient never receives leftover tokens"
+      },
+      {
+        "finding_id": 241,
+        "severity": "M",
+        "title": "setManagementFeeBps() fails to update fee state"
+      },
+      {
+        "finding_id": 351,
+        "severity": "L",
+        "title": "Incorrect accounting for fee-on-transfer tokens"
+      },
+      {
+        "finding_id": 442,
+        "severity": "L",
+        "title": "Coinflip game does not work with fee-on-transfer tokens"
+      },
+      {
+        "finding_id": 487,
+        "severity": "L",
+        "title": "Management fees might not accrue"
+      },
+      {
+        "finding_id": 493,
+        "severity": "L",
+        "title": "Management fees not updated timely in setManagementFee()"
+      },
+      {
+        "finding_id": 525,
+        "severity": "L",
+        "title": "Users can entirely skip paying fees if there is no feeRecipient"
+      },
+      {
+        "finding_id": 805,
+        "severity": "L",
+        "title": "Fee on transfer tokens not supported"
+      },
+      {
+        "finding_id": 826,
+        "severity": "L",
+        "title": "Ineffective token burning mechanism in fee handling"
+      },
+      {
+        "finding_id": 869,
+        "severity": "L",
+        "title": "The excess fee has not been returned to the user"
+      },
+      {
+        "finding_id": 1196,
+        "severity": "L",
+        "title": "Token transfer recipient incorrect in on-behalf operations"
+      },
+      {
+        "finding_id": 1333,
+        "severity": "L",
+        "title": "Previous feeRecipient could lose the deserved fee"
+      },
+      {
+        "finding_id": 1339,
+        "severity": "L",
+        "title": "RFTLib incompatible with fee-on-transfer tokens"
+      },
+      {
+        "finding_id": 1427,
+        "severity": "L",
+        "title": "Fee-on-transfer token incompatibility"
+      },
+      {
+        "finding_id": 1522,
+        "severity": "L",
+        "title": "Fee-on-Transfer and Rebasing token will not work properly"
+      },
+      {
+        "finding_id": 1534,
+        "severity": "L",
+        "title": "Users can avoid paying fees"
+      },
+      {
+        "finding_id": 1594,
+        "severity": "L",
+        "title": "Fees from the first set of liquidity providers can be lost"
+      },
+      {
+        "finding_id": 1811,
+        "severity": "L",
+        "title": "Protocol can't handle fee-on-transfer tokens"
+      },
+      {
+        "finding_id": 2297,
+        "severity": "L",
+        "title": "Code doesn't work with fee on transfer tokens"
+      },
+      {
+        "finding_id": 2474,
+        "severity": "L",
+        "title": "Fee calculation is different when converting token to rsToken and back"
+      },
+      {
+        "finding_id": 2503,
+        "severity": "L",
+        "title": "Fee on transfer tokens are not supported"
+      },
+      {
+        "finding_id": 2674,
+        "severity": "M",
+        "title": "Code doesn't work with fee on transfer tokens"
+      },
+      {
+        "finding_id": 2964,
+        "severity": "L",
+        "title": "Fees may be incorrectly handled"
+      },
+      {
+        "finding_id": 2991,
+        "severity": "L",
+        "title": "Fee on transfer tokens are not supported"
+      },
+      {
+        "finding_id": 3013,
+        "severity": "L",
+        "title": "No support for fee-on-transfer input token"
+      },
+      {
+        "finding_id": 3023,
+        "severity": "L",
+        "title": "The owner cannot directly transfer tokens using transferFrom"
+      },
+      {
+        "finding_id": 3104,
+        "severity": "L",
+        "title": "Fee token change during request execution may cause incorrect fees"
+      },
+      {
+        "finding_id": 3150,
+        "severity": "L",
+        "title": "Fees are charged during liquidity managing"
+      },
+      {
+        "finding_id": 3151,
+        "severity": "L",
+        "title": "Incompatibility with fee-on-transfer tokens"
+      }
+    ]
+  },
+  {
+    "size": 20,
+    "findings": [
+      {
+        "finding_id": 279,
+        "severity": "L",
+        "title": "Slippage protection may reference wrong asset after withdrawal changes"
+      },
+      {
+        "finding_id": 288,
+        "severity": "L",
+        "title": "lack of slippage protection for deposit and redeem"
+      },
+      {
+        "finding_id": 356,
+        "severity": "L",
+        "title": "Lack of slippage protection"
+      },
+      {
+        "finding_id": 480,
+        "severity": "L",
+        "title": "Hardcoded slippage is dangerous"
+      },
+      {
+        "finding_id": 603,
+        "severity": "L",
+        "title": "Functions do not have slippage protection"
+      },
+      {
+        "finding_id": 664,
+        "severity": "L",
+        "title": "lack of slippage protection for deposit/mint and withdraw/redeem"
+      },
+      {
+        "finding_id": 692,
+        "severity": "L",
+        "title": "Missing slippage protection on withdrawals"
+      },
+      {
+        "finding_id": 1189,
+        "severity": "L",
+        "title": "Missing protection against slippage"
+      },
+      {
+        "finding_id": 1330,
+        "severity": "L",
+        "title": "No slippage protection"
+      },
+      {
+        "finding_id": 1626,
+        "severity": "L",
+        "title": "Incorrect slippage check in removeLiquiditySingle"
+      },
+      {
+        "finding_id": 1650,
+        "severity": "L",
+        "title": "Incorrect check in the sellTokens"
+      },
+      {
+        "finding_id": 1651,
+        "severity": "L",
+        "title": "Incorrect slippage check placement in buyTokens"
+      },
+      {
+        "finding_id": 1798,
+        "severity": "M",
+        "title": "Missing slippage protection in deposit(), mint(), and redeem() functions"
+      },
+      {
+        "finding_id": 2312,
+        "severity": "L",
+        "title": "Missing slippage protection in redeem function"
+      },
+      {
+        "finding_id": 2420,
+        "severity": "L",
+        "title": "There is no slippage protection when purchasing packets"
+      },
+      {
+        "finding_id": 2597,
+        "severity": "L",
+        "title": "Unnecessary slippage check"
+      },
+      {
+        "finding_id": 2628,
+        "severity": "L",
+        "title": "Missing slippage checks"
+      },
+      {
+        "finding_id": 2690,
+        "severity": "L",
+        "title": "Function _addInitialLiquidity() doesn't have slippage protection"
+      },
+      {
+        "finding_id": 2852,
+        "severity": "L",
+        "title": "Slippage protection fails during partial liquidation"
+      },
+      {
+        "finding_id": 2904,
+        "severity": "L",
+        "title": "Setting minimum slippage"
+      }
+    ]
+  },
+  {
+    "size": 20,
+    "findings": [
+      {
+        "finding_id": 2534,
+        "severity": "C",
+        "title": "Incorrect withdrawal amount computation for variable participants"
+      },
+      {
+        "finding_id": 2535,
+        "severity": "C",
+        "title": "Fixed participants can claim more premium than expected"
+      },
+      {
+        "finding_id": 2536,
+        "severity": "C",
+        "title": "Premium could be stolen by fixed side participant"
+      },
+      {
+        "finding_id": 2537,
+        "severity": "H",
+        "title": "finalizeVaultEndedWithdrawals() will fail when last withdrawal request is less than 100 wei"
+      },
+      {
+        "finding_id": 2538,
+        "severity": "H",
+        "title": "finalizeVaultEndedWithdrawals would be DOSed if at least one fixed participant would withdraw from the ongoing vault"
+      },
+      {
+        "finding_id": 2539,
+        "severity": "H",
+        "title": "Fixed participants will be incorrectly penalized during adminSettleDebt timelock period"
+      },
+      {
+        "finding_id": 2540,
+        "severity": "H",
+        "title": "Fixed participants will earn full premium even when vault ends early from debt settlement"
+      },
+      {
+        "finding_id": 2542,
+        "severity": "H",
+        "title": "Variable participants could lose their fee earnings"
+      },
+      {
+        "finding_id": 2543,
+        "severity": "H",
+        "title": "Admin could incur a loss with debt settlement"
+      },
+      {
+        "finding_id": 2545,
+        "severity": "H",
+        "title": "Funds could stuck in lidoAdapter if the user requests withdrawal before adminSettleDebt() execution and finalized after"
+      },
+      {
+        "finding_id": 2547,
+        "severity": "M",
+        "title": "Race condition with initiatingAdminSettleDebt() could under-compensate participants"
+      },
+      {
+        "finding_id": 2548,
+        "severity": "M",
+        "title": "adminSettleDebtLockPeriod might not be long enough"
+      },
+      {
+        "finding_id": 2550,
+        "severity": "M",
+        "title": "Admin could call adminSettleDebt anytime without previous call initiatingAdminSettleDebt"
+      },
+      {
+        "finding_id": 2551,
+        "severity": "M",
+        "title": "Accrual before vault start can be used as honeypot"
+      },
+      {
+        "finding_id": 2571,
+        "severity": "M",
+        "title": "User withdraw_variable can be called after admin_fixed_withdraw is set"
+      },
+      {
+        "finding_id": 2575,
+        "severity": "L",
+        "title": "Admin close cannot complete after early_exit_fixed"
+      },
+      {
+        "finding_id": 2578,
+        "severity": "L",
+        "title": "Frozen depositor ATA permanently blocks admin vault close"
+      },
+      {
+        "finding_id": 2581,
+        "severity": "L",
+        "title": "admin_close_vault does not close vault ATAs rent locked"
+      },
+      {
+        "finding_id": 2583,
+        "severity": "L",
+        "title": "Withdraw handlers do not check for admin-withdrawn flags"
+      },
+      {
+        "finding_id": 2590,
+        "severity": "L",
+        "title": "Unclaimed premium lost to fixed depositor if claim is not called in time"
+      }
+    ]
+  },
+  {
+    "size": 13,
+    "findings": [
+      {
+        "finding_id": 559,
+        "severity": "L",
+        "title": "Incomplete initialization in init function"
+      },
+      {
+        "finding_id": 748,
+        "severity": "L",
+        "title": "initialize does not trigger __ReentrancyGuard_init"
+      },
+      {
+        "finding_id": 824,
+        "severity": "L",
+        "title": "Missing _disableInitializers() call in constructor"
+      },
+      {
+        "finding_id": 1099,
+        "severity": "L",
+        "title": "Missing _disableInitializers() in implementation contract"
+      },
+      {
+        "finding_id": 1114,
+        "severity": "L",
+        "title": "Missing initializer guard in _init() function"
+      },
+      {
+        "finding_id": 1117,
+        "severity": "L",
+        "title": "Missing parent initializer call in __UUPSUpgradeable_init()"
+      },
+      {
+        "finding_id": 1303,
+        "severity": "L",
+        "title": "Inheriting Initializable and disabling initializers"
+      },
+      {
+        "finding_id": 1387,
+        "severity": "L",
+        "title": "Missing _disableInitializers() call in implementations' constructor"
+      },
+      {
+        "finding_id": 1434,
+        "severity": "L",
+        "title": "Lack of _disableInitializers in upgradeable contracts"
+      },
+      {
+        "finding_id": 2220,
+        "severity": "L",
+        "title": "Missing _disableInitializers() in Implementation Contract"
+      },
+      {
+        "finding_id": 2317,
+        "severity": "L",
+        "title": "ReentrancyGuardUpgradeable is not initialized"
+      },
+      {
+        "finding_id": 2880,
+        "severity": "L",
+        "title": "Constructor of ODefaultOperatorRewards missing disableInitializers() call"
+      },
+      {
+        "finding_id": 3085,
+        "severity": "L",
+        "title": "Missing initialization call for PausableUpgradeable contract"
+      }
+    ]
+  },
+  {
+    "size": 12,
+    "findings": [
+      {
+        "finding_id": 167,
+        "severity": "L",
+        "title": "Deadline is set to block.timestamp"
+      },
+      {
+        "finding_id": 234,
+        "severity": "L",
+        "title": "Using block.timestamp for deadline makes it ineffective"
+      },
+      {
+        "finding_id": 391,
+        "severity": "L",
+        "title": "block.timestamp used as swap deadline offers no protection"
+      },
+      {
+        "finding_id": 625,
+        "severity": "L",
+        "title": "Setting a deadline to the current timestamp"
+      },
+      {
+        "finding_id": 649,
+        "severity": "M",
+        "title": "Missing deadline on the swap functions"
+      },
+      {
+        "finding_id": 820,
+        "severity": "L",
+        "title": "Deadline not checked for swaps through V2"
+      },
+      {
+        "finding_id": 870,
+        "severity": "L",
+        "title": "deadline in swapExactTokensForTokens() does not work"
+      },
+      {
+        "finding_id": 1084,
+        "severity": "M",
+        "title": "block.timestamp use in dex swap deadlines may cause poor trading"
+      },
+      {
+        "finding_id": 1136,
+        "severity": "L",
+        "title": "Code does not allow users to specify a deadline for swaps"
+      },
+      {
+        "finding_id": 1364,
+        "severity": "M",
+        "title": "Missing deadline check in swap functions"
+      },
+      {
+        "finding_id": 1597,
+        "severity": "L",
+        "title": "No deadline parameters when executing swaps"
+      },
+      {
+        "finding_id": 3057,
+        "severity": "L",
+        "title": "Using block.timestamp as swap deadline removes MEV protection"
+      }
+    ]
+  },
+  {
+    "size": 9,
+    "findings": [
+      {
+        "finding_id": 8,
+        "severity": "L",
+        "title": "Missing event emission for change in pending LTV"
+      },
+      {
+        "finding_id": 155,
+        "severity": "L",
+        "title": "Missing events on key setters"
+      },
+      {
+        "finding_id": 653,
+        "severity": "L",
+        "title": "Incorrect value emitted in the event RemoveLiquidity()"
+      },
+      {
+        "finding_id": 781,
+        "severity": "L",
+        "title": "Incorrect event emission"
+      },
+      {
+        "finding_id": 1539,
+        "severity": "L",
+        "title": "Missing Events on Setter Functions"
+      },
+      {
+        "finding_id": 2140,
+        "severity": "L",
+        "title": "Missed initializeCexEvent emission"
+      },
+      {
+        "finding_id": 2211,
+        "severity": "L",
+        "title": "Missing event emission for key parameter changes"
+      },
+      {
+        "finding_id": 3042,
+        "severity": "L",
+        "title": "Incorrect event emissions"
+      },
+      {
+        "finding_id": 3123,
+        "severity": "L",
+        "title": "Difference between emitted events"
+      }
+    ]
+  },
+  {
+    "size": 9,
+    "findings": [
+      {
+        "finding_id": 289,
+        "severity": "L",
+        "title": "Insufficient Input Validation"
+      },
+      {
+        "finding_id": 1504,
+        "severity": "L",
+        "title": "Missing check for non-zero msg.value"
+      },
+      {
+        "finding_id": 1640,
+        "severity": "L",
+        "title": "Missing msg.value check in some functions"
+      },
+      {
+        "finding_id": 1876,
+        "severity": "L",
+        "title": "Incorrect lastLongPure validation"
+      },
+      {
+        "finding_id": 2311,
+        "severity": "L",
+        "title": "Missing upper limit validation"
+      },
+      {
+        "finding_id": 2339,
+        "severity": "L",
+        "title": "Missing validation of non-zero value"
+      },
+      {
+        "finding_id": 2421,
+        "severity": "L",
+        "title": "Insufficient error handling"
+      },
+      {
+        "finding_id": 2746,
+        "severity": "L",
+        "title": "Incorrect custom error description"
+      },
+      {
+        "finding_id": 2962,
+        "severity": "L",
+        "title": "Not checking if the value is 0"
+      }
+    ]
+  },
+  {
+    "size": 8,
+    "findings": [
+      {
+        "finding_id": 248,
+        "severity": "L",
+        "title": "Protocol may charge more fees than expected"
+      },
+      {
+        "finding_id": 513,
+        "severity": "L",
+        "title": "Protocol fee updates cause loss of accrued fees"
+      },
+      {
+        "finding_id": 516,
+        "severity": "L",
+        "title": "Loss of protocol fee due to lack of decimal consideration during accrual"
+      },
+      {
+        "finding_id": 698,
+        "severity": "L",
+        "title": "Rounding down in fee computation enables users to bypass fees"
+      },
+      {
+        "finding_id": 723,
+        "severity": "L",
+        "title": "No cap on protocol fee setting creates DoS risk"
+      },
+      {
+        "finding_id": 875,
+        "severity": "L",
+        "title": "Reducing protocol fees when purchasing tickets"
+      },
+      {
+        "finding_id": 1062,
+        "severity": "L",
+        "title": "Rounding down in fee calculation causes protocol revenue loss over time"
+      },
+      {
+        "finding_id": 3178,
+        "severity": "L",
+        "title": "protocolFee change without rebase() leads to incorrect fees"
+      }
+    ]
+  },
+  {
+    "size": 8,
+    "findings": [
+      {
+        "finding_id": 1150,
+        "severity": "M",
+        "title": "Dead gauges are not handled correctly in Voter._vote() function"
+      },
+      {
+        "finding_id": 1173,
+        "severity": "L",
+        "title": "Voter rewards for dead gauges become stuck due to missing transfer"
+      },
+      {
+        "finding_id": 1396,
+        "severity": "H",
+        "title": "Loss of claimable rewards upon gauge deactivation"
+      },
+      {
+        "finding_id": 1403,
+        "severity": "M",
+        "title": "Ambiguous condition in fee handling for bribe rewards"
+      },
+      {
+        "finding_id": 1432,
+        "severity": "L",
+        "title": "Rewards lost until Gauge or Bribe deposits are nonzero"
+      },
+      {
+        "finding_id": 1451,
+        "severity": "H",
+        "title": "votingReward not set on Gauge"
+      },
+      {
+        "finding_id": 1453,
+        "severity": "M",
+        "title": "Accrued fees become stuck when gauge is killed"
+      },
+      {
+        "finding_id": 1475,
+        "severity": "L",
+        "title": "Fee claiming and reward distribution continues for dead gauges"
+      }
+    ]
+  },
+  {
+    "size": 7,
+    "findings": [
+      {
+        "finding_id": 101,
+        "severity": "M",
+        "title": "_calculateStakingOut works incorrectly with stRWIP rewards"
+      },
+      {
+        "finding_id": 433,
+        "severity": "H",
+        "title": "Staking.earned calculates the rewards wrongly"
+      },
+      {
+        "finding_id": 435,
+        "severity": "H",
+        "title": "Users can potentially steal other user's staking rewards"
+      },
+      {
+        "finding_id": 451,
+        "severity": "C",
+        "title": "Pending payouts excluded from total balance cause incorrect share calculations"
+      },
+      {
+        "finding_id": 452,
+        "severity": "C",
+        "title": "Pending stake not accounted for in liquidity calculations"
+      },
+      {
+        "finding_id": 1225,
+        "severity": "H",
+        "title": "Stakers could lose extra rewards due to accrual on behalf"
+      },
+      {
+        "finding_id": 2837,
+        "severity": "M",
+        "title": "Waste or unfairness from incorrect reward distribution"
+      }
+    ]
+  },
+  {
+    "size": 7,
+    "findings": [
+      {
+        "finding_id": 678,
+        "severity": "C",
+        "title": "receiveFromDepositPool() does not track assets transferred"
+      },
+      {
+        "finding_id": 679,
+        "severity": "C",
+        "title": "Withdrawal requests through deposit pool lost permanently"
+      },
+      {
+        "finding_id": 680,
+        "severity": "C",
+        "title": "TVL errors by including pending withdrawal assets"
+      },
+      {
+        "finding_id": 681,
+        "severity": "H",
+        "title": "TVL double-counts assets returned from strategy to vault"
+      },
+      {
+        "finding_id": 684,
+        "severity": "H",
+        "title": "Strategy allocation tracking errors affect TVL calculations"
+      },
+      {
+        "finding_id": 713,
+        "severity": "M",
+        "title": "Inconsistent validation between asset transfer functions"
+      },
+      {
+        "finding_id": 715,
+        "severity": "M",
+        "title": "Elytra share price may be inflatten to block the system"
+      }
+    ]
+  },
+  {
+    "size": 7,
+    "findings": [
+      {
+        "finding_id": 1677,
+        "severity": "M",
+        "title": "SwapPool's are vulnerable to flashloan attacks"
+      },
+      {
+        "finding_id": 2602,
+        "severity": "C",
+        "title": "Users can borrow tokens without generating debt shares"
+      },
+      {
+        "finding_id": 2607,
+        "severity": "H",
+        "title": "Accrued interest is not accounted for when withdrawing"
+      },
+      {
+        "finding_id": 2612,
+        "severity": "M",
+        "title": "Liquidity pool interest accrual can be manipulated"
+      },
+      {
+        "finding_id": 2615,
+        "severity": "M",
+        "title": "New liquidity providers are unfairly charged"
+      },
+      {
+        "finding_id": 2621,
+        "severity": "M",
+        "title": "Free flashloans due to the lack of fee or interest charges"
+      },
+      {
+        "finding_id": 2624,
+        "severity": "M",
+        "title": "Donations to LiquidityPool contract can manipulate share calculation"
+      }
+    ]
+  },
+  {
+    "size": 6,
+    "findings": [
+      {
+        "finding_id": 530,
+        "severity": "L",
+        "title": "Pocket inflation attack"
+      },
+      {
+        "finding_id": 1175,
+        "severity": "L",
+        "title": "Vault is susceptible to inflation attack by first depositor"
+      },
+      {
+        "finding_id": 1622,
+        "severity": "L",
+        "title": "Staking contract can be inflation attacked"
+      },
+      {
+        "finding_id": 1918,
+        "severity": "L",
+        "title": "Inflation attack in OstiumVault"
+      },
+      {
+        "finding_id": 2692,
+        "severity": "L",
+        "title": "Inflation attack"
+      },
+      {
+        "finding_id": 3088,
+        "severity": "L",
+        "title": "Lack of inflation attack mitigation in StakedYuzuUSD"
+      }
+    ]
+  },
+  {
+    "size": 6,
+    "findings": [
+      {
+        "finding_id": 598,
+        "severity": "M",
+        "title": "Lack of data validation for oracle price feed"
+      },
+      {
+        "finding_id": 685,
+        "severity": "M",
+        "title": "_getAtomicPrices() uses stale oracle prices without validation"
+      },
+      {
+        "finding_id": 686,
+        "severity": "M",
+        "title": "Deposit and withdrawal use stale elyAsset prices leading to extraction"
+      },
+      {
+        "finding_id": 1086,
+        "severity": "M",
+        "title": "Missing price feed validation in oracle contract"
+      },
+      {
+        "finding_id": 2371,
+        "severity": "M",
+        "title": "Stale Price Data in DivReducer Due to Average Timestamp Calculation"
+      },
+      {
+        "finding_id": 2372,
+        "severity": "M",
+        "title": "Lack of Price Freshness Verification in Oracle Price Data"
+      }
+    ]
+  },
+  {
+    "size": 6,
+    "findings": [
+      {
+        "finding_id": 998,
+        "severity": "M",
+        "title": "Griefing the launch to UniswapV3 by creating the pool first"
+      },
+      {
+        "finding_id": 2179,
+        "severity": "M",
+        "title": "DoS in initializePoolby creating a uniswap pool and initializing the price"
+      },
+      {
+        "finding_id": 2558,
+        "severity": "M",
+        "title": "Malicious adapter pool can censor fixed investors or overcollateralize"
+      },
+      {
+        "finding_id": 2594,
+        "severity": "C",
+        "title": "Uniswap's pool can be initialized with a different price"
+      },
+      {
+        "finding_id": 2596,
+        "severity": "M",
+        "title": "Latest tokens bought in the market are more expensive than in the pool"
+      },
+      {
+        "finding_id": 3157,
+        "severity": "H",
+        "title": "It's possible to add liquidity to UniswapV3 while token is not migrated"
+      }
+    ]
+  },
+  {
+    "size": 6,
+    "findings": [
+      {
+        "finding_id": 1083,
+        "severity": "M",
+        "title": "Hardcoded slippage tolerance risks poor trading or DOS"
+      },
+      {
+        "finding_id": 2956,
+        "severity": "M",
+        "title": "TWAP price manipulation"
+      },
+      {
+        "finding_id": 2997,
+        "severity": "H",
+        "title": "DoS on the pump function due to excessively low slippage tolerance"
+      },
+      {
+        "finding_id": 2998,
+        "severity": "H",
+        "title": "DoS on deposits during the early bird period"
+      },
+      {
+        "finding_id": 3005,
+        "severity": "M",
+        "title": "DoS on the deposit function due to excessively low slippage tolerance"
+      },
+      {
+        "finding_id": 3006,
+        "severity": "M",
+        "title": "TWAP can be manipulated"
+      }
+    ]
+  },
+  {
+    "size": 6,
+    "findings": [
+      {
+        "finding_id": 1198,
+        "severity": "H",
+        "title": "DeployUsdxlUtils does not transfer ownership of usdxlToken to admin"
+      },
+      {
+        "finding_id": 1205,
+        "severity": "L",
+        "title": "DeployUsdxlUtils: UsdxlInterestRateStrategy contract is deployed twice"
+      },
+      {
+        "finding_id": 1208,
+        "severity": "L",
+        "title": "_deployUsdxl() doesn’t initialize usdxlVariableDebtToken"
+      },
+      {
+        "finding_id": 1209,
+        "severity": "L",
+        "title": "_deployUsdxl() doesn't initialize usdxlAToken"
+      },
+      {
+        "finding_id": 1211,
+        "severity": "L",
+        "title": "DeployUsdxlUtils: _deployGsm() should use usdxlToken's proxy address instead of implementation"
+      },
+      {
+        "finding_id": 1212,
+        "severity": "L",
+        "title": "DeployUsdxlUtils: usdxlAToken and usdxlVariableDebtToken contracts are deployed twice"
+      }
+    ]
+  },
+  {
+    "size": 5,
+    "findings": [
+      {
+        "finding_id": 104,
+        "severity": "L",
+        "title": "Signatures can be reused between different chains"
+      },
+      {
+        "finding_id": 105,
+        "severity": "L",
+        "title": "Signatures can be reused as they are vulnerable to malleability"
+      },
+      {
+        "finding_id": 957,
+        "severity": "L",
+        "title": "Signature malleability due to missing ECDSA checks"
+      },
+      {
+        "finding_id": 2364,
+        "severity": "L",
+        "title": "Signature malleability attack"
+      },
+      {
+        "finding_id": 2653,
+        "severity": "L",
+        "title": "Solady's ECDSA implementation does not check for signature malleability"
+      }
+    ]
+  },
+  {
+    "size": 5,
+    "findings": [
+      {
+        "finding_id": 140,
+        "severity": "L",
+        "title": "Tokens with decimals <8 not supported"
+      },
+      {
+        "finding_id": 349,
+        "severity": "L",
+        "title": "Lack of token decimals check"
+      },
+      {
+        "finding_id": 712,
+        "severity": "L",
+        "title": "Non-18 decimal tokens cause incorrect price calculations"
+      },
+      {
+        "finding_id": 1991,
+        "severity": "L",
+        "title": "Incorrect shares if token is non-18 decimal"
+      },
+      {
+        "finding_id": 3081,
+        "severity": "L",
+        "title": "Returned shares token decimals wrong if asset has over 6 decimals"
+      }
+    ]
+  },
+  {
+    "size": 5,
+    "findings": [
+      {
+        "finding_id": 163,
+        "severity": "L",
+        "title": "Anyone can trigger others' claims causing front-running reward loss"
+      },
+      {
+        "finding_id": 1955,
+        "severity": "L",
+        "title": "Users claim excess rewards using post-incentive in-range time"
+      },
+      {
+        "finding_id": 2323,
+        "severity": "L",
+        "title": "Users may lose rewards if reward token transfer fails"
+      },
+      {
+        "finding_id": 2525,
+        "severity": "L",
+        "title": "Users may fail to claim rewards"
+      },
+      {
+        "finding_id": 2970,
+        "severity": "L",
+        "title": "Missing claim for Aave incentives leads to unclaimed rewards"
+      }
+    ]
+  },
+  {
+    "size": 5,
+    "findings": [
+      {
+        "finding_id": 443,
+        "severity": "L",
+        "title": "Accepted tokens in Staking cannot be removed"
+      },
+      {
+        "finding_id": 462,
+        "severity": "L",
+        "title": "Unstakers unable to receive staked amount if blacklisted by staking token"
+      },
+      {
+        "finding_id": 924,
+        "severity": "L",
+        "title": "Reward tokens cannot be removed"
+      },
+      {
+        "finding_id": 1063,
+        "severity": "L",
+        "title": "Withdraw from staking limit can be bypassed via multiple calls"
+      },
+      {
+        "finding_id": 1392,
+        "severity": "L",
+        "title": "Stakers may fail to withdraw their staking"
+      }
+    ]
+  },
+  {
+    "size": 5,
+    "findings": [
+      {
+        "finding_id": 448,
+        "severity": "L",
+        "title": "Use of transfer and transferFrom could revert transaction"
+      },
+      {
+        "finding_id": 925,
+        "severity": "L",
+        "title": "Use of transfer/transferFrom"
+      },
+      {
+        "finding_id": 1217,
+        "severity": "L",
+        "title": "Using transfer instead of call may disallow interaction with some contracts"
+      },
+      {
+        "finding_id": 2654,
+        "severity": "L",
+        "title": "Use of transfer Instead of call"
+      },
+      {
+        "finding_id": 2786,
+        "severity": "L",
+        "title": "Use call instead of transfer"
+      }
+    ]
+  },
+  {
+    "size": 5,
+    "findings": [
+      {
+        "finding_id": 702,
+        "severity": "L",
+        "title": "Upgradable smart contracts do not include a storage gap"
+      },
+      {
+        "finding_id": 724,
+        "severity": "L",
+        "title": "Missing storage gaps in upgradeable oracle contracts"
+      },
+      {
+        "finding_id": 1478,
+        "severity": "L",
+        "title": "Missing storage __gap in Voter which is upgradeable contract"
+      },
+      {
+        "finding_id": 2809,
+        "severity": "L",
+        "title": "Inconsistent use of upgradeable contracts"
+      },
+      {
+        "finding_id": 3052,
+        "severity": "L",
+        "title": "Missing storage gaps in upgradeable contracts"
+      }
+    ]
+  },
+  {
+    "size": 5,
+    "findings": [
+      {
+        "finding_id": 989,
+        "severity": "C",
+        "title": "Uniswap v3 launch can be enabled without raising enough ETH"
+      },
+      {
+        "finding_id": 990,
+        "severity": "C",
+        "title": "Tokens can be launched to Uniswap v3 anytime, allowing to drain ETH"
+      },
+      {
+        "finding_id": 991,
+        "severity": "H",
+        "title": "The same Groupcoin can be launched more than once"
+      },
+      {
+        "finding_id": 992,
+        "severity": "H",
+        "title": "ETH gets locked in the GroupcoinFactory contract"
+      },
+      {
+        "finding_id": 993,
+        "severity": "M",
+        "title": "Expected totalSupply of 10M tokens not reached after launching to Uniswap v3"
+      }
+    ]
+  },
+  {
+    "size": 5,
+    "findings": [
+      {
+        "finding_id": 1154,
+        "severity": "M",
+        "title": "DOS for removal of delegates"
+      },
+      {
+        "finding_id": 1178,
+        "severity": "C",
+        "title": "delegate() permits unauthorized vote delegation"
+      },
+      {
+        "finding_id": 1181,
+        "severity": "H",
+        "title": "Non-perpetual locks gaining extra delegation power"
+      },
+      {
+        "finding_id": 1183,
+        "severity": "M",
+        "title": "delegateBySig() wrongly limits delegation"
+      },
+      {
+        "finding_id": 1187,
+        "severity": "M",
+        "title": "MAX_DELEGATES limit can be bypassed"
+      }
+    ]
+  },
+  {
+    "size": 5,
+    "findings": [
+      {
+        "finding_id": 1373,
+        "severity": "H",
+        "title": "Deactivated validator retains old balance after reactivation"
+      },
+      {
+        "finding_id": 1374,
+        "severity": "H",
+        "title": "ReportSlashingEvent reverts if outdated balance is below slashing amount"
+      },
+      {
+        "finding_id": 1380,
+        "severity": "M",
+        "title": "OracleManage::generatePerformance reverts if deactivating validator with ongoing rebalance request"
+      },
+      {
+        "finding_id": 1384,
+        "severity": "M",
+        "title": "Improper execution order in generatePerformance"
+      },
+      {
+        "finding_id": 1391,
+        "severity": "L",
+        "title": "OracleManager::generatePerformance() will revert if active validator has 0 avgBalance"
+      }
+    ]
+  },
+  {
+    "size": 5,
+    "findings": [
+      {
+        "finding_id": 1773,
+        "severity": "C",
+        "title": "Users can duple their first deposit in the vault"
+      },
+      {
+        "finding_id": 1776,
+        "severity": "C",
+        "title": "Funds get locked in the vault"
+      },
+      {
+        "finding_id": 1782,
+        "severity": "H",
+        "title": "OmoVault malicious accounts can permanently disable the vault"
+      },
+      {
+        "finding_id": 1783,
+        "severity": "H",
+        "title": "Cross-vault misattribution leads to incorrect OmoVaults valuation"
+      },
+      {
+        "finding_id": 1792,
+        "severity": "M",
+        "title": "Funds not always in vault lead to share price calculation mess"
+      }
+    ]
+  },
+  {
+    "size": 5,
+    "findings": [
+      {
+        "finding_id": 1923,
+        "severity": "M",
+        "title": "Current redemption design causes users to be charged a penalty despite doing nothing wrong"
+      },
+      {
+        "finding_id": 1926,
+        "severity": "M",
+        "title": "Users with escrowed stables are charged a penalty if TCR < MCR during the grace period"
+      },
+      {
+        "finding_id": 1927,
+        "severity": "M",
+        "title": "Queued stables can get stuck in PositionManager after a collateral is sunset"
+      },
+      {
+        "finding_id": 1928,
+        "severity": "M",
+        "title": "Borrower will unfairly lose his stables if the collateral goes into recovery mode during sunset period"
+      },
+      {
+        "finding_id": 1929,
+        "severity": "M",
+        "title": "DoS in redemptions due to inability to consume reescrowed stables"
+      }
+    ]
+  },
+  {
+    "size": 5,
+    "findings": [
+      {
+        "finding_id": 2378,
+        "severity": "H",
+        "title": "Prize locking mechanism inconsistency with weight proportions"
+      },
+      {
+        "finding_id": 2379,
+        "severity": "H",
+        "title": "DoS risk from pending prize locking mechanism"
+      },
+      {
+        "finding_id": 2381,
+        "severity": "H",
+        "title": "Incorrect pendingCounts calculation"
+      },
+      {
+        "finding_id": 2422,
+        "severity": "L",
+        "title": "Inconsistent prize locking/unlocking from dynamic weight changes"
+      },
+      {
+        "finding_id": 2456,
+        "severity": "L",
+        "title": "DoS vulnerability in spin due to pending prize"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 246,
+        "severity": "L",
+        "title": "maxwithdraw() ignores pending redemptions"
+      },
+      {
+        "finding_id": 766,
+        "severity": "L",
+        "title": "maxWithdraw() underestimates assets for the feeRecipient"
+      },
+      {
+        "finding_id": 1337,
+        "severity": "L",
+        "title": "maxWithdraw and maxRedeem could return the wrong value"
+      },
+      {
+        "finding_id": 3083,
+        "severity": "L",
+        "title": "maxWithdraw() return values exceed actual withdrawable amounts due to fee exclusion"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 582,
+        "severity": "C",
+        "title": "Unclaimed tokens locked in stats_token causing permanent fund loss"
+      },
+      {
+        "finding_id": 583,
+        "severity": "H",
+        "title": "withdraw_tokens fails to adjust claimed_supply locking tokens permanently"
+      },
+      {
+        "finding_id": 584,
+        "severity": "H",
+        "title": "claim_revenue lets admin block user withdrawals below min threshold"
+      },
+      {
+        "finding_id": 585,
+        "severity": "M",
+        "title": "Prevent token claims if the minimum threshold is not surpassed"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 587,
+        "severity": "L",
+        "title": "Missing maximum cooldown duration validation"
+      },
+      {
+        "finding_id": 677,
+        "severity": "L",
+        "title": "Cooldown duration changes apply retroactively"
+      },
+      {
+        "finding_id": 782,
+        "severity": "L",
+        "title": "CooldownEnd pushed longer when cooldownAssets() is called"
+      },
+      {
+        "finding_id": 787,
+        "severity": "L",
+        "title": "Inconsistent unstake behavior after cooldown duration reduction"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 596,
+        "severity": "M",
+        "title": "Attacker can DOS privateMint()"
+      },
+      {
+        "finding_id": 2673,
+        "severity": "M",
+        "title": "TRANSFER_FROM_WITH_PERMIT command is vulnerable to DOS via frontrunning"
+      },
+      {
+        "finding_id": 2833,
+        "severity": "M",
+        "title": "Abuse of permit functionality to block legitimate transactions"
+      },
+      {
+        "finding_id": 2903,
+        "severity": "M",
+        "title": "Using a permit together with an external call allows for griefing attacks"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 750,
+        "severity": "L",
+        "title": "sENA permit signatures cannot be canceled before deadlines"
+      },
+      {
+        "finding_id": 1003,
+        "severity": "L",
+        "title": "Signatures do not expire and cannot be canceled"
+      },
+      {
+        "finding_id": 2961,
+        "severity": "L",
+        "title": "Permit signatures cannot be canceled before deadlines"
+      },
+      {
+        "finding_id": 3025,
+        "severity": "L",
+        "title": "Token permit signatures cannot be cancelled before deadline"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 832,
+        "severity": "H",
+        "title": "RewardsDistributor calculation doesn't work properly"
+      },
+      {
+        "finding_id": 841,
+        "severity": "M",
+        "title": "Updating boost periods could cause loss of rewards"
+      },
+      {
+        "finding_id": 842,
+        "severity": "M",
+        "title": "Loss of rewards due to the boostPeriods design"
+      },
+      {
+        "finding_id": 844,
+        "severity": "L",
+        "title": "rewardRate will return zero if boostPeriods are set in future timestamp"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 1401,
+        "severity": "H",
+        "title": "Inconsistent rounding of lock time causes voting power errors"
+      },
+      {
+        "finding_id": 2244,
+        "severity": "H",
+        "title": "Duplicate deduction of expired locks at epoch boundary"
+      },
+      {
+        "finding_id": 2246,
+        "severity": "M",
+        "title": "Expired epoch accounting is broken in checkpointRecomputeFromLocks"
+      },
+      {
+        "finding_id": 2250,
+        "severity": "L",
+        "title": "Ghost voting power due to rounding error in expired locks"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 1964,
+        "severity": "C",
+        "title": "For self-lending pairs rewards will be stuck"
+      },
+      {
+        "finding_id": 1965,
+        "severity": "C",
+        "title": "_removeLeverage uses an incorrect amount when redeeming lending pair shares"
+      },
+      {
+        "finding_id": 1967,
+        "severity": "C",
+        "title": "removeLeverage will attempt to send the wrong token to the user"
+      },
+      {
+        "finding_id": 1972,
+        "severity": "H",
+        "title": "_removeLeverage() provides incorrect amounts when swapping pods"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 2030,
+        "severity": "L",
+        "title": "Pending commission can be restored after successful USDC transfer"
+      },
+      {
+        "finding_id": 2057,
+        "severity": "L",
+        "title": "Commission permanently lost if Redis enqueue fail"
+      },
+      {
+        "finding_id": 2077,
+        "severity": "H",
+        "title": "Receipt fetch failure after USDC transfer allows repeated commission payouts"
+      },
+      {
+        "finding_id": 2105,
+        "severity": "L",
+        "title": "Unbounded markWithdrawn function marks all credited commissions as withdrawn"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 2038,
+        "severity": "L",
+        "title": "fee_transfers table has no deduplication on tradeId"
+      },
+      {
+        "finding_id": 2079,
+        "severity": "M",
+        "title": "Fee transfer dedup relies on migration only unique index not in schema"
+      },
+      {
+        "finding_id": 2084,
+        "severity": "M",
+        "title": "Missing unique constraint on fee_transfers leads to ineffective deduplication"
+      },
+      {
+        "finding_id": 2087,
+        "severity": "L",
+        "title": "users.telegramId lacks unique index in schema.ts risking data integrity"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 2178,
+        "severity": "M",
+        "title": "rebalance uses the wrong balance"
+      },
+      {
+        "finding_id": 2604,
+        "severity": "H",
+        "title": "Swaps are available for MarginAccounts undergoing liquidation"
+      },
+      {
+        "finding_id": 2605,
+        "severity": "H",
+        "title": "Potential swap failure in UniswapModule"
+      },
+      {
+        "finding_id": 2620,
+        "severity": "M",
+        "title": "Potential asset loss during liquidation"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 2346,
+        "severity": "M",
+        "title": "Lack of signature cancellation functionality"
+      },
+      {
+        "finding_id": 2349,
+        "severity": "M",
+        "title": "Unauthorized signature cancellation in ExecutionModule"
+      },
+      {
+        "finding_id": 2350,
+        "severity": "M",
+        "title": "Nonce front-running vulnerability"
+      },
+      {
+        "finding_id": 2361,
+        "severity": "M",
+        "title": "Inability to cancel signed commands"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 2377,
+        "severity": "H",
+        "title": "Insufficient restrictions in instantOpenPacket() risk DOS"
+      },
+      {
+        "finding_id": 2430,
+        "severity": "C",
+        "title": "Reentrancy attack in authorizedOpenPacket() allows duplicates"
+      },
+      {
+        "finding_id": 2431,
+        "severity": "C",
+        "title": "Missing packet ID in finalizeOpen() causes NFT loss"
+      },
+      {
+        "finding_id": 2433,
+        "severity": "H",
+        "title": "Packet burn state not reset in finalizeOpen() causes failure"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 2482,
+        "severity": "H",
+        "title": "Overwriting collateral breaks collateral gains logic"
+      },
+      {
+        "finding_id": 2488,
+        "severity": "M",
+        "title": "DoS on last user claiming collateral gains in StabilityPool"
+      },
+      {
+        "finding_id": 2498,
+        "severity": "L",
+        "title": "Amount of collaterals enabled in StabilityPool is not limited"
+      },
+      {
+        "finding_id": 2501,
+        "severity": "L",
+        "title": "StabilityPool and BorrowerOperations can be reinitialized"
+      }
+    ]
+  },
+  {
+    "size": 4,
+    "findings": [
+      {
+        "finding_id": 3110,
+        "severity": "H",
+        "title": "The attacker can exit the queue after requesting a random"
+      },
+      {
+        "finding_id": 3113,
+        "severity": "H",
+        "title": "Potential overwriting of auction storage leading to loss of auctioned tokens"
+      },
+      {
+        "finding_id": 3117,
+        "severity": "M",
+        "title": "Auction creation during paused state due to entropy callback"
+      },
+      {
+        "finding_id": 3118,
+        "severity": "M",
+        "title": "Failure of entropy source callback"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 45,
+        "severity": "M",
+        "title": "Revert if re-depositing into ICHI vaults with an amount exceeding deposit0Max/deposit1Max"
+      },
+      {
+        "finding_id": 46,
+        "severity": "M",
+        "title": "Revert if attempting to re-deposit a zero amount"
+      },
+      {
+        "finding_id": 47,
+        "severity": "M",
+        "title": "performUpkeep could revert"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 67,
+        "severity": "L",
+        "title": "Using fixed pair prices allows arbitrage"
+      },
+      {
+        "finding_id": 193,
+        "severity": "L",
+        "title": "Fixed prices can be arbitraged by large price movement"
+      },
+      {
+        "finding_id": 817,
+        "severity": "L",
+        "title": "Fixed prices can be arbitraged by large price movements"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 74,
+        "severity": "L",
+        "title": "Users may fail to withdraw because of the existing lost assets"
+      },
+      {
+        "finding_id": 730,
+        "severity": "L",
+        "title": "User assets may be stolen"
+      },
+      {
+        "finding_id": 772,
+        "severity": "L",
+        "title": "Edge case allows owner to covertly steal assets from users"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 111,
+        "severity": "H",
+        "title": "Flash loan not working due to transferFrom Issue"
+      },
+      {
+        "finding_id": 1097,
+        "severity": "M",
+        "title": "Incorrect ERC20 transfer in withdrawFee prevents fee withdrawal"
+      },
+      {
+        "finding_id": 2310,
+        "severity": "H",
+        "title": "transferFee() uses an incorrect transfer method"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 145,
+        "severity": "C",
+        "title": "instantWithdraw() does not transfer _amountForContract, locking tokens"
+      },
+      {
+        "finding_id": 146,
+        "severity": "C",
+        "title": "Stakes not forwarded post-delegation, positions unwithdrawable"
+      },
+      {
+        "finding_id": 148,
+        "severity": "H",
+        "title": "Delegating to address(0) empties contract via alterGovernanceDelegatee()"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 147,
+        "severity": "H",
+        "title": "Bonuses obtainable without proper locking due to flawed lock period"
+      },
+      {
+        "finding_id": 151,
+        "severity": "M",
+        "title": "DoS of staking due to unguarded receiver lock period"
+      },
+      {
+        "finding_id": 1146,
+        "severity": "L",
+        "title": "Penalty terms are not fixed at the time of staking"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 192,
+        "severity": "L",
+        "title": "Consider overriding revokeRole and renounceRole"
+      },
+      {
+        "finding_id": 2428,
+        "severity": "L",
+        "title": "Potential incomplete role revocation in revokeRole() function"
+      },
+      {
+        "finding_id": 2463,
+        "severity": "L",
+        "title": "renounceRole should be overridden and reverted"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 247,
+        "severity": "L",
+        "title": "Preview functions fail with supply=0"
+      },
+      {
+        "finding_id": 507,
+        "severity": "L",
+        "title": "Preview functions fail to verify the outputs"
+      },
+      {
+        "finding_id": 2691,
+        "severity": "L",
+        "title": "Misleading preview functions"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 284,
+        "severity": "M",
+        "title": "Initial griefing attack possible"
+      },
+      {
+        "finding_id": 661,
+        "severity": "M",
+        "title": "Initial griefing attack possible"
+      },
+      {
+        "finding_id": 1584,
+        "severity": "M",
+        "title": "Staking vault is susceptible to initial grief attack"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 290,
+        "severity": "L",
+        "title": "previous approvals not revoked"
+      },
+      {
+        "finding_id": 2188,
+        "severity": "L",
+        "title": "Not used approvals"
+      },
+      {
+        "finding_id": 2687,
+        "severity": "L",
+        "title": "Unnecessary usage of approve"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 331,
+        "severity": "L",
+        "title": "Providing low withdrawal fee values on deposits can cause an imbalance"
+      },
+      {
+        "finding_id": 524,
+        "severity": "L",
+        "title": "Withdrawal may sometimes fail if fee taken is high enough"
+      },
+      {
+        "finding_id": 1528,
+        "severity": "L",
+        "title": "Lack of minimum threshold check on fee withdrawal"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 336,
+        "severity": "C",
+        "title": "claimRecurPool does not verify the provided incentiveToken is equal to rewardToken"
+      },
+      {
+        "finding_id": 337,
+        "severity": "C",
+        "title": "incentiveToken is not verified within incentivizeRecurPool"
+      },
+      {
+        "finding_id": 342,
+        "severity": "M",
+        "title": "depositIncentive and incentivizeRecurPool do not verify if the incentiveToken exists"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 347,
+        "severity": "L",
+        "title": "safeApprove can be reverted if the token is USDT"
+      },
+      {
+        "finding_id": 372,
+        "severity": "L",
+        "title": "Tokens such as USDT will be unusable"
+      },
+      {
+        "finding_id": 3008,
+        "severity": "L",
+        "title": "Contract incompatibility with non-standard ERC20 tokens like USDT"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 393,
+        "severity": "M",
+        "title": "No slippage attached to buys and sells"
+      },
+      {
+        "finding_id": 1735,
+        "severity": "M",
+        "title": "Missing slippage protection on sellCredits()"
+      },
+      {
+        "finding_id": 2974,
+        "severity": "M",
+        "title": "Missing slippage protection in sell functions"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 402,
+        "severity": "L",
+        "title": "Collateral not returned if there is a disagreement"
+      },
+      {
+        "finding_id": 1862,
+        "severity": "L",
+        "title": "Incorrect collateral value passed"
+      },
+      {
+        "finding_id": 2500,
+        "severity": "L",
+        "title": "Collateral redemptions might be prevented unnecessarily"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 565,
+        "severity": "M",
+        "title": "Inability to vest and claim saleTokens"
+      },
+      {
+        "finding_id": 3142,
+        "severity": "H",
+        "title": "Preventing token claims until vesting period ends"
+      },
+      {
+        "finding_id": 3144,
+        "severity": "M",
+        "title": "Bypass minimumDeployVestTime due to vestingEnd overflow"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 728,
+        "severity": "L",
+        "title": "Request withdrawals may revert due to max capital efficiency"
+      },
+      {
+        "finding_id": 1871,
+        "severity": "L",
+        "title": "Missing limit on repeated withdraw requests"
+      },
+      {
+        "finding_id": 2644,
+        "severity": "L",
+        "title": "New withdrawal requests can take precedence over pending withdrawals"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 756,
+        "severity": "L",
+        "title": "Blacklisted tokens can be transferred during WHITELIST_ENABLED"
+      },
+      {
+        "finding_id": 1422,
+        "severity": "L",
+        "title": "Irreversible whitelisting of tokens"
+      },
+      {
+        "finding_id": 3031,
+        "severity": "L",
+        "title": "Shared whitelist usage prevents token-specific address whitelisting"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 760,
+        "severity": "L",
+        "title": "Blacklisted users can bypass restriction through approvals"
+      },
+      {
+        "finding_id": 2655,
+        "severity": "L",
+        "title": "No way to revoke approval from blacklisted operators"
+      },
+      {
+        "finding_id": 2659,
+        "severity": "L",
+        "title": "Operators are not blacklisted"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 822,
+        "severity": "L",
+        "title": "Swap reverts when tokenIn is WETH"
+      },
+      {
+        "finding_id": 1369,
+        "severity": "L",
+        "title": "Swap unexpectedly executes when tokenIn == tokenOut"
+      },
+      {
+        "finding_id": 1625,
+        "severity": "L",
+        "title": "Missing Verification for tokenOut_ in swapExactOut"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1002,
+        "severity": "L",
+        "title": "Risks due to centralization"
+      },
+      {
+        "finding_id": 1593,
+        "severity": "L",
+        "title": "Risks due to centralization"
+      },
+      {
+        "finding_id": 2294,
+        "severity": "L",
+        "title": "Asset transfer centralization risks"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1098,
+        "severity": "L",
+        "title": "Precision loss in fee calculation due to order of operations"
+      },
+      {
+        "finding_id": 2399,
+        "severity": "L",
+        "title": "Precision loss from Divide-Before-Multiply in price calculation"
+      },
+      {
+        "finding_id": 2424,
+        "severity": "L",
+        "title": "Potential revenue loss due to fee calculation method"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1153,
+        "severity": "M",
+        "title": "Self-liquidation can help reduce losses when health factor is low"
+      },
+      {
+        "finding_id": 2610,
+        "severity": "M",
+        "title": "Lack of incentives for Liquidation calls"
+      },
+      {
+        "finding_id": 2623,
+        "severity": "M",
+        "title": "Partial repayment is not possible in liquidation if no funds on the insurance pool"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1168,
+        "severity": "L",
+        "title": "Incorrect supply increase in _deposit_for() for MERGE_TYPE deposits"
+      },
+      {
+        "finding_id": 1409,
+        "severity": "M",
+        "title": "Wrong supply accounting in merge function"
+      },
+      {
+        "finding_id": 1441,
+        "severity": "L",
+        "title": "Inconsistent restriction on increase_amount and deposit_for"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1179,
+        "severity": "H",
+        "title": "Faulty deposit_for() check"
+      },
+      {
+        "finding_id": 1180,
+        "severity": "H",
+        "title": "Losing voting power in rewards distribution"
+      },
+      {
+        "finding_id": 1184,
+        "severity": "M",
+        "title": "increase_amount() lacks support for perpetual lock amounts"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1226,
+        "severity": "H",
+        "title": "Users can't claim all rewards after reward token removal"
+      },
+      {
+        "finding_id": 2273,
+        "severity": "L",
+        "title": "Reward token removal without prior accrual loses user reward"
+      },
+      {
+        "finding_id": 2274,
+        "severity": "L",
+        "title": "Removing a reward token strand unaccounted balance in vault"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1285,
+        "severity": "L",
+        "title": "Recommended use of ERC721 safeTransferFrom"
+      },
+      {
+        "finding_id": 2426,
+        "severity": "L",
+        "title": "Use of transferFrom over safeTransferFrom() in NFT transfers"
+      },
+      {
+        "finding_id": 2800,
+        "severity": "L",
+        "title": "Use safeTransfer for ERC20 transfers"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1377,
+        "severity": "H",
+        "title": "Exchange rate implementation not used in token operations"
+      },
+      {
+        "finding_id": 1378,
+        "severity": "H",
+        "title": "Exchange rate calculation is incorrect"
+      },
+      {
+        "finding_id": 1379,
+        "severity": "M",
+        "title": "StakingManager getExchangeRatio does not handle first mint"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1397,
+        "severity": "H",
+        "title": "ExternalBribe.earned skips rewards before the last tokenId checkpoint"
+      },
+      {
+        "finding_id": 1414,
+        "severity": "M",
+        "title": "Potential revert in earned() when checkpoint supply is zero"
+      },
+      {
+        "finding_id": 1417,
+        "severity": "M",
+        "title": "Double reward claim in ExternalBribe"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1431,
+        "severity": "L",
+        "title": "Gauge may receive rewards for period it was dead when revived"
+      },
+      {
+        "finding_id": 1461,
+        "severity": "L",
+        "title": "Gauge still can be used after killing it"
+      },
+      {
+        "finding_id": 1462,
+        "severity": "L",
+        "title": "Gauge is not updated before killing"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1467,
+        "severity": "C",
+        "title": "carryVoteForward() enables double voting"
+      },
+      {
+        "finding_id": 1470,
+        "severity": "H",
+        "title": "Permissionless voting through Voter::carryVoteForward()"
+      },
+      {
+        "finding_id": 1472,
+        "severity": "M",
+        "title": "carryVoteForward() violates vote immutability"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1521,
+        "severity": "L",
+        "title": "Excess msg.value should be returned to the user"
+      },
+      {
+        "finding_id": 2465,
+        "severity": "L",
+        "title": "Excess msg.value is not returned to the user"
+      },
+      {
+        "finding_id": 2473,
+        "severity": "L",
+        "title": "Excess msg.value is not refunded to the user"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1548,
+        "severity": "H",
+        "title": "_lzReceive reverts when there is a fee refund"
+      },
+      {
+        "finding_id": 1716,
+        "severity": "M",
+        "title": "LayerZero Fee refunds cannot be processed"
+      },
+      {
+        "finding_id": 1719,
+        "severity": "M",
+        "title": "LayerZero fee refunds misdirected to deposit contracts"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1781,
+        "severity": "H",
+        "title": "The transferFrom() in OmoRouter.sol has approval vulnerabilities"
+      },
+      {
+        "finding_id": 1799,
+        "severity": "M",
+        "title": "Unrestricted access in OmoRouter.transfer() function"
+      },
+      {
+        "finding_id": 1800,
+        "severity": "M",
+        "title": "OmoRouter.approve() function allows unauthorized token approvals"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1828,
+        "severity": "M",
+        "title": "Misleading Validity Checks in read Function of ChainlinkRelayer"
+      },
+      {
+        "finding_id": 1836,
+        "severity": "L",
+        "title": "ChainlinkRelayer has different conditions for getResultWithValidity and read functions"
+      },
+      {
+        "finding_id": 1838,
+        "severity": "L",
+        "title": "ChainlinkRelayerWithL2Validity.getResultWithValidity should not revert when the sequencer is down"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1841,
+        "severity": "L",
+        "title": "Too early limbo no expiry if committee never re-submits"
+      },
+      {
+        "finding_id": 1844,
+        "severity": "L",
+        "title": "Dispute timeouts always favor the disputor"
+      },
+      {
+        "finding_id": 1850,
+        "severity": "L",
+        "title": "Operator pause-finalize combo eliminates dispute window"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 1861,
+        "severity": "L",
+        "title": "Oracle fee is not refunded in case of timeout"
+      },
+      {
+        "finding_id": 1869,
+        "severity": "L",
+        "title": "Incorrect oracle fee refund in closeTradeMarketTimeout()"
+      },
+      {
+        "finding_id": 1905,
+        "severity": "L",
+        "title": "Claiming fees in excess can revert oracle fee refunds"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 2360,
+        "severity": "M",
+        "title": "Admin role evasion risk"
+      },
+      {
+        "finding_id": 2391,
+        "severity": "M",
+        "title": "Role management vulnerability in assignRole() function"
+      },
+      {
+        "finding_id": 2396,
+        "severity": "M",
+        "title": "Upgrade permissions inappropriate for ROLE_MANAGER_ROLE"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 2374,
+        "severity": "L",
+        "title": "Non-Compliance with EIP-712 Specification in Signature Functions"
+      },
+      {
+        "finding_id": 2524,
+        "severity": "L",
+        "title": "Not compliant with the EIP-191 standard"
+      },
+      {
+        "finding_id": 2661,
+        "severity": "L",
+        "title": "Non-conformance to EIP-712 standard"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 2436,
+        "severity": "L",
+        "title": "Cleanup missing for packetToBundle[packetId] in burnFromInventory()"
+      },
+      {
+        "finding_id": 2438,
+        "severity": "L",
+        "title": "Missing validation for burned packetIds in addCardBundlesToPacketPool()"
+      },
+      {
+        "finding_id": 2439,
+        "severity": "L",
+        "title": "Missing packet type validation in addCardBundlesToPacketPool()"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 2695,
+        "severity": "M",
+        "title": "Withdrawal confirmation burns amounts without validating against stored request"
+      },
+      {
+        "finding_id": 2696,
+        "severity": "M",
+        "title": "Withdrawal confirmation lacks validation of chain_hash against stored request"
+      },
+      {
+        "finding_id": 2697,
+        "severity": "M",
+        "title": "Failed withdrawals have no recovery path permanently locking user values"
+      }
+    ]
+  },
+  {
+    "size": 3,
+    "findings": [
+      {
+        "finding_id": 3091,
+        "severity": "M",
+        "title": "Psm._redeem() bypasses yzUSD pause and redeem restrictions during execution"
+      },
+      {
+        "finding_id": 3096,
+        "severity": "L",
+        "title": "Missing prechecks in PSM.createRedeemOrder allow unfillable redeem orders"
+      },
+      {
+        "finding_id": 3097,
+        "severity": "L",
+        "title": "Psm lacks maxDeposit and maxRedeem preventing users from querying limits"
+      }
+    ]
+  }
+]
