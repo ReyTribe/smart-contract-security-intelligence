@@ -76,7 +76,9 @@ CREATE TABLE IF NOT EXISTS findings (
  code_refs TEXT,
  functions TEXT,
  tags TEXT,
- tag_method TEXT
+ tag_method TEXT,
+ duplicate_of INTEGER,
+ dedup_reason TEXT
 );
 
 CREATE INDEX IF NOT EXISTS findings_report ON findings(report_id);
@@ -128,7 +130,24 @@ def connect(path: str | Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+# Columns added after a database may already exist: (table, column, type).
+ADDED_COLUMNS = [
+    ("findings", "duplicate_of", "INTEGER"),
+    ("findings", "dedup_reason", "TEXT"),
+]
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, column, kind in ADDED_COLUMNS:
+        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+    conn.execute("CREATE INDEX IF NOT EXISTS findings_duplicate_of ON findings(duplicate_of)")
+    conn.commit()
 
 
 def as_json(value: Any) -> str | None:

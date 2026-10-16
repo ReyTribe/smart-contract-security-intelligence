@@ -4,7 +4,8 @@ from src.config import kb_path
 from src.knowledge import query
 from src.knowledge.sources import SOURCES
 from src.knowledge.store import connect
-from src.knowledge.sync import sync
+from src.knowledge.dedup import deduplicate
+from src.knowledge.sync import rebuild_search_index, sync
 
 
 def add_commands(sub) -> None:
@@ -20,6 +21,7 @@ def add_commands(sub) -> None:
     sync_cmd.add_argument("--offline", action="store_true", help="Parse the raw cache only; no network")
 
     kb_sub.add_parser("stats", help="Coverage and quality of the knowledge bank")
+    kb_sub.add_parser("dedup", help="Re-run duplicate detection and rebuild the search index")
 
     search_cmd = kb_sub.add_parser("search", help="Ranked full-text search")
     search_cmd.add_argument("text")
@@ -53,18 +55,28 @@ def run(args) -> int:
                     print(f"    ! ... {len(r.failed) - 10} more failures")
             return 1 if any(r.failed for r in results) else 0
 
+        if args.kb_cmd == "dedup":
+            result = deduplicate(conn)
+            indexed = rebuild_search_index(conn)
+            print(f"{result['findings']} findings: {result['duplicates']} duplicates in {result['clusters']} clusters "
+                  f"({result['same_report']} within a report, {result['cross_report']} across reports); "
+                  f"{indexed} search entries")
+            return 0
+
         if args.kb_cmd == "stats":
             s = query.stats(conn)
             print(f"Knowledge bank: {kb_path()}")
-            print(f"documents {s['documents']}  reports {s['reports']}  findings {s['findings']}")
+            print(f"documents {s['documents']}  reports {s['reports']}  findings {s['findings']} "
+                  f"({s['findings'] - s['duplicates']} unique, {s['duplicates']} duplicates)")
             print(f"reports with category {s['reports_with_category']}  with date {s['reports_with_date']}")
             print(f"findings without any tag {s['untagged_findings']}")
             print(f"exploits {s['exploits']} ({s['exploits_with_poc']} with PoC)  checklist items {s['checklist']}")
             print()
-            print(f"{'source':17}{'reports':>8}{'findings':>9}{'crit+high':>10}{'medium':>8}"
+            print(f"{'source':17}{'reports':>8}{'findings':>9}{'unique':>8}{'crit+high':>10}{'medium':>8}"
                   f"{'desc':>7}{'rec':>7}{'poc':>6}")
             for row in s["by_source"]:
-                print(f"{row['source']:17}{row['reports']:>8}{row['findings']:>9}{row['high_plus'] or 0:>10}"
+                print(f"{row['source']:17}{row['reports']:>8}{row['findings']:>9}{row['canonical'] or 0:>8}"
+                      f"{row['high_plus'] or 0:>10}"
                       f"{row['medium'] or 0:>8}{row['with_description'] or 0:>7}"
                       f"{row['with_recommendation'] or 0:>7}{row['with_poc'] or 0:>6}")
             print()

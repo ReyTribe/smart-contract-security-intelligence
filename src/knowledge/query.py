@@ -113,6 +113,7 @@ def stats(conn: sqlite3.Connection) -> dict:
     by_source = conn.execute(
         """
         SELECT d.source, count(DISTINCT r.id) AS reports, count(f.id) AS findings,
+               sum(f.duplicate_of IS NULL) AS canonical,
                sum(f.severity IN ('critical', 'high')) AS high_plus,
                sum(f.severity = 'medium') AS medium,
                sum(f.description IS NOT NULL) AS with_description,
@@ -132,6 +133,7 @@ def stats(conn: sqlite3.Connection) -> dict:
     tags = conn.execute(
         """
         SELECT value AS tag, count(*) AS findings FROM findings, json_each(findings.tags)
+        WHERE duplicate_of IS NULL
         GROUP BY value ORDER BY findings DESC
         """
     ).fetchall()
@@ -139,6 +141,7 @@ def stats(conn: sqlite3.Connection) -> dict:
         "documents": one("SELECT count(*) FROM documents WHERE parsed_with IS NOT 'child'"),
         "reports": one("SELECT count(*) FROM reports"),
         "findings": one("SELECT count(*) FROM findings"),
+        "duplicates": one("SELECT count(*) FROM findings WHERE duplicate_of IS NOT NULL"),
         "reports_with_category": one("SELECT count(*) FROM reports WHERE categories IS NOT NULL"),
         "reports_with_date": one("SELECT count(*) FROM reports WHERE report_date IS NOT NULL"),
         "untagged_findings": one("SELECT count(*) FROM findings WHERE tags IS NULL"),

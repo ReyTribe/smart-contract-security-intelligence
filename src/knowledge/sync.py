@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from src.config import kb_raw_root
+from src.knowledge.dedup import deduplicate
 from src.knowledge.http import Http
 from src.knowledge.markdown import PARSER_VERSION
 from src.knowledge.sources import SOURCES
@@ -270,6 +271,7 @@ def rebuild_search_index(conn) -> int:
         """
         INSERT INTO knowledge_fts (kind, ref_id, title, body, tags)
         SELECT 'finding', id, title, substr(body, 1, 20000), coalesce(tags, '') FROM findings
+        WHERE duplicate_of IS NULL
         """
     )
     conn.execute(
@@ -310,5 +312,7 @@ def sync(conn, names: list[str] | None = None, limit: int | None = None, reparse
             results.append(stats)
     finally:
         http.close()
+    dedup = deduplicate(conn)
+    print(f"dedup: {dedup['duplicates']} duplicates in {dedup['clusters']} clusters")
     rebuild_search_index(conn)
     return results
