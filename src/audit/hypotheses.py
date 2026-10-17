@@ -67,8 +67,22 @@ class Hypothesis:
         if self.poc and self.poc.get("status") == "confirmed":
             return "confirmed"
         if self.final_severity in {"low", "info"}:
+            # A hunter's medium+ that the skeptic accepts as real but grades
+            # lower stays reportable: verifiers mostly lose real mediums by
+            # under-grading them, not by finding them false.
+            if self.severity_disputed:
+                return "likely"
             return "informational"
         return "likely"
+
+    @property
+    def severity_disputed(self) -> bool:
+        return (
+            bool(self.verdict)
+            and self.verdict.get("verdict") in {"valid", "needs-poc"}
+            and SEVERITIES.index(self.severity) <= SEVERITIES.index("medium")
+            and self.final_severity in {"low", "info"}
+        )
 
 
 def _validate(item: dict, where: str) -> list[str]:
@@ -222,7 +236,8 @@ def render_report(project: str, hypotheses: list[Hypothesis]) -> str:
         number[h.final_severity] += 1
         label = f"{h.final_severity[0].upper()}-{number[h.final_severity]:02d}"
         lines += [f"### [{label}] {h.title}", "",
-                  f"- **Severity:** {h.final_severity}" + (f" (hunter said {h.severity})" if h.final_severity != h.severity else ""),
+                  f"- **Severity:** {h.final_severity}" + (f" (hunter said {h.severity})" if h.final_severity != h.severity else "")
+                  + (" (severity disputed: kept reportable)" if h.severity_disputed else ""),
                   f"- **Family / variant:** {h.family} / {h.variant}",
                   f"- **Locations:** {', '.join(h.locations)}"]
         if h.also_found_by:

@@ -120,3 +120,14 @@ def test_alias_duplicate_verdict_does_not_reject_primary(tmp_path):
     _, errors, merged = build_report(audit, "p")
     assert errors == [] and [h.id for h in merged] == ["A1"]
     assert merged[0].tier == "likely" and merged[0].final_severity == "medium"
+
+
+def test_valid_medium_downgraded_by_skeptic_stays_reportable(tmp_path):
+    audit = _audit_dir(tmp_path, [("s", [_h("S1", "swaps", "No min LP on deposit", "src/P.sol:30", severity="medium"),
+                                         _h("S2", "swaps", "Dust lost on compounding", "src/P.sol:90", severity="low")])],
+                       verdicts=[("k", [{"id": "S1", "verdict": "valid", "severity": "low", "reason": "inherited"},
+                                        {"id": "S2", "verdict": "valid", "severity": "low"}])])
+    text, errors, merged = build_report(audit, "p")
+    tiers = {h.id: h.tier for h in merged}
+    assert errors == [] and tiers == {"S1": "likely", "S2": "informational"}
+    assert "severity disputed" in text

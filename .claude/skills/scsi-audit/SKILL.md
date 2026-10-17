@@ -136,6 +136,11 @@ together). For each batch launch a skeptic with:
 > overstated. Verdict: `valid` (you could not refute it), `needs-poc` (plausible
 > but only execution can settle it), `invalid` (refuted: say exactly which code
 > prevents it), `duplicate` (same root cause as another id: name it).
+> Severity calibration (Sherlock/Code4rena norms): loss of user funds through a
+> missing protection (e.g. no min-out/slippage bound on deposit, withdraw or
+> swap) is Medium even when the integrated protocol behaves the same way;
+> do not downgrade to Low just because the behaviour is "inherited". Grade on
+> reachability, attacker control, likelihood and impact, and state each.
 > Write `{AUDIT}/verdicts/batch-{N}.json`: a list of
 > `{"id", "verdict", "severity", "reason"}` (severity = your corrected severity).
 > Do not modify the target codebase.
