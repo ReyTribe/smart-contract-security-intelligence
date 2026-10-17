@@ -1,0 +1,857 @@
+family: withdrawals-fund-flows
+version: 1
+summary: >
+  Bugs on the exit side of a protocol: the paths through which users (or
+  admins) get value back out. The recurring failures are an exit that can be
+  repeated because it does not consume the entitlement, an exit that can never
+  succeed (wrong integration call, check that the last withdrawer cannot pass,
+  coupling to a pausable or revertable side step, a removed component), an
+  emergency or alternate exit that skips the invariants of the normal one, and
+  value that ends up in a contract with no ledger entry or exit, where it is
+  either stuck forever or swept by whoever calls first.
+specialist_brief: >
+  Start by listing every function that sends value out: withdraw/redeem/
+  unstake/claim/release/exit, emergencyWithdraw/emergencyExit, rescue/sweep/
+  recover/skim, fee and treasury withdrawals, refund/cancel paths, bridge
+  finalize/recall handlers, and router/zap/helper functions that forward
+  tokens. For each, write down (1) what entitlement it pays out and which
+  storage write consumes that entitlement; (2) the full call chain to the
+  final transfer, including external protocol calls (exit encoding, approvals,
+  receiver hooks, ETH vs WETH) and every modifier (whenNotPaused, notSuspended,
+  locks) on it and on any function it calls internally; (3) what it does when
+  the source can only return part of the amount; (4) which other functions
+  move the same funds (alternate exits, transfers, liquidation-style paths)
+  and whether they enforce the same restrictions. Then do the inverse map: for
+  every way value can enter (deposits, overpayment, swap leftovers, refunds,
+  strategy returns, native ETH), find the exit that returns it to its owner and
+  the ledger variable that records it. Check admin exits last: can rescue/
+  emergency/fee withdrawals touch balances owed to users? Leave share-price
+  math to vault-share-accounting (async redeem queues are VLT-15), unbounded
+  loops and blocklisted recipients to dos-griefing, and generic reentrancy to
+  the reentrancy specialist; report them here only when the root cause is in
+  the exit path's own bookkeeping.
+triggers:
+  - "function withdraw( / redeem( / unstake( / exit( / release( / claim("
+  - "emergencyWithdraw / emergencyExit / triggerEmergency / isEmergency"
+  - "rescueTokens / rescueERC20 / sweep / recoverERC20 / skim / withdrawStuck"
+  - "withdrawFees / extractFees / withdrawRemainingTokens / adminWithdraw"
+  - "requestWithdraw / queueWithdrawal / cancelWithdraw / executeWithdrawal / withdrawalBatch"
+  - "balanceOf(address(this)) used as a payout amount"
+  - "refund / leftover / remaining / dust"
+  - "whenNotPaused on withdraw-side functions"
+  - "removeAdapter / removeStrategy / removeAsset / withdrawSeq / withdrawPriority"
+  - "exitPool / remove_liquidity / decreaseLiquidity / requestWithdraw on an external protocol"
+variants:
+  - id: WDR-01
+    name: Withdrawal does not consume the entitlement (repeatable payout)
+    severity: critical
+    root_cause: >
+      The function checks that the caller is entitled to a payout (deposit
+      exists, proof of balance, vested amount, escrow status) but never writes
+      the state that makes the same entitlement fail next time: the released
+      counter is not incremented, a claimed flag is not set, the status is not
+      moved to a terminal value, or the check is against a historical snapshot
+      that does not change. The caller repeats the call until the contract is
+      empty, taking other users' funds.
+    preconditions:
+      - Payout eligibility is derived from data that the payout itself does not modify (snapshot, merkle/settlement proof, deposit record, non-terminal status).
+      - The contract pools funds of several users, so repeated payouts are funded by others.
+    code_signals:
+      - "withdraw/claim/release that reads deposits[user] or a proof but has no claimed[user] = true / released += amount"
+      - "releasable = vested(user) - wallet.released where released is never written"
+      - "status check of the form require(status != APPEAL) instead of require(status == FUNDED) followed by status = RELEASED"
+      - "exit-mode / exodus / shelter withdraw verifying balance at the last settlement block"
+      - "emergency or escape-hatch functions that pay out from a historical balance proof"
+    questions:
+      - Which storage write makes a second identical call to this payout function revert or pay zero, and is it on every success path?
+      - If eligibility is proven against a snapshot (settlement root, last block, deposit record), what records that the snapshot balance has already been withdrawn?
+      - Does the status check whitelist exactly the pre-payout states, or does it only blacklist one state so a paid-out record still passes?
+      - Can the same entitlement be paid through two different functions (claim and emergencyWithdraw) without both consuming it?
+    invariant: >
+      For any user, the sum of all payouts across all exit functions never
+      exceeds that user's recorded entitlement.
+    false_positive_guards:
+      - The entitlement record is deleted or zeroed before (or atomically with) the transfer on every path.
+      - The proof includes a nullifier or nonce that is marked spent.
+      - The payout is computed as cumulative entitlement minus a cumulative paid counter that is updated.
+    exploit_scenario: >
+      A rollup enters exit mode; users withdraw by proving their balance at
+      the last settled block. withdrawExodus verifies the proof and pays, but
+      never records the withdrawal. An attacker with a 1 ETH balance calls it
+      repeatedly with the same proof until the bridge contract is empty.
+    poc_recipe:
+      - Fund the contract with deposits from several users (or deal tokens to it).
+      - As one entitled user, call the payout function once and record the balance.
+      - Call it again with identical arguments in a loop.
+      - Assert the attacker received more than their entitlement and other users can no longer withdraw.
+    fix: >
+      Track a per-user (and per-token) withdrawn or claimed amount, or move
+      the record to a terminal state, before transferring; compute payouts as
+      entitlement minus already-paid.
+    protocol_types: [any, bridge, vesting, escrow, staking]
+    examples:
+      - "pashov:team/md/Nume-security-review.md:0:2:H-01"
+      - "code4rena:2022-02-concur-findings:0:2:H-03"
+      - "x23:x23:1092:6:the-release-function-allows-users-to-withdraw-all-funds"
+      - "x23:x23:1838:15:missing-status-check-allows-repeated-payouts-in-releaseescrow"
+
+  - id: WDR-02
+    name: Emergency or rescue exit cannot actually pay out
+    severity: high
+    root_cause: >
+      The last-resort exit is broken, so funds are locked exactly when it is
+      needed: the owed amount is read after it was zeroed (or a return variable
+      is used before assignment), ETH represented as address(0) is handled with
+      an ERC20 call, the emergency function is guarded by a "not in emergency"
+      modifier, it pays out an asset that has already been converted (e.g. LP
+      tokens instead of the deposited reserve), or it only unwinds the outer
+      layer of a nested position.
+    preconditions:
+      - An emergency/rescue/escape function exists as the fallback exit.
+      - Its implementation is rarely exercised in tests (it only runs in an abnormal state).
+    code_signals:
+      - "user.amount = 0; token.transfer(msg.sender, user.amount)"
+      - "safeTransfer(_wallet, received); received = amount;"
+      - "IERC20(_asset).balanceOf(this) where _asset may be address(0) for ETH"
+      - "emergency withdrawal function carrying a notEmergencyCancelled / whenNotPaused modifier"
+      - "emergencyWithdraw paying the original deposit token after it was deployed into an LP or strategy"
+      - "exit of an outer Balancer/Curve pool whose underlying is another pool's LP"
+    questions:
+      - Run the emergency function mentally in the exact state that triggers it; which variable holds the amount at the moment of transfer, and is it non-zero?
+      - For every asset type the contract can hold (ETH, ERC20, LP, receipt tokens), can the emergency path transfer it?
+      - Which modifiers on the emergency function (and the functions it calls) revert in the emergency state itself?
+      - After funds have been deployed (liquidity added, staked, bridged), does the emergency path pay what the contract actually holds?
+    invariant: >
+      In any state where the emergency exit is enabled, calling it transfers
+      each user's (or the vault's) recoverable holdings out of the contract.
+    false_positive_guards:
+      - The amount is cached in a local variable before the storage write.
+      - ETH is handled by a separate branch (address(this).balance and call{value}).
+      - A second recovery function covers the asset or state the first one misses.
+    exploit_scenario: >
+      A staking contract's emergencyWithdraw sets user.amount = 0 and then
+      transfers user.amount. During an incident users call it, receive zero,
+      and their stake record is wiped; the tokens remain in the contract with
+      no owner.
+    poc_recipe:
+      - Deposit as a user, then put the contract into the emergency state (owner call, cancelPool, pause).
+      - Call the emergency exit for the user (and for ETH/LP holdings if relevant).
+      - Assert the user received nothing or the call reverted, and the contract still holds the funds.
+    fix: >
+      Cache owed amounts before clearing state, handle native ETH explicitly,
+      ensure no guard blocks the emergency path in the emergency state, and pay
+      out whatever asset the position currently consists of.
+    protocol_types: [staking, launchpad, vault, yield]
+    examples:
+      - "x23:x23:627:4:insufficient-balance"
+      - "code4rena:2021-12-sublime-findings:0:9:H-10"
+      - "code4rena:2021-12-sublime-findings:0:10:H-11"
+      - "x23:x23:2840:0:c04-inaccessible-funds-due-to-notemergencycancelled-on-withdrawredundantidotoken"
+      - "code4rena:2022-01-trader-joe-findings:0:0:H-01"
+      - "sherlock:2023-10-notional-judging:0:14:M-6"
+      - "x23:x23:1312:2:emergencywithdraw-cannot-withdraw-eth-in-withdrawalvault"
+
+  - id: WDR-03
+    name: Emergency exit bypasses the normal path's accounting, fees or locks
+    severity: high
+    root_cause: >
+      The emergency/escape exit is a simplified copy of the normal withdrawal
+      and drops some of its rules: it does not subtract tokens already claimed
+      (double benefit), charges no exit fee or lock-up penalty, has an inverted
+      or missing gate so it works outside an emergency, lets rewards keep
+      accruing via side paths during the emergency, or the emergency flag can
+      be toggled back so the admin or users use the relaxed rules and then
+      resume normal operation (including re-enabling deposits that redeploy
+      the rescued funds).
+    preconditions:
+      - A separate emergency/exit-mode path exists with fewer checks than the normal path.
+      - Users can reach both paths, or the emergency flag is reversible.
+    code_signals:
+      - "require(!isEmergency()) on a function meant to run only in an emergency"
+      - "emergencyWithdraw returns full deposit without subtracting claimed/vested tokens"
+      - "emergencyWithdraw without the fee or lock period applied in withdraw"
+      - "triggerEmergencyWithdraw(bool trigger) / setEmergency(false)"
+      - "single paused flag used both to stop deposits and to gate withdrawals after emergencyWithdraw"
+      - "_beforeTokenTransfer still calls _updateUserRewards during emergency"
+    questions:
+      - Diff the emergency exit against the normal exit; which checks, fees, lock periods and accounting writes are missing, and can a user profit from the difference?
+      - Can a user claim (tokens, rewards) through the normal path and then also recover the full deposit through the emergency path?
+      - Is the emergency gate's boolean the right way round, and can the emergency state be exited after it was entered?
+      - After the emergency path runs, which flag must be flipped for users to withdraw, and does flipping it also re-enable deposits or strategy redeployment?
+      - Does any other function (token transfer hook, reward update) keep accruing value while the emergency state is active?
+    invariant: >
+      A user exiting through the emergency path never receives more than the
+      normal path would pay net of fees and of value already received.
+    false_positive_guards:
+      - The emergency path deducts already-claimed value and forfeits rewards by design and this is documented.
+      - The emergency flag is one-way and every accrual path checks it.
+      - Deposits and withdrawals use separate pause flags.
+    exploit_scenario: >
+      An IDO pool's withdrawPurchasedAmount is meant for cancelled sales but
+      checks !isEmergencyCancelled. Buyers claim their IDO tokens, then call
+      withdrawPurchasedAmount to recover their full purchase payment, receiving
+      both the tokens and the refund.
+    poc_recipe:
+      - Deposit/buy and claim through the normal flow.
+      - Trigger (or do not trigger, for an inverted gate) the emergency state and call the emergency exit.
+      - Assert the user's total received exceeds their deposit, or that the exit fee/lock was not applied.
+    fix: >
+      Make the emergency path pay deposit minus value already received, apply
+      or deliberately forfeit fees consistently, make emergency mode one-way,
+      and split pause flags for deposits and withdrawals.
+    protocol_types: [staking, launchpad, vesting, vault]
+    examples:
+      - "x23:x23:2840:2:c01-withdrawpurchasedamount-can-be-called-without-emergency-event"
+      - "x23:x23:2840:1:c05-withdrawpurchasedamount-allows-dual-benefits"
+      - "x23:x23:140:6:emergencywithdraw-no-fee-bypass"
+      - "x23:x23:2528:2:masterchef-emergencywithdraw-bypass-cooldown"
+      - "code4rena:2022-03-paladin-findings:0:14:M-13"
+      - "code4rena:2022-03-paladin-findings:0:12:M-11"
+      - "pashov:team/md/TapiocaDAO-security-review-february.md:0:2:H-01"
+
+  - id: WDR-04
+    name: Principal exit coupled to a side step that can revert (rewards, pause, hooks)
+    severity: medium
+    root_cause: >
+      The only way to get principal out first performs a non-essential step
+      (minting or transferring rewards, a transfer hook, harvesting from an
+      external market, a fee distribution) whose failure reverts the whole
+      exit. That step reverts when the protocol is paused, when a reward is
+      zero and the token rejects zero transfers, when a hook rejects the zero
+      address on burn, or when an external market is frozen, so users cannot
+      withdraw their own deposits even though the design promises they can.
+    preconditions:
+      - withdraw/unstake calls reward, hook or harvest logic before or after moving principal, without try/catch or a skip.
+      - That logic has a revert condition independent of the user's principal (pause, zero amount, frozen market, zero address).
+    code_signals:
+      - "unstake() -> getRewards() -> minter.mint() where mint is whenNotPaused"
+      - "for each reward token: require(token.transfer(user, reward)) without if (reward > 0)"
+      - "_beforeTokenTransfer hook calling a function that requires recipient != address(0) (fires on burn)"
+      - "harvest()/claim from an external market in _update/withdraw without checking paused/frozen"
+      - "no emergencyWithdraw that forgoes rewards"
+    questions:
+      - List every external call and modifier executed during withdraw; which of them can revert for reasons unrelated to the user's principal?
+      - When the protocol (or a dependency) is paused, can users still withdraw principal, and is that what the documentation promises?
+      - For burn-on-withdraw tokens with hooks, what does the hook do when to == address(0)?
+      - Is there an exit that skips rewards if the reward step is broken?
+    invariant: >
+      A user can always withdraw their principal, regardless of the state of
+      reward distribution, pause flags on unrelated components, or hooks.
+    false_positive_guards:
+      - Reward and harvest steps are wrapped in try/catch or skipped when they would revert.
+      - An emergencyWithdraw that forfeits rewards exists and is not itself blocked.
+      - Pause is intended to block withdrawals and the trust model accepts it.
+    exploit_scenario: >
+      A guardian pauses the credit minter to stop new borrowing. Users staking
+      in a surplus gauge call unstake, which first mints pending guild rewards
+      through the paused minter; every unstake reverts and their CREDIT is
+      frozen until the guardian unpauses.
+    poc_recipe:
+      - Stake/deposit as a user so that a reward or hook step will run on exit.
+      - Put the side step into its failing state (pause the minter, set reward to 0 with a zero-revert token, freeze the external market).
+      - Call withdraw and assert it reverts although the principal is fully available.
+    fix: >
+      Decouple principal exit from side steps: skip zero rewards, guard hooks
+      for mint/burn addresses, wrap optional calls in try/catch, and provide a
+      reward-forfeiting emergency exit.
+    protocol_types: [staking, rewards, lending, vault]
+    examples:
+      - "code4rena:2023-12-ethereumcreditguild-findings:0:5:M-02"
+      - "code4rena:2022-05-factorydao-findings:0:17:M-15"
+      - "code4rena:2022-11-stakehouse-findings:0:6:H-07"
+      - "sherlock:2024-07-exactly-stacking-contracts-judging:0:2:M-3"
+      - "sherlock:2025-01-peapods-finance-judging:0:2:H-3"
+
+  - id: WDR-05
+    name: Alternate exit path skips the restriction enforced on withdraw
+    severity: high
+    root_cause: >
+      The main withdraw function enforces a restriction (account suspended,
+      deposit locked by liquidation debt, lien outstanding, margin requirement
+      with fresh price, router-only liquidity), but another function that also
+      moves the same funds out (close/fill, kick-with-deposit, remove liquidity,
+      public helper that edits the lien list, withdrawTo without settle) lacks
+      it, so the restricted party exits anyway.
+    preconditions:
+      - At least two functions can move the restricted balance out or release the collateral.
+      - The restriction is implemented as a modifier or check on one function, not in the shared internal accounting.
+    code_signals:
+      - "notSuspended / revertIfAuctionDebtLocked / onlyRouter on withdraw but not on fill/close/kick/removeLiquidity"
+      - "public function with a leading underscore (_deleteLienPosition) that edits a list consulted by a release check"
+      - "withdrawTo with a maintenance check but no settle()/accrue() first"
+      - "user deposits and router liquidity stored in the same shares mapping"
+    questions:
+      - For each restriction on the main withdraw, which other functions decrease the same balance or release the same collateral, and do they enforce it?
+      - Is the restriction checked in the shared internal function that debits the balance, or only on one entry point?
+      - Are restriction checks evaluated against state that is up to date (accrued interest, settled price)?
+      - Can an underscore-prefixed or helper function that edits the data used by the release check be called externally?
+    invariant: >
+      A balance under a withdrawal restriction cannot leave the protocol
+      through any function while the restriction holds.
+    false_positive_guards:
+      - The restriction is enforced in the common internal debit function used by every path.
+      - The alternate path sends funds only to a counterparty that is itself checked.
+    exploit_scenario: >
+      A suspended market maker cannot call withdraw, but fills a close request
+      on a quote it controls at an extreme price, moving its ill-gotten balance
+      into a fresh account that then withdraws normally.
+    poc_recipe:
+      - Put an account into the restricted state (suspend, lock, open lien, stale price).
+      - Assert the main withdraw reverts.
+      - Move the funds out through the alternate function and assert they left the protocol (or reached an unrestricted account).
+    fix: >
+      Enforce the restriction in the shared debit/release logic or on every
+      entry point that moves the restricted funds, settle state before checks,
+      and make helpers internal.
+    protocol_types: [derivatives, lending, bridge, any]
+    examples:
+      - "sherlock:2023-06-symmetrical-judging:0:20:M-13"
+      - "sherlock:2023-04-ajna-judging:0:0:H-1"
+      - "sherlock:2022-10-astaria-judging:0:3:H-4"
+      - "code4rena:2021-12-perennial-findings:0:1:H-02"
+      - "x23:x23:217:34:transactionmanager-user-might-steal-routers-locked-funds"
+
+  - id: WDR-06
+    name: Partial withdrawal from an external source accounted as full
+    severity: high
+    root_cause: >
+      The protocol withdraws from a strategy, money market or adapter that may
+      return less than requested (liquidity crunch, loss limit, async unwind)
+      but debits the user's record and pays out as if the full amount came
+      back. The shortfall is either written off the user's balance while
+      remaining in the strategy, or paid from other users' idle funds; a
+      vault that counts invested assets as transferable reverts on transfer.
+    preconditions:
+      - Exits pull funds from an external source that can return a partial amount or nothing.
+      - The returned amount is not used for accounting, or is not checked against the request.
+    code_signals:
+      - "assetManager.withdraw(amount) whose bool/amount return is ignored, followed by balance -= amount"
+      - "withdrawAll deletes the user entry after unlockTokens without comparing received to expected"
+      - "switchStrategy subtracts requested shares from old strategy, adds received to new"
+      - "transfer(totalUnderlying()) where totalUnderlying includes invested assets"
+      - "adapters looping withdrawSeq and returning the remaining amount silently"
+    questions:
+      - Can the external source return less than requested, and what does the code do with the difference?
+      - Is the user's balance debited by the requested amount or by the amount actually received?
+      - If the contract's idle balance is lower than the payout, does it pull from the strategy, revert cleanly, or pay from other users' funds?
+      - After a partial exit, does the user keep a claim on the remainder?
+    invariant: >
+      The amount debited from a user's record equals the amount the user
+      received, and no user's record is reduced for funds still held in a
+      strategy on their behalf.
+    false_positive_guards:
+      - The call reverts unless the full amount is received.
+      - Accounting uses balance-after minus balance-before.
+      - The remainder is kept as an outstanding claim.
+    exploit_scenario: >
+      Aave is fully utilised. A user calls withdrawAll on a savings account;
+      only half of the funds come back, the user's entry is deleted, and the
+      other half stays in Aave credited to no one.
+    poc_recipe:
+      - Use a mock strategy/market that returns only part of the requested amount (or fork with high utilisation).
+      - Withdraw through the protocol.
+      - Assert the user's recorded balance went to zero (or decreased by the full request) while they received less, and the remainder is unclaimable.
+    fix: >
+      Use the actually received amount for accounting, or require full
+      receipt; keep the unpaid remainder as a claim.
+    protocol_types: [yield, lending, vault]
+    examples:
+      - "code4rena:2021-12-sublime-findings:0:6:H-07"
+      - "sherlock:2022-10-union-finance-judging:0:17:M-12"
+      - "code4rena:2022-01-sandclock-findings:0:8:M-04"
+
+  - id: WDR-07
+    name: Exit-path integration call is malformed and always reverts
+    severity: high
+    root_cause: >
+      The withdrawal path calls an external protocol (staking pool, AMM exit,
+      withdrawal NFT, router) with the wrong ABI or parameters: a missing
+      argument for the ETH variant of a pool, empty userData for a Balancer
+      exit, a hardcoded useEth flag, a fixed selector that implies a max loss,
+      a call order the target rejects, a missing approval between helper
+      contracts, a receiving contract without onERC721Received for a
+      safeMint'ed withdrawal NFT, or sending ETH instead of the deposited
+      ERC20. Deposits work, so funds go in and can never come out.
+    preconditions:
+      - The exit relies on a call into an external or sibling contract that is not exercised in tests against the real implementation.
+    code_signals:
+      - "IBalancerVault.ExitPoolRequest(tokens, minAmountsOut, \"\", false)"
+      - "remove_liquidity(..., use_eth=True) hardcoded"
+      - "withdraw selector constant 0x2e1a7d4d (Yearn withdraw(uint) with maxLoss=1)"
+      - "requestWithdraw on ether.fi / Lido that _safeMints an NFT to a contract without IERC721Receiver"
+      - "helper calls target.deposit/transferFrom without approving it first"
+      - "executeWithdrawal sends call{value: amount} for a stablecoin vault"
+    questions:
+      - For each external call on the exit path, does the call match the target's deployed signature and encoding for every supported asset (ETH and ERC20 variants)?
+      - Does the receiving contract implement every callback the target invokes (onERC721Received, receive())?
+      - Has every required approval between the protocol's own contracts been granted?
+      - Is the exit path covered by a fork test against the real integration?
+    invariant: >
+      For every supported asset, an exit started after a successful deposit
+      completes against the real external protocol.
+    false_positive_guards:
+      - A fork test exercises the exact exit path against the deployed integration.
+      - The asset variant that would break is not supported (enforced on deposit).
+    exploit_scenario: >
+      A leveraged-farming spell exits Balancer pools with empty userData,
+      which decodes as an exit kind needing a token index; every close
+      reverts and users' positions are permanently trapped.
+    poc_recipe:
+      - Fork mainnet with the real integration contract.
+      - Deposit through the protocol, then call the withdrawal path.
+      - Assert the exit reverts (or sends the wrong asset) for the affected variant.
+    fix: >
+      Encode calls per the target's real interface, branch on ETH vs ERC20,
+      add missing approvals and receiver callbacks, and fork-test exits.
+    protocol_types: [yield, liquid-staking, lending, any]
+    examples:
+      - "code4rena:2022-06-yieldy-findings:0:0:H-01"
+      - "sherlock:2023-04-blueberry-judging:0:7:H-8"
+      - "code4rena:2023-12-autonolas-findings:0:2:H-03"
+      - "sherlock:2025-06-notional-exponent-judging:0:8:H-9"
+      - "code4rena:2024-07-benddao-findings:0:5:H-06"
+      - "pashov:team/md/Radiant-security-review-June.md:0:0:C-01"
+      - "pashov:team/md/Nexus-security-review_2024-11-29.md:0:0:C-01"
+      - "sherlock:2022-08-sentiment-judging:0:20:M-13"
+
+  - id: WDR-08
+    name: Withdraw math uses the wrong unit, variable or index
+    severity: high
+    root_cause: >
+      The withdrawal computation mixes quantities: subtracts shares from an
+      amount recorded in underlying, treats an asset amount as shares, uses
+      token0's output where token1's is meant, returns a WAD amount where token
+      units are expected, assigns the leftover instead of the withdrawn part,
+      or removes the wrong array element. The result either pays more than the
+      user owns (drain) or underflows/overdraws and locks the withdrawal.
+    preconditions:
+      - Exit amounts are converted between units (shares/assets, WAD/token decimals, per-token outputs) or computed from parallel arrays.
+    code_signals:
+      - "user.amount -= _shares where user.amount was recorded in underlying"
+      - "withdrawShares(asset, strategy, to, principalInAsset + interestInShares)"
+      - "amountOut1 < owed ? amountOut0 : owed"
+      - "returns wadAmount from _onWithdraw for a non-18-decimal collateral"
+      - "positionAmounts[last] = amountLeft (should be -= amountLeft)"
+      - "swap-and-pop removal with an inverted first/last index condition"
+    questions:
+      - Write the unit of every variable in the withdraw formula; does each subtraction and transfer combine identical units?
+      - In two-token branches, does each branch reference its own token's variables?
+      - For partial-position or FIFO withdrawals, is the last position's amount the part withdrawn or the part left?
+      - When an element is removed from a user's deposit array, is it the requested one?
+    invariant: >
+      For any withdrawal, the amount paid equals the user's entitlement for
+      the shares/positions burned, in the token's own units.
+    false_positive_guards:
+      - Shares and assets are 1:1 by construction and cannot diverge.
+      - All supported tokens have 18 decimals, enforced on listing.
+    exploit_scenario: >
+      A profit-taking vault records user.amount in underlying but subtracts
+      burned shares on withdraw. Once share price exceeds 1, a user's recorded
+      principal decreases slower than their real withdrawals and they withdraw
+      more than they deposited, draining the vault.
+    poc_recipe:
+      - Create a state where the two confused units differ (share price != 1, non-18-decimal token, token1-borrowed branch, middle array index).
+      - Deposit and withdraw through the affected path.
+      - Assert either payout > entitlement or a revert/underflow with sufficient funds available.
+    fix: >
+      Use the correct variable/unit, convert explicitly at each boundary and
+      add unit tests with non-unit share prices and non-18-decimal tokens.
+    protocol_types: [vault, lending, clmm, any]
+    examples:
+      - "pashov:solo/md/NinjaYielder-security-review.md:0:0:H-01"
+      - "code4rena:2022-03-sublime-findings:0:1:H-02"
+      - "sherlock:2025-02-yieldoor-judging:0:15:M-9"
+      - "code4rena:2024-07-loopfi-findings:0:52:M-38"
+      - "code4rena:2023-12-autonolas-findings:0:5:M-01"
+      - "x23:x23:755:0:f-2023-0159-invalid-validation-funds-lock-data-consistency"
+      - "shieldify:Terplayer-BVT-Staking&Distribution-Security-Review.md:0:0:C-01"
+
+  - id: WDR-09
+    name: Withdrawal guarded by a check or limit the last or large withdrawer cannot pass
+    severity: medium
+    root_cause: >
+      A check on the exit path is correct for most users but makes some exits
+      impossible: a minimum remaining supply that the final holders can never
+      go below, a deposit-side cap check (current + amount <= max) reused on
+      withdraw, a per-period limit whose reset is global so only the first
+      caller each period gets through, a global aggregate that was decremented
+      by a different path and underflows, or per-user versus aggregate
+      accounting that makes later users' exits under-funded. The last users
+      (or large users) are locked.
+    preconditions:
+      - The exit runs a check, limit or aggregate subtraction that depends on global state rather than only the caller's balance.
+    code_signals:
+      - "require(totalSupply - amount >= MIN_AMOUNT) on exit"
+      - "assert_can_enter / cap check called from convert_to_yang during withdraw"
+      - "lastUserPeriodReset as a single global timestamp for per-user limits"
+      - "_totalSupply -= amount where revoke already subtracted a larger amount"
+      - "global withdraw limit checked on fee deductions that are not user withdrawals"
+    questions:
+      - Can the very last holder exit their full balance, and what does every check evaluate to at that point?
+      - Is any check on withdraw copied from the deposit path (adds instead of subtracts)?
+      - Are per-user limits reset per user, or by a global timestamp that one user's call advances for everyone?
+      - Can an aggregate decremented on withdraw be decremented by another path (revoke, fee, liquidation) so that it underflows later?
+      - Can an attacker push global state to the boundary (fill the cap) to block others' withdrawals?
+    invariant: >
+      Every user can withdraw their full balance, including when they are the
+      last holder, after any sequence of other users' actions.
+    false_positive_guards:
+      - The check is skipped when the remaining balance would be zero, or for the final holder.
+      - The aggregate is updated symmetrically on every path.
+    exploit_scenario: >
+      A collateral module checks current_total + amount <= max_amount when
+      converting assets to yang, including on withdraw. An attacker deposits
+      until the total equals the cap; afterwards every trove's withdrawal
+      reverts because the check adds the withdrawn amount.
+    poc_recipe:
+      - Drive global state to the boundary (all users exit but one, cap filled, limit period started by another user, revoke executed).
+      - Have the victim withdraw their full balance.
+      - Assert revert or payout below entitlement.
+    fix: >
+      Exempt full exits from minimum-supply checks, use withdraw-specific
+      checks, track per-user periods per user, and keep aggregates consistent
+      across all paths.
+    protocol_types: [any, cdp, vesting, index]
+    examples:
+      - "code4rena:2021-12-amun-findings:0:1:H-02"
+      - "code4rena:2024-01-opus-findings:0:11:M-08"
+      - "code4rena:2022-12-prepo-findings:0:0:H-01"
+      - "sherlock:2024-03-zivoe-judging:0:2:H-3"
+      - "x23:x23:2789:11:withdrawal-calculations-mismatch-in-withdrawfromsolana"
+      - "pashov:team/md/ReyaNetwork-security-review-April.md:0:5:M-04"
+
+  - id: WDR-10
+    name: Unrefunded leftover stays in an intermediary contract
+    severity: high
+    root_cause: >
+      A router, zap, helper or receiver takes an amount from the user, hands
+      only part of it to the downstream protocol (cap reached, AMM adjusted the
+      ratio, overpayment accepted, join used fewer tokens), and never returns
+      the difference. The leftover sits in a contract the user has no claim on;
+      it is lost or available to the next caller (see WDR-11).
+    preconditions:
+      - The downstream call can consume less than what was pulled from the user.
+      - The intermediary does not compare balances before/after and refund.
+    code_signals:
+      - "positionManager.mint / increaseLiquidity followed by no refund of amount0Desired - amount0"
+      - "require(msg.value >= price) with no refund of the excess"
+      - "deposit capped to reserveCap - reserveAmount inside a callee while the router already holds the full amount"
+      - "only the input token's leftover is refunded in a multi-token join"
+      - "native ETH leftover from an aggregator swap with only rescueERC20 available"
+    questions:
+      - For each downstream call, can it consume less than the amount the intermediary holds, and where does the difference go?
+      - Are all tokens touched (input, intermediates, each underlying) checked for leftovers, including native ETH?
+      - Does the intermediary have any function that returns leftovers to their owner rather than to the admin or next caller?
+    invariant: >
+      After any user operation, the intermediary's balance of every token is
+      unchanged (everything not consumed is returned to the user).
+    false_positive_guards:
+      - The intermediary computes exact amounts first so nothing is left over.
+      - Leftovers are refunded via balance diffs at the end of the call.
+    exploit_scenario: >
+      A CLMM router withdraws an NFT position and re-mints a new range; the
+      position manager uses less token1 than provided and the remainder is
+      left on the router, where the user cannot retrieve it.
+    poc_recipe:
+      - Call the router/zap with parameters that make the downstream call consume less (ratio mismatch, cap almost reached, overpayment).
+      - Assert the intermediary's token balance increased and the user's output is less than the input minus consumption.
+    fix: >
+      Refund all unconsumed balances of every token (including ETH) to the
+      user at the end of each operation, or require exact amounts.
+    protocol_types: [router, clmm, nft, index]
+    examples:
+      - "code4rena:2021-12-amun-findings:0:0:H-01"
+      - "x23:x23:3195:4:missing-refund-in-the-withdrawerC721token-function-leads-to-stuck-tokens"
+      - "x23:x23:3142:2:f-2023-0078-funds-lock-leftover-funds"
+      - "sherlock:2024-12-plaza-finance-judging:0:13:M-3"
+      - "x23:x23:1340:45:unbalanced-or-single-sided-liquidity-locks-tokens-in-receiver"
+      - "sherlock:2022-11-telcoin-judging:0:2:M-3"
+
+  - id: WDR-11
+    name: Payout sized from the contract's whole balance or unchecked user amount (dust sweep)
+    severity: high
+    root_cause: >
+      An output amount is taken from balanceOf(address(this)) or from a
+      user-supplied amount that is not tied to what that user deposited, so a
+      caller receives tokens that belong to others: accumulated dust and
+      leftovers, other users' pending funds, or the contract's inventory. Zero
+      or empty inputs often make the contract skip its own work and transfer
+      its full balance.
+    preconditions:
+      - The intermediary can hold balances not belonging to the current caller (leftovers, failed-bridge funds, reserves).
+      - Transfers out are computed from current balance or an unvalidated parameter.
+    code_signals:
+      - "token.transfer(msg.sender, token.balanceOf(address(this)))"
+      - "removeLiquidity...SupportingFeeOnTransfer sending the router's full balance"
+      - "tokenAmount and bridgeAmount both user-supplied and not compared"
+      - "swap with amountIn == 0 or empty route still paying amountsOutExpected"
+      - "transfer to aggregator then call with the same amount for fee-on-transfer tokens"
+    questions:
+      - Which payouts are computed from the contract's balance, and can that balance include funds that are not the caller's?
+      - Are user-supplied amounts checked against what the caller transferred in during this call?
+      - What happens with amountIn = 0, empty routes, or amounts larger than the caller's deposit?
+    invariant: >
+      A caller can receive at most the value they deposited in the same call
+      (or their recorded entitlement), independent of other balances held by
+      the contract.
+    false_positive_guards:
+      - The contract is a stateless router that by design never holds balances between transactions and every operation is atomic.
+      - Payout is balance-after minus balance-before for this operation only.
+    exploit_scenario: >
+      A periphery accumulates dust from failed bridge deposits. An attacker
+      triggers the fallback path with tokenAmount equal to the periphery's
+      balance and a tiny bridgeAmount; the failure handler bridges the full
+      tokenAmount back to the attacker.
+    poc_recipe:
+      - Seed the contract with a balance belonging to others (prior leftovers, deal()).
+      - As the attacker, call the function with zero/empty/mismatched amounts.
+      - Assert the attacker received more than they put in and the contract's balance dropped.
+    fix: >
+      Compute payouts from per-operation balance deltas and validate user
+      amounts against amounts actually received; reject zero/empty inputs.
+    protocol_types: [router, bridge, dex]
+    examples:
+      - "x23:x23:835:1:F-2023-0746"
+      - "x23:x23:185:27:router-removeliquiditybnb-supporting-fee-sends-all-funds"
+      - "pashov:team/md/ReyaNetwork-security-review.md:0:4:M-01"
+      - "code4rena:2024-06-thorchain-findings:0:2:M-01"
+
+  - id: WDR-12
+    name: Admin rescue, sweep, fee or emergency withdrawal can take user-owed funds
+    severity: high
+    root_cause: >
+      An admin withdrawal (fee extraction, remaining-token recovery, rescue,
+      emergencyWithdraw) is not bounded by the amount that is actually the
+      admin's: it accepts an arbitrary amount, does not subtract unclaimed
+      user entitlements or pending deposits, or computes the reserve with a
+      sequencing assumption (fee withdrawn first) that is not enforced. Users
+      are left unable to claim, or internal counters exceed real balance and
+      later deposits/claims revert.
+    preconditions:
+      - An admin can move tokens that are also owed to users.
+      - The admin amount is not derived from a tracked admin-only balance.
+    code_signals:
+      - "extractFees(amount) / adminWithdraw(token, amount) with no accruedFees bound"
+      - "withdrawRemainingTokens subtracting unclaimed but assuming protocolFee not yet withdrawn"
+      - "rescueTokens(token) with no exclusion of the protocol's own asset or pending balances"
+      - "emergencyWithdraw sending address(this).balance while pendingDeposit/totalOwed remains set"
+    questions:
+      - What exactly is the admin entitled to, and is the admin withdrawal bounded by a tracked value equal to that?
+      - Are unclaimed user entitlements, pending deposits and queued withdrawals excluded from rescue/sweep?
+      - Do two admin functions (fee withdraw and remaining-token recovery) double-subtract or depend on call order?
+      - After an admin withdrawal, do counters such as pendingDeposit still match the balance?
+    invariant: >
+      After any admin withdrawal, the contract still holds at least the sum of
+      all user entitlements, and internal counters do not exceed real balances.
+    false_positive_guards:
+      - The admin is explicitly trusted to move all funds and the README accepts it (still report state corruption).
+      - Rescue excludes the protocol's core tokens or is bounded by balance minus tracked liabilities.
+    exploit_scenario: >
+      An IDO owner calls emergencyWithdraw after sale proceeds were already
+      taken, removing sold but unclaimed tokens; buyers who had not yet
+      claimed can neither claim nor be refunded.
+    poc_recipe:
+      - Create user entitlements (unclaimed sale tokens, quest rewards, pending deposits).
+      - Call the admin withdrawal (in both orders if two admin functions exist).
+      - Assert a user claim reverts or a later deposit reverts because counters exceed balance.
+    fix: >
+      Track admin-owned balances explicitly and bound admin withdrawals to
+      them, or compute withdrawable = balance - liabilities; update counters
+      when funds leave.
+    protocol_types: [launchpad, rewards, liquid-staking, any]
+    examples:
+      - "x23:x23:644:30:insufficient-funds"
+      - "x23:x23:399:4:emergencywithdraw-can-cause-loss-for-unclaimed-buyers"
+      - "code4rena:2023-01-rabbithole-findings:0:8:M-07"
+      - "pashov:solo/md/Pirex-security-review.md:0:0:M-01"
+      - "x23:x23:2630:5:incentivepool-emergencywithdrawu2u-can-drain-owed-rewards"
+      - "x23:x23:2379:1:h-02-lootery-rescuetokens-dead-game-allows-rug"
+      - "x23:x23:1411:9:rescuetokens-can-break-bridge-accounting"
+
+  - id: WDR-13
+    name: Value reaches the contract with no exit path or ledger credit
+    severity: high
+    root_cause: >
+      Funds arrive in a contract through some path (mint payments, returned
+      unused ETH from a sub-vault, failed cross-chain receive, recalled bridge
+      messages) but nothing records them in the variable that withdrawals read
+      (idle balance, user claim) and no function can send them out, or the
+      recovery path decodes the wrong token. The funds are permanently stuck.
+    preconditions:
+      - The contract can receive value (payable functions, receive(), callbacks, returned funds) via a path that does not update the withdrawable ledger.
+    code_signals:
+      - "payable mint/buy with no withdraw function for ETH"
+      - "bringUnusedETHBackIntoPool / withdrawUnusedETH that does not increase idleETH"
+      - "sgReceive / lzReceive catch block that stores the failure but has no user retrieval for permanent errors"
+      - "onMessageRecalled decoding parameters in the wrong order"
+      - "rescueERC20 only, but contract receives native ETH"
+    questions:
+      - For each way value enters this contract, which variable is credited and which function lets the rightful owner take it out?
+      - Do funds returned from sub-vaults/strategies update the idle or available counter used by withdraw and redeploy?
+      - When a cross-chain receive or swap fails permanently, can the recipient (not only the admin) retrieve the tokens?
+    invariant: >
+      Every unit of value held by the contract is attributable to a ledger
+      entry that some exit function pays out.
+    false_positive_guards:
+      - The contract is a pass-through whose received value is forwarded within the same call.
+      - An admin sweep exists and the value is protocol revenue, not user funds.
+    exploit_scenario: >
+      Unused ETH is pulled back from a staking vault into a giant pool but the
+      pool's idleETH is not increased; since withdrawals and redeployment are
+      bounded by idleETH, that ETH can never be withdrawn or staked again.
+    poc_recipe:
+      - Send value into the contract through the uncredited path (mint, bringBack, failed receive).
+      - Attempt every exit (user withdraw, admin rescue).
+      - Assert the contract balance remains and no call can move it to its owner.
+    fix: >
+      Credit every inbound path to the withdrawable ledger and provide an
+      exit (owner withdraw for revenue, user claim for failed transfers) for
+      every asset type the contract can hold.
+    protocol_types: [nft, liquid-staking, bridge, any]
+    examples:
+      - "pashov:solo/md/Arcana-security-review.md:0:0:H-01"
+      - "code4rena:2022-11-stakehouse-findings:0:5:H-06"
+      - "code4rena:2022-11-stakehouse-findings:0:13:H-14"
+      - "pashov:team/md/TapiocaDAO-security-review.md:0:4:H-02"
+      - "x23:x23:2991:8:tko-03-incorrect-value-assigned-to-token-when-recalling-messages"
+      - "x23:x23:2209:0:h-01-emergence-owner-cannot-withdraw-accumulated-eth"
+
+  - id: WDR-14
+    name: Withdrawal batch paid out before its membership or rate is final
+    severity: high
+    root_cause: >
+      Batched or queued withdrawals pay each member a pro-rata share of what
+      the batch received, but members can execute while new requests are still
+      being added (zero batch duration, closed market with an open batch), or
+      the queue order is rearranged by delisting after processing has passed
+      some indices. Early executors take more than their final share, the last
+      member cannot be paid, or a later member is silently skipped.
+    preconditions:
+      - Withdrawals are grouped into batches/epochs and paid pro-rata, or processed by index in a queue that supports removal.
+    code_signals:
+      - "withdrawalBatchDuration may be 0"
+      - "executeWithdrawal allowed when batch.expiry not yet reached because market closed"
+      - "newTotalWithdrawn = paid * scaledAmount / scaledTotalAmount with scaledTotalAmount still growing"
+      - "delist swaps the last element into the removed index while processedIndex counts operations"
+    questions:
+      - Can a batch member execute before the batch's total and paid amount are final, and can new requests still join it afterwards?
+      - Does the sum of executed payouts stay <= the batch's paid amount after any interleaving of joins and executions?
+      - If a queued entry is removed, can an already-processed index now contain an unprocessed entry?
+    invariant: >
+      Sum of payouts executed from a batch <= amount paid into the batch, and
+      every queued entry is processed exactly once.
+    false_positive_guards:
+      - Batches are sealed (no new members) before any execution.
+      - Queue processing uses per-entry processed flags rather than an index counter.
+    exploit_scenario: >
+      With batch duration 0, a lender queues and executes a withdrawal in the
+      same block at the batch's current rate; others then join the same batch,
+      lowering its rate, and the last lender's execution reverts because the
+      batch has already been overdrawn.
+    poc_recipe:
+      - Create a batch, execute one member's withdrawal, then add further requests to the same batch.
+      - Execute all remaining members.
+      - Assert total paid exceeds the batch's paid amount or the last execution reverts.
+    fix: >
+      Seal batches before execution (or start a new batch after any
+      execution), and track per-entry processed state in queues.
+    protocol_types: [lending, credit, vault]
+    examples:
+      - "code4rena:2023-10-wildcat-findings:0:3:H-04"
+      - "code4rena:2024-08-wildcat-findings:0:0:H-01"
+      - "code4rena:2024-08-wildcat-findings:0:1:M-01"
+      - "sherlock:2023-03-Y2K-judging:0:1:H-2"
+
+  - id: WDR-15
+    name: Withdraw burns the position without settling accrued entitlements
+    severity: high
+    root_cause: >
+      The withdrawal burns or zeroes the user's position before (or without)
+      paying the value accrued to it: pending rewards distributed per token
+      held, fees owed by an underlying Uniswap position, or yield
+      credited only on a separate hook that this withdraw path does not call.
+      The accrued value is lost to the user and usually stays in the contract.
+    preconditions:
+      - Accrued value is computed from the user's current position size.
+      - At least one exit path changes the position without first calling the settle/distribute function.
+    code_signals:
+      - "withdrawETH burns LP without calling _distributeETHRewardsToUserForToken / _onWithdraw"
+      - "IUniswapV3Pool.burn(...) returns owed0/owed1 without collect() of tokensOwed fees"
+      - "one withdraw override calls the reward hook, another inherited withdraw does not"
+    questions:
+      - Which function settles the user's accrued value, and is it called on every path that reduces the position (withdraw, emergency, transfer, burn)?
+      - For external positions, does the burn/decrease path also collect fees owed to the position?
+      - After a full withdrawal, is any accrued value attributable to the user still in the contract?
+    invariant: >
+      Accrued value attributable to a position is paid or preserved before the
+      position is reduced, on every exit path.
+    false_positive_guards:
+      - The user explicitly chose a reward-forfeiting exit.
+      - Accrual is checkpointed in a transfer/burn hook that every path triggers.
+    exploit_scenario: >
+      A user in a giant MEV pool calls withdrawETH; their giant LP is burned
+      without distributing their pending ETH rewards, which remain in the pool
+      and are later shared by other holders.
+    poc_recipe:
+      - Deposit, accrue rewards/fees to the position.
+      - Withdraw via the affected path.
+      - Assert the user's received amount excludes the accrued value and it cannot be claimed afterwards.
+    fix: >
+      Call the settle/distribute routine (or collect fees) at the start of
+      every exit path, ideally in a common internal function or hook.
+    protocol_types: [liquid-staking, clmm, rewards]
+    examples:
+      - "code4rena:2022-11-stakehouse-findings:0:18:H-19"
+      - "pashov:team/md/Radiant-security-review-June.md:0:3:H-03"
+
+  - id: WDR-16
+    name: Removing an adapter, strategy or asset strands or blocks withdrawals
+    severity: medium
+    root_cause: >
+      Admin removal of a component that withdrawals iterate over (adapter,
+      strategy, operator, money market) leaves the system inconsistent: the
+      component still holds funds that are now unreachable, a parallel array
+      (withdraw sequence) is edited with the wrong index, the deleted record
+      decodes as a valid default enum so the withdraw loop calls or reverts on
+      it, or a removed element is zeroed instead of popped so later loops
+      revert. Withdrawals for all users fail or ignore stranded funds.
+    preconditions:
+      - Withdrawals iterate over an admin-managed list of components.
+      - Removal does not check the component's remaining balance or update every structure that references it.
+    code_signals:
+      - "delete strategies[addr] where enum kind defaults to a valid value and active is not checked"
+      - "removeAdapter uses moneyMarkets index to splice withdrawSeq"
+      - "array[i] = address(0) instead of swap-and-pop"
+      - "removeAdapter/removeToken without getSupply() == 0 check"
+      - "heap/operator removal that leaves the id in storage with zero utilisation (division by zero)"
+    questions:
+      - Before removal, must the component's balance be zero, and is this enforced?
+      - Which arrays/heaps/mappings reference the component, and are all of them updated with correct indices?
+      - Does the withdraw loop skip removed/inactive entries, or call/revert on them?
+      - What does a deleted struct look like to code that reads it (default enum, zero address), and is that treated as valid?
+    invariant: >
+      After any component removal, every user can still withdraw, and no
+      funds remain in a component unreachable by withdraw.
+    false_positive_guards:
+      - Removal requires a zero balance and the loop skips inactive entries.
+      - Removal uses a single source of truth from which all lists are derived.
+    exploit_scenario: >
+      The owner removes a pair strategy; its registry entry is deleted and now
+      reads as an inactive single-asset strategy. The vault's withdraw loop
+      reaches it, the pair path's kind check fails and reverts, and every
+      user withdrawal reverts.
+    poc_recipe:
+      - Deposit, allocate to several components, then remove one through the admin function.
+      - Call withdraw for a user whose withdrawal iterates over the components.
+      - Assert revert, or that funds in the removed component are no longer withdrawable.
+    fix: >
+      Require zero balance (or migrate funds) before removal, update every
+      referencing structure by searching each one, check active flags, and
+      remove by swap-and-pop.
+    protocol_types: [vault, yield, restaking, lending]
+    examples:
+      - "shieldify:Prime-Vaults-Security-Review.md:0:0:H-01"
+      - "sherlock:2023-02-union-judging:0:5:M-3"
+      - "sherlock:2022-10-union-finance-judging:0:8:M-3"
+      - "sherlock:2024-02-rio-network-core-protocol-judging:0:7:H-8"
+      - "x23:x23:683:0:c01-denial-of-service-vulnerability"
