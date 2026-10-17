@@ -1,0 +1,1013 @@
+family: derivatives-perps
+version: 1
+summary: >
+  Bugs in perpetual futures, margin trading and options engines: how funding,
+  borrowing/holding and rollover fees accrue and settle, how PnL is realised
+  and paid between traders and the LP pool, how margin, leverage and position
+  size change on open/increase/decrease/close, how keepers execute orders at
+  oracle prices, and how open-interest caps, price impact, ADL and solvency
+  checks are enforced. The recurring failure is that two sides of a
+  zero-sum ledger (longs vs shorts, trader vs LP, recorded vs transferred,
+  global vs per-position) stop agreeing, or that the trader or keeper can
+  choose the price or timing that settles a trade.
+specialist_brief: >
+  Start by mapping the position lifecycle: request/announce -> keeper
+  execute (open, increase, decrease, close, update leverage/margin, TP/SL,
+  limit) -> settle -> liquidate/ADL. For each step list (1) which global
+  accumulators are updated first (funding index, borrowing index, OI long/
+  short, pool value, entry price sum) and whether per-position fees are
+  settled before size/margin change; (2) every value transfer between
+  trader, vault/LP, fee recipient and insurance fund, and whether the amount
+  transferred equals the amount recorded; (3) which price is used, who
+  supplies it, and whether it must be newer than the order. Re-derive funding
+  as a zero-sum flow (sum paid == sum received, including caps, rounding and
+  maker share), PnL as symmetric for equal price moves, and pool value as
+  assets +/- trader unrealised PnL +/- pending fees. Then walk partial closes
+  and leverage changes with numbers (profit and loss cases, fees > collateral,
+  cross margin). Ignore generic oracle staleness unless it lets the keeper or
+  trader choose the execution price; liquidation incentive/eligibility bugs
+  belong to the liquidation specialist; generic AMM manipulation belongs to
+  price-manipulation-mev.
+triggers:
+  - "fundingRate / fundingFee / cumulativeFunding / fundingIndex / accFundingPerSize"
+  - "borrowingFee / holdingFee / rolloverFee / accBorrowingFee"
+  - "openInterest / oiLong / oiShort / maxOpenInterest / skew / checkSkewMax"
+  - "leverage / maxLeverage / initialMargin / maintenanceMargin / marginRatio"
+  - "increasePosition / decreasePosition / updateLeverage / addMargin / reduceMargin"
+  - "pnl / unrealizedPnl / realizePnl / settlePnl / accPnlPerToken / uPnl"
+  - "executeOrder / executeOpen / executeClose / keeper / executionFee"
+  - "limitOrder / takeProfit / stopLoss / triggerPrice / tp / sl"
+  - "priceImpact / spread / impactPool"
+  - "autoDeleverage / adl / isSolvent / insolvent"
+  - "premium / exercise / settleLongPremium / strike (options)"
+variants:
+  - id: PRP-01
+    name: Funding is not zero-sum between paying and receiving sides
+    severity: high
+    root_cause: >
+      Funding paid by the majority side and funding credited to the minority
+      side (or maker/LP) are computed by different formulas: one side is
+      capped and the other is not, the payment is divided across the wrong
+      open interest, the maker share is computed from the wrong ratio, the
+      rate is applied to user-specific rather than global quantities, or
+      the payment is computed in one unit and settled in another. The
+      difference is silently created or destroyed, leaving the pool with a
+      deficit or excess.
+    preconditions:
+      - Funding is accumulated separately per side (longFundingPerSize, shortFundingPerSize) or per maker/taker.
+      - Any cap, bound, rounding or unit conversion is applied to only one side, or the payer and receiver denominators differ.
+    code_signals:
+      - "_boundFundingFeePerQty / min(fundingPerQty, maxCap) applied to one side only"
+      - "fundingUsd / openInterest where openInterest sums long and short collateral tokens"
+      - "fundingMaker = fundingMinor * skew (maker share formula)"
+      - "funding computed in base units but credited via settlePnL in quote units"
+      - "base -= (globalRate - userRate) * quote"
+    questions:
+      - For one funding period, does sum(paid by payers) equal sum(received by receivers + maker + protocol), including after caps and rounding?
+      - If the per-unit funding of one side is clamped, is the other side's per-unit funding recomputed from the clamped total?
+      - Is the funding amount converted to the token in which it is settled using a price, or credited raw?
+      - Is funding charged against the user's own collateral token only while it was computed across both collateral tokens' open interest?
+      - Can a trader align their personal rate snapshot with the global rate and then trade to receive funding without exposure?
+    invariant: >
+      Over any interval, total funding debited from payers equals total
+      funding credited to receivers plus explicit protocol/maker share; the
+      pool's tracked claims never exceed its assets because of funding.
+    false_positive_guards:
+      - The cap is applied to the total funding before splitting, so both sides use the same total.
+      - The excess from a one-sided cap is explicitly routed to a tracked bucket (insurance fund, pool) and counted in pool value.
+      - Both sides are denominated in the same unit and no conversion occurs.
+    exploit_scenario: >
+      Longs have 150 OI and shorts 50. Funding per second is computed on 150
+      and split; the short side's per-qty value hits the cap and is clamped,
+      but the long side's charge is not reduced. Longs pay 1.5, shorts receive
+      1.0; the pool's unsettled amount tracks 1.5 so LP value is overstated and
+      later withdrawals leave the pool short.
+    poc_recipe:
+      - Open an imbalanced market (large long OI, small short OI) with parameters that trigger the cap.
+      - Warp time and settle funding for one long and one short position.
+      - Assert the long's funding debit differs from the short's credit plus any explicit protocol share.
+      - Close all positions and LP; assert the last withdrawer reverts or receives less than accounted.
+    fix: >
+      Compute the total funding once, apply caps to the total, derive both
+      sides' per-unit values from that total, convert units before settling,
+      and add an invariant test that sum of funding deltas is zero.
+    protocol_types: [perpetuals]
+    examples:
+      - "x23:x23:1185:5:funding-rate-manipulation-2"
+      - "sherlock:2024-05-elfi-protocol-judging:0:29:H-30"
+      - "sherlock:2023-02-gmx-judging:0:19:H-20"
+      - "sherlock:2023-07-perennial-judging:0:13:M-8"
+      - "x23:x23:2712:2:TOB-INC-6"
+      - "sherlock:2022-11-float-capital-judging:0:2:M-3"
+      - "sherlock:2024-02-perpetual-judging:0:4:M-3"
+
+  - id: PRP-02
+    name: Funding or borrowing accumulator updated with wrong index, formula or precision
+    severity: high
+    root_cause: >
+      The cumulative funding/borrowing index is advanced incorrectly: it adds
+      the instant rate to the wrong (already-advanced) array slot, a user's
+      snapshot is set to the current rather than the last established index,
+      the view and the mutating accrual use different formulas, a wad
+      multiplication scales the result down by 1e18, or the per-period amount
+      rounds to zero (and the remainder is discarded) when it is small or
+      positions are large. Fees are under- or over-charged for every
+      position.
+    preconditions:
+      - Fees accrue through a global cumulative index with per-position snapshots.
+      - The index arithmetic, its precision, or its read/write slot can diverge from the intended math.
+    code_signals:
+      - "fundingRates[currentFundingIndex] read after currentFundingIndex++"
+      - "lastUpdatedIndex = currentGlobalFundingIndex in one branch and currentGlobalFundingIndex - 1 in another"
+      - "getRate() view uses linear formula while accrueRate() compounds"
+      - "wadMul(a, b) where one operand is not 1e18-scaled"
+      - "fee = rate * dt / DENOM with small rate or DENOM precision; fractional remainder dropped"
+    questions:
+      - When the index is advanced, does it read the previous cumulative value or a slot that was already moved?
+      - Do the view function used for health/pool value and the mutating accrual compute the same number for the same timestamp?
+      - What is the smallest rate * elapsed * size that produces a non-zero fee, and is the truncated remainder carried forward?
+      - When a position opens with zero size or first deposits, which index is it snapshotted to, and does it skip a period?
+      - Is any accumulator multiplied by wadMul/mulDiv with operands of mismatched precision?
+    invariant: >
+      For constant rate r and size s held for time t, the fee charged equals
+      r*s*t within one unit of rounding, independent of how often the
+      accumulator is poked.
+    false_positive_guards:
+      - The truncated remainder is stored and carried into the next accrual.
+      - The off-by-one snapshot is documented and matches how the global index is read at settlement.
+    exploit_scenario: >
+      updateFundingRate writes cumulative[i] = cumulative[i] + instant after i
+      was incremented, so cumulative[i] is always 0 + instant. Settlement uses
+      cumulative[current] - cumulative[user], so traders who should pay many
+      periods of funding pay only the last one.
+    poc_recipe:
+      - Deploy the market and apply several funding updates with a known constant rate.
+      - Read the cumulative index after each update and compare to n * rate.
+      - Settle a position held across all updates and assert the charged funding is less than expected.
+      - For rounding variants, poke accrual every block with small size and assert total fee is zero vs a single accrual over the same period.
+    fix: >
+      Read the previous cumulative value before advancing, unify view and
+      mutating formulas, use the right precision helpers, and carry fractional
+      remainders or accrue with higher internal precision.
+    protocol_types: [perpetuals, lending]
+    examples:
+      - "code4rena:2021-06-tracer-findings:0:1:H-02"
+      - "code4rena:2021-06-tracer-findings:0:14:M-09"
+      - "code4rena:2023-03-polynomial-findings:0:12:H-13"
+      - "sherlock:2024-08-velar-artha-judging:0:3:M-2"
+      - "sherlock:2024-08-velar-artha-judging:0:0:H-1"
+      - "sherlock:2023-02-gmx-judging:0:30:M-10"
+      - "sherlock:2023-12-jojo-exchange-update-judging:0:2:M-1"
+      - "x23:x23:1185:12:insurance-funding-rate-increases-indefinitely"
+
+  - id: PRP-03
+    name: Funding rate driven by an input an attacker can cheaply move
+    severity: high
+    root_cause: >
+      The funding rate is computed from a quantity the attacker controls at
+      low cost: the skew of one maker or sub-pool rather than the whole
+      market, a TWAP that drops snapshots, mark prices submitted by
+      validators/keepers, or a signed rate chosen by the counterparty. The
+      attacker pushes the rate to an extreme and collects funding or triggers
+      liquidations on the other side.
+    preconditions:
+      - Funding rate depends on skew, a mark/index TWAP, or an externally submitted value.
+      - The input can be changed by one actor with capital much smaller than the funding extracted.
+    code_signals:
+      - "fundingRate computed from oracleMaker.position / one pool's skew applied market-wide"
+      - "TWAP over snapshots where some snapshots are skipped or overwritten"
+      - "chargeFundingRate(quoteIds, rates, sig) with rates supplied by partyB"
+      - "markPrice pushed by validators/keepers without bounds"
+    questions:
+      - Which state variables feed the funding rate, and what is the cheapest way for a single account to change them?
+      - Is the skew used for funding the whole market's skew, or only the portion held by one maker/pool?
+      - If the TWAP has gaps, does it still weight each observation by elapsed time?
+      - Is a counterparty-supplied rate bounded and tied to verifiable data?
+    invariant: >
+      Funding rate reflects market-wide imbalance; moving it materially
+      requires taking a position whose cost exceeds the funding gained.
+    false_positive_guards:
+      - The rate is clamped to a small max per period and the attacker's own position pays the same rate.
+      - Inputs are signed by a trusted oracle and freshness/range-checked.
+    exploit_scenario: >
+      Funding is computed only from the oracle maker's position but applied to
+      all positions. The attacker trades against the oracle maker to make it
+      very skewed, generating an extreme funding rate; their other account on
+      the receiving side collects funding from every opposite trader and
+      liquidates them.
+    poc_recipe:
+      - Create opposite positions for victims on the main maker.
+      - From attacker account A, trade with the small maker to skew it; open account B on the receiving side.
+      - Warp time and settle funding; assert B's funding gain exceeds A's trading cost.
+    fix: >
+      Base funding on total market skew (or open interest), bound per-period
+      rate changes, compute full time-weighted averages, and verify any
+      externally supplied rate.
+    protocol_types: [perpetuals]
+    examples:
+      - "sherlock:2024-02-perpetual-judging:0:1:H-2"
+      - "sherlock:2023-04-hubble-exchange-judging:0:2:H-3"
+      - "x23:x23:1314:12:funding-rate-update-calculations-drop-snapshots-and-do-not-compute-a-full-twap"
+      - "sherlock:2023-08-symmetrical-judging:0:6:M-5"
+
+  - id: PRP-04
+    name: Accrued fees not settled before position, margin or pool state changes
+    severity: high
+    root_cause: >
+      Funding, borrowing or holding fees are lazily accrued, but a code path
+      that changes position size, margin, hold amount, pool liquidity or
+      merges positions does not first update the global index and settle the
+      position's accrued fees. The new size/rate is applied retroactively, or
+      the accrued fee is lost, or health is evaluated without it.
+    preconditions:
+      - Fees accrue through a global index and are realised on demand.
+      - At least one state-changing entry point (add/reduce margin, update leverage, mint/redeem LP, merge, withdraw) skips the update/settle call.
+    code_signals:
+      - "updateBorrowingFee / updateFundingState / accrue() called in increase/decrease but not in addMargin/updateLeverage/mintLP"
+      - "getNextBorrowingFees vs updateCumulativeBorrowingFactor called in wrong order"
+      - "position merge or rollback that resets entry snapshots"
+      - "withdraw/withdrawTo checking margin without settle()"
+    questions:
+      - For each entry point that changes size, margin, borrowed/held amount or pool liquidity, is the global index updated and the position's fees settled first?
+      - Does any function compute a utilisation-based rate after the liquidity change instead of before it?
+      - When positions merge or a pending update is rolled back, are their fee snapshots settled and reset consistently?
+      - Do view functions used for health include pending (unsettled) fees?
+    invariant: >
+      A position's total fees equal the integral of its actual size times the
+      prevailing rate over time, regardless of the sequence of margin, size
+      and pool updates.
+    false_positive_guards:
+      - A modifier or shared internal function settles fees on every state-changing path.
+      - The rate does not depend on the changed quantity and the snapshot is taken after settling.
+    exploit_scenario: >
+      Borrowing fee per position is only updated in increase/decrease. A
+      trader adds margin to reduce hold amount; the cumulative borrowing
+      factor is not updated, so the new lower hold is applied retroactively
+      to the whole holding period and most of the borrowing fee disappears.
+    poc_recipe:
+      - Open a position and warp time so fees accrue.
+      - Call the path suspected of skipping settlement (add margin, update leverage, LP mint) and then close.
+      - Compare fees paid with a control run where the trader closes without the intermediate call; assert a meaningful difference.
+    fix: >
+      Update the global accumulators and settle the position at the top of
+      every state-changing function (or in a shared modifier), before using
+      or modifying size, margin or liquidity.
+    protocol_types: [perpetuals, lending]
+    examples:
+      - "sherlock:2023-02-gmx-judging:0:1:H-2"
+      - "sherlock:2024-05-elfi-protocol-judging:0:13:H-14"
+      - "sherlock:2024-05-elfi-protocol-judging:0:25:H-26"
+      - "sherlock:2024-05-elfi-protocol-judging:0:6:H-7"
+      - "code4rena:2021-12-perennial-findings:0:1:H-02"
+      - "x23:x23:1604:1:funding-fees-not-deducted-in-real-time-allowing-high-leverage-positions-to-avoid-liquidation"
+      - "x23:x23:1604:0:funding-fee-buffer-can-be-abused-to-reduce-trading-costs"
+      - "x23:x23:1604:7:missing-funding-fee-state-update-on-position-rollback"
+      - "sherlock:2023-12-flatmoney-judging:0:7:H-8"
+
+  - id: PRP-05
+    name: Decrease, close or fee realisation transfers a different amount than it records
+    severity: critical
+    root_cause: >
+      On partial close, leverage decrease or fee realisation the code
+      computes the trader's payout, the fees, and the collateral left in the
+      position separately, then hands an inconsistent set of numbers to the
+      transfer routine: closing fees are sent to the trader instead of the
+      vault, available collateral ignores fees already deducted, realised PnL
+      is not removed from the position so it can be withdrawn again, the
+      full fee is recorded although only the available collateral was
+      transferred, or the settled fee is divided twice on partial close.
+    preconditions:
+      - Partial decrease or leverage update realises a fraction of PnL and fees while the position stays open.
+      - The transfer routine takes multiple derived values (sentToTrader, availableInDiamond, fees) computed in different places.
+    code_signals:
+      - "handleTradePnl / handleTradeValueTransfer(trade, collateralSentToTrader, availableCollateralInDiamond)"
+      - "realizeTradingFeesOnOpenTrade / realizeHoldingFeesOnOpenTrade"
+      - "realizedTradingFeesCollateral += fullFee while transfer = min(fee, available)"
+      - "decreaseMargin = initialMargin.mul(decreaseQty).div(qty) then further .div()"
+      - "positive pnl paid out without updating openPrice/collateral"
+    questions:
+      - On a partial close in profit and in loss, write out every transfer (vault->trader, trader->vault, ->fee recipient); does the vault's net equal -(trader PnL) - fees?
+      - After a decrease realises PnL, which storage field prevents the same PnL from being paid again on the next decrease or close?
+      - When accrued fees exceed the collateral available, is the recorded fee capped to what was actually transferred, and is the shortfall tracked?
+      - Is the closing fee subtracted from the available collateral passed to the transfer helper?
+      - Can a position with fees larger than its collateral still be closed, or does it revert forever?
+    invariant: >
+      For every close/decrease, trader receipt + fees received by recipients +
+      change in position collateral == collateral released + realised PnL; and
+      recorded fees equal transferred fees.
+    false_positive_guards:
+      - Fees are deducted from collateral in storage before the transfer helper is called and the helper reads the updated value.
+      - Unpaid fee shortfall is tracked as bad debt and settled on close or liquidation.
+    exploit_scenario: >
+      A trader with 500 DAI profit on 1000 DAI size reduces leverage from 10
+      to 5. The contract computes collateralSentToTrader = 244 and
+      availableInDiamond = -5 (closing fee). The vault sends 244 - (-5) = 249,
+      paying the trader the closing fee instead of the protocol. Repeating
+      leverage updates drains the diamond.
+    poc_recipe:
+      - Open a leveraged position; move the oracle price for profit (and separately for loss).
+      - Execute a partial decrease or leverage decrease through the keeper callback.
+      - Record balances of trader, vault, diamond/fee recipient before and after.
+      - Assert the conservation equation fails, or a second decrease/close pays the same PnL again.
+    fix: >
+      Compute all close values in one place from post-fee state, transfer
+      exactly what is recorded, cap realised fees to what was collected and
+      track the remainder, and update open price/collateral after realising
+      PnL.
+    protocol_types: [perpetuals]
+    examples:
+      - "pashov:team/md/GainsNetwork-security-review-May.md:0:0:C-01"
+      - "pashov:team/md/GainsNetwork-security-review_2025-05-26.md:0:0:C-01"
+      - "pashov:team/md/GainsNetwork-security-review_2025-05-26.md:0:3:H-03"
+      - "pashov:team/md/GainsNetwork-security-review_2025-05-26.md:0:1:H-01"
+      - "pashov:team/md/GainsNetwork-security-review_2025-05-26.md:0:5:M-01"
+      - "pashov:team/md/GainsNetwork-security-review_2025-05-26.md:0:4:H-04"
+      - "sherlock:2024-05-elfi-protocol-judging:0:5:H-6"
+      - "sherlock:2024-08-velar-artha-judging:0:11:M-10"
+      - "pashov:team/md/Ostium-security-review_2025-09-14.md:0:1:H-02"
+
+  - id: PRP-06
+    name: LP pool value omits trader unrealised PnL or pending fees, or uses the wrong sign
+    severity: high
+    root_cause: >
+      The value used to price LP shares (AUM / pool value / accPnlPerToken)
+      does not include all claims on the pool: traders' unrealised PnL (often
+      only one side, or only positive values), pending funding and borrowing
+      fees owed to the pool, losses on stable tokens, entry-price aggregates
+      not reduced on close, or it maximises when it should minimise. LPs mint
+      or redeem at a wrong price and value moves between LPs and traders.
+    preconditions:
+      - LP shares are minted/redeemed against a computed pool value that should net trader positions.
+      - At least one component (uPnL of a side, pending fees, impact pool, depeg losses) is omitted, stale or sign-flipped.
+    code_signals:
+      - "getPoolValue / getPoolValueInfo / poolUsd / totalAssets on an LP vault"
+      - "pnl added only if > 0 / max(0, openPnl)"
+      - "impactPoolUsd with maximize instead of !maximize"
+      - "entryPrice / avgPrice aggregate updated on open but not on close"
+      - "unrealised PnL snapshotted per epoch, averaged, or applied at epoch end"
+    questions:
+      - Does pool value include net unrealised PnL of both longs and shorts, with losses as well as gains?
+      - Are pending (accrued but unsettled) funding and borrowing fees counted, and in the right direction?
+      - Is the aggregate used to compute uPnL (sum of size * entry price) updated on every open, increase, decrease and close?
+      - When the value is maximised for minting and minimised for redeeming, does each component use the correct direction?
+      - If unrealised PnL is applied at epoch boundaries or averaged, can an LP deposit/withdraw just before it takes effect?
+    invariant: >
+      LP share price equals (pool assets - trader net claims + fees owed to
+      the pool) / supply at the moment of mint or redeem.
+    false_positive_guards:
+      - The omitted component is provably zero (e.g. a pool with no traders or fees settled atomically).
+      - Mint/redeem is delayed and priced at a later settled value that includes the component.
+    exploit_scenario: >
+      Pool value ignores shorts' unrealised profit. When the index drops,
+      shorts are deep in profit but LP price is unchanged; an informed LP
+      redeems at the stale high value before shorts close, leaving the
+      remaining LPs to pay the shorts.
+    poc_recipe:
+      - Seed LPs and open large short positions.
+      - Move the oracle price so shorts are in profit; read the LP share price.
+      - Redeem LP shares from the attacker, then close the shorts.
+      - Assert the attacker exited above fair value and remaining LPs absorbed the loss.
+    fix: >
+      Include all trader PnL (signed) and pending fees in pool value, keep
+      aggregate entry values consistent on every position change, and use
+      conservative direction per component.
+    protocol_types: [perpetuals]
+    examples:
+      - "sherlock:2024-05-elfi-protocol-judging:0:2:H-3"
+      - "sherlock:2024-05-elfi-protocol-judging:0:15:H-16"
+      - "sherlock:2024-05-elfi-protocol-judging:0:11:H-12"
+      - "sherlock:2023-02-gmx-judging:0:13:H-14"
+      - "sherlock:2023-04-gmx-judging:0:0:H-1"
+      - "pashov:team/md/Ostium-security-review_2025-09-14.md:0:4:M-01"
+      - "pashov:team/md/Ostium-security-review_2025-09-14.md:0:7:M-04"
+      - "pashov:team/md/Ostium-security-review_2025-09-14.md:0:10:M-07"
+
+  - id: PRP-07
+    name: PnL settlement is asymmetric or caps LP losses, letting trader claims exceed pool assets
+    severity: high
+    root_cause: >
+      Trader gains and LP losses are not mirror images: PnL is computed in a
+      way that depends on the path of position adjustments, LP collateral is
+      floored at zero while the trader gain is not reduced, liquidation
+      credits the pool with PnL that was never backed, shortfall is
+      double-counted, or unsettled profit is withdrawable before it is
+      settled from the PnL pool. The system's tracked liabilities exceed its
+      balance and withdrawals or invariant checks revert.
+    preconditions:
+      - A pooled counterparty (LP/stable side, PnL pool, insurance) pays trader profit.
+      - Loss/gain transfer is clamped, rounded or computed on different bases on the two sides.
+    code_signals:
+      - "stableCollateralTotal = max(0, stableCollateralTotal - profit)"
+      - "settledMargin = margin + accruedFunding + pnl, with negative settled margin ignored"
+      - "invariant check collateralBalance >= stableCollateralTotal + marginDepositedTotal"
+      - "shortfall = shortfall + shortfall + newShortfall"
+      - "withdraw deducting unsettled_perp_profit"
+    questions:
+      - For equal absolute price moves up and down, does a sequence of adjust/close produce equal and opposite PnL?
+      - When trader profit exceeds the LP's collateral, which side absorbs the difference and is it recorded?
+      - During liquidation with negative settled margin, is the pool credited only with the amount actually recoverable?
+      - Can a user withdraw profit that has not been settled from the PnL pool?
+    invariant: >
+      Sum of all tracked balances (LP collateral + trader margins + unsettled
+      PnL) never exceeds the vault's token balance.
+    false_positive_guards:
+      - Trader profit is capped at a maximum that the LP collateral always covers, and the cap is enforced on every path.
+      - Bad debt from capping is explicitly socialised and tracked.
+    exploit_scenario: >
+      Longs accumulate profit larger than stableCollateralTotal. The LP loss
+      is floored at zero but long margins are credited fully; the invariant
+      collateralBalance >= tracked then reverts, bricking every withdrawal and
+      position close for both LPs and traders.
+    poc_recipe:
+      - Deposit small LP collateral and open a large long.
+      - Raise the oracle price until long PnL exceeds LP collateral.
+      - Attempt to close the long and to withdraw LP; assert revert or imbalance between tracked and actual balances.
+    fix: >
+      Make gain and loss computations symmetric, cap trader profit to what
+      the counterparty can pay (or track bad debt), and only credit settled
+      amounts.
+    protocol_types: [perpetuals]
+    examples:
+      - "sherlock:2023-12-flatmoney-judging:0:3:H-4"
+      - "sherlock:2023-12-flatmoney-judging:0:13:M-6"
+      - "sherlock:2023-12-flatmoney-judging:0:2:H-3"
+      - "code4rena:2021-12-perennial-findings:0:0:H-01"
+      - "x23:x23:1841:23:pnl-pool-carries-unbacked-gains-from-insolvent-liquidatees-in-perp-liquidations"
+      - "x23:x23:1841:25:premature-access-to-unsettled-pnl-during-usdc-withdrawals"
+      - "sherlock:2024-05-elfi-protocol-judging:0:16:H-17"
+
+  - id: PRP-08
+    name: Keeper or trader can choose the execution price
+    severity: high
+    root_cause: >
+      Orders are executed with an oracle price supplied at execution time,
+      but the contract does not force that price to be the freshest one or to
+      be newer than the order. The keeper (or the trader acting as keeper, or
+      via a long swap path that delays inclusion) picks among several valid
+      signed prices, uses two different prices in one transaction, or
+      repeatedly updates the order to get a free look at future prices.
+    preconditions:
+      - Pull-based or signed prices (Pyth, Chainlink Data Streams, signed archives) are passed into execute functions.
+      - Validation is only "price age <= maxAge" or "price block >= some old block", not "price published after order created" and "latest".
+    code_signals:
+      - "updatePriceFeeds(priceUpdateData) inside executeOrder with only maxAge check"
+      - "oracle price block >= order.updatedAtBlock (and order can be updated freely)"
+      - "setSymbolsPrice(priceSig) without timestamp > lastPriceTimestamp"
+      - "swapPath length unbounded on MarketIncrease orders"
+    questions:
+      - Must the execution price be published strictly after the order was created/last updated, and is that enforced on-chain?
+      - Can two different valid prices be pushed and consumed in the same transaction or block (open at one, close at another)?
+      - Can the trader update or cancel an order after seeing a future price, at no cost?
+      - Who can execute orders, and can a permissionless executor pick an older still-valid price?
+    invariant: >
+      Every order executes at a price not chosen by any party with an
+      interest in the outcome: the earliest valid price published after the
+      order's last modification.
+    false_positive_guards:
+      - The contract requires publishTime > order timestamp and publishTime >= lastPublishTime (monotonic).
+      - Only a trusted keeper set executes and price staleness window is tight enough that selection gives no profit beyond fees.
+    exploit_scenario: >
+      A keeper sees two valid Pyth updates within maxAge: $1000 and $1010.
+      When executing a victim's long open it pushes $1010; when executing the
+      close it pushes the lower price. Alternatively an attacker opens an LP
+      position at one price and exits at another in the same transaction.
+    poc_recipe:
+      - Create a mock Pyth/signed oracle accepting two prices with different publish times inside maxAge.
+      - Announce an order, then execute it with the older/advantageous price.
+      - Repeat with the other price and assert the executor or attacker extracted the difference.
+    fix: >
+      Require execution prices to be published after the order timestamp,
+      enforce monotonic publish times, bound execution delay, and restrict or
+      incentivise keepers so price choice cannot be profitable.
+    protocol_types: [perpetuals, options]
+    examples:
+      - "sherlock:2023-12-flatmoney-judging:0:5:H-6"
+      - "sherlock:2024-02-perpetual-judging:0:0:H-1"
+      - "sherlock:2023-02-gmx-judging:0:14:H-15"
+      - "sherlock:2023-02-gmx-judging:0:20:H-21"
+      - "sherlock:2023-06-symmetrical-judging:0:0:H-1"
+      - "sherlock:2024-08-perennial-v2-update-3-judging:0:3:H-4"
+
+  - id: PRP-09
+    name: Trigger orders (limit, TP, SL) executable at a stale trigger price or blockable by the trader
+    severity: high
+    root_cause: >
+      Limit/TP/SL orders are filled at the stored trigger price rather than
+      the market price, or the trader can update TP/SL (or reset delay
+      timers) to block execution until the market is favourable and then
+      fill at the old price. The result is near-riskless trades: upside is
+      captured, downside is capped at the stop price even through gaps.
+      Conversely, strict straddle checks can make stop-losses unexecutable
+      when price gaps past the trigger.
+    preconditions:
+      - Orders carry a trigger price and execute later through a keeper/callback.
+      - Trader can modify TP/SL or related timestamps while an order is pending, or execution price defaults to the trigger price.
+    code_signals:
+      - "_closePosition(id, ..., _limitPrice) where _limitPrice is trade.sl/tp"
+      - "updateTp / updateSl / updateTpSl without delay or pending-order check"
+      - "tpLastUpdatedBlock / slLastUpdatedBlock reset by unrelated updateTrade"
+      - "require(minPrice <= trigger <= maxPrice) for stop orders"
+    questions:
+      - When an SL triggers after a price gap, is the position closed at the market price or at the SL price?
+      - Can the trader change TP/SL or other trade fields to make a pending trigger/open order invalid and later valid again?
+      - Do unrelated updates (cancelled market close, collateral update) reset trigger timestamps?
+      - If the market gaps through the trigger, does the order still execute or revert forever?
+    invariant: >
+      A triggered order fills at a market price observed at or after
+      triggering, and the trader cannot selectively delay or revive it.
+    false_positive_guards:
+      - SL execution uses the current oracle price (or worse of trigger and market).
+      - TP/SL updates are blocked while trigger orders are pending and require a delay.
+    exploit_scenario: >
+      A trader opens 100x long with an SL 0.1% below entry. Price gaps down
+      5%; the keeper closes at the SL price so the trader loses 10% of margin
+      instead of being wiped out, while upside moves are fully captured. The
+      LP pays the difference on every gap.
+    poc_recipe:
+      - Open a high-leverage position with a tight SL.
+      - Move the oracle price far below the SL and execute the SL via the keeper path.
+      - Assert the close price equals the SL, not the market price, and LP loss equals the gap.
+      - For blocking variants, update TP/SL to invalidate a pending order, move price, revert TP/SL, and assert execution at the original price.
+    fix: >
+      Fill triggered orders at the current market price (bounded by the
+      trigger for limits), lock TP/SL edits while orders are pending, and do
+      not reset trigger timestamps on unrelated updates.
+    protocol_types: [perpetuals]
+    examples:
+      - "code4rena:2022-12-tigris-findings:0:9:H-10"
+      - "code4rena:2022-12-tigris-findings:0:1:H-02"
+      - "pashov:team/md/GainsNetwork-security-review-February.md:0:1:C-02"
+      - "pashov:team/md/GainsNetwork-security-review-February.md:0:8:H-07"
+      - "sherlock:2023-02-gmx-judging:0:6:H-7"
+
+  - id: PRP-10
+    name: Margin or solvency check omits fees, PnL, pending orders or post-trade state
+    severity: high
+    root_cause: >
+      The check that gates open, increase, margin reduction, withdrawal or
+      close evaluates a different state than the one that will exist after
+      the action: fees charged in the same action are ignored, locked
+      balances are not updated, extra profit/loss from close price vs
+      signed price is counted one-way, PnL is counted as collateral, pending
+      intent fees are not reserved, or the check runs before global state
+      is updated. Positions open already liquidatable, or margin is
+      withdrawn below maintenance.
+    preconditions:
+      - A margin/solvency/min-collateral check exists on open/modify/withdraw/close.
+      - The action changes fees, locked values or PnL after (or without) the check accounting for them.
+    code_signals:
+      - "isSolventAfterOpenPosition / isSolventAfterClosePosition"
+      - "maxReduceMarginInUsd computed without current PnL"
+      - "remainingCollateral includes positive PnL vs MIN_COLLATERAL_USD"
+      - "checkSkewMax / checkLeverage called before updating global position"
+      - "intent/order fees not deducted from collateral in health check"
+    questions:
+      - Is the health check evaluated on the post-action state, including the fees and price impact charged in this action?
+      - Does reducing margin or withdrawing consider unrealised loss (and not count unrealised profit as withdrawable collateral)?
+      - Can a keeper or trader open a position at a price where it is immediately liquidatable?
+      - For multi-intent or pending orders, are their fees and price differences reserved before allowing withdrawal?
+    invariant: >
+      After any non-liquidation action, the account satisfies initial margin
+      computed from post-action collateral, fees and PnL.
+    false_positive_guards:
+      - The check is repeated at the end of the function on final storage state.
+      - The ignored component is always non-negative for the user (only makes the check stricter).
+    exploit_scenario: >
+      A trader opens near max leverage. The open fee is charged after the
+      margin check, so the position is below maintenance immediately; the
+      trader self-liquidates from another account to collect the liquidation
+      fee, or a keeper opens positions that are liquidatable and liquidates
+      them.
+    poc_recipe:
+      - Open a position with collateral exactly at the initial margin requirement.
+      - Read health immediately after open (same block) and assert it is below maintenance.
+      - For withdrawal variants, put the position in loss and withdraw max margin; assert account becomes insolvent.
+    fix: >
+      Run the margin check after all state updates in the action, include
+      fees, price impact and unrealised loss, exclude unrealised profit from
+      withdrawable collateral, and reserve pending order fees.
+    protocol_types: [perpetuals]
+    examples:
+      - "sherlock:2024-05-elfi-protocol-judging:0:0:H-1"
+      - "sherlock:2023-06-symmetrical-judging:0:19:M-12"
+      - "sherlock:2023-06-symmetrical-judging:0:14:M-7"
+      - "sherlock:2024-05-elfi-protocol-judging:0:19:H-20"
+      - "sherlock:2023-02-gmx-judging:0:42:M-22"
+      - "sherlock:2025-01-perennial-v2-4-update-judging:0:2:H-3"
+      - "sherlock:2025-01-perennial-v2-4-update-judging:0:0:H-1"
+      - "sherlock:2023-05-perennial-judging:0:11:M-11"
+      - "x23:x23:1309:16:incorrect-after-trade-margin-requirements-due-to-wrong-markprice"
+
+  - id: PRP-11
+    name: Position increase computes wrong entry price, leverage or margin pulled
+    severity: high
+    root_cause: >
+      When a position is opened or increased, the new average entry price,
+      new leverage, required margin or size delta is computed with a wrong
+      formula (operator precedence, wrong weights, rounding in the trader's
+      favour, iterative borrow loop overshoot), or the margin added is not
+      actually pulled from the trader. The position ends up with more
+      exposure or better entry than paid for, or above max leverage.
+    preconditions:
+      - Positions can be increased or opened via a multi-step formula (weighted average price, leverage loop, size delta).
+      - The result feeds PnL or leverage limits.
+    code_signals:
+      - "newPrice = (oldPrice*oldSize + price*addSize) / newSize with wrong weights"
+      - "(existingSize + delta * 1e3) / newCollateral"
+      - "while (assetAmount <= desiredAmount) borrow loop"
+      - "addToPosition pulling _addMargin minus fees instead of full margin"
+      - "leverage = size / collateral rounded down where it gates maxLeverage"
+    questions:
+      - Re-derive the new entry price for an increase at a different price; does PnL immediately after equal the pre-increase PnL?
+      - Is operator precedence correct in leverage and size formulas that mix precision constants?
+      - Is the margin added actually transferred/burned from the trader for the full amount used in the position?
+      - Which rounding direction does the leverage/size computation use, and can it let leverage exceed the max?
+    invariant: >
+      Immediately after an increase, the position's PnL at the execution
+      price equals its PnL before the increase minus fees, and leverage <=
+      max leverage.
+    false_positive_guards:
+      - The entry price is tracked per lot and PnL computed per lot.
+      - Rounding error is bounded to dust that cannot exceed the leverage cap.
+    exploit_scenario: >
+      addToPosition averages the old and new price weighted incorrectly; a
+      trader with a profitable long adds a tiny amount at the current price,
+      the new average entry drops far below fair, and the trader closes for
+      a profit larger than the original PnL.
+    poc_recipe:
+      - Open a position at price P1, move price to P2.
+      - Increase the position by a small amount at P2.
+      - Assert the position's PnL at P2 differs materially from before the increase, or that leverage exceeds the max.
+    fix: >
+      Compute size-weighted average entry price in a single precise formula,
+      fix precedence, round against the trader, and pull the full margin.
+    protocol_types: [perpetuals, margin-trading]
+    examples:
+      - "code4rena:2022-12-tigris-findings:0:5:H-06"
+      - "code4rena:2022-12-tigris-findings:0:10:H-11"
+      - "pashov:team/md/GainsNetwork-security-review-May.md:0:2:H-02"
+      - "code4rena:2023-04-rubicon-findings:0:15:H-16"
+      - "sherlock:2023-06-unstoppable-judging:0:4:H-5"
+      - "pashov:team/md/GainsNetwork-security-review_2025-05-26.md:0:8:M-04"
+      - "x23:x23:654:0:allowing-more-than-10x-leverage"
+
+  - id: PRP-12
+    name: Leverage or margin updates desync per-position margin bookkeeping
+    severity: high
+    root_cause: >
+      Changing leverage or margin on an existing position (especially cross
+      margin, where margin is drawn from a shared balance) updates some
+      fields but not their companions: initial margin is converted at the
+      current price and can reach zero, borrowed/held amount is clamped so
+      borrowing fees stop, the 'from balance' share of other positions is
+      increased or not reduced, early returns skip negative updates, a
+      storage pointer is zeroed before being read, or collateral is returned
+      to the user while the position stays open.
+    preconditions:
+      - A position stores several coupled margin fields (initialMargin, initialMarginInUsd, fromBalance, holdAmount, borrowed).
+      - Leverage/margin update or cross-account rebalancing modifies them in separate steps.
+    code_signals:
+      - "updatePositionLeverage / updatePositionFromBalanceMargin / updateAllPositionFromBalanceMargin"
+      - "subHoldAmount = addMarginAmount.min(position.holdPoolAmount)"
+      - "if (initialMarginInUsd == initialMarginInUsdFromBalance || amount == 0) return 0"
+      - "position.x = 0; changeAmount = position.x * ..."
+      - "takeCollateral(collSize) followed by refund on increase"
+      - "if (shortAmount == 0) _burn(positionId) without collateral check"
+    questions:
+      - After update leverage, do initialMargin, initialMarginInUsd, held/borrowed amount and size still satisfy their defining relation?
+      - When margin is converted between USD and tokens at the current price, can a field round to zero or exceed the borrowed amount?
+      - When one cross position closes, are other positions' fromBalance adjusted in both directions and bounded by their own margin?
+      - Does any early return skip a needed negative adjustment?
+      - Can a position be burned or marked closed while it still holds collateral?
+    invariant: >
+      For every position, margin fields are mutually consistent
+      (initialMargin * price == initialMarginInUsd within rounding,
+      held + margin == size / price) and account cross values change only by
+      real deposits, withdrawals, PnL and fees.
+    false_positive_guards:
+      - Fields are recomputed from a single source of truth after each update.
+      - The protocol only supports isolated margin and the field in question is unused.
+    exploit_scenario: >
+      A cross-margin trader has three positions funded from one USDC balance.
+      Closing one position in profit calls updateAllPositionFromBalanceMargin,
+      which increases the other positions' fromBalance beyond their own
+      margin. Cross available value is overstated; the trader withdraws or
+      opens more than their deposit.
+    poc_recipe:
+      - Create a cross account with several positions sharing one margin token.
+      - Close one with profit or loss, or update leverage on one after a price move.
+      - Read per-position margin fields and account available value; assert they exceed actual deposits plus PnL.
+      - Withdraw or open more and assert the protocol pays out unbacked value.
+    fix: >
+      Recompute coupled margin fields atomically from size, leverage and
+      price; handle both signs of adjustments; read storage before zeroing;
+      never release collateral of an open position.
+    protocol_types: [perpetuals, margin-trading]
+    examples:
+      - "sherlock:2024-05-elfi-protocol-judging:0:9:H-10"
+      - "sherlock:2024-05-elfi-protocol-judging:0:22:H-23"
+      - "sherlock:2024-05-elfi-protocol-judging:0:24:H-25"
+      - "sherlock:2024-05-elfi-protocol-judging:0:3:H-4"
+      - "sherlock:2024-05-elfi-protocol-judging:0:4:H-5"
+      - "sherlock:2024-05-elfi-protocol-judging:0:28:H-29"
+      - "sherlock:2023-04-blueberry-judging:0:10:H-11"
+      - "code4rena:2023-03-polynomial-findings:0:2:H-03"
+      - "code4rena:2023-03-polynomial-findings:0:3:H-04"
+
+  - id: PRP-13
+    name: Open interest, skew cap or price impact computed on the wrong size or price
+    severity: medium
+    root_cause: >
+      Exposure limits and price impact use quantities that do not match the
+      trade: the cap check uses the new total instead of the delta (double
+      counting), OI is added at the current collateral price but removed at
+      an old one, the skew check runs before global state updates or ignores
+      fees, price impact on partial close uses full position size, next OI
+      for impact is set wrongly, or versioned trades are charged with the
+      wrong impact model. Caps can be exceeded or legitimate trades blocked,
+      and impact/spread can be avoided or overcharged.
+    preconditions:
+      - Market tracks OI/skew per side and enforces max OI/skew or charges skew-based price impact.
+      - Trades can be partial, increased, or priced across different collateral prices/versions.
+    code_signals:
+      - "withinExposureLimits(newCollateral, newLeverage) instead of delta"
+      - "handleOiDelta with current price on add, stored price on remove"
+      - "checkSkewMax before updateGlobalPositionData"
+      - "getDynamicTradePriceImpact(trade) with full trade.collateral on partial close"
+      - "nextOpenInterest / getTradeSkewPriceImpactP without contractsVersion"
+    questions:
+      - Does the OI/skew cap check use the incremental size, and does it run after the global position is updated?
+      - Are OI additions and removals computed with the same price so a fully closed market returns to zero OI?
+      - On partial close or increase, is price impact computed on the delta size only?
+      - Can a trader avoid impact/spread by splitting, by using an older trade version, or by self-sandwiching LP?
+    invariant: >
+      After all positions close, tracked OI is zero; OI never exceeds the cap;
+      price impact charged depends only on the traded delta and current skew.
+    false_positive_guards:
+      - OI is tracked in units (not USD) so price changes cannot desync it.
+      - The double-counting only makes the check stricter and the protocol accepts that.
+    exploit_scenario: >
+      A position opened at collateral price $100 is increased at $110. OI is
+      added with the current price each time but removed with the last
+      stored price on close; after close, phantom OI remains and the market
+      eventually rejects all new trades at the cap.
+    poc_recipe:
+      - Open, increase at a different collateral price, then close the position.
+      - Assert market OI after close is non-zero.
+      - For impact variants, partially close and compare charged impact to an equal-size fresh trade.
+    fix: >
+      Track OI in size units or store the price per increment, check caps on
+      deltas after state updates, and compute impact from delta size with the
+      model matching the trade version.
+    protocol_types: [perpetuals]
+    examples:
+      - "pashov:team/md/GainsNetwork-security-review-May.md:0:6:M-02"
+      - "pashov:team/md/GainsNetwork-security-review-May.md:0:7:M-03"
+      - "sherlock:2023-12-flatmoney-judging:0:9:M-2"
+      - "sherlock:2023-12-flatmoney-judging:0:8:M-1"
+      - "sherlock:2023-02-gmx-judging:0:16:H-17"
+      - "pashov:team/md/Ostium-security-review_2025-08-22.md:0:1:M-02"
+      - "pashov:team/md/GainsNetwork-security-July2.md:0:0:H-01"
+      - "pashov:team/md/GainsNetwork-security-review_2025-05-26.md:0:2:H-02"
+      - "pashov:team/md/GainsNetwork-security-review-May.md:0:4:H-04"
+
+  - id: PRP-14
+    name: Maximum profit cap bypassed through position adjustments
+    severity: high
+    root_cause: >
+      The protocol caps trader profit (e.g. 500% or 900% of collateral) to
+      protect LPs, but the cap is only enforced on the full-close path and
+      computed from the current collateral. Adding to a position, partially
+      closing, or adding collateral changes the base so the cap no longer
+      binds, or a take-profit correction miscomputes the cap.
+    preconditions:
+      - A maxPnl / maxWinPercent / maxGain constant limits payout.
+      - Positions can be increased, partially closed, or have collateral changed.
+    code_signals:
+      - "maxWinPercent / MAX_GAIN_P / maxPnlP"
+      - "_closePosition(percent) applying cap to the closed fraction's payout"
+      - "addToPosition without re-applying the PnL cap"
+      - "correctTp() using leverage vs initialLeverage"
+    questions:
+      - Is the profit cap applied on every path that realises PnL (partial close, increase, leverage change, liquidation)?
+      - Is the cap computed from the original collateral or the current collateral, and can the trader manipulate the base?
+      - Does splitting a close into several partial closes yield more than one full close?
+    invariant: >
+      Total realised profit of a position over its lifetime never exceeds the
+      cap applied to the collateral actually at risk.
+    false_positive_guards:
+      - Cap is enforced on cumulative realised PnL stored per position.
+    exploit_scenario: >
+      A trader's position is up 1000%. Closing fully pays 500%. Instead they
+      close 50% repeatedly; each partial close caps only that slice relative
+      to the shrinking collateral, extracting more than the cap allows.
+    poc_recipe:
+      - Open a position and move price so PnL exceeds the cap.
+      - Close fully in one run; in a forked run, close via several partial closes or after addToPosition.
+      - Assert the second run's total payout exceeds the first.
+    fix: >
+      Track cumulative realised profit per position and apply the cap on
+      every realisation path using the original collateral base.
+    protocol_types: [perpetuals]
+    examples:
+      - "code4rena:2022-12-tigris-findings:0:3:H-04"
+      - "code4rena:2022-12-tigris-findings:0:8:H-09"
+      - "pashov:team/md/Ostium-security-review_2025-01-21.md:0:3:M-04"
+
+  - id: PRP-15
+    name: Auto-deleveraging executes on stale state, wrong block, or without protection
+    severity: medium
+    root_cause: >
+      ADL closes profitable positions to protect pool solvency, but the
+      implementation tracks the latest ADL block with the wrong block number
+      on L2, does not recheck that a position is still an ADL candidate,
+      applies no slippage bound, uses stale counterparty state or wrong fill
+      prices for negative-equity users, can be front-run by the target, or
+      applies the deleverage factor twice.
+    preconditions:
+      - The protocol has an ADL/deleverage path callable by keepers when PnL-to-pool ratio exceeds a threshold.
+    code_signals:
+      - "updateAdlState / latestAdlBlock using block.number on Arbitrum"
+      - "executeAdl without re-checking isPnlFactorExceeded"
+      - "autoDeleverageFactor applied in mint and again in settlement"
+      - "deleverage on markets in closed hours reverting"
+    questions:
+      - Is the block number source correct for the chain (arbSys.arbBlockNumber vs block.number)?
+      - Before reducing a position, is it re-verified that the market still requires ADL and that this position is eligible?
+      - Is there an acceptable price bound on the ADL fill, and what price is used for users with negative equity?
+      - Can the target position front-run ADL by withdrawing or closing in a way that harms others?
+    invariant: >
+      ADL reduces only eligible profitable positions, only while the
+      threshold is exceeded, at a fair price, and applies the factor once.
+    false_positive_guards:
+      - ADL is restricted to a trusted keeper and rechecks eligibility atomically.
+    exploit_scenario: >
+      On Arbitrum, the latest ADL block is stored with L1 block numbers while
+      oracle prices are tagged with L2 blocks; ADL orders can execute with
+      prices older than the ADL trigger, closing profitable traders at stale
+      prices.
+    poc_recipe:
+      - Set up a market where pending PnL exceeds the ADL threshold.
+      - Execute ADL, then change price so the threshold is no longer exceeded, and execute ADL again.
+      - Assert the second ADL still reduces the position or uses a stale/unbounded price.
+    fix: >
+      Use the chain-correct block source, recheck eligibility per ADL step,
+      add price bounds, and apply deleverage factors once.
+    protocol_types: [perpetuals]
+    examples:
+      - "sherlock:2023-02-gmx-judging:0:3:H-4"
+      - "sherlock:2023-02-gmx-judging:0:4:H-5"
+      - "sherlock:2023-02-gmx-judging:0:43:M-23"
+      - "x23:x23:1584:0:incorrect-autodeleveragefactor"
+      - "x23:x23:1584:10:the-deleverage-will-apply-twice-on-market-usdtoken-minting"
+      - "x23:x23:1841:6:incorrect-adl-fill-price-for-user-with-negative-equity"
+      - "x23:x23:1841:29:stale-state-for-counterparties-in-auto-deleverage-adl"
+      - "x23:x23:1623:2:adl-front-runs-finalize-inflating-withdrawn"
+
+  - id: PRP-16
+    name: Keeper execution fee mis-sized, stealable or execution griefable
+    severity: medium
+    root_cause: >
+      Two-step orders prepay an execution fee to the keeper. The fee
+      estimate omits real costs (L1 data fee, the refund/payout's own gas,
+      cancellation path), the keeper can inflate gas used (63/64 rule,
+      startingGas measured incorrectly) to take more, settle functions with
+      empty inputs pay out keeper rewards, or the user's callback / revert
+      reason can burn the keeper's gas or force cancellation.
+    preconditions:
+      - Orders are executed by keepers who are reimbursed from a user-paid execution fee based on gasleft().
+    code_signals:
+      - "payExecutionFee(startingGas) / processExecutionFee"
+      - "estimateExecuteOrderGasLimit without L1 fee"
+      - "try/catch decoding revert reason bytes from user callback"
+      - "settle(address[] markets, ...) paying keeper per call with empty arrays"
+    questions:
+      - Does the fee estimate cover all gas the keeper actually spends (including refund transfer and L1 data costs)?
+      - Can a keeper pass a gas limit so the inner call fails due to 63/64 while it still collects the fee?
+      - Can a user-controlled callback or revert string consume unbounded gas during execution or cancellation?
+      - Can a reward-paying keeper function be called with no work done?
+    invariant: >
+      Keeper reward equals actual execution cost (plus bounded margin); a
+      user's order cannot be forced to fail by keeper gas choices; a keeper
+      cannot be griefed into paying more than reimbursed.
+    false_positive_guards:
+      - Execution uses a fixed gas stipend for user callbacks and checks gasleft() >= required before the inner call.
+    exploit_scenario: >
+      A keeper sends executeOrder with just enough gas that the inner order
+      execution reverts out-of-gas (63/64 forwarded), the order is cancelled,
+      and the keeper still collects the full execution fee; repeated, it
+      cancels any order it chooses.
+    poc_recipe:
+      - Create an order with an execution fee.
+      - Call execute with a tuned gas limit so the internal call runs out of gas.
+      - Assert the order is cancelled and the keeper received the fee.
+    fix: >
+      Require sufficient gasleft before inner calls, include L1/refund costs
+      in estimates, cap returndata copy, and pay keeper rewards only for
+      completed work.
+    protocol_types: [perpetuals]
+    examples:
+      - "sherlock:2023-02-gmx-judging:0:2:H-3"
+      - "sherlock:2023-07-perennial-judging:0:5:H-6"
+      - "sherlock:2023-04-gmx-judging:0:9:M-5"
+      - "sherlock:2024-05-elfi-protocol-judging:0:41:M-9"
+      - "sherlock:2024-05-elfi-protocol-judging:0:49:M-17"
+      - "sherlock:2024-05-elfi-protocol-judging:0:44:M-12"
+      - "sherlock:2023-02-gmx-judging:0:7:H-8"
+      - "sherlock:2023-10-perennial-judging:0:3:H-4"
+
+  - id: PRP-17
+    name: Pending position settlement desynced from oracle versions
+    severity: high
+    root_cause: >
+      In request/commit settlement designs, pending positions are settled at
+      a later oracle version. The position timestamp and the oracle request
+      timestamp differ, invalid (skipped) versions invalidate local and
+      global pending positions differently, empty orders do not request a
+      price and settle at price 0, or vault global/local share changes use
+      different fee formulas. Global and local accounting diverge and the
+      market cannot pay everyone.
+    preconditions:
+      - Position changes are queued and settled against future oracle versions (keeper-committed).
+      - Global and per-account pending state are processed in separate code paths.
+    code_signals:
+      - "oracle.request() timestamp vs pending position timestamp from oracle.status()"
+      - "if (!oracleVersion.valid) newPosition.invalidate(latest)"
+      - "orders with zero size skip oracle.request"
+      - "_processPositionGlobal / _processPositionLocal / _withoutSettlementFeeGlobal"
+    questions:
+      - Is the timestamp used to request a price identical to the one used to read it at settlement?
+      - When a version is invalid, are global and every local pending position invalidated identically?
+      - Can an order with zero delta settle using a non-requested version with price 0?
+      - Do global and local settlement fees/share conversions use the same formula?
+    invariant: >
+      Sum of local positions and collateral equals the global position and
+      collateral after every settlement, including invalid versions.
+    false_positive_guards:
+      - All position changes require a valid version and are reverted if none is committed.
+    exploit_scenario: >
+      An oracle version is skipped. Global pending position is reset to the
+      latest, but a user's local pending position remains and settles at the
+      next version; the user holds a position the market never accounted for
+      and closes it for profit paid from other users' collateral.
+    poc_recipe:
+      - Queue a position update and leave its oracle version uncommitted/invalid.
+      - Commit the next version and settle both global and local.
+      - Assert sum(local positions) != global position or collateral mismatch.
+    fix: >
+      Use the same timestamp for request and settlement, process invalidation
+      identically for global and local, and require a valid committed price
+      for every order including empty ones.
+    protocol_types: [perpetuals]
+    examples:
+      - "sherlock:2023-07-perennial-judging:0:0:H-1"
+      - "sherlock:2023-07-perennial-judging:0:1:H-2"
+      - "sherlock:2024-02-perennial-v2-3-judging:0:0:H-1"
+      - "sherlock:2024-02-perennial-v2-3-judging:0:2:H-3"
+      - "sherlock:2023-05-perennial-judging:0:0:H-1"
+
+  - id: PRP-18
+    name: Settlement amount has the wrong sign, unit or index
+    severity: high
+    root_cause: >
+      A premium, fee or PnL settlement is correct in magnitude but applied
+      with the wrong sign (added instead of deducted), in the wrong unit
+      (USD treated as tokens, per-qty in USD for one side and tokens for the
+      other), or written to the wrong slot (hardcoded leg index 0, wrong
+      leaf). Option holders gain instead of paying, or accumulators for
+      other legs are corrupted.
+    preconditions:
+      - Settlement code handles signed amounts, multiple units, or multi-leg positions.
+    code_signals:
+      - "exercise(..., realizedPremia) without negation for long legs"
+      - "chunkKey computed with leg index 0 inside a loop over legs"
+      - "initialCollateralDeltaAmount treated as USD"
+      - "fundingFeePerQty in USD for shorts, tokens for longs"
+      - "addReserve(0, ...) hardcoded leaf"
+    questions:
+      - For each signed transfer, write the expected sign for payer and receiver and compare to code?
+      - Inside loops over legs/conditions, is every index derived from the loop variable?
+      - Is every amount converted to the unit of the balance it modifies (USD vs token, base vs quote)?
+    invariant: >
+      Option buyers' balances decrease by premium owed; settlement of leg i
+      modifies only leg i's accumulators; all balances are updated in their
+      own units.
+    false_positive_guards:
+      - Sign convention is inverted elsewhere so the net effect is correct (verify end-to-end with a test).
+    exploit_scenario: >
+      settleLongPremium passes the long holder's realised premium to
+      exercise() as positive, crediting rather than debiting the holder; anyone
+      can call it on their own long positions to mint collateral.
+    poc_recipe:
+      - Open a long option leg and accrue premium.
+      - Call the settlement function.
+      - Assert the holder's collateral balance increased instead of decreased.
+    fix: >
+      Negate amounts per documented sign convention, use loop indices for
+      per-leg keys, and convert units before applying.
+    protocol_types: [options, perpetuals]
+    examples:
+      - "code4rena:2024-04-panoptic-findings:0:0:H-01"
+      - "code4rena:2024-04-panoptic-findings:0:9:M-08"
+      - "sherlock:2023-04-gmx-judging:0:4:H-5"
+      - "sherlock:2024-05-elfi-protocol-judging:0:37:M-5"
