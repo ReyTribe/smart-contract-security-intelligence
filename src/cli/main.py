@@ -1,5 +1,6 @@
 import argparse
 
+from src.audit import cli as audit_cli
 from src.compilation.foundry_build import BuildError
 from src.config import db_path
 from src.ingestion.sources.stubs import default_sources
@@ -116,11 +117,15 @@ def main() -> int:
     )
 
     kb_cli.add_commands(sub)
+    audit_cli.add_commands(sub)
 
     args = parser.parse_args()
 
     if args.cmd == "kb":
         return kb_cli.run(args)
+
+    if args.cmd == "audit":
+        return audit_cli.run(args)
 
     if args.cmd == "init-db":
         connect().close()
