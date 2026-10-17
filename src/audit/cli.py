@@ -1,5 +1,9 @@
 from pathlib import Path
 
+import json
+from dataclasses import asdict
+
+from src.audit.hypotheses import build_report, load_hypotheses, merge
 from src.audit.recon import recon, to_json, to_markdown
 
 
@@ -11,6 +15,13 @@ def add_commands(sub) -> None:
     recon_cmd.add_argument("project", help="Path to the project (Foundry layout preferred)")
     recon_cmd.add_argument("--out", help="Directory for audit-map.md/json (default: <project>/.scsi-audit)")
     recon_cmd.add_argument("--no-compile", action="store_true", help="Text-only recon; skip forge build")
+
+    merge_cmd = audit_sub.add_parser("merge", help="Validate hunter hypotheses and merge duplicates -> merged.json")
+    merge_cmd.add_argument("audit_dir", help="The audit directory (contains hypotheses/)")
+
+    report_cmd = audit_sub.add_parser("report", help="Apply verdicts and PoC results, write report.md")
+    report_cmd.add_argument("audit_dir")
+    report_cmd.add_argument("--project-name", default=None)
 
 
 def run(args) -> int:
@@ -25,4 +36,27 @@ def run(args) -> int:
         print(f"specialists: {', '.join(plan.family for plan in audit_map.plan)}")
         print(f"wrote {out / 'audit-map.md'} and audit-map.json")
         return 0 if audit_map.compiled or args.no_compile else 1
+    if args.audit_cmd == "merge":
+        audit_dir = Path(args.audit_dir)
+        hypotheses, errors = load_hypotheses(audit_dir)
+        for error in errors:
+            print(f"! {error}")
+        merged = merge(hypotheses)
+        (audit_dir / "merged.json").write_text(json.dumps([asdict(h) for h in merged], indent=1))
+        print(f"{len(hypotheses)} valid hypotheses -> {len(merged)} after merging duplicates; "
+              f"{len(errors)} invalid entries. Wrote {audit_dir / 'merged.json'}")
+        return 1 if errors else 0
+
+    if args.audit_cmd == "report":
+        audit_dir = Path(args.audit_dir)
+        name = args.project_name or audit_dir.resolve().parent.name
+        text, errors, merged = build_report(audit_dir, name)
+        for error in errors:
+            print(f"! {error}")
+        (audit_dir / "report.md").write_text(text, encoding="utf-8")
+        tiers = {}
+        for h in merged:
+            tiers[h.tier] = tiers.get(h.tier, 0) + 1
+        print(f"report: {tiers}. Wrote {audit_dir / 'report.md'}")
+        return 1 if errors else 0
     return 1
