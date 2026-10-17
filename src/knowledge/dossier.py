@@ -17,6 +17,7 @@ from src.knowledge.dedup import jaccard, normalize_title, trigrams
 
 
 FAMILY_MAP = PROJECT_ROOT / "knowledge" / "families" / "cluster-map.json"
+HOLDOUT = PROJECT_ROOT / "knowledge" / "families" / "holdout.json"
 DOSSIER_DIR = PROJECT_ROOT / "data" / "dossiers"
 
 # Keyword tags (taxonomy.FINDING_TAGS) that pull in out-of-cluster findings.
@@ -46,6 +47,20 @@ SEVERITY_ORDER = "CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN
 
 def load_map(path: Path | None = None) -> dict:
     return json.loads((path or FAMILY_MAP).read_text())
+
+
+def holdout_documents(path: Path | None = None) -> list[str]:
+    """`source:external_id` of evaluation contests that must never reach a dossier."""
+    path = path or HOLDOUT
+    if not path.exists():
+        return []
+    return [f"{d['source']}:{d['external_id']}" for d in json.loads(path.read_text())["documents"]]
+
+
+def _not_holdout() -> str:
+    held = holdout_documents()
+    quoted = ",".join("'" + h.replace("'", "''") + "'" for h in held)
+    return f"AND d.source || ':' || d.external_id NOT IN ({quoted})" if held else ""
 
 
 def _clip(text: str | None, limit: int) -> str:
@@ -91,7 +106,7 @@ def _cluster_findings(conn, run: str, cluster: int, severe_cap: int, other_cap: 
         FROM finding_clusters fc
         JOIN findings f ON f.uid = fc.finding_uid JOIN reports r ON r.id = f.report_id
         JOIN documents d ON d.id = r.document_id
-        WHERE fc.run = ? AND fc.cluster = ? AND f.severity {{cond}}
+        WHERE fc.run = ? AND fc.cluster = ? AND f.severity {{cond}} {_not_holdout()}
         ORDER BY {SEVERITY_ORDER}, {SOURCE_RANK}, fc.similarity DESC LIMIT ?
     """
     taken: list[frozenset] = []
@@ -152,9 +167,9 @@ def _tagged_outside_clusters(conn, run, family, clusters, seen, limit) -> list[s
     rows = conn.execute(
         f"""
         SELECT f.uid, f.title, f.severity, f.description, f.body, f.recommendation, r.firm, r.protocol, r.report_date
-        FROM findings f JOIN reports r ON r.id = f.report_id
+        FROM findings f JOIN reports r ON r.id = f.report_id JOIN documents d ON d.id = r.document_id
         LEFT JOIN finding_clusters fc ON fc.finding_uid = f.uid AND fc.run = ?
-        WHERE f.duplicate_of IS NULL AND f.severity IN ('critical', 'high') AND ({tag_filter})
+        WHERE f.duplicate_of IS NULL AND f.severity IN ('critical', 'high') AND ({tag_filter}) {_not_holdout()}
           AND (fc.cluster IS NULL OR fc.cluster NOT IN ({','.join('?' * len(clusters))}))
         ORDER BY {SEVERITY_ORDER}, length(f.description) DESC
         LIMIT ?

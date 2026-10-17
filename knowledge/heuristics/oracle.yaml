@@ -1,0 +1,1104 @@
+family: oracle
+version: 1
+summary: >
+  Bugs in how contracts obtain, validate, scale and compose external or
+  internally-maintained prices: Chainlink/Pyth/RedStone/API3 feeds, keeper- or
+  bot-pushed caches, request/commit versioned oracles, LP/BPT and share-price
+  oracles, and hardcoded pegs. The recurring failure is that the number the
+  protocol multiplies by is not what it believes it is: wrong units or
+  decimals, too old, outside the feed's valid range, chosen by the attacker,
+  or computed from a model that does not match the asset.
+specialist_brief: >
+  First build a price map: every function that returns a price or value
+  (getPrice, latestAnswer/latestRoundData, getPriceUnsafe/getPriceNoOlderThan,
+  peek/get/read, assetPrice, convertToAssets used as collateral price,
+  getRate, totalValue/TVL) and every consumer of it (borrow/LTV checks,
+  liquidation, mint/redeem, swap amount, fees, settlement). For each source,
+  write down (1) the units: feed decimals, token decimals and the intended
+  output precision, and re-derive the formula by dimensional analysis with
+  a 6-decimal and an 18-decimal token and an 8- and 18-decimal feed; (2) which
+  return values are checked: answer > 0, updatedAt vs a per-feed heartbeat,
+  min/maxAnswer, sequencer uptime on L2, Pyth exponent/publishTime; (3) who
+  can update or select the price (anyone with signed data, a keeper, the
+  borrower, the admin) and whether they can choose which observation is used;
+  (4) what happens when the source reverts, returns 0, is removed or is being
+  switched. Then check composite oracles (A/B * B/USD, LP and BPT pricing,
+  share-price oracles) for model errors. Spot-price/flash-loan manipulation of
+  AMM reserves belongs to the price-manipulation-mev specialist; only report it
+  here when the bug is in the oracle's own accounting (e.g. an accumulator not
+  updated on every path). Ignore generic "oracle is a trusted dependency"
+  remarks and the deprecated answeredInRound check on its own unless a real
+  missing freshness check exists.
+triggers:
+  - "latestRoundData("
+  - "latestAnswer("
+  - "AggregatorV3Interface"
+  - "FeedRegistry / registry.latestRoundData(base, quote)"
+  - "getPriceUnsafe / getPriceNoOlderThan / updatePriceFeeds (Pyth)"
+  - "getOracleNumericValuesFromTxMsg / RedstoneConsumerBase"
+  - "sequencerUptimeFeed"
+  - "decimals() used next to a price"
+  - "getRate() / getActualSupply / getVirtualSupply (Balancer BPT)"
+  - "IOracle / PriceOracle / getUnderlyingPrice / getAssetPrice"
+  - "commitRequested / oracle.at( / OracleVersion"
+  - "observe( / consult( / cumulativePrice / TWAP"
+  - "1e8 / 1e10 / 1e12 / 1e18 / 1e30 constants next to a price"
+variants:
+  - id: ORC-01
+    name: Feed decimals hardcoded or assumed instead of read per feed
+    severity: high
+    root_cause: >
+      The code assumes every price feed has a fixed number of decimals
+      (usually 8 for USD feeds, 18 for ETH feeds) and scales with a constant
+      (`* 1e10`, `/ 100`, `* 1e12`) or uses one feed's decimals for another.
+      Feeds with different decimals (AMPL/USD has 18, RedStone and API3
+      defaults differ, ETH-quoted feeds have 18) yield prices off by orders of
+      magnitude; two sources compared without normalisation make a deviation
+      check always fail or always pass.
+    preconditions:
+      - The oracle supports more than one feed, or feeds are configurable by an admin.
+      - The scaling factor is a literal or a single stored value, not derived from each feed's decimals().
+    code_signals:
+      - "uint256(answer) * 1e10 or * 1e12 with a comment 'chainlink is 8 decimals'"
+      - "price / 100 or price * 10**(18-8)"
+      - "divUintUint / mulWad on raw feed answers that are not 1e18"
+      - "two oracles' answers subtracted or compared (absDiff, deviation bps) without normalising"
+      - "ethUsdFeed.decimals() used to scale tokenUsdFeed's answer"
+      - "10 ** (36 - feedDecimals - tokenDecimals) that underflows if the sum exceeds 36"
+    questions:
+      - For each feed this oracle can be configured with, where is that feed's decimals() read, and is the result applied to that same feed's answer?
+      - If two price sources are combined (divided, averaged, compared for deviation), are both normalised to the same precision first?
+      - Does any literal (1e10, 1e12, 100) encode an assumption about feed decimals, and is that assumption enforced in setFeed/constructor?
+      - Can the normalisation exponent underflow or overflow for a high-decimals feed or token (e.g. 36 - 18 - 24)?
+    invariant: >
+      For every supported feed, the oracle output for an asset worth $X equals
+      X scaled to the documented output precision, independent of the feed's
+      native decimals.
+    false_positive_guards:
+      - setFeed/constructor requires feed.decimals() == the assumed value, so a mismatched feed cannot be configured.
+      - The protocol supports exactly one hardcoded feed address whose decimals match the constant.
+      - The scaling reads decimals() dynamically per feed.
+    exploit_scenario: >
+      An oracle prices tokens in ETH as tokenUsd * 1e18 / ethUsd, assuming
+      both feeds have 8 decimals. Governance lists a token whose USD feed has
+      18 decimals; its price is reported 1e10 times too high. An attacker
+      deposits a small amount of it as collateral and borrows the entire pool.
+    poc_recipe:
+      - Deploy a MockV3Aggregator with 18 decimals for the token and 8 decimals for the reference feed (or fork mainnet with a real non-8-decimal feed).
+      - Configure the oracle with both feeds through the admin path.
+      - Call getPrice and assert it differs from the expected 1e18-scaled value by 10**(18-8).
+      - Deposit 1 token as collateral and borrow; assert borrowed value exceeds collateral value.
+    fix: >
+      Read decimals() for each feed at configuration time, store it per feed,
+      and normalise every answer to a single internal precision before any
+      arithmetic or comparison; handle exponents above the target precision by
+      dividing.
+    protocol_types: [lending, stablecoin, dex, any]
+    examples:
+      - "sherlock:2022-08-sentiment-judging:0:1:H-2"
+      - "code4rena:2022-02-hubble-findings:0:7:M-05"
+      - "pashov:solo/md/Bloom-security-review.md:0:0:C-01"
+      - "pashov:team/md/ReyaNetwork-security-review.md:0:2:C-03"
+      - "sherlock:2025-07-malda-judging:0:14:M-14"
+      - "sherlock:2023-05-USSD-judging:0:3:H-4"
+      - "code4rena:2022-10-inverse-findings:0:14:M-15"
+
+  - id: ORC-02
+    name: Token decimals ignored when converting amount and price to value
+    severity: high
+    root_cause: >
+      A USD (or quote) value is computed as amount * price / 10**priceDecimals
+      without dividing by 10**tokenDecimals, or a payment/stablecoin is assumed
+      to have 18 decimals. Values of 6- and 18-decimal tokens end up on
+      different scales, so TVL, collateral, purchase or mint amounts are
+      wrong by 1e12 or more. Pyth-style prices additionally carry an exponent
+      that must be applied.
+    preconditions:
+      - The protocol accepts or values more than one token, or a token whose decimals differ from the precision constant.
+      - The value formula omits the token's decimals or the price exponent.
+    code_signals:
+      - "balanceOf(x) * price / 10**oracle.decimals() with no asset.decimals()"
+      - "ACCURACY = 1e18 applied to USDC/USDT amounts"
+      - "amountOfWei * ethPrice / 1e8 (missing / 1e18)"
+      - "Pyth price.price used without price.expo"
+      - "preview/convert functions mixing paymentToken amount and 6-decimal share token"
+      - "decimals of the wrong token (token1 vs token0) in a mixed-oracle formula"
+    questions:
+      - For each amount * price product, what are the units of each factor, and does the result divide by the amount's token decimals?
+      - Which tokens can be passed here, and what does the formula return for 1 unit of a 6-decimal token versus an 18-decimal token of equal value?
+      - If the price source has an exponent (Pyth expo, Balancer scaling factor), where is it applied?
+      - In a two-token formula, is each decimals() read from the token whose amount it scales?
+    invariant: >
+      Two positions of equal market value in tokens of different decimals are
+      assigned equal value by the protocol.
+    false_positive_guards:
+      - The protocol only ever handles one token, or all supported tokens are verified at listing to have the assumed decimals (and this is enforced on-chain).
+      - The price feed itself is per-raw-unit (e.g. Compound-style price scaled by 1e(36-decimals)) and the formula is consistent with that convention.
+    exploit_scenario: >
+      A vault aggregates TVL across WBTC (8 decimals) and WETH (18 decimals)
+      as balance * price / 1e8. WETH is overvalued 1e10 times relative to
+      WBTC; a derivative token priced from this TVL can be minted cheaply or
+      redeemed for far more than deposited.
+    poc_recipe:
+      - Deploy two mock tokens with 6 and 18 decimals and mock feeds returning the same USD price.
+      - Deposit equal-value amounts of each and read the protocol's value/TVL/mint output.
+      - Assert the two values differ by 10**12 (or the decimals gap).
+      - Show the economic effect, e.g. purchase/mint with the mis-scaled token yields far more output than its value.
+    fix: >
+      Normalise every amount to 18 decimals (amount * 10**(18 - tokenDecimals))
+      and every price to 18 decimals before multiplying, and apply price
+      exponents explicitly; add tests with 6-, 8- and 18-decimal tokens.
+    protocol_types: [lending, vault, launchpad, stablecoin, any]
+    examples:
+      - "shieldify:Dyad-Security-Review.md:0:0:C-01"
+      - "x23:x23:1015:0:erroneous-decimal-handling-in-token-purchase-function"
+      - "x23:x23:3177:1:F-2023-1440"
+      - "x23:x23:1629:33:wrong-price-calculation-from-gold-to-usdc"
+      - "pashov:team/md/Dinari-security-review_2024-12-07.md:0:0:H-01"
+      - "x23:x23:781:5:incorrect-mathematical-operation"
+      - "sherlock:2024-10-debita-judging:0:13:M-9"
+      - "code4rena:2022-12-caviar-findings:0:4:M-02"
+
+  - id: ORC-03
+    name: Scaling error in a derived or composite price (double scaling, wrong denominator, inverted ratio)
+    severity: high
+    root_cause: >
+      An oracle that derives a price from other quantities (chained feeds,
+      pool quotes, exchange rates, LP reserves, rate providers) applies a
+      scale factor twice, divides by the wrong precision (token precision
+      instead of oracle precision, totalSupply instead of the denominator),
+      inverts a ratio, or assumes a token ordering in a pool. The result is a
+      price that is consistently too large or too small by a fixed factor.
+    preconditions:
+      - The price is computed in-contract from two or more inputs rather than read directly.
+      - At least one input's precision or orientation (base/quote, token0/token1) is implicit.
+    code_signals:
+      - "10 ** inBase where inBase is already 10 ** decimals"
+      - "priceIn * priceOut / 10 ** source.decimals (token decimals instead of oracle decimals)"
+      - "the same 1e24/1e18 factor applied in a helper and again in the caller"
+      - "(totalReserve * 1e18) / totalSupply when totalReserve is already 1e18-scaled"
+      - "pool price used with decimals hardcoded to one token regardless of token0/token1 order"
+      - "x * PRICE_PRECISION / price vs x * price / PRICE_PRECISION inconsistency between modules"
+      - "admin weight/parameter used with a fixed precision constant but not bounded by it"
+    questions:
+      - Writing the units next to each term, does the final expression have exactly the documented output precision?
+      - For chained prices (A->B->C), is each hop divided by that hop's oracle precision rather than a token's decimals?
+      - If a DEX pool or getPool mapping is used, does the code handle both token orderings, and does the price direction match what callers expect?
+      - Is the same scaling constant applied in more than one function along the call path?
+      - Do two modules that compute the same quantity (bad debt in USD, rate vs market price) use the same normalisation?
+    invariant: >
+      Oracle output equals an independently computed reference price (e.g.
+      from Chainlink or the pool's own quote) within rounding, for every
+      supported configuration and token ordering.
+    false_positive_guards:
+      - A unit test with real values compares the output against an independent reference and passes for each configuration.
+      - The apparently double factor is cancelled by a matching division elsewhere on the same path.
+    exploit_scenario: >
+      A composite oracle chains USDC->DAI->USDT and divides each hop by the
+      source token's decimals instead of the oracle's 18 decimals. 1 USDC is
+      priced at 1e12 USDT; a borrower posts USDC collateral and drains USDT
+      from the lending pool.
+    poc_recipe:
+      - Fork mainnet or deploy mocks with realistic decimals and prices for each hop.
+      - Call the derived oracle and an independent reference (direct feed or pool quote) for the same pair.
+      - Assert the ratio between them is a power of ten or the inverse of the expected price.
+      - Use the mis-priced asset in the consuming function (borrow, mint, withdraw) and assert value extraction or a permanent revert.
+    fix: >
+      Define the precision and orientation of every intermediate value,
+      normalise once at the boundary, derive token ordering from the pool,
+      bound admin parameters to their precision constants, and test against
+      external reference prices.
+    protocol_types: [lending, stablecoin, yield, dex]
+    examples:
+      - "pashov:team/md/TapiocaDAO-security-review.md:0:0:C-01"
+      - "code4rena:2021-08-yield-findings:0:0:H-01"
+      - "x23:x23:1285:14:libusdoracle-will-compromise-beanstalk-peg-due-to-wrong-price-and-dos"
+      - "sherlock:2024-12-plaza-finance-judging:0:3:H-4"
+      - "sherlock:2024-06-leveraged-vaults-judging:0:8:H-9"
+      - "x23:x23:621:10:multiple-calculation-mistakes-in-the-findpricesclearbuffer-function"
+      - "sherlock:2023-02-blueberry-judging:0:12:M-3"
+      - "code4rena:2023-05-venus-findings:0:5:M-05"
+
+  - id: ORC-04
+    name: Feed answer used without a freshness check
+    severity: medium
+    root_cause: >
+      The contract reads latestRoundData()/latestAnswer()/getPriceUnsafe() or
+      a provider's (price, timestamp) struct and uses the price without
+      comparing updatedAt/publishTime to block.timestamp. Checks that look like
+      freshness checks (updatedAt != 0, answeredInRound >= roundId) do not
+      bound the age. When the feed stops updating, borrows, liquidations and
+      mints use an outdated price.
+    preconditions:
+      - A price is read from an external feed and used to move value.
+      - No comparison of the feed timestamp against block.timestamp with a bounded maximum age exists on that path.
+    code_signals:
+      - "(, int256 price, , , ) = feed.latestRoundData();"
+      - "feed.latestAnswer() (deprecated, no timestamp)"
+      - "require(updatedAt != 0) / require(answeredInRound >= roundId) as the only staleness check"
+      - "pyth.getPriceUnsafe(id) with no publishTime check"
+      - "oracle wrapper exposes getAssetPriceWithStalenessCheck but callers use getAssetPrice"
+      - "NodeOutput / PriceData struct with a timestamp field that is never read"
+    questions:
+      - On every path that consumes this price, which line compares the feed's timestamp to block.timestamp, and with what maximum age?
+      - Is the maximum age at least as strict as the feed's heartbeat (and not just != 0)?
+      - Are there two oracle getters (checked and unchecked), and which one do value-moving functions call?
+      - For Pyth, is getPriceNoOlderThan (or an explicit publishTime check) used, and are prices on this chain actually pushed by someone?
+    invariant: >
+      No value-moving operation uses a price whose source timestamp is older
+      than the configured maximum age for that feed.
+    false_positive_guards:
+      - The feed timestamp is checked in a shared internal function that every consumer calls.
+      - The price is only used in a view/UI helper that never moves funds.
+      - The consumer deliberately tolerates staleness and the documentation/threat model accepts it (e.g. a fixed-rate redemption oracle that never changes).
+    exploit_scenario: >
+      A lending market prices collateral via latestRoundData() ignoring
+      updatedAt. During a market crash the feed stops updating; the collateral
+      is still valued at the old high price. An attacker buys the collateral
+      on the market and borrows against it at the stale price, leaving bad
+      debt.
+    poc_recipe:
+      - Deploy a mock aggregator (or vm.mockCall on the real one) returning a valid price with updatedAt = block.timestamp - 7 days.
+      - vm.warp forward and call the consuming function (borrow/mint/liquidate).
+      - Assert it succeeds and uses the stale price instead of reverting.
+      - Optionally compare to the outcome with a fresh lower price to quantify the loss.
+    fix: >
+      Require block.timestamp - updatedAt <= maxAge[feed] (per feed, matched to
+      its heartbeat) on every consumer path; use getPriceNoOlderThan for Pyth;
+      replace latestAnswer with latestRoundData.
+    protocol_types: [lending, stablecoin, perps, any]
+    examples:
+      - "sherlock:2023-05-USSD-judging:0:11:M-1"
+      - "code4rena:2022-07-juicebox-findings:0:0:H-01"
+      - "code4rena:2024-07-benddao-findings:0:8:M-01"
+      - "code4rena:2022-10-inverse-findings:0:16:M-17"
+      - "pashov:team/md/Elytra-security-review_2025-07-10.md:0:7:M-01"
+      - "pashov:team/md/ReyaNetwork-security-review.md:0:6:M-03"
+      - "sherlock:2024-12-mach-finance-judging:0:0:M-1"
+      - "x23:x23:626:0:ambiguous-third-party-integration"
+
+  - id: ORC-05
+    name: Staleness threshold mismatched to feed heartbeat (global or hardcoded window)
+    severity: medium
+    root_cause: >
+      A freshness check exists but uses one global or hardcoded window for all
+      feeds, or a window equal to the exact update frequency. Feeds have very
+      different heartbeats (1h for ETH/USD, 24h for many others): a short
+      window makes slow feeds revert permanently (DoS of borrows, repayments,
+      liquidations), a long window accepts hours-old prices for fast feeds.
+    preconditions:
+      - Multiple feeds share the same maxAge, or maxAge is a constant.
+      - At least one feed's heartbeat differs from the constant.
+    code_signals:
+      - "if (block.timestamp - updatedAt > 1 hours) revert StalePrice();"
+      - "single STALE_DATA_TIMEOUT / stalePeriod for all assets"
+      - "age <= pricing_frequency_seconds with no grace margin"
+      - "maxAge not settable per feed"
+    questions:
+      - What is the heartbeat of each feed that can be configured, and is the maximum age stored per feed?
+      - With the configured window, does any listed feed regularly exceed it during normal operation (heartbeat > window)?
+      - Is there any margin for normal update latency, or does a single late update halt the protocol?
+      - Which operations revert when the check fails, and does that include repay/add-collateral/liquidate?
+    invariant: >
+      Under normal feed operation every listed feed passes the freshness
+      check, and a feed that missed its heartbeat fails it.
+    false_positive_guards:
+      - The protocol supports a single feed and the constant equals that feed's heartbeat plus a margin.
+      - maxAge is configurable per feed and validated on configuration.
+    exploit_scenario: >
+      A protocol enforces 1-hour freshness on every Chainlink feed. A
+      collateral asset's feed has a 24-hour heartbeat and 1% deviation; on a
+      quiet day it is not updated for 20 hours, so all borrow, repay and
+      liquidation calls for that asset revert and unhealthy positions cannot be
+      liquidated.
+    poc_recipe:
+      - Fork a chain with a real feed whose heartbeat exceeds the hardcoded window (or mock updatedAt = now - heartbeat + 1).
+      - Call a function that reads the price and assert it reverts with the stale error despite the feed operating normally.
+      - Show a time-critical action (liquidation, repay) is blocked during that period.
+    fix: >
+      Store a per-feed maximum age equal to the feed's heartbeat plus a small
+      buffer, validate it on configuration, and test it against published
+      heartbeats.
+    protocol_types: [lending, perps, any]
+    examples:
+      - "x23:x23:1751:8:incorrect-oracle-staleness-period-leads-to-price-feed-dos"
+      - "pashov:team/md/Omo-security-review_2025-01-25.md:0:22:M-04"
+      - "x23:x23:1841:20:oracle-price-staleness-check-lacks-grace-period-for-minor-update-delays"
+      - "code4rena:2022-09-y2k-finance-findings:0:21:M-13"
+
+  - id: ORC-06
+    name: Cached or pushed price stored without the source timestamp
+    severity: high
+    root_cause: >
+      The protocol keeps its own price cache, updated by a keeper, bot,
+      feeder role or callback, and either records block.timestamp of the
+      update instead of the time the price was observed, or records nothing
+      and never checks age before use. Delayed or stalled updates are treated
+      as fresh, and users can trade against a cache they know is behind the
+      market (mint at old price, burn after update).
+    preconditions:
+      - A storage variable holds a price/rate/pricePerShare updated by a separate transaction.
+      - The read path does not compare the time the price was produced with block.timestamp, or that time is overwritten with the time of storage.
+    code_signals:
+      - "lastUpdated = block.timestamp inside feed_prices/setPrice/updatePrice"
+      - "pricePerShare updated by updatePricePerShare() and used in mint/burn without age check"
+      - "performUpkeep caches prices with no timestamp"
+      - "priceInfo.lastTimeStamp[id] = block.timestamp; then isRateTimeout(id)"
+      - "FastPriceFeed / single PRICE_UPDATE_ROLE updater"
+    questions:
+      - When the cached price is written, which timestamp is stored, the source's observation time or the block time of the write?
+      - Is the timeout check performed before or after the cache's timestamp is refreshed?
+      - On read, is there a maximum age, and what happens if the updater stalls for a day?
+      - Can a user observe that the cache is behind the market and trade at it, then exit after the update?
+    invariant: >
+      The age of a cached price used by the protocol is measured from when the
+      underlying price was observed, and operations revert or switch source
+      when that age exceeds the limit.
+    false_positive_guards:
+      - The cache stores the provider's own timestamp and every consumer enforces a maximum age on it.
+      - The cached value is updated atomically in the same transaction as every consumer (no separate update step).
+    exploit_scenario: >
+      A wrapped token converts shares at a pricePerShare that an off-chain bot
+      updates. The bot stalls for two days while the underlying appreciates.
+      An attacker mints wrapped tokens at the stale low price, waits for the
+      update, and burns them at the new price, extracting the difference from
+      other holders.
+    poc_recipe:
+      - Set the cached price via the updater role, then vm.warp far beyond a reasonable window without updating.
+      - Call mint/borrow using the cached price and assert it succeeds.
+      - Update the price via the updater and redeem; assert profit equals the price delta.
+      - For timestamp-overwrite bugs, submit an old price through the feeder and assert it is reported as fresh.
+    fix: >
+      Store the source's observation timestamp alongside the price, reject
+      updates older than the stored one, and enforce a maximum age on every
+      read; consider reading the source directly instead of caching.
+    protocol_types: [lending, stablecoin, wrapped-token, perps, dex]
+    examples:
+      - "code4rena:2022-02-anchor-findings:0:1:H-02"
+      - "x23:x23:618:12:data-consistency-3"
+      - "code4rena:2021-10-badgerdao-findings:0:2:H-03"
+      - "x23:x23:902:2:TOB-SALTY-11"
+      - "x23:x23:914:7:fastpricefeed-relies-on-centralized-updater"
+      - "x23:x23:902:3:TOB-SALTY-12"
+
+  - id: ORC-07
+    name: Pull-oracle update data chosen by the caller (price selection and same-tx arbitrage)
+    severity: high
+    root_cause: >
+      With pull oracles (Pyth, RedStone, Stork, signed keeper prices) the
+      price enters the chain inside the user's or keeper's transaction. If the
+      contract accepts any validly signed observation within a window, lets
+      the caller skip the update or pass data for another feed, allows more
+      than one update per block, or does not reject duplicate indexes, the
+      caller chooses which price the protocol uses and can trade, update to a
+      different observation, and close in one transaction.
+    preconditions:
+      - Price update payloads are supplied as calldata by an untrusted user or keeper.
+      - The contract does not enforce that the price used is the latest available and monotonic, or that the update targets the needed feed.
+    code_signals:
+      - "updatePriceFeeds(priceUpdateData) with user-supplied bytes[] and no check of the feed ids"
+      - "getOracleNumericValuesFromTxMsg in a public updatePrice() callable repeatedly"
+      - "priceTimestamp = block.timestamp - THREE_MINUTES (actual observation time unknown)"
+      - "fulfillOracleQuery / updatePrice callable more than once per block"
+      - "keeper modifier updatePythPrice(priceUpdateData) where empty data is accepted"
+      - "signed price arrays with index fields and no duplicate-index check"
+    questions:
+      - Who supplies the price payload, and can they choose between several valid observations (older vs newer within the validity window)?
+      - Can the caller pass an empty payload or a payload for an unrelated feed and still execute with the previously stored price?
+      - Can the price be updated twice in the same block or transaction, with a trade in between?
+      - Is the observation timestamp required to be strictly newer than the last accepted one (and is that requirement itself a DoS for honest slower submitters)?
+    invariant: >
+      Within one transaction a user cannot both act at one observed price and
+      switch the protocol to a different observed price, and the price used is
+      no older than the maximum age for the requested feed.
+    false_positive_guards:
+      - Only a trusted, whitelisted keeper can submit prices and orders are settled at a price strictly after the order's creation (delayed-order model).
+      - The contract requires publishTime > lastPublishTime and checks the feed id of every update against the asset being used.
+    exploit_scenario: >
+      A lending protocol lets anyone call updatePrice() with RedStone signed
+      data valid for 3 minutes. An attacker holding two signed payloads (old
+      high price, new low price) updates to the high price, borrows against
+      collateral, then updates to the low price and liquidates or redeems,
+      repeating within one transaction.
+    poc_recipe:
+      - Build two valid signed payloads (or mock the verifier) with different prices and timestamps inside the validity window.
+      - In one test transaction, update with payload A, perform the value-moving action, update with payload B, reverse the action.
+      - Assert the attacker's balance increased and that both updates were accepted in the same block.
+      - For omitted-update variants, call the entry point with empty or wrong-feed update data and assert the stale stored price was used.
+    fix: >
+      Require monotonically newer observations, at most one update per block
+      per feed, verify the feed id of the supplied data matches the asset used,
+      settle user orders at a price published after the order, and restrict
+      keepers or validate their payloads.
+    protocol_types: [perps, lending, dex]
+    examples:
+      - "sherlock:2024-08-sentiment-v2-judging:0:0:H-1"
+      - "pashov:team/md/Nabla-security-review.md:0:8:M-08"
+      - "sherlock:2023-12-flatmoney-judging:0:5:H-6"
+      - "pashov:team/md/ReyaNetwork-security-review-July.md:0:0:M-01"
+      - "sherlock:2023-02-gmx-judging:0:54:M-34"
+      - "x23:x23:60:2:oracle-updates-can-be-manipulated-to-perform-atomic-front-running-attack"
+      - "sherlock:2024-08-velar-artha-judging:0:6:M-5"
+
+  - id: ORC-08
+    name: Invalid answer not rejected (zero, negative, incomplete round, unsafe cast)
+    severity: medium
+    root_cause: >
+      The int256 answer is cast to uint256 without checking > 0, a zero price
+      is accepted or later used as a divisor, or a missing/removed feed
+      silently returns 0 or a default value. Negative answers wrap to huge
+      numbers; zero prices make collateral worthless or cause division by
+      zero DoS; defaults such as 1 wei misprice assets.
+    preconditions:
+      - The raw answer flows into arithmetic without a positivity check, or the code divides by a price.
+      - A missing or removed feed does not revert.
+    code_signals:
+      - "uint256(answer) / answer.toUint256() without require(answer > 0)"
+      - "x / price where price comes from an external oracle with no zero check"
+      - "if (feed == address(0)) return 1 / default price"
+      - "payoff transformations that can make price cross zero"
+      - "only (price, updatedAt) checked, roundId/startedAt ignored with getRoundData"
+    questions:
+      - What does the code do if the feed returns 0 or a negative value, and does any path divide by the price?
+      - Is the int-to-uint conversion checked or SafeCast-based?
+      - If a feed is unset or removed while the asset is still supported, does the price function revert or return a default?
+      - Do callers expect errors as 0 (Compound style) or as reverts, and does the oracle match that convention?
+    invariant: >
+      Every price used for accounting is strictly positive and comes from a
+      configured, completed round; otherwise the call reverts or uses an
+      explicit fallback.
+    false_positive_guards:
+      - SafeCast.toUint256 is used and a zero check precedes any division.
+      - A zero price is explicitly handled (e.g. treated as market closed) and that handling is safe.
+    exploit_scenario: >
+      A feed malfunctions and returns -1. The oracle casts it to uint256,
+      producing 2^256-1, and the protocol values the attacker's dust
+      collateral at an astronomical price, letting them borrow everything.
+    poc_recipe:
+      - vm.mockCall the feed's latestRoundData to return answer = 0 and then answer = -1.
+      - Call the consumer (getPrice, borrow, sunrise/update) for each case.
+      - Assert it does not revert and returns 0 / a wrapped huge value, or that a division-by-zero blocks a critical path.
+    fix: >
+      Require answer > 0 (and within bounds), use SafeCast, revert on missing
+      feeds, and guard divisions; follow the consumer's error convention.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:3177:2:F-2023-1443"
+      - "code4rena:2022-04-jpegd-findings:0:14:M-06"
+      - "x23:x23:1291:9:spe-2-oracles-are-not-checked-for-validity-or-staleness"
+      - "x23:x23:982:3:chainlink-oracle-could-process-stale-and-incorrect-data"
+      - "sherlock:2022-11-isomorph-judging:0:15:M-7"
+      - "x23:x23:945:31:purpose-of-removing-price-feed-unclear"
+      - "sherlock:2023-05-perennial-judging:0:4:M-4"
+      - "x23:x23:697:23:protocol-may-use-incorrect-prices"
+
+  - id: ORC-09
+    name: Chainlink minAnswer/maxAnswer circuit breaker not handled
+    severity: medium
+    root_cause: >
+      Some Chainlink aggregators clamp the reported answer to a configured
+      minAnswer/maxAnswer. If the real price falls below minAnswer (LUNA-style
+      crash) the feed keeps returning minAnswer, and the protocol continues to
+      value the asset at that floor. The consumer does not compare the answer
+      with the aggregator bounds.
+    preconditions:
+      - The protocol consumes a Chainlink aggregator (directly or via the Feed Registry) whose underlying aggregator has min/max bounds.
+      - The asset can plausibly crash below the bound (volatile or depeg-prone collateral).
+    code_signals:
+      - "registry.latestRoundData(base, quote) with only price > 0 checked"
+      - "no read of aggregator.minAnswer()/maxAnswer() or protocol-configured min/max price"
+    questions:
+      - Which aggregator backs this feed, and does it have non-trivial minAnswer/maxAnswer?
+      - Does the code revert or switch to a fallback when the answer is at or beyond those bounds?
+      - What can a user do with an asset whose market price is far below the reported floor (deposit as collateral, mint)?
+    invariant: >
+      The protocol never values an asset at a clamped circuit-breaker price;
+      answers at the bounds cause a revert or a fallback.
+    false_positive_guards:
+      - The aggregator has no effective bounds (newer feeds have minAnswer = 1 and huge maxAnswer).
+      - The asset cannot be newly deposited or borrowed against when the feed is at its bounds (e.g. markets paused by a separate guard).
+    exploit_scenario: >
+      Collateral token X crashes to $0.01 but its aggregator's minAnswer is
+      $0.10. An attacker buys X cheaply, deposits it valued at $0.10 and
+      borrows stablecoins, leaving bad debt (as happened to Venus during the
+      LUNA collapse).
+    poc_recipe:
+      - Fork mainnet and read minAnswer from the aggregator behind the proxy.
+      - vm.mockCall the aggregator to return minAnswer while the "market" price is 10x lower.
+      - Deposit collateral at the market price and borrow; assert borrow value exceeds the market value of collateral.
+    fix: >
+      Configure per-asset min/max acceptable prices (strictly inside the
+      aggregator bounds) and revert or use a fallback oracle when the answer
+      reaches them.
+    protocol_types: [lending, stablecoin]
+    examples:
+      - "sherlock:2023-05-USSD-judging:0:17:M-7"
+      - "sherlock:2023-05-ironbank-judging:0:2:M-2"
+      - "sherlock:2023-02-blueberry-judging:0:25:M-16"
+
+  - id: ORC-10
+    name: L2 sequencer uptime not checked
+    severity: medium
+    root_cause: >
+      On optimistic rollups (Arbitrum, Optimism, Base) Chainlink feeds stop
+      updating when the sequencer is down, while users can still force
+      transactions via L1. The contract does not consult the sequencer uptime
+      feed or apply a grace period after it comes back, so stale prices look
+      valid and positions cannot be fairly managed on restart.
+    preconditions:
+      - The protocol is deployed on an L2 with a centralised sequencer.
+      - Chainlink (or similar push) feeds price value-moving operations.
+    code_signals:
+      - "no sequencerUptimeFeed / isSequencerActive in the oracle"
+      - "deployment scripts or README naming Arbitrum/Optimism/Base"
+      - "latestRoundData without a preceding sequencer status check"
+    questions:
+      - Which chains is this deployed on, and does any of them have a sequencer?
+      - Before using a price, does the oracle read the sequencer uptime feed and revert if answer == 1?
+      - After the sequencer restarts, is there a grace period (startedAt + GRACE_PERIOD) before liquidations resume?
+    invariant: >
+      No price-dependent action executes while the sequencer is down or within
+      the grace period after it restarts.
+    false_positive_guards:
+      - Deployment is L1-only or on a chain without a sequencer uptime feed and the risk is documented.
+      - The freshness check is tight enough that any sequencer outage makes prices fail it, and a restart grace period exists elsewhere.
+    exploit_scenario: >
+      The Arbitrum sequencer halts while ETH drops 20%. When it resumes, the
+      feed still reports the old price for a few blocks; a user who forced a
+      borrow through L1 or acts first after restart borrows against collateral
+      at the stale higher price.
+    poc_recipe:
+      - Deploy a mock sequencer uptime feed and a mock price feed; set sequencer answer = 1 (down).
+      - Call borrow/liquidate and assert it succeeds using the stale price.
+      - Set sequencer back up with startedAt = block.timestamp and assert actions are not blocked during the grace period.
+    fix: >
+      Read the Chainlink L2 sequencer uptime feed, revert when it reports down,
+      and enforce a grace period after it comes back before using prices.
+    protocol_types: [lending, perps, any]
+    examples:
+      - "sherlock:2023-02-gmx-judging:0:45:M-25"
+      - "sherlock:2023-05-Index-judging:0:5:M-4"
+      - "code4rena:2024-07-benddao-findings:0:19:M-12"
+      - "sherlock:2023-02-bond-judging:0:2:M-3"
+
+  - id: ORC-11
+    name: Oracle failure handling (no fallback, broken fallback, over-strict sanity bounds)
+    severity: medium
+    root_cause: >
+      When the primary source reverts, goes stale or returns an out-of-range
+      value, the protocol either reverts in every function (including repay,
+      add-collateral and liquidation), or relies on a fallback path that can
+      never succeed (self-comparison condition, fallback oracles that are never
+      updated, preferred oracle never refreshed), or a sanity bound rejects
+      legitimate large moves (slashing, crashes) and freezes the old price.
+    preconditions:
+      - Price reads are on the critical path of risk-reducing operations, or a fallback/sanity mechanism exists.
+    code_signals:
+      - "if (value > value) ... fallback assignment (always false)"
+      - "canUpdateTokenPrices() returns false / updateTokenPrices() is a no-op"
+      - "updateTokenPrices loops over fallbackOracles only"
+      - "max price change per update (e.g. 50%) causing revert or circuit-breaker state"
+      - "try/catch around oracle that treats empty revert data as out-of-gas"
+      - "single stale feed reverting a function that iterates over all currencies"
+      - "unbounded registered pairs loop in oracle update()"
+    questions:
+      - If the primary feed reverts or is stale, which user operations revert, and are repay, deposit-collateral and liquidation among them?
+      - Can the fallback branch actually execute (evaluate its condition with concrete values), and is the fallback source itself kept fresh?
+      - Does a per-update deviation/sanity bound ever reject a legitimate move (slashing, crash), and what price is used while it does?
+      - Does one stale asset feed block operations on unrelated assets?
+    invariant: >
+      A single failed or extreme price source cannot freeze risk-reducing
+      operations or pin the protocol to an outdated price indefinitely.
+    false_positive_guards:
+      - Reverting is the intended safe behaviour and an admin/guardian path with a timelock exists to switch sources, and liquidation is not affected.
+      - The fallback branch is tested and reachable.
+    exploit_scenario: >
+      An LST oracle bounds each update to a 5% decrease. A slashing event
+      drops the true rate 20%; every update reverts, the oracle stays at the
+      pre-slash rate, and holders redeem at the inflated price, draining
+      remaining holders.
+    poc_recipe:
+      - Make the primary source revert (vm.mockCallRevert) or return a value outside the sanity bound.
+      - Call repay/addCollateral/liquidate and assert they revert, or call the fallback path and assert it never produces a price.
+      - For sanity-bound bugs, push a legitimate large move and assert the stored price stays stale while redemption at the old price succeeds.
+    fix: >
+      Make risk-reducing operations independent of a fresh price where
+      possible, implement a reachable and maintained fallback source, isolate
+      failures per market, and allow verified large moves (e.g. slashing) to
+      bypass rate-of-change bounds.
+    protocol_types: [lending, stablecoin, liquid-staking, any]
+    examples:
+      - "x23:x23:2827:12:denial-of-service-vulnerability-usdcoracle-fallbackoracles-condition"
+      - "x23:x23:600:6:denial-of-service-vulnerability-fallbackoracles-price-assignment"
+      - "x23:x23:600:5:denial-of-service-oracle-updates-inoperable"
+      - "x23:x23:600:18:requirements-violation-dos-usdcoracle-update-skips-preferredoracle"
+      - "x23:x23:621:14:oracles-sanitycheck-for-prices-will-not-work-with-slashing"
+      - "pashov:team/md/Ouroboros-security-review_2024-12-06.md:0:1:M-02"
+      - "x23:x23:945:32:risks-when-subset-of-price-feeds-error"
+      - "code4rena:2022-09-canto-findings:0:5:M-05"
+
+  - id: ORC-12
+    name: Hardcoded peg or 1:1 assumption for stablecoins and pegged assets
+    severity: high
+    root_cause: >
+      The protocol prices a stablecoin, synthetic or pegged asset at a
+      constant ($1, 1e30, parity with another stable, sUSD = USD) or lets
+      governance set a fixed price, instead of reading a market feed. On a
+      depeg the protocol accepts the depegged asset at par: users deposit the
+      cheap asset and withdraw a sound one, or unhealthy positions appear
+      healthy.
+    preconditions:
+      - A constant or admin-set price is used for an asset whose market price can deviate.
+      - Users can choose which asset to deposit/withdraw, or the asset backs debt.
+    code_signals:
+      - "if (isStable[token]) return 1e30 / 1e18 / PRICE_PRECISION"
+      - "numeratorUsdc = 10 ** decimals (1 stable = 1 USD) in constructor"
+      - "getRawFundBalance sums all stablecoins as equal USD"
+      - "setStablePrice(token, 1e6) governance function"
+      - "pool priced in USDC then multiplied by 1 as USD"
+      - "PegOracle pricing asset A in terms of pegged asset B instead of USD/ETH"
+    questions:
+      - Which assets are priced by a constant or admin-set value, and can their market price move?
+      - Can a user deposit asset A and withdraw asset B where both are treated as $1?
+      - During a depeg, do positions collateralised by the depegged asset stay liquidation-proof?
+      - If a price is measured against another pegged asset, what happens when that reference asset itself depegs?
+    invariant: >
+      The value the protocol assigns to any asset tracks its market price
+      within a bounded tolerance, including during depeg events.
+    false_positive_guards:
+      - The asset is redeemable 1:1 on-chain by the protocol itself (e.g. its own stablecoin's internal accounting) and the assumption is only used where that redemption applies.
+      - A feed is used and the constant is only a sanity cap.
+    exploit_scenario: >
+      A multi-stablecoin vault values USDC, USDT and DAI at $1 each. USDT
+      trades at $0.95; an attacker flash-loans USDT, deposits it, withdraws
+      USDC at par and repays, extracting 5% of the deposit from LPs on every
+      cycle.
+    poc_recipe:
+      - Fork mainnet with two supported stablecoins; simulate a depeg by trading one down in a pool (or by mocking any feed the attacker could use externally).
+      - Deposit the depegged asset and withdraw the sound one through the protocol.
+      - Assert the attacker receives more market value than deposited and the vault's market value falls below its liabilities.
+    fix: >
+      Price every asset from a market feed (e.g. Chainlink USDC/USD) with
+      staleness and bound checks; if parity is a design choice, add fees and
+      caps that exceed the plausible depeg, and allow liquidations on depeg.
+    protocol_types: [stablecoin, lending, vault, perps]
+    examples:
+      - "code4rena:2022-09-canto-findings:0:0:H-01"
+      - "x23:x23:2208:5:h-02-gmxv1adapter-sol-getprice-hardcoded-price-value-for-stable-tokens"
+      - "x23:x23:98:0:qsp-1-inaccurate-token-prices"
+      - "code4rena:2022-12-tigris-findings:0:7:H-08"
+      - "sherlock:2022-11-isomorph-judging:0:14:M-6"
+      - "sherlock:2023-04-hubble-exchange-judging:0:5:M-3"
+      - "pashov:team/md/LayerZeroZROClaim-security-review.md:0:6:M-03"
+      - "code4rena:2022-09-y2k-finance-findings:0:2:H-03"
+
+  - id: ORC-13
+    name: Mint/redeem at oracle price without fees covering feed deviation threshold
+    severity: high
+    root_cause: >
+      Push feeds only update when the price moves beyond a deviation
+      threshold (0.5%-2%) or the heartbeat elapses, so the on-chain price can
+      lag the market by up to that threshold. A protocol that mints, swaps or
+      redeems instantly at the oracle price with fees (or a price tolerance)
+      smaller than that deviation gives arbitrageurs a risk-free trade
+      against the protocol's reserves.
+    preconditions:
+      - Users can enter and exit (mint/redeem, deposit/withdraw into different assets) at oracle prices in one or few transactions.
+      - mintFee + redeemFee (or spread) is below the feed's deviation threshold or the configured price tolerance.
+    code_signals:
+      - "mint at 100% of oracle value with mintingFee = 0"
+      - "priceTolerance accepting $0.99-$1.01 with zero fees"
+      - "exchange rate of an LRT/basket computed from several LST/ETH feeds with 0.5-2% deviation"
+    questions:
+      - What is the deviation threshold and heartbeat of each feed used for mint/redeem pricing?
+      - Is the round-trip fee (mint + redeem, deposit + withdraw) at least the largest deviation threshold or price tolerance?
+      - Can a user deposit one asset and withdraw a different one, both priced by lagging feeds?
+      - Is there a delay or two-step process that prevents acting on a known pending oracle update?
+    invariant: >
+      A user cannot extract value by entering at the on-chain price and
+      exiting at the next on-chain price when the round trip costs less than
+      the feed's maximum lag.
+    false_positive_guards:
+      - Fees or spreads exceed the deviation threshold.
+      - Redemptions are delayed (queue/epoch) and settled at a later price.
+    exploit_scenario: >
+      An LRT prices deposits with rETH/ETH (2% deviation). When rETH trades
+      1.8% below the feed, an attacker deposits rETH, receives LRT valued at
+      the stale higher rate, and withdraws ETH-equivalent assets, diluting
+      other holders; repeated every time the feed lags.
+    poc_recipe:
+      - Mock the feed at price P while the market (a mocked DEX or a second feed) is at P*(1-d) with d below the deviation threshold.
+      - Acquire the asset at market, mint/deposit at the oracle price, then update the feed to the market price and redeem or redeem another asset.
+      - Assert attacker profit > 0 and protocol backing per share decreased.
+    fix: >
+      Charge mint/redeem fees above the maximum feed deviation, tighten price
+      tolerances, use a delayed settlement price, or use multiple sources.
+    protocol_types: [stablecoin, liquid-staking, restaking, vault]
+    examples:
+      - "code4rena:2023-11-kelp-findings:0:0:H-01"
+      - "sherlock:2023-05-USSD-judging:0:19:M-9"
+      - "x23:x23:1824:0:vus-1-stablecoin-arbitrage-leads-to-potential-for-vusd-to-become-undercollateralized"
+
+  - id: ORC-14
+    name: LP/BPT token pricing model wrong for the pool type
+    severity: high
+    root_cause: >
+      LP and BPT tokens are priced with a formula that does not match the
+      pool: stable-pool BPT priced as min(token price) * getRate() without
+      dividing by rate providers' rates, totalSupply used where pre-minted
+      BPT requires getActualSupply/getVirtualSupply, stale amplification
+      factors, spot prices of the wrong scale, or reserve-based formulas
+      that over-count. The LP is overvalued (overborrowing, insolvency) or
+      undervalued (unfair liquidations).
+    preconditions:
+      - The protocol accepts LP/BPT/vault tokens as collateral or values them for mint/redeem.
+      - The oracle computes the LP price in-contract.
+    code_signals:
+      - "minPrice.mulWadDown(pool.getRate()) for Balancer stable pools"
+      - "pool.totalSupply() for composable/weighted pools with pre-minted BPT"
+      - "getLastInvariant() amp factor used while amplification is being updated"
+      - "StableMath._calcSpotPrice / getComposableSpotPrices with inconsistent scaling"
+      - "(totalReserve * 1e18) / totalSupply for vault LP"
+    questions:
+      - Which pool type is being priced, and does the formula match the pool vendor's documented fair-pricing method for that type?
+      - For pools with rate providers, are token prices divided by their rates before taking a minimum?
+      - Which supply function is used, and does the pool pre-mint BPT or accrue protocol-fee BPT?
+      - Is the amplification parameter read as the current value (getAmplificationParameter) or a cached one?
+      - Does the LP price depend on manipulable reserves (if so, coordinate with price-manipulation-mev)?
+    invariant: >
+      The oracle LP price equals the redeemable value of one LP token at fair
+      external prices within a small tolerance.
+    false_positive_guards:
+      - The pool type is a legacy pool without pre-minted BPT and without rate providers, for which the formula is correct.
+      - The LP price is cross-checked against a reference and capped.
+    exploit_scenario: >
+      A lending protocol prices a wstETH/ankrETH stable BPT as the minimum
+      token price times getRate(), overvaluing it by about 12%. A borrower
+      deposits BPT and borrows up to the LTV against the inflated value; when
+      the position is liquidated the collateral covers less than the debt.
+    poc_recipe:
+      - Fork mainnet at a block with a real Balancer pool of the relevant type.
+      - Compute the redeemable value of 1 BPT by simulating exit (queryExit) and pricing outputs with Chainlink.
+      - Compare with the protocol oracle output and assert the discrepancy exceeds the LTV buffer.
+      - Borrow max against the BPT and assert the position is undercollateralised at fair value.
+    fix: >
+      Use the vendor-recommended fair pricing (divide by rate-provider rates,
+      getActualSupply, current amp), and cap LP prices by an independent
+      check.
+    protocol_types: [lending, yield, leveraged-vaults]
+    examples:
+      - "sherlock:2023-11-olympus-judging:0:2:H-3"
+      - "sherlock:2023-07-blueberry-judging:0:0:H-1"
+      - "sherlock:2023-07-blueberry-judging:0:6:M-2"
+      - "sherlock:2023-11-olympus-judging:0:10:M-7"
+      - "sherlock:2023-10-notional-judging:0:1:H-2"
+      - "sherlock:2023-10-notional-judging:0:6:H-7"
+      - "sherlock:2024-12-plaza-finance-judging:0:19:M-9"
+
+  - id: ORC-15
+    name: Price or oracle chosen by an untrusted party
+    severity: high
+    root_cause: >
+      The price source is a parameter controlled by a user rather than
+      fixed by the protocol: the borrower or lender picks the oracle contract
+      for a loan and it can be changed after agreement, or the function takes
+      the price itself (stable prices, NFT valuation) as an argument. The
+      chooser returns a price that lets them avoid liquidation, seize
+      collateral, or redeem more than their entitlement.
+    preconditions:
+      - An external function accepts an oracle address or a price value from the caller.
+      - That value is not checked against a whitelist, the counterparty's agreed terms, or an on-chain feed.
+    code_signals:
+      - "params.oracle in loan params not compared with accepted.oracle"
+      - "updateLoanParams allows oracle change while loan is outstanding"
+      - "redeemUSDT(..., usdaPrice, usdtPrice) with user-supplied prices"
+      - "stakedNFTPrice / collateralValue passed as argument"
+    questions:
+      - Is any oracle address or price value supplied by the caller rather than read from protocol storage?
+      - If both parties agree on loan terms, is the oracle part of the agreed, immutable terms?
+      - Can the oracle be changed after a position is opened, and by whom?
+      - Is a caller-supplied price validated against an independent on-chain source within a tolerance?
+    invariant: >
+      No party can influence the price used to settle their own position
+      beyond what the counterparty or protocol agreed to.
+    false_positive_guards:
+      - The supplied oracle must be in a governance-controlled whitelist and is fixed at position creation.
+      - A caller-supplied price is only a hint checked against an on-chain feed within a small deviation.
+    exploit_scenario: >
+      A peer-to-peer NFT lending contract lets the lender update loan
+      parameters while the loan is active, including the oracle. The lender
+      sets an oracle reporting the NFT as worthless, making the loan
+      liquidatable, and seizes the NFT that is worth far more than the debt.
+    poc_recipe:
+      - Deploy a malicious oracle contract returning an attacker-chosen price.
+      - Open a position with the honest oracle; as the attacker, change or supply the malicious oracle/price.
+      - Trigger the settlement action (liquidate, redeem, borrow) and assert the attacker gains or the victim loses collateral.
+    fix: >
+      Fix the oracle at position creation as part of the agreed terms (or
+      from a whitelist), disallow changes while open, and never accept prices
+      from callers without on-chain validation.
+    protocol_types: [lending, nft, stablecoin, p2p]
+    examples:
+      - "code4rena:2022-04-abranft-findings:0:2:H-03"
+      - "code4rena:2022-04-abranft-findings:0:0:H-01"
+      - "sherlock:2024-11-autonomint-judging:0:34:H-35"
+      - "x23:x23:794:8:c08-requirements-violation"
+
+  - id: ORC-16
+    name: Feed configuration errors (wrong address or token mapping, unsafe replacement or removal)
+    severity: high
+    root_cause: >
+      The mapping from assets to feeds is wrong or can become wrong: hardcoded
+      feed addresses point at a different pair or a pool, an update function
+      writes the oracle for the wrong token id, oracle setters lack interface
+      validation, feeds can be replaced or removed while positions exist, or
+      removing an oracle type leaves stale entries in an auxiliary list. The
+      protocol then reads a price for the wrong asset or a default.
+    preconditions:
+      - Feeds are hardcoded or set by admin functions.
+      - The setter's bookkeeping (ids, arrays, flags) is maintained in more than one place.
+    code_signals:
+      - "hardcoded feed constants (address(0) placeholders, TODOs, pool addresses used as oracles)"
+      - "_tokenId_oracleAddress[_tokensRegistered] in an update function"
+      - "_setPriceOracle without require(newOracle.isPriceOracle())"
+      - "addFeed function that also overwrites existing feeds"
+      - "removeOracleType / removePriceFeed not updating a parallel array"
+    questions:
+      - For each hardcoded feed address, does it match the documented pair on the target chain (base, quote, decimals)?
+      - In update functions, is the storage key derived from the token being updated or from a counter/last id?
+      - Can a feed be replaced or removed while the asset still has open positions, and what does the price function return afterwards?
+      - Are parallel data structures (mapping + array) updated together on removal?
+    invariant: >
+      For every supported asset, the price function reads the feed for that
+      asset's own pair, and configuration changes cannot leave a supported
+      asset without a valid feed.
+    false_positive_guards:
+      - Feed addresses are verified in deployment tests against chain state (description(), decimals()).
+      - Replacement is timelocked and validated by checking the new feed's description and latest answer.
+    exploit_scenario: >
+      An admin updates the LTV and oracle for token A, but the function writes
+      to the slot of the most recently registered token B. Token B now uses
+      A's oracle; if A is worth 100x B, users deposit B and borrow against
+      it at A's price.
+    poc_recipe:
+      - Register two tokens with different feeds, then call the update function for the first token.
+      - Read back each token's oracle/LTV and assert the second token's configuration changed.
+      - For hardcoded addresses, fork the target chain and assert feed.description() does not match the intended pair.
+    fix: >
+      Derive storage keys from the token being configured, validate feeds on
+      set (interface, description, decimals, sane answer), forbid removal of
+      feeds for supported assets, and keep auxiliary lists in sync.
+    protocol_types: [lending, stablecoin, any]
+    examples:
+      - "sherlock:2023-05-USSD-judging:0:9:H-10"
+      - "x23:x23:1154:20:updateregisterederc20-modifies-the-wrong-token"
+      - "x23:x23:18:2:lack-of-neworacle-validation-when-setting-a-price-oracle"
+      - "x23:x23:794:48:h29-data-consistency"
+      - "x23:x23:2784:5:data-consistency-oracle-types-not-updated"
+      - "x23:x23:2784:23:data-consistency-oracle-type-removal-kydonix"
+
+  - id: ORC-17
+    name: Request/commit versioned oracle treats missing, expired or mismatched versions as valid
+    severity: high
+    root_cause: >
+      In oracles where each action requests a price at a future timestamp and
+      a keeper commits it later, validity is inferred from proxies (price != 0)
+      or timestamps are recorded inconsistently between the request and the
+      pending position. Expired versions inherit the previous price and are
+      marked valid, unrequested versions settle with price 0, request and
+      settlement timestamps differ, and consumers re-implementing settlement
+      logic handle invalid versions differently from the core market.
+    preconditions:
+      - The protocol settles positions at oracle versions identified by timestamp, committed asynchronously.
+      - Version validity, the requested timestamp, or invalidation handling is derived in more than one place.
+    code_signals:
+      - "_prices[version.timestamp] = previous price on expired commit"
+      - "valid = price != 0"
+      - "if (!newOrder.isEmpty()) oracle.request(...)"
+      - "request() pushes block.timestamp while the position stores current() (granularity-rounded)"
+      - "helper contracts (invokers, vaults) replicating settlement with latestPosition.update(pending) after invalidate"
+    questions:
+      - How is a version's validity stored, and can an expired or never-requested version be reported valid or with price 0?
+      - Is the timestamp recorded for an oracle request exactly the one positions will later settle at?
+      - Does every component that simulates settlement (keepers, invokers, vault strategies) treat invalid versions exactly as the core settlement does?
+      - What price is used for funding/fee accumulation between an empty order and the next valid version?
+    invariant: >
+      Every settled oracle version used for accounting was explicitly
+      requested and committed within its validity window, and every component
+      applies identical invalid-version semantics.
+    false_positive_guards:
+      - Validity is stored explicitly per version and expired versions invalidate the pending orders.
+      - Helpers call the core contract's settlement view rather than reimplementing it.
+    exploit_scenario: >
+      A trader opens a position and ensures the requested version expires
+      without a commit (e.g. no price is available in the window). The oracle
+      later commits the expired version with the previous price and marks it
+      valid, so the trader's order settles at a stale known price instead of
+      being invalidated, guaranteeing profit.
+    poc_recipe:
+      - Request a version via a market update, then vm.warp beyond the commit timeout without committing.
+      - Commit a later version and call oracle.at(requestedTimestamp); assert valid == true with the previous price.
+      - Settle the position and assert it is settled at the stale price (or that accounting used price 0 for an empty order).
+    fix: >
+      Store an explicit validity flag per version, record the exact settlement
+      timestamp on request, keep previous valid price for accumulation of
+      empty intervals, and share one settlement implementation.
+    protocol_types: [perps, derivatives]
+    examples:
+      - "sherlock:2024-02-perennial-v2-3-judging:0:1:H-2"
+      - "sherlock:2024-02-perennial-v2-3-judging:0:0:H-1"
+      - "sherlock:2023-07-perennial-judging:0:0:H-1"
+      - "sherlock:2023-09-perennial-judging:0:4:M-5"
+      - "sherlock:2023-09-perennial-judging:0:5:M-6"
+
+  - id: ORC-18
+    name: Oracle provider switch stalls or moves the latest version backwards
+    severity: medium
+    root_cause: >
+      When the protocol migrates from one oracle provider to another, it keeps
+      using the old provider until its last request is committed, with no
+      timeout, and accepts a new provider whose latest timestamp may be older
+      than the old one's. If the old provider can never commit (feed stopped,
+      commit window missed) the oracle is frozen forever; if the new provider
+      is behind, latest versions go backwards and settlement reads
+      non-existent versions.
+    preconditions:
+      - The oracle supports switching providers at runtime with a handover period.
+    code_signals:
+      - "Oracle.update(newProvider) with no check newProvider.latest().timestamp >= old.latest().timestamp"
+      - "_latestStale / _handleLatest waiting for old provider's latest >= last request with no timeout"
+      - "commitRequested requiring publish time within [MIN_VALID, MAX_VALID] of the request"
+    questions:
+      - During a provider switch, what condition finalises the old provider, and can it become impossible to satisfy?
+      - Is there a timeout or admin override to complete the switch?
+      - Can the latest committed version returned by the oracle ever decrease after a switch?
+    invariant: >
+      The oracle's latest version timestamp is monotonically non-decreasing
+      and a provider switch always completes within a bounded time.
+    false_positive_guards:
+      - The switch requires the old provider to have no outstanding requests at switch time.
+      - A switch timeout lets the new provider take over regardless of the old provider's state.
+    exploit_scenario: >
+      Governance switches from a Pyth-based provider whose feed is being
+      deprecated. The last requested version can no longer be committed
+      because no signed price exists in the required window, so the oracle
+      never hands over; all markets stop updating with user funds locked.
+    poc_recipe:
+      - Make a request on the old provider, then call Oracle.update(newProvider).
+      - Do not (or make it impossible to) commit the old request; commit fresh prices on the new provider.
+      - Assert oracle.latest() never advances and market updates/withdrawals revert or use the old price indefinitely.
+    fix: >
+      Add a switch timeout after which the new provider is used, and require
+      the new provider's latest timestamp to be at least the old one's.
+    protocol_types: [perps, derivatives]
+    examples:
+      - "sherlock:2023-09-perennial-judging:0:0:M-1"
+      - "sherlock:2023-07-perennial-judging:0:8:M-3"
+      - "sherlock:2023-07-perennial-judging:0:14:M-9"
+
+  - id: ORC-19
+    name: Internal TWAP/EMA/accumulator oracle not updated on every state change or computed incorrectly
+    severity: high
+    root_cause: >
+      A protocol-maintained oracle (TWAP pump, EMA, liquidity-weighted
+      average, CPI interpolation, Uniswap-v3-style observation buffer)
+      updates only on some code paths, uses uninitialised observation slots,
+      resets its base on each request, drops snapshots, or never stores the
+      previous price it later reads. The oracle then lags, can be moved within
+      a block, or diverges from the true average.
+    preconditions:
+      - The protocol computes its own time-weighted or smoothed price from state it controls.
+      - More than one function mutates the underlying reserves or inputs.
+    code_signals:
+      - "_updatePumps() called in swap/addLiquidity but not in shift()/sync()"
+      - "direct token transfers to a pool that bypass oracle hooks"
+      - "Oracle.observe reading observations without checking `initialized`"
+      - "previousPrices[...] read but never written after sync"
+      - "startTime reset in requestX() and interpolation computed from it in fulfill()"
+      - "tuples()/pairwise iteration that skips every other snapshot"
+      - "oracle consumed without first calling the underlying pool's update"
+    questions:
+      - List every function that changes the oracle's inputs (reserves, balances, rates); does each one update the oracle with pre-change values first?
+      - Can a donation or direct transfer change the inputs without triggering the oracle hook?
+      - Are all storage values read by the oracle (previous prices, start times, cardinality slots) written on every path, and are uninitialised slots skipped?
+      - Does the averaging use every adjacent pair of observations weighted by elapsed time?
+    invariant: >
+      The oracle's accumulated value after any sequence of state changes
+      equals the time-weighted average of the true prices over the window.
+    false_positive_guards:
+      - All mutating functions route through a single internal function that updates the oracle first.
+      - The unupdated path cannot change the oracle's inputs (e.g. sync is restricted or a no-op for reserves).
+    exploit_scenario: >
+      A Well updates its TWAP pumps on swaps but not in shift() or sync(). An
+      attacker transfers tokens in and calls shift() to move reserves within a
+      block without recording the previous reserves, then triggers an update
+      so the pump records the manipulated reserves; protocols reading the pump
+      as a manipulation-resistant oracle are mispriced.
+    poc_recipe:
+      - Record the oracle reading, then change inputs through the path that skips the update (direct transfer + sync/shift).
+      - Advance one block and trigger the normal update path.
+      - Assert the oracle reflects the manipulated state more than the time-weighted model allows, or that it ignores a real price change.
+    fix: >
+      Update the oracle with pre-change state at the start of every mutating
+      function, ignore uninitialised observations, persist every value the
+      oracle later reads, and compute averages over all adjacent snapshots.
+    protocol_types: [dex, stablecoin, perps]
+    examples:
+      - "code4rena:2023-07-basin-findings:0:0:H-01"
+      - "sherlock:2023-10-aloe-judging:0:1:H-2"
+      - "code4rena:2024-02-hydradx-findings:0:1:M-01"
+      - "code4rena:2021-12-vader-findings:0:9:H-10"
+      - "code4rena:2022-03-volt-findings:0:0:H-01"
+      - "sherlock:2023-12-ubiquity-judging:0:0:M-1"
+      - "x23:x23:1314:12:funding-rate-update-calculations-drop-snapshots-and-do-not-compute-a-full-twap"
+
+  - id: ORC-20
+    name: Share-price oracle for vault or receipt tokens ignores escrowed/pending state or donations
+    severity: high
+    root_cause: >
+      A protocol prices its own vault shares, wrapped tokens or withdrawal
+      requests as collateral or for mint/redeem using totalAssets/totalSupply
+      that include shares escrowed for pending withdrawals, assets that stop
+      earning yield once a withdrawal is initiated, or donated balances, or
+      the price depends on transient context only set on some entry paths.
+      The resulting price is inflatable or inconsistent.
+    preconditions:
+      - Vault or receipt shares are priced by an in-protocol formula used by a lending market or for mint/redeem.
+      - Withdrawal requests, escrow, donations or entry-path-dependent context affect supply or assets.
+    code_signals:
+      - "price() = totalValue * 1e18 / totalSupply() while pending-withdrawal tokens sit in the contract"
+      - "effectiveSupply = totalSupply - escrowedShares with escrowed assets still counted elsewhere"
+      - "transient t_currentAccount set only by the router and read by convertToAssets"
+      - "withdraw request valued at yield-token price after unstaking started"
+    questions:
+      - Which supply and asset figures feed the share price, and are escrowed/pending shares and their assets treated consistently?
+      - Can anyone raise the share price by donating assets while their own position is safe in escrow?
+      - Does the price differ depending on whether the caller entered via a router or directly through the lending market?
+      - After a withdrawal is initiated, does the oracle stop accruing yield for that position?
+    invariant: >
+      The share price used as collateral equals the assets redeemable per
+      share, cannot be raised by donation without cost to the donor, and is
+      the same for every entry path.
+    false_positive_guards:
+      - Escrowed shares are burned or excluded from both numerator and denominator.
+      - The share price is capped or rate-limited and donations are not counted (internal accounting only).
+    exploit_scenario: >
+      A yield strategy used as Morpho collateral decreases effectiveSupply
+      when shares are escrowed for withdrawal but keeps them as collateral.
+      An attacker initiates a withdrawal, donates yield tokens to inflate the
+      share price, and borrows the market's entire supply against shares
+      whose real assets are already locked in their withdrawal request.
+    poc_recipe:
+      - Deposit, then initiate a withdrawal so shares are escrowed while still counted as collateral.
+      - Donate assets to the strategy and read the oracle price; assert it increased disproportionately.
+      - Borrow against the inflated price and finalise the withdrawal; assert the market is left with bad debt.
+    fix: >
+      Exclude escrowed shares and their assets consistently, use internal
+      accounting rather than balanceOf, price pending withdrawals by their
+      redeemable amount, and remove entry-path-dependent pricing.
+    protocol_types: [vault, lending, liquid-staking]
+    examples:
+      - "sherlock:2025-06-notional-exponent-judging:0:1:H-2"
+      - "sherlock:2025-06-notional-exponent-judging:0:3:H-4"
+      - "sherlock:2025-06-notional-exponent-judging:0:16:M-6"
+      - "code4rena:2023-09-asymmetry-findings:0:3:H-04"
