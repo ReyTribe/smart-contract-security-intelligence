@@ -1,0 +1,864 @@
+family: dos-griefing
+version: 1
+summary: >
+  Bugs that let an attacker (or a single misbehaving participant) make a
+  function that others depend on revert, run out of gas, or become
+  uneconomical: attacker-growable arrays iterated in critical paths, push
+  payments to recipients that can revert, FIFO queues and ordered channels
+  that one bad entry jams, exact-balance checks broken by donations,
+  front-running or squatting a permissionless step, actions on behalf of a
+  victim that reset their timers, and gas tricks (63/64 rule, return bombs).
+  The impact is frozen funds, blocked liquidations or settlements, or a
+  permanently bricked feature rather than direct theft.
+specialist_brief: >
+  Start by listing the must-succeed paths: withdraw/redeem/claim, repay,
+  liquidate, settle/finalize/distribute, auction end/bid, queue processing,
+  cross-chain receive, keeper callbacks. For each, write down (1) every loop
+  and what bounds it, and who can add entries to the iterated collection
+  (and for whom: depositFor, lockFor, delegate, vouch); (2) every external
+  call (ETH send, token transfer to a third party, receiver hooks,
+  interface calls on user-supplied addresses, try/catch) and whether the
+  callee is controlled by someone other than the caller; (3) every
+  equality or exact-amount check against balanceOf/address(this).balance;
+  (4) every per-user timer, nonce, or lastBlock field that someone else can
+  touch; (5) every create/register step that can be pre-empted by
+  calling it first with the same id/address. Then ask whether one actor can
+  make that path fail for others or for a victim, at what cost, and for how
+  long. Ignore generic "unbounded loop may run out of gas" remarks when only
+  the owner can grow the list to a realistic, small size and a paginated or
+  per-item alternative exists; ignore DoS that only harms the attacker.
+  Pure fee math, access-control bypasses that steal funds, and withdrawal
+  accounting errors belong to their own specialists.
+triggers:
+  - "for (uint256 i = 0; i < array.length; i++) in withdraw/claim/settle/liquidate"
+  - "while (true) / do { } while"
+  - "payable(x).transfer( / .send( / .call{value: inside a loop or refund path"
+  - "safeTransfer to a recipient that is not msg.sender (fee receiver, lender, previous bidder)"
+  - "onERC721Received / onERC1155Received / supportsInterface / receiveRewards hooks"
+  - "try IExternal(addr).fn() catch"
+  - "balanceOf(address(this)) == / address(this).balance == / require(balance == expected)"
+  - "queueHead / withdrawalQueue / processQueue / nextIndex"
+  - "permit( / permitTransferFrom inside a multicall or router"
+  - "depositFor / lockFor / stakeFor / delegate(from, to) / requestWithdraw(owner)"
+  - "lastDepositTimestamp / lastTransactionBlock / cooldownStart"
+  - "gasleft() / {gas: ...} / excessivelySafeCall"
+  - "lzReceive / blocking message queue / retryable tickets"
+variants:
+  - id: DOS-01
+    name: Attacker-growable collection iterated in a critical path
+    severity: high
+    root_cause: >
+      A function that must succeed (withdraw, redeem, repay, finalize,
+      distribute) loops over an array or linked list whose length anyone can
+      increase cheaply, often for another user (lock-for, vouch-for,
+      delegate-to, dust deposit or bid). The attacker inflates the
+      collection until the loop exceeds the block gas limit (or a much lower
+      fast-block or L2 limit) and the victim's or everyone's path reverts
+      permanently.
+    preconditions:
+      - A must-succeed function iterates over a whole per-user or global collection.
+      - Entries can be appended by an untrusted caller, for themselves or for a victim, with no minimum size or per-account cap.
+      - No paginated, per-index, or consolidation alternative lets the victim make progress.
+    code_signals:
+      - "userLocks[user].push( reachable from lockFor(user, ...) / depositFor"
+      - "vouchers[borrower].push( with trustAmount == 0 allowed"
+      - "pendingStakes / activeWorkerIds / bids[] pushed without a minimum amount"
+      - "delegate(from, to) appending to the delegatee's token list (MAX_DELEGATES = 1024)"
+      - "incrementWindow() / currentWindow++ callable by anyone and iterated in claimForAllWindows"
+      - "finalize loops that must process each user fully before advancing an index"
+    questions:
+      - Which collections are iterated inside withdraw/claim/repay/liquidate/finalize, and which external functions append to each one?
+      - Can a caller append to another user's collection (depositFor, lockFor, delegate, vouch) and at what minimum cost per entry?
+      - How many entries does it take to exceed the target chain's block gas limit (including fast-block limits on chains like HyperEVM or zkSync), and what does that cost the attacker?
+      - Is there a way for the victim to remove entries or process a sub-range, or does every path iterate the full list?
+    invariant: >
+      The gas cost of any user's exit path is bounded by a constant or by
+      actions that only that user can take.
+    false_positive_guards:
+      - Only the owner/governance can append, and the list is capped at a value whose full iteration fits comfortably in the block gas limit.
+      - Appending requires a meaningful minimum amount and the attack cost exceeds any plausible griefing benefit, and the victim can still exit by index or range.
+      - The function iterates a caller-supplied index array or range, so the victim chooses the work.
+    exploit_scenario: >
+      A staking contract lets anyone lock tokens for any address. The
+      attacker calls lockFor(victim, 1 wei) 20,000 times. victim's redeem()
+      iterates all lock entries to compute unlocked amounts and now needs
+      more gas than a block holds, so the victim's real stake is frozen
+      forever.
+    poc_recipe:
+      - Deploy the protocol, have the victim make a normal deposit/lock.
+      - From an attacker address loop N times calling the on-behalf-of function for the victim with the minimum allowed amount.
+      - "Call the victim's exit function with gas limited to the chain's block gas limit (vm.prank plus address.call with gas 30_000_000)."
+      - Assert the call reverts out of gas and that the victim's balance is still held by the contract.
+    fix: >
+      Do not let third parties append to a user's collection, enforce a
+      minimum entry size and a per-account cap, store aggregates in mappings
+      updated incrementally, and let users process ranges or specific indexes.
+    protocol_types: [staking, lending, governance, marketplace, any]
+    examples:
+      - "code4rena:2023-03-mute-findings:0:2:H-03"
+      - "code4rena:2021-07-connext-findings:0:1:H-02"
+      - "sherlock:2022-10-union-finance-judging:0:16:M-11"
+      - "x23:x23:2275:3:klimafairlaunchstaking-storetotalpoints-an-attacker-can-cause-permanent-dos-by-staking-multiple-times-bricking-the-finalization"
+      - "x23:x23:971:16:looping-over-unbounded-pendingstakes-array-can-lead-to-permanent-dos-and-frozen-funds"
+      - "pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:23:M-15"
+      - "code4rena:2022-03-joyn-findings:0:2:H-03"
+      - "pashov:team/md/Saffron-security-review.md:0:7:H-05"
+      - "x23:x23:1591:7:malicious-user-can-flood-staked-locks-array-and-dos-withdrawals-via-out-of-gas"
+
+  - id: DOS-02
+    name: Organically growing global iteration with no pagination
+    severity: medium
+    root_cause: >
+      A protocol-wide operation (settle funding, accrue premium, mass update
+      pools, total assets, best-tier search) iterates over every market, pool,
+      tier, protection or snapshot. Even without an attacker, normal growth
+      pushes the operation past the block gas limit and the protocol stops
+      working; often there is no way to process a subset.
+    preconditions:
+      - A required periodic or user-facing function iterates over a global set that only grows (or grows faster than it shrinks).
+      - There is no batched/ranged variant and no hard cap on the set size.
+    code_signals:
+      - "massUpdatePools() / settleFunding() / _accruePremiumAndExpireProtections()"
+      - "totalAssets() looping over all strategies/accounts/positions"
+      - "while loop traversing snapshots/observations inside another loop over markets"
+      - "linear search for best tier / matching order instead of binary search or index"
+    questions:
+      - Which global sets are iterated by functions that users or keepers must call, and what is the expected size after a year of use?
+      - Is there any upper bound enforced when adding entries, and is there a function to remove or archive them?
+      - Can the work be split across transactions (range parameters, cursor stored on-chain)?
+      - Is a nested loop (markets x snapshots, users x tokens) multiplying the cost?
+    invariant: >
+      Every required protocol operation can be completed within one block
+      regardless of how many markets/pools/positions exist.
+    false_positive_guards:
+      - A hard cap is enforced on insertion and measured gas at the cap is well under the block limit.
+      - The function already accepts a range or list of ids so callers can batch.
+      - The loop is in a view function used only off-chain.
+    exploit_scenario: >
+      A derivatives exchange adds markets over time. settleFunding loops
+      through every market and, inside each, walks all TWAP snapshots since
+      the last settlement. After enough markets and activity, the call
+      exceeds the chain's block gas limit and funding can never be settled,
+      freezing positions.
+    poc_recipe:
+      - Deploy with a realistic number of markets/pools and simulate activity to populate per-market data.
+      - Measure gas of the global function with gasleft() deltas as the count grows.
+      - Extrapolate or directly push the count to the threshold and assert the call reverts with a block-sized gas limit.
+    fix: >
+      Cap collection sizes, store running aggregates, and expose
+      per-item or ranged versions of global operations with an on-chain
+      cursor.
+    protocol_types: [perps, yield, staking, lending, any]
+    examples:
+      - "sherlock:2023-02-carapace-judging:0:8:H-9"
+      - "code4rena:2022-02-hubble-findings:0:6:M-04"
+      - "code4rena:2021-12-yetifinance-findings:0:5:M-04"
+      - "x23:x23:560:15:potential-dos-iterate-over-all-pools"
+      - "code4rena:2022-10-juicebox-findings:0:8:M-04"
+      - "sherlock:2022-09-knox-judging:0:1:H-2"
+      - "code4rena:2021-04-marginswap-findings:0:10:H-11"
+      - "pashov:team/md/Resolv-security-review-August.md:0:4:M-05"
+
+  - id: DOS-03
+    name: Loop that never terminates or never advances its index
+    severity: high
+    root_cause: >
+      A loop uses `continue` before incrementing its counter, a while(true)
+      keeps the same element when an amount reaches zero, a do-while exit
+      condition coincides with the iteration cap, or a convergence loop has
+      no iteration limit. For some reachable state the loop spins until it
+      runs out of gas, so the containing function always reverts.
+    preconditions:
+      - A for/while loop increments its index inside the body rather than the header, or exits only on a data-dependent condition.
+      - A reachable state (zero amount, missing strategy, empty asset) hits the non-advancing branch.
+    code_signals:
+      - "for (uint i; i < n;) { if (x == 0) continue; ... unchecked { ++i; } }"
+      - "while (true) { ... if (amountNeeded == 0) continue; }"
+      - "do { ... } while (cond && counter < max); if (counter != max) treat as done"
+      - "iterative leverage/borrow-limit loops with no max iterations"
+    questions:
+      - For every loop with the increment in the body, does every `continue` path also increment?
+      - What happens on the iteration where the amount needed or the element value is zero?
+      - Can the exit condition and the iteration cap be hit at the same time, and is that case handled as "finished" or "not finished"?
+      - Is there an absolute iteration bound on loops that converge numerically?
+    invariant: >
+      Every loop makes progress on every iteration and terminates within a
+      bounded number of steps for all reachable states.
+    false_positive_guards:
+      - The increment is in the for-header so `continue` still advances.
+      - The skipped branch is unreachable because inputs are validated earlier.
+    exploit_scenario: >
+      A fee distributor's withdraw iterates user earnings entries and does
+      `if (earnedAmount == 0) continue;` with `i++` at the bottom of the
+      body. A user with one zero entry can never withdraw because the loop
+      spins on that index until gas is exhausted.
+    poc_recipe:
+      - Construct the state that triggers the non-advancing branch (zero amount, unknown strategy, empty vault).
+      - Call the function with a generous gas limit.
+      - Assert it reverts with OutOfGas (vm.expectRevert() with no data) and succeeds once the state is changed.
+    fix: >
+      Increment the index in the loop header or immediately before every
+      continue, and cap convergence loops with a maximum iteration count.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:1299:0:OMI-01"
+      - "code4rena:2024-07-loopfi-findings:0:13:H-14"
+      - "x23:x23:611:14:unbounded-loop-can-cause-denial-of-service"
+      - "code4rena:2023-04-rubicon-findings:0:38:M-22"
+      - "code4rena:2021-08-realitycards-findings:0:0:H-01"
+
+  - id: DOS-04
+    name: Push payment to a recipient that can revert or burn gas
+    severity: high
+    root_cause: >
+      A shared operation sends ETH or tokens directly to a third party
+      (previous highest bidder, fee receiver, node operator, co-team, every
+      bidder) and requires success. If that recipient is a contract whose
+      receive/fallback/hook reverts or consumes all forwarded gas, the
+      whole operation reverts for everyone, letting the recipient block
+      auctions, distributions, settlements or new bids.
+    preconditions:
+      - The recipient address is chosen by a user (bidder, seller, operator, proposer) or is otherwise not trusted.
+      - The send is in a function other parties rely on, and its failure reverts the function.
+    code_signals:
+      - "payable(previousBidder).transfer(amount) / .call{value:}('') with require(success) inside bid()"
+      - "for each bidder: send refund in claimAuction()"
+      - "sendValue(operatorRewardAddress, share) in distributeRewards/settleFunds"
+      - "safeTransferFrom(address(this), proposer, id, amount, '') to an ERC1155 receiver"
+      - "two require(success) sends in one claimFees() for two teams"
+      - ".call{value: x}('') with no gas limit to a user-controlled contract"
+    questions:
+      - Which functions send value to an address other than msg.sender, and who chooses that address?
+      - If that address reverts or loops in its fallback, does the whole function revert, and who else is blocked?
+      - Can the recipient change its address (or behaviour) after the fact to block selectively?
+      - Is there a fallback (credit a pull balance, wrap to WETH) when the push fails?
+    invariant: >
+      No single recipient's refusal to accept funds can prevent other
+      participants' operations from completing.
+    false_positive_guards:
+      - Failed sends are caught and credited to a withdrawable balance (pull pattern) or wrapped and sent as WETH.
+      - The recipient is msg.sender itself, so only the caller is harmed.
+      - The recipient is a protocol-owned immutable address.
+    exploit_scenario: >
+      An English auction refunds the previous highest bidder inside bid().
+      The attacker bids from a contract whose receive() reverts. Every later
+      bid tries to refund the attacker and reverts, so the attacker wins at
+      their low price.
+    poc_recipe:
+      - Write a RevertingReceiver contract (receive() external payable { revert(); }) or one with an infinite loop.
+      - Use it as bidder/fee receiver/operator through the normal user path.
+      - Have an honest user call the dependent function and assert it reverts.
+      - Show the impact (auction won cheaply, distribution frozen, funds stuck).
+    fix: >
+      Use pull-over-push: record owed amounts and let recipients withdraw;
+      or wrap failed ETH sends to WETH and do not let one failure revert the
+      whole batch.
+    protocol_types: [marketplace, auction, staking, any]
+    examples:
+      - "code4rena:2023-10-nextgen-findings:0:2:H-03"
+      - "x23:x23:939:5:dos-due-to-reentrancy"
+      - "code4rena:2021-12-nftx-findings:0:18:M-16"
+      - "x23:x23:1169:7:malicious-node-operators-can-cause-a-dos-through-distributerewards-and-settlefunds-locking-user-funds"
+      - "code4rena:2022-07-fractional-findings:0:1:H-02"
+      - "pashov:team/md/EVTerminal-security-review.md:0:0:M-01"
+      - "x23:x23:734:4:dos-through-expensive-eth-receiver"
+      - "pashov:team/md/Nume-security-review.md:0:0:C-01"
+
+  - id: DOS-05
+    name: Token blocklist or pause on a third-party recipient blocks a shared flow
+    severity: medium
+    root_cause: >
+      A flow transfers USDC/USDT-like tokens (with blacklists, pauses or
+      zero-transfer reverts) to an address other than the caller, such as a
+      lender during repay, a reward recipient during draw completion, or each
+      user in a batch withdrawal. If that address becomes blacklisted the
+      transfer reverts and the borrower cannot repay, the auction cannot
+      progress, or the batch is stuck.
+    preconditions:
+      - The token can revert transfers to specific addresses (blacklist, pause, frozen account).
+      - The recipient is not the caller and the transfer is mandatory for the operation.
+    code_signals:
+      - "debtToken.transferFrom(borrower, lender, amount) inside repay()"
+      - "loop over users in executeWithdraw/withdrawAuction transferring USDC to each"
+      - "reward token transferred to a recipient inside rngComplete()/settle()"
+    questions:
+      - Which supported tokens have blacklists or pause functions, and which flows send them to non-caller addresses?
+      - Can an attacker deliberately obtain a blacklisted address and insert it into the flow (as lender, recipient, queue entry)?
+      - What does the victim lose if the flow is blocked (collateral liquidated, default, frozen batch)?
+    invariant: >
+      A blacklisted or frozen address can only block its own receipts, never
+      another party's repayment, withdrawal or settlement.
+    false_positive_guards:
+      - The protocol only supports tokens without blacklists/pauses, enforced on-chain.
+      - Owed amounts are credited internally and withdrawn by the recipient later.
+    exploit_scenario: >
+      A peer-to-peer loan sends repayments directly to the lender. The lender
+      transfers the loan position to a USDC-blacklisted address; repay()
+      reverts for the borrower, the loan expires, and the lender seizes the
+      collateral.
+    poc_recipe:
+      - Use a mock ERC20 with a blacklist (or fork mainnet USDC and prank the blacklister).
+      - Blacklist the recipient address used by the flow.
+      - Call the dependent function and assert it reverts, then advance time to show the consequence (default, frozen queue).
+    fix: >
+      Escrow amounts in the protocol and let recipients claim them, or skip
+      and record failed transfers instead of reverting the whole operation.
+    protocol_types: [lending, options, lottery, vault, any]
+    examples:
+      - "sherlock:2023-01-cooler-judging:0:3:H-4"
+      - "sherlock:2022-11-opyn-judging:0:1:H-2"
+      - "code4rena:2023-08-pooltogether-findings:0:6:M-05"
+      - "code4rena:2023-12-particle-findings:0:0:H-01"
+      - "code4rena:2024-04-noya-findings:0:3:H-04"
+
+  - id: DOS-06
+    name: FIFO queue blocked by one unprocessable entry
+    severity: high
+    root_cause: >
+      Requests (withdrawals, burns, releases) are processed strictly in
+      order and the head pointer only advances on success. One entry that
+      always reverts (zero-address receiver, blacklisted user, dust amount
+      below a minimum, malicious strategy, failing fee) blocks every entry
+      behind it, and users who already burned their shares are left with
+      nothing.
+    preconditions:
+      - A queue is processed sequentially with a head index that advances only after the entry succeeds.
+      - Users can insert entries whose processing can be made to revert, and there is no skip/cancel path.
+    code_signals:
+      - "queuedWithdrawalHead++ after transfer inside processWithdrawalQueue()"
+      - "while (head < tail) { _process(queue[head]); head++; }"
+      - "batchRelease() requiring each item's minAmount check to pass"
+      - "queued withdrawal tied to a list of strategies, completion calls each strategy"
+    questions:
+      - Can any entry's processing revert, and if so does the head pointer still advance?
+      - What inputs at request time (receiver, amount, token, strategy) are left unvalidated until processing?
+      - Is there an admin or user function to cancel or skip a poisoned entry and refund it?
+      - Were the user's shares burned at request time, so a stuck queue means a loss?
+    invariant: >
+      Processing of entry i+1 never depends on entry i being processable.
+    false_positive_guards:
+      - Failed entries are caught (try/catch or status flag), refunded or parked, and the head advances.
+      - All failure conditions are validated at request time and cannot change later.
+    exploit_scenario: >
+      A vault queues withdrawals while a position is open. An attacker
+      queues a withdrawal whose processing reverts (e.g. receiver contract
+      that rejects funds or an amount that fails a fee check). The keeper's
+      processWithdrawalQueue reverts at that entry forever, and all later
+      users, whose vault tokens were already burned, never receive funds.
+    poc_recipe:
+      - Have several honest users queue requests.
+      - Insert an attacker entry crafted to revert during processing (blacklisted receiver, reverting receiver, dust amount).
+      - Insert more honest entries after it.
+      - Call the processing function and assert it reverts or stops at the attacker entry, leaving later entries unpaid.
+    fix: >
+      Validate everything at request time, process with try/catch and move
+      failed entries to a separate claimable state, and provide cancel/skip.
+    protocol_types: [vault, liquid-staking, restaking, bridge, any]
+    examples:
+      - "code4rena:2023-03-polynomial-findings:0:10:H-11"
+      - "x23:x23:885:10:denial-of-service-assets-locked-in-withdrawal-queue-due-to-absent-verifications"
+      - "code4rena:2023-04-eigenlayer-findings:0:3:M-02"
+      - "x23:x23:1869:2:malicious-deposit-with-dust-sensitive-minamount-can-cause-dos-on-batchrelease"
+      - "code4rena:2024-04-renzo-findings:0:6:H-07"
+
+  - id: DOS-07
+    name: Ordered cross-chain or off-chain channel jammed by an unexecutable message
+    severity: high
+    root_cause: >
+      A messaging layer delivers messages in order (LayerZero default
+      blocking mode, sequential outbound nonces, observer block ranges). A
+      user can craft a message that can never execute on the destination
+      (too much gas, oversized payload, reverting receiver, intrinsic gas
+      above the limit). Every later message on the channel is stuck until
+      manual intervention.
+    preconditions:
+      - Messages on a path are executed or broadcast strictly in order.
+      - Users control payload size, destination gas, or the receiving logic in a way that can force failure without a non-blocking catch.
+    code_signals:
+      - "lzReceive without try/catch storing failed messages (non-blocking app)"
+      - "bytes calldata _toAddress / message with no length limit forwarded cross-chain"
+      - "user-supplied gas limit / adapterParams for the destination"
+      - "outbound tx scheduler that retries the same nonce forever"
+      - "observer that aborts processing of a whole block range on one malformed event"
+    questions:
+      - Is the destination receiver blocking or non-blocking, and can the non-blocking catch itself run out of gas?
+      - Which user-supplied fields grow the payload or destination gas, and are they bounded?
+      - If one message fails, which later messages are delayed and how is the channel unblocked?
+      - Does an off-chain observer skip just the bad event or the whole batch?
+    invariant: >
+      No single user-originated message can delay the delivery of any other
+      user's message on the same channel.
+    false_positive_guards:
+      - The receiving app stores failed payloads and returns successfully (non-blocking), with enough gas reserved to do so.
+      - Payload size and destination gas are bounded so every message is executable.
+    exploit_scenario: >
+      An OFT accepts an arbitrary-length bytes toAddress. The attacker sends
+      a transfer from a high-gas-limit chain to a low-gas-limit chain with a
+      multi-megabyte toAddress. The destination cannot even load the
+      message, LayerZero's blocking queue stalls, and all subsequent bridge
+      transfers on that path are frozen.
+    poc_recipe:
+      - Use the LayerZero/endpoint mock and configure the receiving app as in production.
+      - Send a message with an oversized payload or insufficient destination gas.
+      - Deliver it and then a normal message; assert the second cannot be delivered (stored payload / nonce stuck).
+    fix: >
+      Bound payload fields and destination gas, implement non-blocking
+      receivers with a reserved gas budget, and skip individual bad events
+      instead of whole batches.
+    protocol_types: [bridge, cross-chain]
+    examples:
+      - "sherlock:2023-01-uxd-judging:0:1:H-2"
+      - "code4rena:2023-11-zetachain-findings:0:6:H-07"
+      - "code4rena:2023-11-zetachain-findings:0:3:H-04"
+      - "pashov:team/md/StationX-security-review.md:0:5:H-03"
+
+  - id: DOS-08
+    name: Exact-balance or strict-equality check broken by a donation
+    severity: high
+    root_cause: >
+      A function requires that the contract's token or ETH balance equals
+      (or is zero, or matches) an internally expected value. Anyone can
+      transfer tokens or ETH directly to the contract, so a 1-wei donation
+      makes the check fail forever.
+    preconditions:
+      - A require/if compares balanceOf(this) or address(this).balance with == / != to an expected amount or zero.
+      - The asset can be sent to the contract without going through its functions.
+    code_signals:
+      - "require(token.balanceOf(address(this)) == expected)"
+      - "if (currency.balanceOfSelf() != args.amount) revert"
+      - "require(balanceAfter == 0) / require(cnote.balanceOf(treasury) == 0)"
+      - "require(curBalance + buffer == totalRefund)"
+      - "addLiquidity with amountMin == amountDesired into a pair anyone can sync()"
+    questions:
+      - Which checks use strict equality against a live balance, and can that balance be increased by a plain transfer or selfdestruct?
+      - Can the contract legitimately hold extra balance (fees, rewards) that also breaks the equality?
+      - For pool creation/seeding, can someone pre-donate to the pair and sync() so the expected reserves no longer match?
+    invariant: >
+      Unsolicited transfers to the contract cannot change whether any of its
+      functions succeed.
+    false_positive_guards:
+      - The check uses >= or a balance delta measured around the protocol's own transfer.
+      - The balance is an internal accounting variable, not balanceOf.
+    exploit_scenario: >
+      A settlement function requires contractBalance + buffer == totalRefund
+      before refunding buyers. The attacker transfers 1 wei of the purchase
+      token to the contract; the equality never holds again and refunds are
+      frozen.
+    poc_recipe:
+      - Reach the state just before the checked function would succeed.
+      - deal()/transfer 1 wei of the asset (or vm.deal ETH / selfdestruct) to the contract.
+      - Call the function and assert it reverts; show there is no admin path to recover.
+    fix: >
+      Compare with >= or use internal accounting, sweep or skim excess
+      balance, and measure deltas around the protocol's own transfers.
+    protocol_types: [lending, dex, launchpad, token-sale, any]
+    examples:
+      - "code4rena:2022-06-canto-v2-findings:0:1:H-02"
+      - "code4rena:2022-06-canto-v2-findings:0:6:H-07"
+      - "pashov:team/md/Bunni-security-review-August.md:0:9:H-04"
+      - "shieldify:HarmonixFinance-TokenSale-Hyperliquid-Security-Review.md:0:1:H-02"
+      - "pashov:team/md/Stardusts-security-review_2024-12-19.md:0:0:C-01"
+
+  - id: DOS-09
+    name: Front-running a permissionless step so the victim's transaction reverts or no-ops
+    severity: medium
+    root_cause: >
+      The victim's transaction relies on a step that anyone can perform
+      first: consuming the victim's permit signature, claiming a prize that
+      sits in a bot's batch, calling an external claim that the contract
+      measures as a balance delta, repaying part of a debt the victim repays
+      exactly, or moving the vault into a boundary state. Front-running that
+      step makes the victim's whole transaction revert (or silently do
+      nothing) and can be repeated indefinitely.
+    preconditions:
+      - The victim's call contains a sub-step whose preconditions a third party can change or consume first.
+      - Failure of the sub-step reverts the whole call (no try/catch, no allowance-already-set check, no early return).
+    code_signals:
+      - "token.permit(owner, spender, value, deadline, v, r, s) without try/catch before transferFrom"
+      - "batch claim that reverts if any item is already claimed"
+      - "balanceBefore/After around an external claimFor that anyone can trigger"
+      - "debt - amount without capping amount to current debt"
+      - "allocation loop that reverts when a threshold like minimum_total_idle is hit"
+    questions:
+      - Which sub-steps of this function can a third party execute or consume first with public data from the mempool?
+      - If that happens, does the function revert, or does it handle the already-done case gracefully?
+      - Can the attacker repeat this cheaply to block the victim permanently, and does the victim lose a deadline, fee or prize?
+      - Are exact amounts provided by the user that a third party can make stale (partial repayment, balance changes)?
+    invariant: >
+      A third party cannot make an honest user's well-formed transaction
+      revert by acting first.
+    false_positive_guards:
+      - permit is wrapped in try/catch and the code checks allowance afterwards.
+      - Already-claimed items are skipped and the batch continues.
+      - The input amount is capped to the current outstanding value.
+    exploit_scenario: >
+      A router's deposit-with-permit calls permit() then transferFrom(). An
+      attacker watching the mempool submits the same permit signature first;
+      the victim's permit() reverts on the used nonce and the deposit fails.
+      The attacker repeats this for every attempt.
+    poc_recipe:
+      - Have the victim sign a permit (vm.sign) and prepare the call.
+      - From the attacker, submit the permit (or other sub-step) first.
+      - Execute the victim's transaction and assert it reverts.
+      - Show the same holds on retry, establishing a persistent DoS.
+    fix: >
+      Make sub-steps idempotent: try/catch permit and check allowance, skip
+      already-claimed items, cap amounts to outstanding values, transfer the
+      full balance instead of deltas, and avoid hard reverts on boundary
+      states.
+    protocol_types: [router, vault, lottery, lending, any]
+    examples:
+      - "pashov:team/md/Spectra-security-review.md:0:0:M-01"
+      - "x23:x23:870:11:front-run-deny-deposit-with-permit"
+      - "code4rena:2023-07-pooltogether-findings:0:32:M-24"
+      - "sherlock:2023-03-notional-judging:0:0:H-1"
+      - "code4rena:2022-12-backed-findings:0:6:M-03"
+      - "x23:x23:853:19:prevent-griefing-attack-on-debtmanager-manualallocation"
+
+  - id: DOS-10
+    name: Squatting a deterministic id, address or one-time slot
+    severity: high
+    root_cause: >
+      A create/register/initialise step is keyed on a value an attacker can
+      claim first (token address for a launch event, a counterfactual or PDA
+      address, an NFT position id, an account the protocol itself must own
+      later). The attacker occupies the slot with a junk or hostile entry, so
+      the legitimate creation or a later protocol action reverts forever.
+    preconditions:
+      - A mapping/slot can be set once per key and the key is predictable.
+      - Setting it is permissionless or reachable via an unrestricted callback, and there is no way to reset it.
+    code_signals:
+      - "require(getLaunchEvent[token] == address(0)) in a permissionless create"
+      - "onERC721Received that records arbitrary tokenIds from any caller"
+      - "open account / register on behalf of an arbitrary owner, including protocol contracts"
+      - "create_account / CREATE2 at a predictable address that fails if already funded/deployed"
+      - "deployment of a counterpart on another chain keyed by a user-chosen salt"
+    questions:
+      - Which state is write-once per key, and can an outsider write it first for a key someone else will need?
+      - Does any later protocol path revert if the slot is already occupied (e.g. account owner already has an account, PDA already funded)?
+      - Can an outsider pre-fund or pre-deploy at an address the protocol will create deterministically?
+      - Is there an admin or owner path to clear a squatted slot?
+    invariant: >
+      Only the party entitled to a key can occupy it, and occupation by
+      others cannot block the entitled party's actions.
+    false_positive_guards:
+      - The create step is access-controlled or the key includes msg.sender.
+      - Creation handles pre-existing state (pre-funded PDA, existing pair reserves) gracefully.
+    exploit_scenario: >
+      A launch factory allows one launch event per token and lets anyone
+      create it with any token amount. The attacker creates the event for an
+      upcoming token with 1 wei, blocking the real issuer from ever creating
+      a launch for that token.
+    poc_recipe:
+      - Identify the key the legitimate actor will use (token address, predicted address, tokenId).
+      - From the attacker, occupy it via the permissionless path.
+      - Execute the legitimate action and assert it reverts; show there is no recovery function.
+    fix: >
+      Restrict creation to the entitled party, include msg.sender in keys,
+      authenticate callbacks (msg.sender == positionManager), and handle
+      pre-existing balances at deterministic addresses.
+    protocol_types: [launchpad, lending, cross-chain, solana, any]
+    examples:
+      - "code4rena:2022-01-trader-joe-findings:0:4:M-03"
+      - "x23:x23:1148:6:dos-by-opening-a-credit-account-on-behalf-of-creditfacade"
+      - "pashov:team/md/Omo-security-review_2025-01-25.md:0:6:C-07"
+      - "x23:x23:1779:6:permanent-dos-via-funding-un-initialised-pda-accounts"
+      - "pashov:team/md/StationX-security-review.md:0:14:H-12"
+
+  - id: DOS-11
+    name: Third party resets or poisons a victim's per-user timer, lock or state
+    severity: high
+    root_cause: >
+      Functions that act on behalf of another address (depositFor, lockFor,
+      transferFrom with 0 amount, delegate, requestWithdraw for a holder,
+      liquidation orders) update the victim's lock end, cooldown start,
+      last-transaction block, delegated balance or one-time fields. An
+      attacker repeatedly triggers them with dust to keep the victim's funds
+      locked, block same-block actions, or set fields the victim cannot
+      change later.
+    preconditions:
+      - A per-user timer/lock/flag is updated by a function callable by others for that user.
+      - The update extends the restriction (resets to now, takes the max) or sets a one-time field.
+    code_signals:
+      - "lastDepositTimestamp[account] = block.timestamp in depositFor(account)"
+      - "_afterTokenTransfer hook resetting withdraw delay even when amount == 0"
+      - "lastTransactionBlock[_depositFor] = block.number"
+      - "depositWithLock(account, ...) reachable via another contract that passes the victim"
+      - "delegate(from, to) without owner check; exit() reverting when delegated stake exists"
+      - "referrer/requests set only if empty, settable by liquidator or anyone"
+    questions:
+      - Which per-user restrictions (cooldown, lock, lastBlock) can be updated by a caller who is not that user?
+      - Does a zero or dust amount still trigger the update?
+      - Can an intermediary contract call the protected function with the victim as `account` while msg.sender is the intermediary?
+      - Can someone else set a write-once field (referrer, request, delegation) for the victim?
+    invariant: >
+      Only a user (or their approved operator) can extend that user's locks,
+      cooldowns or one-time settings.
+    false_positive_guards:
+      - On-behalf-of functions never reset the existing timer (they use per-deposit locks or keep the earlier unlock time).
+      - Zero-amount transfers/deposits are rejected and the minimum amount makes repeated griefing costly.
+    exploit_scenario: >
+      A vault records lastDeposit[account] = block.timestamp on every
+      deposit and allows deposit(amount, receiver). Before the victim's
+      7-day lock ends the attacker deposits 1 wei for the victim, resetting
+      the lock; repeating weekly keeps the victim's funds locked forever.
+    poc_recipe:
+      - Victim deposits and waits until just before unlock.
+      - Attacker calls the on-behalf-of function for the victim with a dust or zero amount.
+      - Warp to the original unlock time and assert the victim's withdraw reverts.
+      - Repeat to show the lock can be extended indefinitely at negligible cost.
+    fix: >
+      Restrict on-behalf-of actions to the user or approved operators, use
+      per-deposit locks that do not affect existing balances, ignore zero
+      amounts, and separate deposit and withdraw same-block tracking.
+    protocol_types: [staking, vault, lending, governance, any]
+    examples:
+      - "x23:x23:2895:1:depositvault-deposit-lock-timer-resets-enables-griefing"
+      - "x23:x23:1869:10:unstakedelay-can-be-exploited-to-dos-withdraws"
+      - "sherlock:2024-06-velocimeter-judging:0:0:H-1"
+      - "sherlock:2024-11-teller-finance-update-judging:0:0:H-1"
+      - "x23:x23:1003:12:censor-deposits-withdrawals-by-front-running"
+      - "sherlock:2024-06-leveraged-vaults-judging:0:12:H-13"
+      - "pashov:team/md/Hyperstable-security-review_2025-03-19.md:0:0:C-01"
+      - "pashov:team/md/Aegis-security-review-September.md:0:0:C-01"
+
+  - id: DOS-12
+    name: Untrusted callback or user-supplied contract in a mandatory path
+    severity: high
+    root_cause: >
+      A must-succeed path calls into a contract chosen by a user (lien
+      token owner's supportsInterface, repayment listener, malicious ERC20
+      in an order, an external derivative/strategy), or pulls funds from a
+      user inside a keeper callback. That contract can revert, self-destruct
+      to bypass try/catch decoding, or the user can revoke allowance, so
+      repayments, closes, liquidations or rentals fail at the attacker's
+      choosing.
+    preconditions:
+      - An external call targets an address controlled by a party other than the caller, or depends on that party's allowance/balance.
+      - A revert (including try/catch decoding failures on no-code targets) reverts the outer function.
+    code_signals:
+      - "IERC165(receiver).supportsInterface(...) on a user-provided address"
+      - "try IListener(listener).callback() catch {} where listener may have no code"
+      - "transferFrom(trader, ...) for a fee inside a keeper-executed callback"
+      - "user-chosen ERC20/ERC721 addresses stored in orders and transferred on settlement"
+      - "deposit/withdraw looping external derivatives without try/catch"
+    questions:
+      - Which external calls in liquidation, repay, close, settle or keeper callbacks target addresses set by users?
+      - Does try/catch actually protect the call (target with no code reverts before catch; returndata decoding can revert)?
+      - Does the keeper flow pull tokens from a user who can simply revoke allowance?
+      - If one integrated external protocol is paused, does the whole deposit/withdraw path revert?
+    invariant: >
+      A party with an interest in a function failing cannot cause it to fail
+      through code or approvals they control.
+    false_positive_guards:
+      - The callee is whitelisted or protocol-deployed.
+      - The call is wrapped with a code-length check plus try/catch and low-level call that ignores returndata.
+      - Fees are taken from funds already escrowed in the protocol.
+    exploit_scenario: >
+      A lending protocol notifies a lender-set loanRepaymentListener inside
+      repay() using try/catch. The lender points the listener to a contract
+      and self-destructs it; the try call to an address without code reverts
+      before reaching catch, so the borrower can never repay and gets
+      liquidated.
+    poc_recipe:
+      - Configure the user-controlled hook/token/listener through the normal path.
+      - Make it revert, consume gas, or have no code; or revoke the user's allowance.
+      - Call the dependent function (repay, close, liquidate) and assert it reverts.
+    fix: >
+      Whitelist integrations, check extcode size before try/catch and use
+      low-level calls with bounded gas and ignored returndata, escrow fees
+      up front, and isolate failures of optional integrations.
+    protocol_types: [lending, perps, marketplace, nft-rental, any]
+    examples:
+      - "sherlock:2022-10-astaria-judging:0:16:H-17"
+      - "sherlock:2024-11-teller-finance-update-judging:0:1:H-2"
+      - "sherlock:2024-04-teller-finance-judging:0:10:H-11"
+      - "pashov:team/md/Ostium-security-review_2025-01-21.md:0:4:M-05"
+      - "code4rena:2024-01-renft-findings:0:0:H-01"
+      - "code4rena:2023-03-asymmetry-findings:0:13:M-06"
+      - "code4rena:2022-06-putty-findings:0:4:M-01"
+
+  - id: DOS-13
+    name: Gas griefing via the 63/64 rule or return bombs
+    severity: medium
+    root_cause: >
+      A function makes a sub-call whose failure is tolerated (try/catch,
+      low-level call with success ignored) or forwards all gas to an
+      untrusted target. The caller can choose a gas limit so the sub-call
+      runs out of gas while the outer call still has 1/64 left to succeed
+      (skipping a required callback or marking work as done), or the target
+      returns a huge returndata blob that the caller copies into memory,
+      consuming the remaining gas of a batch.
+    preconditions:
+      - A sub-call failure is caught and the outer function continues and commits state.
+      - Or returndata from an untrusted callee is copied (abi.decode, bytes memory result, try/catch with reason).
+    code_signals:
+      - "try target.callback{gas: ...}() catch { emit Failed(); } then mark fulfilled"
+      - "(bool ok, bytes memory data) = untrusted.call(payload)"
+      - "no require(gasleft() >= X) before a tolerated sub-call"
+      - "batch claim loop with try/catch around per-winner hooks"
+    questions:
+      - When a tolerated sub-call fails, does the outer function still mark the request executed, fulfilled or paid?
+      - Can the transaction sender pick a gas limit that starves only the inner call? Is there a gasleft() check that accounts for 63/64?
+      - Is returndata from user-controlled contracts copied to memory, and could a multi-megabyte return blow up gas?
+    invariant: >
+      A required sub-call is either executed with sufficient gas or the
+      whole transaction reverts; untrusted returndata cannot cost the caller
+      unbounded gas.
+    false_positive_guards:
+      - The outer function requires gasleft() above the needed amount * 64/63 before the sub-call.
+      - Returndata is ignored via assembly call with out size 0 (ExcessivelySafeCall).
+    exploit_scenario: >
+      A fulfiller completes a paid query and the contract calls the
+      requester's callback in try/catch, then marks the query fulfilled and
+      pays the fulfiller. The fulfiller sends the transaction with just
+      enough gas that the callback runs out of gas but the payout still
+      executes, collecting the fee without delivering the result.
+    poc_recipe:
+      - Write a callback that consumes most gas, or returns a large bytes array via assembly return.
+      - "Call the outer function with a tuned gas limit (address.call with an explicit gas value) or include the malicious target in a batch."
+      - Assert the outer function succeeded and state was committed while the inner effect did not happen, or that the batch ran out of gas.
+    fix: >
+      Require gasleft() to cover the sub-call's minimum with the 64/63
+      factor, revert when a required callback fails, and use
+      returndata-bounded low-level calls for untrusted targets.
+    protocol_types: [keeper, relayer, account-abstraction, cross-chain, lottery]
+    examples:
+      - "sherlock:2024-05-pooltogether-judging:0:21:M-19"
+      - "x23:x23:1300:5:gas-griefing-xmsg-execution-with-return-bombs"
+      - "x23:x23:520:2:TOB-ANTE-3"
+      - "pashov:team/md/SXT-security-review_2025-03-31.md:0:1:M-01"
+      - "x23:x23:1739:12:malicious-users-can-abuse-the-63-64-rule-to-skip-executefromexecutor-calls"
+      - "x23:x23:1934:10:forwardcall-creates-a-denial-of-service-attack-vector"
+
+  - id: DOS-14
+    name: Unbounded user-supplied payload size
+    severity: medium
+    root_cause: >
+      A user-controlled bytes/string field (message, greeting, address
+      bytes, call data) has no length limit and is stored, emitted, relayed
+      or returned by a path others depend on. Large payloads make reads,
+      relays or downstream processing exceed gas or memory limits.
+    preconditions:
+      - A bytes/string parameter is accepted without a maximum length.
+      - Another party (relayer, observer, other users, destination chain) must process it.
+    code_signals:
+      - "bytes calldata _toAddress / string calldata message with no length check"
+      - "storage write of arbitrary-length user data read later by others"
+      - "events/messages relayed to a chain or node with a lower gas or memory budget"
+    questions:
+      - Which user-supplied variable-length fields flow into storage, cross-chain messages or off-chain processing?
+      - What is the cost to the attacker versus the cost to the party that must process it?
+      - Does the destination have a lower gas/memory limit than the source?
+    invariant: >
+      Every user-supplied variable-length field is bounded so its downstream
+      processing fits within all relevant limits.
+    false_positive_guards:
+      - A max length is enforced at entry.
+      - The data is only ever read by the submitter.
+    exploit_scenario: >
+      A deposit function on an L2 forwards user-supplied data to a system
+      contract that copies its returndata; an attacker supplies a payload
+      that makes the copy exceed the node's limits, halting block
+      production.
+    poc_recipe:
+      - Submit the maximum payload that fits in the source transaction.
+      - Execute the downstream processing (relay, read, destination execution) and assert it reverts or exceeds the gas limit.
+    fix: >
+      Enforce maximum lengths on all user-provided variable-length fields
+      and bound returndata copies.
+    protocol_types: [bridge, l2, any]
+    examples:
+      - "sherlock:2023-01-uxd-judging:0:1:H-2"
+      - "x23:x23:1828:0:chain-halt-via-unbounded-return-data-in-deposit-function"
+      - "x23:x23:2679:9:genesisnodev2-setgreeting-no-access-control-and-no-size-limit"
+      - "code4rena:2023-11-zetachain-findings:0:3:H-04"
+
+  - id: DOS-15
+    name: Revert in a must-succeed path from overflow, narrow type or invalid parameter
+    severity: high
+    root_cause: >
+      A counter stored in a narrow type (uint8 epoch, uint16 nonce)
+      overflows, an accumulator overflows its storage type, or an oracle or
+      model parameter combination makes a math function revert. Because the
+      revert sits in a path that must keep working (epoch rollover,
+      withdrawal initiation, health checks for liquidation), the feature is
+      permanently bricked once the state is reached.
+    preconditions:
+      - A checked-arithmetic revert or require can be reached in a critical path after normal use or attacker input.
+      - The reverting value cannot be reset without an upgrade.
+    code_signals:
+      - "uint8 currentEpoch; currentEpoch++"
+      - "uint16 s_batchNonce; ++s_batchNonce"
+      - "premia/accumulators stored as uint128 that only grow"
+      - "vol/price model functions with division by user/admin parameters that can be zero"
+    questions:
+      - Which counters only ever grow, and how long until they reach their type maximum at expected usage?
+      - Which math in liquidation/health-check paths can revert for admissible parameters (zero strike, zero time, negative values)?
+      - Can an attacker accelerate reaching the overflow (spam requests, inflate an accumulator)?
+    invariant: >
+      Critical paths do not revert for any state reachable through normal
+      or adversarial use.
+    false_positive_guards:
+      - The type bound is unreachable within any realistic lifetime even under attacker spam.
+      - Parameters are validated at configuration time so the reverting region is unreachable.
+    exploit_scenario: >
+      A reward contract stores currentEpoch as uint8 and ends one epoch per
+      day; on day 256 _endEpoch() overflows, so every action that rolls the
+      epoch reverts and users can no longer claim.
+    poc_recipe:
+      - Advance the counter (vm.store or repeated calls) to its maximum, or set the boundary parameter.
+      - Call the critical function and assert it reverts with an arithmetic panic (0x11) or division by zero (0x12).
+    fix: >
+      Use full-width types for counters, bound parameters at configuration,
+      and guard math in liquidation/health paths with safe fallbacks.
+    protocol_types: [staking, options, perps, any]
+    examples:
+      - "sherlock:2025-06-notional-exponent-judging:0:5:H-6"
+      - "shieldify:Yeet-Cup-Security-Review.md:0:1:C-02"
+      - "x23:x23:1367:6:denial-of-service-dos-during-manager-health-checks-affects-liquidations"
+      - "code4rena:2023-11-panoptic-findings:0:2:M-01"
+
+  - id: DOS-16
+    name: Liveness depends on a counterparty with no timeout or cancel path
+    severity: medium
+    root_cause: >
+      A process advances only when a specific party acts (a worker submits a
+      proof, a bid stops extending the auction, an owner settles a
+      withdrawal) and there is no deadline, cancellation or bound. That
+      party (or an attacker posing as it) can stall the process forever, or
+      their failure triggers a drastic irreversible mode.
+    preconditions:
+      - A state transition requires an action by a single actor with no timeout or alternative path.
+      - Or anti-sniping extensions can be repeated without limit.
+    code_signals:
+      - "status = Pickup; worker = msg.sender with no reset after a deadline"
+      - "if (block.timestamp > endTime - 10 minutes) endTime += 10 minutes with no max extensions"
+      - "challenge period after which an irreversible exodus/emergency mode is enabled"
+    questions:
+      - For each multi-step process, what happens if the designated actor never performs the next step?
+      - Can anyone cancel, reassign or time out the step?
+      - Can a malicious participant trigger an irreversible emergency mode by making an honest operator's action fail?
+    invariant: >
+      Every pending process can be completed or cancelled within a bounded
+      time without the cooperation of any single untrusted actor.
+    false_positive_guards:
+      - A timeout lets the request be reassigned or refunded.
+      - Extensions are capped in count or total duration.
+    exploit_scenario: >
+      A deployment request can be picked up by any worker, after which no
+      one else can pick it and the owner cannot cancel. A malicious worker
+      picks up every new request and never submits a proof, stalling all
+      projects permanently.
+    poc_recipe:
+      - Create the pending process as an honest user.
+      - Have the attacker take the blocking role (pick up, bid, deposit from a reverting contract).
+      - Warp far into the future and assert no function can advance or cancel the process.
+    fix: >
+      Add deadlines with reassignment/refund, cap extensions, and make
+      emergency modes reversible or require proof of honest-operator fault.
+    protocol_types: [marketplace, auction, rollup, any]
+    examples:
+      - "sherlock:2025-03-crestal-network-judging:0:5:M-5"
+      - "x23:x23:823:3:dos-vulnerability"
+      - "pashov:team/md/Nume-security-review.md:0:0:C-01"

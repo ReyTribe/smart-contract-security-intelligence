@@ -1,0 +1,869 @@
+family: external-calls
+version: 1
+summary: >
+  Bugs in how a contract hands control or data to other contracts: low-level
+  call/delegatecall/staticcall semantics (success on empty accounts, ignored
+  success flags, unbounded returndata, 63/64 gas forwarding), routers, zaps,
+  executors and multicalls that forward caller-supplied calldata, try/catch
+  and failure-state handling in relayers, hand-written calldata/bytes parsing,
+  and integrations whose external behaviour (refunds, fees, returned amounts,
+  liquidity, code identity) is assumed rather than verified.
+specialist_brief: >
+  Start by listing every external call site: `.call(`, `.delegatecall(`,
+  `.staticcall(`, `functionCall`, `excessivelySafeCall`, `try X.f()`,
+  `multicall`/`execute`/`batch`/`aggregate`, swap/zap entry points that take
+  `bytes data`/`swapData`, messenger relays and hook/callback invocations.
+  For each, record (1) who chooses the target, selector and arguments, (2) what
+  the contract holds or is approved for at that moment (balances, allowances
+  it granted to others, msg.value, stored msgSender context), (3) how success is
+  decided (success flag, returndata length/decoding, balance diff, nothing),
+  (4) what state is written on failure (nonce consumed? message marked
+  failed/retriable? fee paid?), and (5) how much gas and returndata the callee
+  can force on the caller. Then check calldata/bytes parsers (selector checks,
+  offset/length slicing, abi.decode of returndata, assembly packing) by
+  re-deriving offsets for edge-case inputs. Arbitrary target/calldata on a
+  contract holding user approvals (confused deputy), caller-chosen `from` in
+  transferFrom and delegatecall to user-supplied targets are owned by the
+  access-control specialist (ACL-04, ACL-09, ACL-10): only report here the
+  adjacent root causes listed below. Classic reentrancy, push-payment DoS and
+  ERC20 bool-return quirks belong to reentrancy, dos-griefing and
+  token-integration.
+triggers:
+  - ".call{value:"
+  - ".call(abi.encode / .call(data)"
+  - ".delegatecall("
+  - ".staticcall("
+  - "functionCall / functionCallWithValue / excessivelySafeCall"
+  - "try / catch (bytes memory reason)"
+  - "multicall( / execute( / batch( / aggregate("
+  - "bytes calldata swapData / dexTxnData / takerInteraction / routeData"
+  - "approve( / forceApprove( / safeIncreaseAllowance( next to a call to a router"
+  - "relayMessage / processMessage / finalizeWithdrawalTransaction / executeMetaTransaction"
+  - "assembly { calldataload / returndatacopy / mstore / mload }"
+  - "msg.value inside for loop or delegatecall batch"
+  - "isValidSignature / ERC-6492 magic suffix / prepareTo"
+variants:
+  - id: EXT-01
+    name: Allowance granted to caller-chosen or untrusted spender, or left behind after the call
+    severity: high
+    root_cause: >
+      Before calling an external target (swap router, wrapper, module, relay
+      target) the contract approves a spender that the caller chooses, or
+      approves a fixed spender for more than it consumes and never resets the
+      allowance (including when the call fails). The residual or attacker-held
+      allowance lets the spender later pull whatever the contract holds:
+      dust, fees, other users' in-flight deposits or stuck relay funds.
+    preconditions:
+      - The contract approves an address that comes from calldata, a user-registered config, or an external call it does not control.
+      - Or the approved amount can exceed what the callee actually pulls, and no reset to 0 follows on every path.
+      - The contract holds, or will later hold, a balance of the approved token.
+    code_signals:
+      - "IERC20(token).approve(swapData.addr / params.target / router, amount) with the address from calldata"
+      - "approve(spender, type(uint256).max) once in a constructor for a configurable router"
+      - "approve before a try/call whose failure branch does not set approval back to 0"
+      - "messenger relayMessage(target, data) where target may be a token contract"
+    questions:
+      - Which address receives each approve/increaseAllowance call, and can a caller influence it directly or via a config they control?
+      - After the external call returns (success or failure), what is the remaining allowance, and is it reset to zero on every path?
+      - What token balances can this contract hold between transactions (dust, fees, stuck relays, pending deposits) that a residual allowance would expose?
+      - Can a relay/execute path call approve() on a token with the contract as the owner?
+    invariant: >
+      After any external interaction completes, no address other than the
+      protocol's trusted contracts holds a non-zero allowance over tokens owned
+      by this contract.
+    false_positive_guards:
+      - The spender is validated against an admin-controlled allowlist and the allowance is reset to 0 after the call.
+      - The contract never holds a balance between transactions and sweeps all leftovers to the caller in the same call.
+      - The callee is a trusted immutable contract that always pulls exactly the approved amount.
+    exploit_scenario: >
+      A DEX aggregator approves `swapData.addr` for the input amount before
+      calling it. An attacker passes their own contract as `swapData.addr`,
+      which does nothing during the call; afterwards it calls
+      transferFrom(router, attacker, balance) using the fresh allowance and
+      drains the fee and dust balances accumulated in the router.
+    poc_recipe:
+      - Seed the router/contract with a token balance (simulate fees or a stuck relay).
+      - Deploy an attacker contract and pass it as the swap/target address with a no-op calldata.
+      - After the call, assert token.allowance(router, attacker) > 0.
+      - Call token.transferFrom(router, attacker, bal) from the attacker and assert the balance moved.
+    fix: >
+      Approve only allowlisted spenders, approve the exact amount, and reset the
+      allowance to zero after the call on every path (use forceApprove(…,0)).
+      Disallow token and bridge contracts as generic relay targets.
+    protocol_types: [dex, bridge, vault-yield, any]
+    examples:
+      - "x23:x23:835:0:F-2023-0745"
+      - "x23:x23:1102:3:bvm_eth-and-mnt-deposited-in-messengers-can-be-stolen"
+      - "code4rena:2022-06-notional-coop-findings:0:7:M-07"
+      - "code4rena:2022-07-fractional-findings:0:11:H-12"
+      - "code4rena:2021-07-connext-findings:0:4:H-05"
+      - "pashov:team/md/Spectra-security-review.md:0:2:M-03"
+      - "shieldify:Vyper-Security-Review.md:0:0:M-01"
+
+  - id: EXT-02
+    name: Swap or execution calldata not bound to the parameters the protocol validated
+    severity: high
+    root_cause: >
+      The protocol computes or checks amounts, recipients and tokens from
+      explicit parameters, but then forwards a separate caller-supplied blob
+      (aggregator calldata, taker interaction, LayerZero sendParam, router
+      data) that independently encodes those values. Nothing ties the blob to
+      the checked values, so the attacker swaps less, routes output to
+      themselves, skips the fee leg, or sends more than was paid for. Success
+      is judged by an incomplete post-condition (only a balance check on one
+      token, or no check of the returned amount).
+    preconditions:
+      - A function accepts both structured parameters and an opaque bytes payload that is passed to an external target.
+      - The post-call check does not fully constrain the outcome (amount received by the right party, amount spent, no ETH/other-token leakage).
+    code_signals:
+      - "router.call(dexTxnData) followed only by require(balanceAfter > balanceBefore)"
+      - "takerInteraction / callback bytes executed, then maker funds transferred regardless of output"
+      - "sendParam.amountLD / minAmountLD taken from user while debtOut computed internally"
+      - "fee computed on params.amount but swap uses amount decoded from calldata"
+      - "liquidation/close position with user-provided swap data for the borrower's collateral"
+    questions:
+      - Which values in the opaque payload (amountIn, minOut, recipient, tokenIn/out, path) duplicate the validated parameters, and is equality enforced?
+      - After the call, does the code measure the actual tokens received by the intended recipient and the actual tokens spent, for every token touched?
+      - Can the payload choose a router function that hands control or ETH to the caller (swapExactTokensForETH, unwrap, callback)?
+      - If the payload is empty or the callee returns 0, does the flow still release the counterparty's funds?
+    invariant: >
+      The externally executed payload can only produce the exact transfer the
+      protocol validated: input spent <= validated amount, output >= validated
+      minimum, and output delivered to the validated recipient.
+    false_positive_guards:
+      - The contract decodes the payload and asserts each field equals the validated parameter, or builds the payload itself.
+      - Balance diffs of both input and output tokens are checked against the validated bounds and the recipient is the contract itself.
+      - Only allowlisted (target, selector) pairs are callable and the selector cannot redirect output.
+    exploit_scenario: >
+      A liquidation helper takes `dexTxnData` and only checks its PAR balance
+      grew. The liquidator passes data for swapExactTokensForETH with a tiny
+      amount and their contract as ETH recipient; during the ETH callback they
+      deposit just enough PAR to pass the balance check and keep the rest of
+      the seized collateral.
+    poc_recipe:
+      - Fork or mock the router used by the protocol.
+      - Craft payload with mismatched amount/recipient (or empty takerInteraction) while passing honest-looking structured params.
+      - Execute the entry point and assert the attacker received more than the validated output or the counterparty received less than its minimum.
+    fix: >
+      Build the external calldata on-chain from validated parameters, or
+      decode and compare every economic field; verify outcomes with balance
+      diffs on both sides and require non-zero, >= minimum output delivered to
+      the intended party.
+    protocol_types: [dex, lending, liquidation, bridge, auctions-orders]
+    examples:
+      - "code4rena:2022-04-mimo-findings:0:0:H-01"
+      - "code4rena:2023-12-particle-findings:0:2:H-03"
+      - "code4rena:2022-06-nested-findings:0:0:M-01"
+      - "x23:x23:1459:22:manipulated-sendparam-in-swapexactcollateralfordebtandlzsend-function-allows-unauthorized-token-minting"
+      - "x23:x23:1358:0:anyone-can-steal-all-funds-from-a-dca-order"
+      - "x23:x23:2497:5:silverdca-executeorder-arbitrary-external-call-execution"
+
+  - id: EXT-03
+    name: Low-level call or delegatecall to an address with no code treated as success
+    severity: medium
+    root_cause: >
+      CALL, DELEGATECALL and STATICCALL to an account without code succeed and
+      return empty data. Helpers, proxies, routers and timelocks that use raw
+      low-level calls without checking `target.code.length > 0` (or that the
+      returndata is non-empty when a return value is expected) treat a
+      mistyped, undeployed, self-destructed or disabled-route address as a
+      successful execution, so state is updated as if the action happened.
+    preconditions:
+      - A raw call/delegatecall/staticcall is made to an address that can be an EOA, zero, undeployed (precomputed CREATE2) or removed implementation.
+      - Downstream logic treats success as proof the callee executed.
+    code_signals:
+      - "(bool ok, ) = target.call(data); require(ok) with no code-size check"
+      - "_delegate(implementation) in a custom proxy with no extcodesize check"
+      - "addressAt(routeId) / precomputed addresses used as call targets"
+      - "if (!isContract(target)) Errors.X;  (missing revert keyword)"
+      - "staticcall used as an interface probe (e.g. depositToken()) during initialisation"
+    questions:
+      - For each low-level call, can the target be an account without code (zero, EOA, not yet deployed, destroyed, disabled)?
+      - Is success alone used to mark the action done, credit a user, or validate a configuration?
+      - Does the existence check actually revert (not a bare expression or event)?
+      - When a return value is expected, is returndata length checked before decoding?
+    invariant: >
+      An external call is only treated as executed when the target has code
+      and (if a return value is expected) returned well-formed data.
+    false_positive_guards:
+      - The call uses a high-level Solidity call with return values (compiler inserts extcodesize check) or OZ Address.functionCall.
+      - Target addresses are immutable and verified at deployment, and cannot self-destruct.
+      - A no-op on an empty account has no effect on accounting (e.g. pure ETH transfer to a user-chosen recipient).
+    exploit_scenario: >
+      A gateway delegatecalls `addressAt(routeId)` which returns a precomputed
+      address for unused route ids. A user submits a bridge request to a route
+      that is disabled between submission and execution; the delegatecall to an
+      empty address succeeds, the gateway emits success and the user's
+      tokens stay in the gateway where they can be swept.
+    poc_recipe:
+      - Configure the target/implementation to an EOA or an address with no code (vm.etch(addr, "") after deploy to simulate destruction).
+      - Call the entry point and assert it does not revert.
+      - Assert protocol state (status, credited balance) changed although no callee logic ran.
+    fix: >
+      Require `target.code.length > 0` before low-level calls (or use OZ
+      Address.functionCall/functionDelegateCall), and resolve disabled ids to a
+      contract that always reverts.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:337:6:TOB-MAPLE-007"
+      - "x23:x23:154:10:lack-of-contract-existence-check-on-delegatecall-will-result-in-unexpected-behavior"
+      - "x23:x23:784:1:TOB-NESTED-PRS-02"
+      - "x23:x23:663:1:calls-to-non-existent-or-removed-routes-do-not-fail"
+      - "sherlock:2022-08-sentiment-judging:0:15:M-8"
+      - "code4rena:2023-04-rubicon-findings:0:18:M-02"
+      - "code4rena:2021-06-pooltogether-findings:0:9:M-05"
+      - "code4rena:2022-04-axelar-findings:0:1:M-01"
+
+  - id: EXT-04
+    name: Token transfer helper without code check credits deposits of non-existent tokens
+    severity: high
+    root_cause: >
+      Gas-optimised transfer libraries (solmate SafeTransferLib, Uniswap
+      TransferHelper, custom `_safeTransferFrom`) accept an empty return as
+      success and do not check that the token address has code. When the token
+      address is zero, unset, or a predictable not-yet-deployed address (e.g.
+      bridged/CREATE2 token), transferFrom "succeeds" without moving anything,
+      so the protocol credits phantom deposits or mints shares/PTs. Once the
+      real token is deployed, the attacker withdraws other users' funds.
+    preconditions:
+      - Token address can be user-supplied, unset (zero) in some market slot, or a deterministic address deployed later.
+      - The transfer helper does not check `token.code.length`.
+      - Credit is based on the requested amount, not on a balance diff.
+    code_signals:
+      - "SafeTransferLib.safeTransferFrom / TransferHelper.safeTransferFrom"
+      - "token address read from a mapping that may be unset, with no != address(0) check"
+      - "market/vault creatable for any token address permissionlessly"
+      - "balances[token][user] += amount after transferFrom without balanceBefore/After"
+    questions:
+      - Which transfer helper is used, and does it revert when the token has no code?
+      - Can a market, vault or order be created/used for a token address that has no code yet (zero, CREATE2, L2 bridged token)?
+      - Is the credited amount the requested amount or the measured balance delta?
+      - Can an uninitialised mapping slot return address(0) as the token for an unpaused market?
+    invariant: >
+      Internal credit for a token deposit never exceeds the increase in the
+      contract's real balance of a deployed token contract.
+    false_positive_guards:
+      - OpenZeppelin SafeERC20 (high-level call path reverts on no code) or explicit code-length check is used.
+      - Only allowlisted, deployed tokens can be used.
+      - Credit uses balanceAfter - balanceBefore.
+    exploit_scenario: >
+      An options protocol lets anyone create vaults for any ERC20 address. The
+      attacker predicts the address of a token that will be bridged later,
+      "deposits" 1,000,000 units (solmate transferFrom on an empty address
+      returns success) and is credited. When the token is deployed and real
+      users deposit, the attacker withdraws their tokens.
+    poc_recipe:
+      - Pick an address with no code (or address(0)) as the token.
+      - Call deposit/mint for a large amount and assert it succeeds and credits the attacker.
+      - vm.etch a real ERC20 at that address, mint to a victim, have the victim deposit.
+      - Withdraw as the attacker and assert the victim's tokens were taken.
+    fix: >
+      Check `token.code.length > 0` in the transfer helper or at market
+      creation, reject zero/unset token addresses, and credit by balance delta.
+    protocol_types: [dex, lending, nft, vault-yield, any]
+    examples:
+      - "code4rena:2022-05-cally-findings:0:2:H-03"
+      - "x23:x23:919:3:insufficient-non-existent-token-check-can-be-weaponised"
+      - "x23:x23:1346:44:successful-transfers-on-non-existent-tokens-allows-attackers-to-steal"
+      - "sherlock:2022-10-illuminate-judging:0:0:H-1"
+      - "x23:x23:90:12:lack-of-a-contract-existence-check-allows-token-theft"
+      - "x23:x23:404:0:TOB-PTV-1"
+      - "x23:x23:2998:2:failed-transfer-may-be-overlooked-due-to-lack-of-contract-existence-check"
+      - "x23:x23:1077:46:minting-fake-shares-non-existent-erc20"
+
+  - id: EXT-05
+    name: Ignored success flag or status of a low-level/precompile call
+    severity: medium
+    root_cause: >
+      The boolean returned by `.call`, `.send` or a precompile status code is
+      discarded, so the transaction continues and records the transfer or
+      action as done when it failed. Fees sent to a recipient that cannot
+      receive ETH, governance spell actions or token-service associations
+      silently fail while the protocol marks them executed.
+    preconditions:
+      - A low-level call or precompile returns a status that the code does not check.
+      - The protocol updates state (marks paid/executed, deletes the debt) assuming success.
+    code_signals:
+      - "payable(x).call{value: v}(\"\"); with the result unused"
+      - "(bool success, ) = ...; with no require(success)"
+      - "x.send(v) without checking the return"
+      - "precompile/HTS response code not compared with SUCCESS"
+      - "exec(...) or cast() marks done before checking the call result"
+    questions:
+      - For each low-level call, is the success flag checked, and if intentionally ignored, where does the unsent value go?
+      - Which state is written before or regardless of the call's outcome (done flags, balances zeroed)?
+      - Can the recipient be a contract without receive/fallback (e.g. a LayerZero deployer, a Safe module, a factory)?
+    invariant: >
+      Whenever the protocol records a payment or action as completed, the
+      underlying external call actually succeeded; otherwise the value remains
+      claimable.
+    false_positive_guards:
+      - Failure is intentionally tolerated and the unsent amount is credited to a pull-based claim mapping.
+      - The callee is the protocol's own contract that cannot fail for the given inputs.
+    exploit_scenario: >
+      On cross-chain DAO creation the owner fee recipient is set to the
+      LayerZero deployer contract, which has no receive function. Every buy
+      sends the owner share with an unchecked call that fails; the fee stays
+      in the factory and the DAO owner never receives it, while other users can
+      drain the accumulated ETH through another path.
+    poc_recipe:
+      - Set the recipient/target to a contract that reverts on receive.
+      - Execute the flow and assert it does not revert.
+      - Assert the recipient balance is unchanged while protocol state records the payment.
+    fix: >
+      Check every success flag and revert, or route failed sends into a
+      withdrawable balance; validate precompile status codes explicitly.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:154:12:lack-of-return-value-check-in-dsschangeratesspell-can-lead-to-unexpected-results"
+      - "pashov:team/md/StationX-security-review.md:0:0:C-01"
+      - "x23:x23:614:4:unchecked-call-return-value"
+      - "x23:x23:514:19:unchecked-call-return-value-hts-association"
+      - "code4rena:2021-12-nftx-findings:0:1:H-02"
+
+  - id: EXT-06
+    name: Returned data from external call not validated or decoded incorrectly
+    severity: medium
+    root_cause: >
+      The caller captures returndata from an adapter, exchange or callback but
+      either ignores it, decodes it with the wrong layout (assuming a selector
+      prefix, wrong offset, wrong type), or trusts an amount the callee
+      reports instead of measuring it. The decoded value drives transfers, so
+      a wrong decode yields wildly wrong amounts or reverts, and a lying
+      callee reports more than it delivered.
+    preconditions:
+      - Returndata from an external call is used for accounting or is expected to confirm an outcome.
+      - Decoding is hand-written (assembly, ArgumentsDecoder) or the reported value is not cross-checked against balances.
+    code_signals:
+      - "decodeUint256(data) / mload(add(data, 0x24)) on call returndata"
+      - "(bool ok, bytes memory ret) = adapter.call(...); ret only logged"
+      - "uint out = router.swap(...); used directly while router takes fees"
+      - "abi.decode(ret, (uint256)) without checking ret.length"
+    questions:
+      - What layout does the callee's returndata actually have (no selector, ABI-encoded words), and does the decoder match it?
+      - Is any reported amount cross-checked with balanceOf deltas?
+      - What happens if returndata is empty or shorter than expected?
+    invariant: >
+      Values the protocol acts on after an external call equal what actually
+      happened on-chain (balance deltas), not merely what the callee reported.
+    false_positive_guards:
+      - abi.decode with a length check, plus a balance-diff assertion on the critical amount.
+      - The callee is a trusted immutable protocol contract whose return value is specified and tested.
+    exploit_scenario: >
+      A DCA filler decodes the taker callback's uint256 return with a 0x24
+      offset meant for calldata. The decoded fill amount reads garbage, the
+      bot path always reverts, and the fixed version that trusts the value lets
+      a taker report a fill it never paid.
+    poc_recipe:
+      - Write a mock callee returning abi.encode(x) and call the protocol entry point.
+      - Assert the decoded value inside the protocol differs from x (via event or state).
+      - For the trust case, return a large x while transferring nothing and assert the protocol credits x.
+    fix: >
+      Use abi.decode with a length check, decode at the correct offset, and
+      validate outcomes with balance deltas rather than callee-reported numbers.
+    protocol_types: [dex, auctions-orders, vault-yield, any]
+    examples:
+      - "x23:x23:1358:12:improper-use-of-argumentsdecoder-leads-to-incorrect-curtakerfillamount-decoding"
+      - "x23:x23:688:6:qs-15-unchecked-return-data-received-from-exchange"
+      - "sherlock:2023-03-notional-judging:0:20:M-10"
+      - "pashov:team/md/Funnel-security-review_2025-08-27.md:0:1:H-02"
+
+  - id: EXT-07
+    name: Returndata bomb or unbounded revert reason copied into caller memory
+    severity: medium
+    root_cause: >
+      A caller deliberately isolates an untrusted callee with a gas limit and
+      try/catch, but then copies the full returndata or revert reason into
+      memory (`(bool ok, bytes memory ret) = x.call(...)`, `catch (bytes memory
+      reason)`, `abi.decode(reason, (string))`, emitting it in an event). The
+      callee returns or reverts with huge data, or with a fake ABI string
+      length, so the caller's memory expansion and decoding run out of gas,
+      breaking keepers, relayers or message processing.
+    preconditions:
+      - The callee address or its code is controlled by an untrusted party (user callback, relay target, receiver).
+      - The caller copies or decodes returndata without a size cap.
+      - The caller's progress (order execution, message marking) depends on finishing after the call.
+    code_signals:
+      - "(bool success, bytes memory result) = target.call{gas: limit}(data)"
+      - "catch (bytes memory reasonBytes) { abi.decode(reasonBytes, (string)); emit ... }"
+      - "catch Error(string memory reason) with emit of reason"
+      - "absence of ExcessivelySafeCall / maxCopy / assembly returndatacopy bound"
+    questions:
+      - Is every byte of untrusted returndata copied to memory, or is it bounded (excessivelySafeCall, assembly with maxCopy)?
+      - Is the revert reason decoded as a string whose length word is attacker-controlled?
+      - Does the gas estimate charged to the user account for copying and emitting the returndata?
+      - If the post-call bookkeeping runs out of gas, which state remains un-updated (message unmarked, order stuck)?
+    invariant: >
+      The gas the caller spends after an untrusted call is bounded independently
+      of the callee's returndata.
+    false_positive_guards:
+      - Returndata is ignored with assembly `call` and no returndatacopy, or copied with an explicit max length.
+      - The callee is trusted protocol code.
+    exploit_scenario: >
+      A perp exchange runs user-specified order callbacks in try/catch with a
+      gas limit and decodes the revert reason. The attacker's callback reverts
+      with a 'string' whose length word is 2^32; abi.decode reads zero-padded
+      memory until out of gas, so the keeper transaction fails and the
+      attacker's order can be held open until execution is favourable.
+    poc_recipe:
+      - Deploy a callee that reverts via assembly with a huge returndata size or a fake string length.
+      - Call the protocol path with a realistic gas budget (keeper/relayer limit).
+      - Assert the outer call runs out of gas or the bookkeeping after the call does not execute.
+    fix: >
+      Copy at most a fixed number of returndata bytes (ExcessivelySafeCall /
+      assembly returndatacopy with a cap), avoid decoding untrusted strings,
+      and include worst-case copy cost in gas accounting.
+    protocol_types: [derivatives-perps, bridge, cross-chain, any]
+    examples:
+      - "sherlock:2023-02-gmx-judging:0:7:H-8"
+      - "sherlock:2023-02-gmx-judging:0:5:H-6"
+      - "x23:x23:1300:5:gas-griefing-xmsg-execution-with-return-bombs"
+      - "x23:x23:1828:0:chain-halt-via-unbounded-return-data-in-deposit-function"
+      - "x23:x23:1934:10:forwardcall-creates-a-denial-of-service-attack-vector"
+
+  - id: EXT-08
+    name: Caller-controlled gas makes an inner call fail while the outer transaction succeeds (63/64 rule)
+    severity: high
+    root_cause: >
+      A permissionless executor or relayer forwards gas to an inner call and
+      tolerates its failure (marks the message failed/retriable, consumes the
+      nonce, returns false from try/catch, pays the relayer fee). By choosing
+      the outer gas limit, an attacker leaves the inner call with less gas than
+      the user intended (only 63/64 of remaining gas is forwarded), forcing it
+      to fail while there is still enough left to finish the outer
+      bookkeeping.
+    preconditions:
+      - Anyone can trigger execution of someone else's message, withdrawal, batch or test.
+      - Inner failure is not propagated (try/catch, success flag stored, shouldRevert=false).
+      - There is no check that gasleft() before the call is at least the user-specified gas limit plus overhead.
+    code_signals:
+      - "target.call{gas: _tx.gasLimit}(data) without require(gasleft() >= gasLimit * 64/63 + buffer)"
+      - "try target.f{gas: g}() returns ... catch { status = FAILED; }"
+      - "fee/reward paid to msg.sender regardless of invocation success"
+      - "tryCatch / allowFailure / shouldRevert = false flags in batches"
+    questions:
+      - Who can trigger the execution, and do they choose the transaction gas?
+      - Before the inner call, is there a check that enough gas remains for the requested limit given the 63/64 rule?
+      - What state is final after an inner failure (finalized, nonce consumed, fee paid) and can it be retried?
+      - Does a false result from a try/catch get interpreted as a meaningful outcome (test failed, check failed)?
+    invariant: >
+      An inner call that the protocol records as failed must have received at
+      least the gas the user specified.
+    false_positive_guards:
+      - The executor checks `gasleft()` against the required gas (with 1/64 margin) and reverts otherwise.
+      - Failure leaves the message fully retriable with no loss and no reward to the griefer.
+      - Only the message owner can execute.
+    exploit_scenario: >
+      An L2-to-L1 withdrawal can be finalized by anyone. The attacker calls
+      finalize with a gas limit so the target call gets less than the user's
+      `gasLimit`; it reverts out of gas, the portal marks the withdrawal
+      finalized, and the user's funds are permanently lost.
+    poc_recipe:
+      - Create a target whose function needs close to the user-specified gas.
+      - "Call the executor via an attacker contract using `executor.f{gas: G}(...)` with G tuned (binary search) so the outer call succeeds and the inner fails."
+      - Assert the message/nonce is marked consumed/failed and cannot be replayed, or that the griefer received the fee.
+    fix: >
+      Require `gasleft() >= gasLimit * 64 / 63 + overhead` before the call
+      (or revert the whole transaction when the inner call runs out of gas),
+      and pay relayer rewards only on success.
+    protocol_types: [bridge, cross-chain, account-abstraction, any]
+    examples:
+      - "sherlock:2023-01-optimism-judging:0:0:H-1"
+      - "code4rena:2024-03-taiko-findings:0:18:M-14"
+      - "x23:x23:1694:2:execute-calls-can-be-forced-to-fail-with-an-out-of-gas-error"
+      - "x23:x23:520:2:TOB-ANTE-3"
+      - "code4rena:2023-05-ambire-findings:0:1:M-02"
+
+  - id: EXT-09
+    name: Failure of a relayed or meta-transaction call leaves wrong replay or finality state
+    severity: high
+    root_cause: >
+      An executor that runs signed or queued calls decides the post-failure
+      state incorrectly: the whole transaction reverts so the nonce is not
+      consumed and the signed call can be replayed later when conditions
+      change; or a reentrancy guard/lock makes a legitimate relay fail and the
+      message is permanently marked failed; or retries are allowed in a
+      different context/order than the signer expected.
+    preconditions:
+      - A function executes an arbitrary call on behalf of a signer or remote sender.
+      - The handling of an inner failure is either revert-all (nonce not burned) or mark-final (no retry), and an attacker can choose when the call fails.
+    code_signals:
+      - "executeMetaTransaction: nonce++ then require(success) (revert rolls back the nonce)"
+      - "relayMessage / finalizeWithdrawalTransaction with nonReentrant and finalized[hash] = true before the call"
+      - "failedMessages / retriable status, with retries callable by anyone"
+    questions:
+      - If the inner call reverts, is the nonce/message id still consumed, and can the same signed payload be submitted later?
+      - Can an attacker make the inner call fail deterministically (e.g. by reentering a locked function from the target) and is the failure final?
+      - Can retried messages execute out of the order the sender intended?
+    invariant: >
+      A signed or relayed call is either executed exactly once under the
+      sender's intended conditions or remains cancellable; its failure cannot be
+      weaponised into a later replay or a permanent loss.
+    false_positive_guards:
+      - Nonce is consumed even on failure and the call result is returned (not reverted).
+      - Failed messages can be retried by the owner without limit and funds are refundable.
+    exploit_scenario: >
+      A meta-transaction forwarder increments the nonce then requires the inner
+      call to succeed. A user's signed action fails today and the whole tx
+      reverts, so the nonce stays unused. Weeks later, when the action would be
+      harmful to the user, an observer submits the old signature and it
+      executes.
+    poc_recipe:
+      - Sign a meta-tx whose inner call currently reverts; submit it and assert revert.
+      - Change state so the inner call succeeds; resubmit the same signature from another account.
+      - Assert execution succeeds (replay of a stale intent).
+    fix: >
+      Consume the nonce/message id regardless of inner success and return the
+      result, add expiry to signed calls, and avoid locks that make honest
+      relays fail permanently; let users cancel.
+    protocol_types: [bridge, cross-chain, account-abstraction, governance]
+    examples:
+      - "code4rena:2022-03-rolla-findings:0:3:H-04"
+      - "sherlock:2023-01-optimism-judging:0:2:H-3"
+      - "code4rena:2022-04-axelar-findings:0:3:M-03"
+      - "code4rena:2022-12-pooltogether-findings:0:0:M-01"
+
+  - id: EXT-10
+    name: try/catch assumed to catch every failure of the callee
+    severity: medium
+    root_cause: >
+      `try ext.f()` only catches reverts raised inside the callee. It does not
+      catch: calls to addresses without code (reverts in the caller),
+      abi-decoding failures of the return value, `catch Error(string)` clauses
+      that miss custom errors and panics, or out-of-gas in the caller. Code
+      that relies on try/catch to isolate a user-supplied callback/listener
+      therefore still reverts, letting a malicious counterparty block repayment,
+      auctions or liquidations; and state written inside the try block is
+      rolled back when the callee reverts.
+    preconditions:
+      - A user-configurable address (listener, hook, receiver) is invoked inside try/catch on a critical path.
+      - The catch clauses or the call shape do not cover all failure modes.
+    code_signals:
+      - "try IListener(listener).callback(...) {} catch {} where listener can be an EOA or a contract returning wrong-shaped data"
+      - "catch Error(string memory) only (no catch (bytes memory))"
+      - "try X.f() returns (uint256 v) where X may return nothing"
+    questions:
+      - Can the target have no code or return data that fails to decode into the declared return types?
+      - Do the catch clauses cover custom errors, panics and empty reverts?
+      - Is the try/catch on the only path for a critical user action (repay, settle, create auction)?
+    invariant: >
+      A user-chosen callback can never cause the protocol's critical action to
+      revert.
+    false_positive_guards:
+      - The target's code length is checked before the try, the call is made via low-level call with ignored returndata, and gas is capped.
+      - The callback is optional and a failing listener can be removed by the affected party.
+    exploit_scenario: >
+      A lender sets their repayment listener to a contract without the callback
+      function (or one that returns malformed data). Borrower repayment calls
+      the listener inside try/catch; the decode failure reverts the whole
+      repayment, the borrower defaults and the lender liquidates the collateral.
+    poc_recipe:
+      - Set the listener/hook to an EOA, a contract with no matching function, or one reverting with a custom error.
+      - Call the critical function and assert it reverts despite the try/catch.
+    fix: >
+      Check code existence, use a low-level call with bounded gas and ignored
+      returndata, and catch all failure kinds with a bare `catch`.
+    protocol_types: [lending, auctions-orders, any]
+    examples:
+      - "sherlock:2024-04-teller-finance-judging:0:10:H-11"
+      - "sherlock:2024-11-teller-finance-update-judging:0:1:H-2"
+      - "code4rena:2022-09-nouns-builder-findings:0:16:M-12"
+      - "x23:x23:912:60:try-catch-does-not-store-the-state-when-it-is-reverted"
+
+  - id: EXT-11
+    name: Calldata or bytes parsing uses wrong offsets, lengths or packing
+    severity: medium
+    root_cause: >
+      Hand-written parsers of calldata or packed bytes (selector/argument
+      checks for whitelisted calls, allowed-key masks, signature
+      introspection, assembly hashing) compute offsets and lengths incorrectly:
+      off-by-one slicing, missing bounds checks, a zero length that matches
+      everything, extra padding ignored by the callee but changing the check,
+      overlapping mstore that drops bytes. The check validates something other
+      than what the callee will execute.
+    preconditions:
+      - A security decision depends on inspecting raw bytes (selector, argument range, data key prefix, instruction data).
+      - The parser is custom code (BytesHelper, LibBytes, assembly) rather than abi.decode of a fixed type.
+    code_signals:
+      - "sliceBytes(data, start, end) with length = end - start"
+      - "data.length == 4 + 32 * n used to classify calldata"
+      - "mask = ~0 << (8 * (32 - length)) with length possibly 0"
+      - "mstore(0x00, a); mstore(0x14, b); keccak256(0x0c, 0x28)"
+      - "reading signature/pubkey/message at fixed offsets of another instruction's data"
+    questions:
+      - For each offset/length computation, what happens for a full-width argument, a zero length, or extra trailing bytes?
+      - Does the check read exactly the bytes the callee will interpret (callee ignores padding, dynamic arguments use offsets)?
+      - Are bounds checked so out-of-range reads fail instead of returning zeroes/false?
+      - In assembly packing, do successive mstores overwrite earlier data?
+    invariant: >
+      The bytes inspected by the validator are exactly the bytes that determine
+      the callee's behaviour, for every well-formed and malformed input.
+    false_positive_guards:
+      - The calldata is decoded with abi.decode into typed parameters and compared field by field.
+      - Inputs come only from trusted admins and malformed data has no security effect.
+    exploit_scenario: >
+      A governor classifies proposals as high-risk by checking calldata length
+      equals the expected ABI size. The attacker appends 32 zero bytes to a
+      high-risk call; the callee ignores the padding and executes, while the
+      governor applies the lower quorum.
+    poc_recipe:
+      - Construct calldata variants (extra padding, full-width values, zero lengths, overlapping offsets).
+      - Run the protocol's validator on each and the real callee on each.
+      - Assert a case where the validator's verdict differs from what the callee executes.
+    fix: >
+      Decode with abi.decode into the expected types and compare typed values;
+      compute lengths inclusively/exclusively consistently, bound every read,
+      and reject zero-length or non-canonical encodings.
+    protocol_types: [governance, account-abstraction, any]
+    examples:
+      - "sherlock:2024-01-olympus-on-chain-governance-judging:0:1:M-2"
+      - "code4rena:2024-10-kleidi-findings:0:1:M-02"
+      - "code4rena:2023-06-lukso-findings:0:6:M-07"
+      - "code4rena:2022-07-ens-findings:0:8:M-06"
+      - "pashov:team/md/Biconomy-security-review_2025-11-26.md:0:0:H-01"
+      - "pashov:team/md/Enclave-security-review_2025-10-25.md:0:1:C-02"
+      - "x23:x23:2973:21:swap1inchhook-incorrectly-encodes-selector-when-useprevhookamount-true"
+
+  - id: EXT-12
+    name: msg.value reused across multicall or delegatecall batch iterations
+    severity: high
+    root_cause: >
+      A batch entry point (multicall, execute, loop over orders) uses
+      delegatecall or an internal loop, so every sub-call sees the same
+      msg.value. Each iteration treats the full msg.value as its own payment,
+      so a single payment buys many items, or contract-held ETH is drained.
+    preconditions:
+      - A payable function delegatecalls into itself or loops, and sub-actions read msg.value.
+      - The contract holds ETH (fees, other users' deposits) or mints value per payment.
+    code_signals:
+      - "function multicall(bytes[] calldata data) payable { for ... address(this).delegatecall(data[i]) }"
+      - "for (...) { require(msg.value >= price); ... }"
+      - "proxy execute loops with delegatecall in a payable function"
+    questions:
+      - Is the batch function payable, and do any callable sub-functions read msg.value?
+      - Is total ETH consumed across iterations tracked and compared with msg.value once?
+      - Does the contract hold ETH between transactions that an over-counted msg.value could withdraw?
+    invariant: >
+      The sum of ETH credited across all sub-calls of one transaction is at
+      most msg.value.
+    false_positive_guards:
+      - Multicall is non-payable, or sub-functions use a tracked remaining-value variable.
+      - Payable sub-functions are disallowed inside the batch.
+    exploit_scenario: >
+      An auction house exposes payable multicall via delegatecall. The
+      attacker sends 1 ETH and batches ten createLot calls that each require
+      msg.value == fee; all pass, creating ten lots for one payment, and later
+      refunds pay out ten fees from other users' ETH.
+    poc_recipe:
+      - Encode N calls to a payable function that checks msg.value.
+      - "Call multicall{value: price}(calls) and assert N actions succeeded."
+      - Assert the contract's ETH balance afterwards is less than the obligations recorded.
+    fix: >
+      Make multicall non-payable or track a running ETH budget decremented by
+      each sub-call; never read msg.value inside loops.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:930:3:c01-reusable-msg-value-allows-multiple-lot-creation-with-single-payment-in-multicall-function"
+      - "code4rena:2022-08-mimo-findings:0:7:M-04"
+      - "code4rena:2024-06-thorchain-findings:0:3:M-02"
+      - "x23:x23:262:1:TOB-YP2-002"
+      - "pashov:team/md/Sofamon-security-review-August.md:0:1:H-02"
+
+  - id: EXT-13
+    name: Router batch context reachable from a callback during execution
+    severity: medium
+    root_cause: >
+      A router/hook that executes a sequence of commands stores the
+      initiator (`msgSender`), pending approvals or pulled balances in storage
+      for the duration of `execute()`. A recipient hook (ERC777/677 transfer,
+      ETH send, flash-loan callback) gives an attacker control mid-batch and
+      they reenter `execute()` or an unauthenticated callback that runs with
+      the victim's context, pulling the victim's tokens or the router's
+      balance.
+    preconditions:
+      - A batch router keeps caller identity or approvals in storage or transient storage across sub-commands.
+      - Some command transfers value to a user-supplied address or calls an untrusted contract.
+      - execute() or a callback (onFlashLoan, uniswapV3SwapCallback) is not locked or does not verify its caller.
+    code_signals:
+      - "msgSender = msg.sender at the start of execute(), cleared at the end"
+      - "onFlashLoan(initiator, ...) that does not check msg.sender/initiator"
+      - "commands with a `to` recipient followed by commands using the router's whole balance"
+    questions:
+      - While execute() runs, which storage/transient values encode the original caller, and which external calls can hand control to another party?
+      - Can that party reenter execute() or a callback and act with the stored context?
+      - Do callbacks verify the caller is the expected pool/lender and the initiator is the router?
+    invariant: >
+      Only the original caller's own commands can spend the original caller's
+      funds or the router's balance during an execute() call.
+    false_positive_guards:
+      - execute() and callbacks are nonReentrant or check a lock tied to the expected callee.
+      - Context is passed in memory per command and never read from storage by re-entrant calls.
+    exploit_scenario: >
+      A user's batch withdraws to an attacker-supplied recipient with an
+      ERC777 hook. In the hook the attacker calls router.execute() with a
+      transferFrom(user, attacker) command; since msgSender is still the user,
+      the router spends the user's approval.
+    poc_recipe:
+      - Deploy a malicious recipient implementing a token hook or receive() that calls back into the router.
+      - Have the victim run a batch that sends funds to that recipient.
+      - Assert the reentrant command moved victim funds or router balances to the attacker.
+    fix: >
+      Lock execute() and callbacks, verify callback callers, and clear or scope
+      context per call; reset approvals after each command.
+    protocol_types: [dex, lending, vault-yield]
+    examples:
+      - "pashov:team/md/Spectra-security-review.md:0:2:M-03"
+      - "code4rena:2023-12-initcapital-findings:0:9:M-07"
+      - "code4rena:2022-04-axelar-findings:0:3:M-03"
+
+  - id: EXT-14
+    name: Signature validation path executes arbitrary side-effecting calls (ERC-6492 prepare)
+    severity: critical
+    root_cause: >
+      A verifier supports ERC-6492 (counterfactual signatures) and, before
+      checking the signature, performs `prepareTo.call(prepareData)` with
+      attacker-chosen target and data. If the verifier contract is an owner or
+      privileged module of other wallets, the prepare call executes arbitrary
+      actions as that privileged contract (draining wallets, changing owners)
+      and can also make the later signature check pass.
+    preconditions:
+      - isValidSignature-style verification unwraps a 6492 envelope and calls an arbitrary factory/target.
+      - The verifying contract holds privileges (wallet owner, spender, module) elsewhere.
+    code_signals:
+      - "ERC6492_DETECTION_SUFFIX / 0x6492649264926492..."
+      - "(address prepareTo, bytes prepareData, bytes sig) = abi.decode(...); prepareTo.call(prepareData)"
+      - "UniversalSigValidator used inside a contract that is a wallet owner"
+    questions:
+      - Is the prepare call executed by a contract that has privileges anywhere (wallet owner, approved spender)?
+      - Is prepareTo restricted to known factories and only used when the signer has no code?
+      - Can the side effects of the prepare call influence the subsequent signature check?
+    invariant: >
+      Validating a signature never causes the verifier to perform state-changing
+      calls with attacker-chosen target and data.
+    false_positive_guards:
+      - 6492 validation is done through an isolated, unprivileged helper (e.g. a reverting off-chain-style validator) or restricted to allowlisted factories for undeployed signers.
+    exploit_scenario: >
+      A spend-permission manager is an owner of many smart wallets. The
+      attacker submits a permission with a 6492-wrapped signature whose
+      prepareTo is the victim wallet and prepareData is executeBatch(transfer
+      all to attacker; deploy signer). The manager executes it as owner, then
+      the signature validates and the attack completes.
+    poc_recipe:
+      - Make the verifier contract an owner of a victim wallet holding funds.
+      - Craft a 6492 envelope with prepareTo = wallet and prepareData = executeBatch(drain).
+      - Call the verification entry point and assert the wallet balance moved to the attacker.
+    fix: >
+      Use ERC-1271-only verification in privileged contracts, or execute 6492
+      preparation only from an unprivileged sandbox and only for allowlisted
+      factories when the signer has no code.
+    protocol_types: [account-abstraction, any]
+    examples:
+      - "x23:x23:1407:3:erc-6492-allows-draining-of-any-wallet-with-spendpermissionmanager"
+      - "x23:x23:1407:4:erc-6492-implementation-allows-draining-wallet-funds-by-manipulating-ownerindex"
+
+  - id: EXT-15
+    name: Trusting an external contract's self-reported identity or properties
+    severity: high
+    root_cause: >
+      The protocol decides that an external contract is safe or of a given
+      kind by querying the contract itself (getThreshold/getOwners/isOwner on a
+      proxy, decimals(), isAgent(), interface probe) or by a proxy codehash,
+      instead of verifying it against a trusted registry/factory. An attacker
+      deploys a contract that answers the queries as expected (or changes its
+      answers later) and passes the check: fake Safe beneficiaries, fraudulent
+      tokens accepted by a transfer manager, a token whose decimals change
+      between create and exercise, a hook program that is not the expected one.
+    preconditions:
+      - A security check calls view functions on an address the attacker can supply.
+      - The check does not tie the address to a trusted factory, registry or implementation.
+    code_signals:
+      - "beneficiary.codehash == SAFE_PROXY_CODEHASH && IOwnerManager(beneficiary).getThreshold() == 2"
+      - "token.decimals() re-read at exercise/reclaim for a permissionless token"
+      - "require(IToken(token).isAgent(msg.sender))"
+      - "transfer hook entry point that checks only a flag in an account, not the calling program/mint"
+    questions:
+      - For every view call used in an authorization or safety check, can the callee be attacker-deployed?
+      - Does a codehash/proxy check also verify the implementation/singleton behind it?
+      - Are values that drive payouts (decimals, rates) cached at creation or re-read from a mutable contract?
+    invariant: >
+      Every property used for a security decision about an external contract
+      is established by a trusted source, not by the contract's own answers.
+    false_positive_guards:
+      - The address is checked against a factory's deployed-set mapping or an admin allowlist.
+      - Values are snapshotted from a trusted source at creation and never re-read.
+    exploit_scenario: >
+      An options teller supports permissionless option tokens and reads the
+      payout token's decimals() on create and on exercise. The attacker's
+      token returns 18 on create and 0 on exercise, so the quote amount paid
+      out on exercise is inflated by 1e18 and the teller is drained.
+    poc_recipe:
+      - Deploy a malicious contract implementing the queried view functions with attacker-chosen (or mutable) answers.
+      - Pass it to the protocol where the check occurs and assert the check passes.
+      - Execute the downstream action and assert unauthorized value movement.
+    fix: >
+      Validate external contracts against trusted factories/registries or
+      allowlists (including the proxy's implementation), and cache
+      security-relevant properties at registration.
+    protocol_types: [derivatives-perps, rwa, any]
+    examples:
+      - "pashov:team/md/Catalyst-security-review-april.md:0:0:C-01"
+      - "sherlock:2023-06-bond-judging:0:1:H-2"
+      - "x23:x23:940:0:C01"
+      - "x23:x23:1574:8:insufficient-validations-allow-attackers-to-steal-by-increasing-refundable-fee-amount-without-any-transfer-fees"
+
+  - id: EXT-16
+    name: External protocol behaviour assumed wrongly (refunds, fees, returned amounts, availability, required accounts)
+    severity: high
+    root_cause: >
+      The integration encodes an incorrect model of the external protocol:
+      it expects no ETH refund (and has no receive()), assumes the returned
+      amount equals what was received while the router keeps a fee, assumes
+      msg.sender is the end user when it is the integration's endpoint,
+      assumes withdrawals are always available from a buffer, forwards the
+      wrong msg.value, or omits the extra accounts/parameters the external
+      program needs for some tokens. Flows revert permanently, lose value or
+      leave funds in the integration contract.
+    preconditions:
+      - The protocol calls an external system whose refund, fee, caller, liquidity or account semantics are not enforced by the caller's code.
+    code_signals:
+      - "external send{value: msg.value}(..., refundAddress = address(this)) in a contract without receive()"
+      - "uint out = router.swap(...); accounting uses `out` directly"
+      - "owner = msg.sender inside a function only callable by a bridge/deployer"
+      - "rETH.burn / withdraw from a pool with a limited excess buffer and no fallback"
+      - "CPI/adapter builds external instruction data with hardcoded empty optional fields"
+      - "value: msg.value - fees where msg.value also funds other legs"
+    questions:
+      - Can the external protocol send ETH back (refunds, royalties, unwraps), and can this contract receive and forward it?
+      - Does the external call deduct fees or deliver less than it returns/reports, and is a balance diff used instead?
+      - Inside callbacks or bridged calls, who is msg.sender, and is it the party the code thinks it is?
+      - Can the external liquidity source be temporarily insufficient, and is there an alternative path?
+      - Which optional inputs (extra accounts, hooks, refund addresses) does the external API require for some assets?
+    invariant: >
+      For every supported external asset and state, the integration's flow
+      completes and the internal accounting equals real balance changes.
+    false_positive_guards:
+      - The external protocol is documented and tested to behave as assumed for every supported asset (e.g. fee-exempt integration, no refunds).
+      - The code measures balance deltas and handles refunds by forwarding address(this).balance to the user.
+    exploit_scenario: >
+      A vault swaps through a router that, for native output, deducts a fee from
+      the output but returns the pre-fee amount. The vault credits users the
+      returned amount; over time the vault's accounted assets exceed its real
+      ETH and the last withdrawers cannot exit.
+    poc_recipe:
+      - Fork the external protocol (or use its real implementation) instead of a simplified mock.
+      - Exercise the edge state (refund > 0, fee on, pool buffer empty, token with hook).
+      - Assert the integration reverts permanently or its accounting diverges from balances.
+    fix: >
+      Model the external protocol precisely: add receive() and forward refunds,
+      use balance deltas, pass the real user explicitly, provide fallback exit
+      paths, and support all optional parameters the external API requires.
+    protocol_types: [liquid-staking-restaking, cross-chain, dex, vault-yield]
+    examples:
+      - "code4rena:2023-04-rubicon-findings:0:1:H-02"
+      - "pashov:team/md/LayerZeroZROClaim-security-review.md:0:3:H-02"
+      - "sherlock:2024-08-flayer-judging:0:1:H-2"
+      - "pashov:team/md/Funnel-security-review_2025-08-27.md:0:1:H-02"
+      - "code4rena:2023-03-asymmetry-findings:0:6:H-07"
+      - "pashov:team/md/StationX-security-review.md:0:2:C-03"
+      - "pashov:team/md/Saffron-security-review_2026-03-06.md:0:2:M-01"
+      - "x23:x23:1648:7:erc4626router-wrong-balance-for-vaults-with-fees"
