@@ -17,6 +17,10 @@ def _project(tmp_path):
     )
     (tmp_path / "test").mkdir()
     (tmp_path / "test" / "Ignored.sol").write_text("contract Ignored { function borrow() external {} }")
+    (tmp_path / "src" / "lib").mkdir()
+    (tmp_path / "src" / "lib" / "Math.sol").write_text("library Math {}")
+    (tmp_path / "lib" / "dep").mkdir(parents=True)
+    (tmp_path / "lib" / "dep" / "Dep.sol").write_text("contract Dep {}")
     (tmp_path / "README.md").write_text("A vault with yield strategies. Users deposit into the vault for yield.")
     return tmp_path
 
@@ -25,7 +29,8 @@ def test_text_recon_selects_specialists_without_compiling(tmp_path):
     audit_map = recon(_project(tmp_path), compile_project=False)
     families = [plan.family for plan in audit_map.plan]
 
-    assert audit_map.sources == ["src/Vault.sol"]          # test/ is not application code
+    # test/ and the root lib/ are not application code; src/lib/ is.
+    assert audit_map.sources == ["src/Vault.sol", "src/lib/Math.sol"]
     assert audit_map.compiled is False and audit_map.contracts == []
     assert "vault-yield" in audit_map.categories
     assert families.index("vault-share-accounting") < families.index("dos-griefing")

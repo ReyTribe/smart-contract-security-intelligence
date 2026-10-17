@@ -28,7 +28,11 @@ from src.knowledge.taxonomy import infer_categories
 
 FAMILIES_FILE = PROJECT_ROOT / "knowledge" / "families" / "families.yaml"
 SOURCE_SUFFIXES = (".sol", ".vy")
-SKIP_DIRS = {"lib", "node_modules", "test", "tests", "script", "scripts", "out", "cache", "broadcast", "mocks", "mock"}
+# Skipped only at the project root (e.g. Foundry's lib/ holds dependencies,
+# but contracts/lib/ is first-party code) ...
+ROOT_SKIP_DIRS = {"lib", "script", "scripts", "out", "cache", "broadcast"}
+# ... and skipped at any depth.
+SKIP_DIRS = {"node_modules", "test", "tests", "mocks", "mock"}
 
 # Families every audit runs, whatever the triggers say: these bug classes
 # show up in any protocol.
@@ -56,7 +60,8 @@ BY_CATEGORY = {
 # lists and imports) that make a family relevant even without card triggers.
 STRUCTURAL = {
     "initialization-upgradeability": r"\b(Initializable|UUPSUpgradeable|TransparentUpgradeableProxy|ERC1967|initializer\b|reinitializer|delegatecall)",
-    "vault-share-accounting": r"\b(ERC4626|totalAssets|convertToShares|previewDeposit|previewRedeem)\b",
+    # ERC4626 names, or any share-based accounting (mint shares for deposits).
+    "vault-share-accounting": r"\b(ERC4626|totalAssets|convertToShares|previewDeposit|previewRedeem|shares?|toShares|fromShares|sharesOf|pricePerShare)\b",
     "nft": r"\b(ERC721|ERC1155|onERC721Received|_safeMint|tokenURI)\b",
     "signatures-and-proofs": r"\b(ecrecover|ECDSA|EIP712|SignatureChecker|isValidSignature|MerkleProof|permit\s*\()",
     "native-eth": r"\b(payable|msg\.value|receive\s*\(\s*\)|fallback\s*\()",
@@ -137,8 +142,12 @@ def application_sources(project: Path) -> list[Path]:
     files = []
     for root in roots:
         for path in root.rglob("*"):
-            if path.suffix in SOURCE_SUFFIXES and not (set(path.relative_to(project).parts[:-1]) & SKIP_DIRS):
-                files.append(path)
+            folders = path.relative_to(project).parts[:-1]
+            if path.suffix not in SOURCE_SUFFIXES or set(folders) & SKIP_DIRS:
+                continue
+            if folders and folders[0] in ROOT_SKIP_DIRS:
+                continue
+            files.append(path)
     return sorted(files)
 
 

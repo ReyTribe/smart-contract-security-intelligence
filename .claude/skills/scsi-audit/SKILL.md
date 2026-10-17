@@ -61,6 +61,12 @@ This context is the single most important input to the hunters.
 
 Pick families from the map's "Specialists to run" (all with score >= 1.5,
 plus baseline ones; cap around 12 for small codebases and 16 for large).
+Recon's category guess is keyword-based: add any family that your context
+reading shows is relevant (e.g. the protocol mints shares for deposits ->
+vault-share-accounting) and drop ones that clearly do not apply (e.g. oracle
+when no price is ever read). List your final choice and why in context.md.
+In evaluation mode, treat the contest README (scope, Q&A, trust assumptions)
+as the protocol documentation; never open the contest's issues or reports.
 Add two gap hunters:
 
 - `gap-business-logic`: no heuristics. Attacks the invariants in
