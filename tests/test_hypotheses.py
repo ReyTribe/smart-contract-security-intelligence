@@ -91,3 +91,32 @@ def test_groundtruth_permalinks_and_scoring():
     result = score(gt, [h, fp], {"M-1": "LIQ-H1", "M-2": None})
     assert result["recall_reported"] == 0.5 and result["precision_reported"] == 0.5
     assert result["missed"] == ["M-2 Liquidation can be extended"]
+
+
+def test_merge_uses_description_overlap_at_the_same_lines():
+    from src.audit.hypotheses import Hypothesis, HYPOTHESIS_FIELDS
+
+    def make(id, title, description, location):
+        item = {**_h(id, "f", title, location), "description": description}
+        return Hypothesis(**{k: item[k] for k in HYPOTHESIS_FIELDS})
+
+    blocked = "withdraw first compounds rewards by calling pool deposit which reverts while pool deposits are stopped"
+    merged = merge([
+        make("A", "Withdrawals blocked when the pool stops deposits", blocked, "src/P.sol:150-160"),
+        make("B", "Forced reward compounding bricks exits", blocked + " so users cannot exit", "src/P.sol:152"),
+        make("C", "No minimum output on deposit", "deposit mints fewer LP when pool imbalanced without slippage bound",
+             "src/P.sol:150-160"),
+    ])
+    assert [h.id for h in merged] == ["A", "C"]
+    assert merged[0].also_found_by == ["f/B"]
+
+
+def test_alias_duplicate_verdict_does_not_reject_primary(tmp_path):
+    a = _h("A1", "x", "Withdrawals blocked when pool deposits stop", "src/P.sol:10")
+    b = _h("B1", "y", "Withdrawals blocked when pool deposits stop!", "src/P.sol:10", severity="medium")
+    audit = _audit_dir(tmp_path, [("x", [a]), ("y", [b])],
+                       verdicts=[("s", [{"id": "B1", "verdict": "duplicate", "reason": "dup of A1"},
+                                        {"id": "A1", "verdict": "valid", "severity": "medium"}])])
+    _, errors, merged = build_report(audit, "p")
+    assert errors == [] and [h.id for h in merged] == ["A1"]
+    assert merged[0].tier == "likely" and merged[0].final_severity == "medium"

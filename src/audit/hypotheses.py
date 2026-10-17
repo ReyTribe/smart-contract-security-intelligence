@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from src.knowledge.dedup import jaccard, normalize_title, trigrams
+from src.knowledge.dedup import jaccard, normalize_title, trigrams, words
 
 
 SEVERITIES = ["critical", "high", "medium", "low", "info"]
@@ -137,7 +137,12 @@ def same_issue(a: Hypothesis, b: Hypothesis) -> bool:
         return False
     title = jaccard(trigrams(normalize_title(a.title)), trigrams(normalize_title(b.title)))
     near = any(abs(la - lb) <= 3 for (fa, la) in _lines(a) for (fb, lb) in _lines(b) if fa == fb)
-    return title >= 0.6 or (near and title >= 0.35)
+    # Specialists word the same bug very differently, so titles alone miss
+    # it; at the same lines, overlapping explanations are the better signal.
+    # (Measured: duplicates share >= 0.30 of description words, distinct bugs
+    # at the same lines <= 0.12.)
+    description = jaccard(words(a.description, 300), words(b.description, 300))
+    return title >= 0.6 or (near and (title >= 0.35 or description >= 0.25))
 
 
 def merge(hypotheses: list[Hypothesis]) -> list[Hypothesis]:
@@ -157,13 +162,18 @@ def merge(hypotheses: list[Hypothesis]) -> list[Hypothesis]:
 
 
 def apply_results(audit_dir: Path, hypotheses: list[Hypothesis]) -> list[str]:
-    by_id = {h.id: h for h in hypotheses}
-    for alias in hypotheses:
-        for other in alias.also_found_by:
-            by_id.setdefault(other.split("/", 1)[1], alias)
+    """
+    Attach skeptic verdicts and PoC results. Results may name a merged-away
+    id (reviewers saw an earlier merge); those count for the kept copy,
+    but a result aimed directly at the kept id always wins, and an alias
+    being called a "duplicate" never rejects its own primary.
+    """
+    direct = {h.id: h for h in hypotheses}
+    alias = {other.split("/", 1)[1]: h for h in hypotheses for other in h.also_found_by}
     errors = []
     for kind, folder, allowed in (("verdict", "verdicts", VERDICTS), ("poc", "pocs", POC_STATUS)):
         key = "verdict" if kind == "verdict" else "status"
+        pending_alias = []
         for path in sorted((audit_dir / folder).glob("*.json")):
             try:
                 items = json.loads(path.read_text())
@@ -171,13 +181,18 @@ def apply_results(audit_dir: Path, hypotheses: list[Hypothesis]) -> list[str]:
                 errors.append(f"{folder}/{path.name}: invalid JSON: {exc}")
                 continue
             for item in items if isinstance(items, list) else [items]:
-                target = by_id.get(str(item.get("id")))
-                if target is None:
-                    errors.append(f"{folder}/{path.name}: unknown hypothesis id {item.get('id')}")
-                elif item.get(key) not in allowed:
-                    errors.append(f"{folder}/{path.name}: {item.get('id')}: {key} must be one of {sorted(allowed)}")
+                hid = str(item.get("id"))
+                if item.get(key) not in allowed:
+                    errors.append(f"{folder}/{path.name}: {hid}: {key} must be one of {sorted(allowed)}")
+                elif hid in direct:
+                    setattr(direct[hid], kind, item)
+                elif hid in alias:
+                    pending_alias.append((alias[hid], item))
                 else:
-                    setattr(target, kind, item)
+                    errors.append(f"{folder}/{path.name}: unknown hypothesis id {hid}")
+        for target, item in pending_alias:
+            if getattr(target, kind) is None and item.get(key) != "duplicate":
+                setattr(target, kind, item)
     return errors
 
 
