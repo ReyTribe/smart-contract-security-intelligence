@@ -19,6 +19,15 @@ def add_commands(sub) -> None:
     merge_cmd = audit_sub.add_parser("merge", help="Validate hunter hypotheses and merge duplicates -> merged.json")
     merge_cmd.add_argument("audit_dir", help="The audit directory (contains hypotheses/)")
 
+    gt_cmd = audit_sub.add_parser("groundtruth", help="Export a held-out contest's findings as ground truth")
+    gt_cmd.add_argument("external_id", help="Document id, e.g. 2025-07-cap-judging")
+    gt_cmd.add_argument("audit_dir")
+    gt_cmd.add_argument("--source", default="sherlock")
+    gt_cmd.add_argument("--project-subdir", default="", help="Repo subfolder that is the audited project root")
+
+    score_cmd = audit_sub.add_parser("score", help="Write matching candidates, or score with judgments.json")
+    score_cmd.add_argument("audit_dir")
+
     report_cmd = audit_sub.add_parser("report", help="Apply verdicts and PoC results, write report.md")
     report_cmd.add_argument("audit_dir")
     report_cmd.add_argument("--project-name", default=None)
@@ -46,6 +55,30 @@ def run(args) -> int:
         print(f"{len(hypotheses)} valid hypotheses -> {len(merged)} after merging duplicates; "
               f"{len(errors)} invalid entries. Wrote {audit_dir / 'merged.json'}")
         return 1 if errors else 0
+
+    if args.audit_cmd == "groundtruth":
+        from src.audit.evaluate import groundtruth
+        from src.knowledge.store import connect
+        audit_dir = Path(args.audit_dir)
+        audit_dir.mkdir(parents=True, exist_ok=True)
+        gt = groundtruth(connect(), args.source, args.external_id, args.project_subdir)
+        (audit_dir / "ground-truth.json").write_text(json.dumps(gt, indent=1))
+        print(f"{len(gt)} ground-truth findings -> {audit_dir / 'ground-truth.json'}")
+        return 0 if gt else 1
+
+    if args.audit_cmd == "score":
+        from src.audit.evaluate import candidates, load_for_scoring, score
+        audit_dir = Path(args.audit_dir)
+        gt, hypotheses = load_for_scoring(audit_dir)
+        (audit_dir / "eval-candidates.md").write_text(candidates(gt, hypotheses))
+        judgments_path = audit_dir / "judgments.json"
+        if not judgments_path.exists():
+            print(f"wrote {audit_dir / 'eval-candidates.md'}; judge it into judgments.json, then rerun")
+            return 0
+        result = score(gt, hypotheses, json.loads(judgments_path.read_text()))
+        (audit_dir / "score.json").write_text(json.dumps(result, indent=1))
+        print(json.dumps(result, indent=1))
+        return 0
 
     if args.audit_cmd == "report":
         audit_dir = Path(args.audit_dir)

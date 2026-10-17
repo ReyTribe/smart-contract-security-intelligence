@@ -65,3 +65,29 @@ def test_unknown_ids_in_verdicts_are_reported(tmp_path):
                        verdicts=[("s", [{"id": "NOPE", "verdict": "valid"}])])
     _, errors, _ = build_report(audit, "p")
     assert any("unknown hypothesis id NOPE" in e for e in errors)
+
+
+def test_groundtruth_permalinks_and_scoring():
+    from src.audit.evaluate import groundtruth, score
+    from src.audit.hypotheses import Hypothesis, HYPOTHESIS_FIELDS
+    from src.knowledge.store import connect
+
+    conn = connect()
+    doc = conn.execute("INSERT INTO documents (source, external_id, url, content_hash, raw_path, fetched_at) "
+                       "VALUES ('sherlock', 'c-judging', 'u', 'h', 'p', 'now')").lastrowid
+    rid = conn.execute("INSERT INTO reports (document_id) VALUES (?)", (doc,)).lastrowid
+    refs = json.dumps(["https://github.com/sherlock-audit/c/blob/main/proj/contracts/Pool.sol#L81-L87", "Pool.sol"])
+    for local, sev in (("M-1", "medium"), ("M-2", "medium"), ("L-1", "low")):
+        conn.execute("INSERT INTO findings (uid, report_id, local_id, title, severity, description, body, code_refs) "
+                     "VALUES (?, ?, ?, 'Liquidation can be extended', ?, 'd', 'b', ?)", (local, rid, local, sev, refs))
+    gt = groundtruth(conn, "sherlock", "c-judging", "proj")
+    assert [g["id"] for g in gt] == ["M-1", "M-2"]            # lows are not ground truth
+    assert gt[0]["locations"] == ["contracts/Pool.sol:81-87"]
+
+    h = Hypothesis(**{k: v for k, v in _h("LIQ-H1", "liquidation", "Liquidation can be extended",
+                                           "contracts/Pool.sol:84").items() if k in HYPOTHESIS_FIELDS})
+    fp = Hypothesis(**{k: v for k, v in _h("X-H1", "x", "Unrelated", "contracts/Other.sol:1").items()
+                       if k in HYPOTHESIS_FIELDS})
+    result = score(gt, [h, fp], {"M-1": "LIQ-H1", "M-2": None})
+    assert result["recall_reported"] == 0.5 and result["precision_reported"] == 0.5
+    assert result["missed"] == ["M-2 Liquidation can be extended"]
