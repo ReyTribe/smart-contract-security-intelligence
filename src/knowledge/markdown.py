@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 
 
-PARSER_VERSION = "md-2026.10.16b"
+PARSER_VERSION = "md-2026.10.17"
 
 
 @dataclass
@@ -211,13 +211,33 @@ def parse_sherlock_findings(markdown: str) -> list[ParsedFinding]:
     return findings
 
 
+# "*Submitted by [alice](...), also found by [bob](...), carol ([1](...), [2](...))*"
+C4_CREDITS_RE = re.compile(r"\A\s*[*_]+\s*Submitted by\b.*?(?:\n\s*\n|\Z)", re.DOTALL | re.IGNORECASE)
+MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+
+
+def _c4_finders(credits: str) -> list[str]:
+    text = MD_LINK_RE.sub(r"\1", credits)
+    text = re.sub(r"\(\s*[\d,\s]+\)", "", text)  # "Trust (1, 2)" -> "Trust"
+    text = re.sub(r"(?i)submitted by|also found by|and \d+ others?|[*_]", ",", text)
+    names = [name.strip().strip(".,").strip() for name in re.split(r",|\band\b", text)]
+    return [name for name in dict.fromkeys(names) if name and not name.isdigit()][:100]
+
+
 def parse_c4_findings(markdown: str) -> list[ParsedFinding]:
     findings = []
     for match, block in _blocks(markdown, C4_RE):
         letter, number, title, url = match.groups()
         block = _cut_at(NON_FINDING_TOP_LEVEL_RE, block)
         block = re.split(r"^\*{3,}\s*$|^---\s*$", block, maxsplit=1, flags=re.MULTILINE)[0]
-        findings.append(_build(f"{letter}-{number}", letter, title, block, url))
+        # Warden credits are not part of the issue; keep them as finders only.
+        credits = C4_CREDITS_RE.match(block)
+        finders = _c4_finders(credits.group(0)) if credits else []
+        if credits:
+            block = block[credits.end():]
+        finding = _build(f"{letter}-{number}", letter, title, block, url)
+        finding.finders = finders
+        findings.append(finding)
     return findings
 
 

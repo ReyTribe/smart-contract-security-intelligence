@@ -314,3 +314,14 @@ def test_before_filter_excludes_undated_findings(tmp_path):
     rebuild_search_index(conn)
     assert query.search(conn, "share price", kinds=("finding",))
     assert query.search(conn, "share price", kinds=("finding",), before="2100-01-01") == []
+
+
+def test_c4_credits_become_finders_not_description():
+    report = """## [[H-01] Fees can be claimed twice](https://github.com/code-423n4/x-findings/issues/1)
+*Submitted by [alice](https://github.com/a), also found by [bob](https://github.com/b), carol ([1](https://x), [2](https://y)), and dave*
+
+The fee splitter does not update balances.
+"""
+    finding = parse_c4_findings(report)[0]
+    assert finding.finders == ["alice", "bob", "carol", "dave"]
+    assert finding.description == "The fee splitter does not update balances."

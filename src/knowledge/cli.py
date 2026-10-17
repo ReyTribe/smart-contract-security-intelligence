@@ -23,6 +23,15 @@ def add_commands(sub) -> None:
     kb_sub.add_parser("stats", help="Coverage and quality of the knowledge bank")
     kb_sub.add_parser("dedup", help="Re-run duplicate detection and rebuild the search index")
 
+    cluster_cmd = kb_sub.add_parser("cluster", help="Group unique findings into recurring issue types (local, no API)")
+    cluster_cmd.add_argument("-k", type=int, default=500, help="Number of clusters")
+
+    clusters_cmd = kb_sub.add_parser("clusters", help="List clusters by priority, or show one cluster")
+    clusters_cmd.add_argument("cluster", nargs="?", type=int, help="Show this cluster's findings")
+    clusters_cmd.add_argument("--run", help="Cluster run (default: latest)")
+    clusters_cmd.add_argument("-n", "--limit", type=int, default=40)
+    clusters_cmd.add_argument("--sort", choices=["priority", "size", "protocols", "cohesion"], default="priority")
+
     search_cmd = kb_sub.add_parser("search", help="Ranked full-text search")
     search_cmd.add_argument("text")
     search_cmd.add_argument("--kind", action="append", choices=["finding", "exploit", "checklist"])
@@ -63,6 +72,15 @@ def run(args) -> int:
                   f"{indexed} search entries")
             return 0
 
+        if args.kb_cmd == "cluster":
+            from src.knowledge.cluster import cluster
+            run = cluster(conn, k=args.k)
+            print(f"cluster run: {run}")
+            return 0
+
+        if args.kb_cmd == "clusters":
+            return _show_clusters(conn, args)
+
         if args.kb_cmd == "stats":
             s = query.stats(conn)
             print(f"Knowledge bank: {kb_path()}")
@@ -101,6 +119,49 @@ def run(args) -> int:
             return 0
     finally:
         conn.close()
+    return 0
+
+
+def _show_clusters(conn, args) -> int:
+    import json
+    from src.knowledge.cluster import latest_run
+
+    run = args.run or latest_run(conn)
+    if run is None:
+        print("No cluster run yet. Run: kb cluster")
+        return 1
+
+    if args.cluster is not None:
+        c = conn.execute("SELECT * FROM clusters WHERE run = ? AND cluster = ?", (run, args.cluster)).fetchone()
+        if c is None:
+            print(f"No cluster {args.cluster} in {run}")
+            return 1
+        print(f"cluster {c['cluster']}  size {c['size']}  protocols {c['protocols']}  cohesion {c['cohesion']:.2f}  "
+              f"C/H/M/L {c['critical']}/{c['high']}/{c['medium']}/{c['low']}  {c['first_date']}..{c['last_date']}")
+        print(f"terms: {', '.join(json.loads(c['terms']))}")
+        print(f"tags: {json.loads(c['tags'])}")
+        print(f"categories: {json.loads(c['categories'])}")
+        members = conn.execute(
+            """
+            SELECT fc.similarity, f.severity, f.title, r.firm, r.protocol
+            FROM finding_clusters fc JOIN findings f ON f.uid = fc.finding_uid JOIN reports r ON r.id = f.report_id
+            WHERE fc.run = ? AND fc.cluster = ? ORDER BY fc.similarity DESC LIMIT ?
+            """,
+            (run, args.cluster, args.limit),
+        ).fetchall()
+        for m in members:
+            print(f"  {m['similarity']:.2f} [{m['severity']:8}] {m['title'][:90]}  ({m['firm']} / {(m['protocol'] or '')[:30]})")
+        return 0
+
+    order = {"priority": "priority", "size": "size", "protocols": "protocols", "cohesion": "cohesion"}[args.sort]
+    rows = conn.execute(f"SELECT * FROM clusters WHERE run = ? ORDER BY {order} DESC LIMIT ?", (run, args.limit))
+    print(f"run {run}")
+    print(f"{'id':>4} {'prio':>6} {'size':>5} {'proto':>5} {'coh':>5} {'C/H/M/L':>15}  typical title / terms")
+    for c in rows:
+        sev = f"{c['critical']}/{c['high']}/{c['medium']}/{c['low']}"
+        print(f"{c['cluster']:>4} {c['priority']:>6.1f} {c['size']:>5} {c['protocols']:>5} {c['cohesion']:>5.2f} {sev:>15}  "
+              f"{json.loads(c['typical_titles'])[0][:70]}")
+        print(f"{'':45}{', '.join(json.loads(c['terms'])[:6])}")
     return 0
 
 
