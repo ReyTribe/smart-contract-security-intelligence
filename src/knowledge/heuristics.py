@@ -1,0 +1,145 @@
+"""
+Heuristic cards: knowledge/heuristics/<family>.yaml.
+
+One file per vulnerability family, one entry per variant. These files are
+the distilled knowledge bank the auditor's specialist agents work from;
+they are written by reading family dossiers and are reviewed like code.
+`validate` enforces the schema and checks every cited finding exists.
+"""
+
+import re
+import sqlite3
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+from src.config import PROJECT_ROOT
+
+
+HEURISTICS_DIR = PROJECT_ROOT / "knowledge" / "heuristics"
+FAMILIES_FILE = PROJECT_ROOT / "knowledge" / "families" / "families.yaml"
+
+PREFIX = {
+    "signatures-and-proofs": "SIG", "access-control": "ACL", "centralization-admin": "CEN",
+    "initialization-upgradeability": "UPG", "reentrancy": "REE", "oracle": "ORC",
+    "price-manipulation-mev": "MEV", "slippage-swaps": "SWP", "vault-share-accounting": "VLT",
+    "lending-borrowing": "LND", "liquidation": "LIQ", "derivatives-perps": "PRP",
+    "rewards-staking": "RWD", "liquid-staking-restaking": "LST", "governance": "GOV",
+    "token-integration": "TKI", "token-implementation": "TKN", "nft": "NFT",
+    "auctions-orders": "AUC", "gaming-randomness": "RND", "dos-griefing": "DOS",
+    "native-eth": "ETH", "cross-chain": "XCH", "arithmetic-precision": "MTH", "fees": "FEE",
+    "time-locks-vesting": "TIM", "withdrawals-fund-flows": "WDR", "external-calls": "EXT",
+    "account-abstraction": "AA", "state-logic": "LOG", "node-client-offchain": "NODE",
+}
+SEVERITIES = {"critical", "high", "medium", "low"}
+
+FAMILY_FIELDS = {"family": str, "version": int, "summary": str, "specialist_brief": str, "triggers": list,
+                 "variants": list}
+VARIANT_FIELDS = {
+    "id": str, "name": str, "severity": str, "root_cause": str, "preconditions": list, "code_signals": list,
+    "questions": list, "invariant": str, "false_positive_guards": list, "exploit_scenario": str,
+    "poc_recipe": list, "fix": str, "protocol_types": list, "examples": list,
+}
+MIN_ITEMS = {"preconditions": 1, "code_signals": 1, "questions": 3, "false_positive_guards": 1,
+             "poc_recipe": 2, "protocol_types": 1, "examples": 2}
+
+
+@dataclass
+class Report:
+    family: str
+    variants: int = 0
+    errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+def family_path(family: str) -> Path:
+    return HEURISTICS_DIR / f"{family}.yaml"
+
+
+def load(family: str) -> dict:
+    return yaml.safe_load(family_path(family).read_text(encoding="utf-8"))
+
+
+def available() -> list[str]:
+    return sorted(path.stem for path in HEURISTICS_DIR.glob("*.yaml"))
+
+
+def validate(family: str, conn: sqlite3.Connection | None = None) -> Report:
+    report = Report(family)
+    try:
+        data = load(family)
+    except (OSError, yaml.YAMLError) as exc:
+        report.errors.append(f"cannot load: {exc}")
+        return report
+
+    def check(obj: dict, fields: dict, where: str) -> None:
+        for name, kind in fields.items():
+            value = obj.get(name)
+            if value is None or value == "" or value == []:
+                report.errors.append(f"{where}: missing {name}")
+            elif not isinstance(value, kind):
+                report.errors.append(f"{where}: {name} must be {kind.__name__}")
+            elif isinstance(value, list):
+                if len(value) < MIN_ITEMS.get(name, 1):
+                    report.errors.append(f"{where}: {name} needs at least {MIN_ITEMS.get(name, 1)} items")
+                if name != "variants" and not all(isinstance(item, str) and item.strip() for item in value):
+                    report.errors.append(f"{where}: {name} items must be non-empty strings")
+        for extra in set(obj) - set(fields):
+            report.warnings.append(f"{where}: unknown field {extra}")
+
+    if not isinstance(data, dict):
+        report.errors.append("file must be a mapping")
+        return report
+    check(data, FAMILY_FIELDS, family)
+    if data.get("family") != family:
+        report.errors.append(f"family field is {data.get('family')!r}, expected {family!r}")
+
+    prefix = PREFIX.get(family, "X")
+    ids, names, uids = set(), set(), []
+    for index, variant in enumerate(data.get("variants") or []):
+        where = f"{family}[{index}]"
+        if not isinstance(variant, dict):
+            report.errors.append(f"{where}: must be a mapping")
+            continue
+        where = f"{family}/{variant.get('id', index)}"
+        check(variant, VARIANT_FIELDS, where)
+        variant_id = variant.get("id", "")
+        if not re.fullmatch(rf"{prefix}-\d{{2}}", str(variant_id)):
+            report.errors.append(f"{where}: id must look like {prefix}-01")
+        if variant_id in ids:
+            report.errors.append(f"{where}: duplicate id")
+        ids.add(variant_id)
+        name = str(variant.get("name", "")).lower()
+        if name in names:
+            report.errors.append(f"{where}: duplicate name")
+        names.add(name)
+        if variant.get("severity") not in SEVERITIES:
+            report.errors.append(f"{where}: severity must be one of {sorted(SEVERITIES)}")
+        for question in variant.get("questions") or []:
+            if isinstance(question, str) and not question.rstrip().endswith("?"):
+                report.errors.append(f"{where}: question is not a question: {question[:60]!r}")
+        uids.extend((where, uid) for uid in variant.get("examples") or [] if isinstance(uid, str))
+    report.variants = len(ids)
+
+    if conn is not None and uids:
+        known = {
+            row[0]: row[1]
+            for row in conn.execute(
+                f"SELECT uid, duplicate_of FROM findings WHERE uid IN ({','.join('?' * len(uids))})",
+                [uid for _, uid in uids],
+            )
+        }
+        for where, uid in uids:
+            if uid not in known:
+                report.errors.append(f"{where}: example uid not in knowledge bank: {uid}")
+            elif known[uid] is not None:
+                report.warnings.append(f"{where}: example is a duplicate finding: {uid}")
+    return report
+
+
+def iter_variants(families: list[str] | None = None):
+    for family in families or available():
+        data = load(family)
+        for variant in data.get("variants") or []:
+            yield family, variant

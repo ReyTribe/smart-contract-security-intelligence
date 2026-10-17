@@ -26,6 +26,13 @@ def add_commands(sub) -> None:
     cluster_cmd = kb_sub.add_parser("cluster", help="Group unique findings into recurring issue types (local, no API)")
     cluster_cmd.add_argument("-k", type=int, default=500, help="Number of clusters")
 
+    dossier_cmd = kb_sub.add_parser("dossier", help="Write a family's reading pack to data/dossiers/")
+    dossier_cmd.add_argument("family", help="Family id from knowledge/families/families.yaml, or 'all'")
+
+    heur_cmd = kb_sub.add_parser("heuristics", help="Validate or browse heuristic cards (knowledge/heuristics)")
+    heur_cmd.add_argument("action", choices=["validate", "list", "show"])
+    heur_cmd.add_argument("target", nargs="?", help="Family (validate/list) or variant id (show)")
+
     clusters_cmd = kb_sub.add_parser("clusters", help="List clusters by priority, or show one cluster")
     clusters_cmd.add_argument("cluster", nargs="?", type=int, help="Show this cluster's findings")
     clusters_cmd.add_argument("--run", help="Cluster run (default: latest)")
@@ -81,6 +88,17 @@ def run(args) -> int:
         if args.kb_cmd == "clusters":
             return _show_clusters(conn, args)
 
+        if args.kb_cmd == "dossier":
+            from src.knowledge import dossier
+            families = [f for f in dossier.load_map()["families"] if f != "hygiene"] if args.family == "all" else [args.family]
+            for family in families:
+                path = dossier.write(conn, family)
+                print(f"{family:32} {path.stat().st_size // 1024:5} KB  {path}")
+            return 0
+
+        if args.kb_cmd == "heuristics":
+            return _heuristics(conn, args)
+
         if args.kb_cmd == "stats":
             s = query.stats(conn)
             print(f"Knowledge bank: {kb_path()}")
@@ -120,6 +138,36 @@ def run(args) -> int:
     finally:
         conn.close()
     return 0
+
+
+def _heuristics(conn, args) -> int:
+    from src.knowledge import heuristics
+
+    if args.action == "validate":
+        families = [args.target] if args.target else heuristics.available()
+        failed = 0
+        for family in families:
+            result = heuristics.validate(family, conn)
+            status = "ok" if not result.errors else "FAIL"
+            print(f"{family:32} {status:4} {result.variants:3} variants  "
+                  f"{len(result.errors)} errors  {len(result.warnings)} warnings")
+            for message in result.errors + [f"(warning) {w}" for w in result.warnings]:
+                print(f"    {message}")
+            failed += bool(result.errors)
+        return 1 if failed else 0
+
+    if args.action == "list":
+        for family, variant in heuristics.iter_variants([args.target] if args.target else None):
+            print(f"{variant['id']:8} {variant['severity']:8} {family:28} {variant['name']}")
+        return 0
+
+    for family, variant in heuristics.iter_variants():
+        if variant["id"] == args.target:
+            import yaml
+            print(yaml.safe_dump(variant, sort_keys=False, allow_unicode=True, width=110))
+            return 0
+    print(f"No variant {args.target}")
+    return 1
 
 
 def _show_clusters(conn, args) -> int:

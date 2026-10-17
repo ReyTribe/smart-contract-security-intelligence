@@ -1,0 +1,100 @@
+# Vulnerability families. Each family gets one specialist hunter agent at
+# audit time, and one heuristics file (knowledge/heuristics/<id>.yaml)
+# listing its variants and the questions to ask when reading code.
+families:
+  signatures-and-proofs:
+    name: "Signatures, replay and proof verification"
+    scope: "ecrecover/ECDSA, EIP-712 domains and typehashes, nonces, deadlines/expiry, permit/permit2, EIP-1271, multisig signer sets, malleability, hash collisions (abi.encodePacked), Merkle proofs."
+  access-control:
+    name: "Access control and authorization"
+    scope: "Missing or wrong modifiers, unauthorized mint/burn/transfer paths, delegatecall/low-level call authority, tx.origin, role checks, unprotected privileged functions."
+  centralization-admin:
+    name: "Centralization and privileged-role risk"
+    scope: "Owner/admin powers that can drain, freeze or rug users; unbounded parameter setters; role transfer and renounce; trust assumptions to document."
+  initialization-upgradeability:
+    name: "Initialization and upgradeability"
+    scope: "Initializers (front-run, missing, re-init), _disableInitializers, proxies (UUPS, transparent, diamond), storage layout and gaps, implementation trust."
+  reentrancy:
+    name: "Reentrancy and callbacks"
+    scope: "Classic, cross-function, cross-contract and read-only reentrancy; hooks/callbacks (ERC721/1155/777, Uniswap callbacks, Curve); CEI violations; guard bypasses."
+  oracle:
+    name: "Oracles and price feeds"
+    scope: "Chainlink/Pyth staleness, decimals, min/max answers, L2 sequencer uptime, feed switching, pegged-asset assumptions, LP/BPT pricing."
+  price-manipulation-mev:
+    name: "Price manipulation, flash loans and MEV"
+    scope: "Spot-price reliance, TWAP weaknesses, flash-loan-funded manipulation, sandwiching, front-running/back-running of state changes, arbitrage of TVL changes."
+  slippage-swaps:
+    name: "Slippage, deadlines and swap integration"
+    scope: "Missing/zero/ignored slippage, missing deadlines, exact-in/out handling, router/pool fee assumptions, swap path and token validation."
+  vault-share-accounting:
+    name: "Vaults and share accounting (ERC4626-like)"
+    scope: "First-depositor/inflation attacks, share price rounding, totalAssets accounting, deposit/withdraw/redeem asymmetries, ERC4626 compliance, strategy allocation."
+  lending-borrowing:
+    name: "Lending, borrowing and debt accounting"
+    scope: "Interest accrual, borrow/repay flows, collateral accounting and toggles, LTV/health checks, redemption, leverage loops, bad debt."
+  liquidation:
+    name: "Liquidation"
+    scope: "Liquidation eligibility, incentives and fees, self-liquidation, partial liquidation, unliquidatable positions, liquidator griefing, collateral seizure."
+  derivatives-perps:
+    name: "Perpetuals, margin and derivatives"
+    scope: "Funding rates/fees, PnL settlement, margin and leverage math, position updates, rollover fees, solvency checks."
+  rewards-staking:
+    name: "Rewards, staking and emissions"
+    scope: "reward-per-token accounting, distribution timing, front-running distributions, stake/unstake timing, cooldowns, gauges, epochs, unclaimed or stuck rewards."
+  liquid-staking-restaking:
+    name: "Liquid staking, restaking and validators"
+    scope: "LST/LRT exchange rates, validator lifecycle, slashing, delegation/undelegation, EigenLayer/Lido integrations, withdrawal queues."
+  governance:
+    name: "Governance and voting"
+    scope: "Voting power accounting, delegation, quorum, proposal lifecycle, veto/cancel, double voting, flash-loaned votes."
+  token-integration:
+    name: "External token integration (weird ERC20s)"
+    scope: "Fee-on-transfer, rebasing, missing return values, USDT approve, blacklists/pausable tokens, decimals, ERC777 hooks, safeTransfer on non-contracts, zero-value transfers."
+  token-implementation:
+    name: "Protocol token implementation"
+    scope: "Bugs in the protocol's own ERC20/ERC721 logic: supply caps, mint/burn rules, transfer fees/taxes, allowance handling, totalSupply/balance accounting."
+  nft:
+    name: "NFTs and marketplaces"
+    scope: "ERC721/1155 minting and safe callbacks, tokenId edge cases, royalties, metadata, NFT-specific transfer/ownership griefing."
+  auctions-orders:
+    name: "Auctions, orders and sales"
+    scope: "Auction lifecycle, bidding, order creation/cancellation/matching, sale and purchase flows, refunds to bidders."
+  gaming-randomness:
+    name: "Games, lotteries and randomness"
+    scope: "On-chain randomness, VRF usage, game state machines, prize/raffle logic."
+  dos-griefing:
+    name: "Denial of service and griefing"
+    scope: "Unbounded loops, reverting recipients, push-payment DoS, strict equality checks, blocking queues, gas griefing, malicious callbacks."
+  native-eth:
+    name: "Native ETH handling"
+    scope: "msg.value reuse in loops/multicall, refunds, excess ETH, receive/fallback, transfer/send gas limits, ETH vs WETH representation, locked ETH."
+  cross-chain:
+    name: "Cross-chain messaging and bridges"
+    scope: "LayerZero/CCIP/CCTP/Axelar integration, message validation and replay, gas limits and retries, address aliasing, payload encoding, bridge accounting."
+  arithmetic-precision:
+    name: "Arithmetic, rounding and decimals"
+    scope: "Rounding direction, division before multiplication, precision loss, overflow/underflow, unsafe casts, decimal scaling between tokens."
+  fees:
+    name: "Fee calculation and collection"
+    scope: "Fee math and rounding, fee bypass, fee recipients, protocol/referral fees, fee changes applied retroactively, fee distribution."
+  time-locks-vesting:
+    name: "Time, locks and vesting"
+    scope: "Vesting schedules, lock durations, timelocks, epochs and timestamps, airdrops/claims windows, presale timing."
+  withdrawals-fund-flows:
+    name: "Withdrawals and stuck funds"
+    scope: "Withdrawal paths, emergency withdrawals, paused-state withdrawals, funds permanently locked, balance checks on withdraw, dust theft."
+  external-calls:
+    name: "External calls and arbitrary execution"
+    scope: "Arbitrary call/execute targets, abusing user approvals via routers, delegatecall to untrusted code, contract-existence checks, calldata parsing."
+  account-abstraction:
+    name: "Account abstraction and smart wallets"
+    scope: "ERC-4337 validateUserOp, paymasters, session keys, modules, account recovery, EIP-7702 delegation."
+  state-logic:
+    name: "State machine and business-logic accounting"
+    scope: "State not updated or double counted, wrong ordering of updates, duplicate entries, migration inconsistencies, broken status transitions."
+  node-client-offchain:
+    name: "Blockchain clients, provers and off-chain components"
+    scope: "Consensus and validator rules, state roots and proofs, precompiles (KZG), decoding panics, sequencer/backend services, key management, web/app security."
+  hygiene:
+    name: "Code quality (no cards)"
+    scope: "Pragmas, naming, events, unused code, docs, gas micro-optimizations, generic input-validation reminders."

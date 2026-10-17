@@ -19,3 +19,4 @@ tests/fixtures/*/out/
 tests/fixtures/*/cache/
 .DS_Store
 data/ml/kb_embeddings.npz
+data/dossiers/

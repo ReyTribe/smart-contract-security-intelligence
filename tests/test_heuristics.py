@@ -1,0 +1,80 @@
+import json
+
+import yaml
+
+from src.knowledge import dossier, heuristics
+from src.knowledge.store import connect
+
+
+VARIANT = {
+    "id": "SIG-01", "name": "Signature not consumed", "severity": "high", "root_cause": "r",
+    "preconditions": ["p"], "code_signals": ["ecrecover("], "invariant": "i",
+    "questions": ["Which write marks it used?", "Is the nonce signed?", "Can two entry points accept it?"],
+    "false_positive_guards": ["g"], "exploit_scenario": "e", "poc_recipe": ["sign", "call twice"],
+    "fix": "f", "protocol_types": ["any"], "examples": ["u1", "u2"],
+}
+
+
+def _write(tmp_path, monkeypatch, data):
+    monkeypatch.setattr(heuristics, "HEURISTICS_DIR", tmp_path)
+    (tmp_path / "signatures-and-proofs.yaml").write_text(yaml.safe_dump(data))
+
+
+def _family(**variant_changes):
+    return {"family": "signatures-and-proofs", "version": 1, "summary": "s", "specialist_brief": "b",
+            "triggers": ["ecrecover("], "variants": [{**VARIANT, **variant_changes}]}
+
+
+def _conn_with(*uids):
+    conn = connect()
+    doc = conn.execute("INSERT INTO documents (source, external_id, url, content_hash, raw_path, fetched_at) "
+                       "VALUES ('t', 'd', 'u', 'h', 'p', 'now')").lastrowid
+    rid = conn.execute("INSERT INTO reports (document_id) VALUES (?)", (doc,)).lastrowid
+    for uid in uids:
+        conn.execute("INSERT INTO findings (uid, report_id, title, severity, body) VALUES (?, ?, 't', 'high', 'b')",
+                     (uid, rid))
+    return conn
+
+
+def test_valid_file_passes(tmp_path, monkeypatch):
+    _write(tmp_path, monkeypatch, _family())
+    report = heuristics.validate("signatures-and-proofs", _conn_with("u1", "u2"))
+    assert report.errors == [] and report.variants == 1
+
+
+def test_validator_catches_schema_and_evidence_problems(tmp_path, monkeypatch):
+    _write(tmp_path, monkeypatch, _family(id="X-1", severity="severe", questions=["Check it", "a?", "b?"],
+                                          examples=["u1", "missing"], fix=""))
+    errors = "\n".join(heuristics.validate("signatures-and-proofs", _conn_with("u1")).errors)
+    assert "id must look like SIG-01" in errors
+    assert "severity must be one of" in errors
+    assert "question is not a question" in errors
+    assert "missing fix" in errors
+    assert "example uid not in knowledge bank: missing" in errors
+
+
+def test_dossier_includes_cluster_findings_and_tagged_outsiders(monkeypatch, tmp_path):
+    conn = connect()
+    from src.knowledge.cluster import SCHEMA
+    conn.executescript(SCHEMA)
+    doc = conn.execute("INSERT INTO documents (source, external_id, url, content_hash, raw_path, fetched_at) "
+                       "VALUES ('code4rena', 'd', 'u', 'h', 'p', 'now')").lastrowid
+    rid = conn.execute("INSERT INTO reports (document_id, firm, protocol) VALUES (?, 'C4', 'Acme')", (doc,)).lastrowid
+    rows = [("in-1", "Signature can be replayed", "high", None), ("in-2", "Signature can be replayed!", "high", None),
+            ("out-1", "Permit front-run griefing", "high", '["signature-replay"]')]
+    for uid, title, severity, tags in rows:
+        conn.execute("INSERT INTO findings (uid, report_id, title, severity, description, body, tags) "
+                     "VALUES (?, ?, ?, ?, 'desc', 'body', ?)", (uid, rid, title, severity, tags))
+    conn.execute("INSERT INTO cluster_runs VALUES ('r', 'now', 'm', 1, 2, NULL)")
+    conn.execute("INSERT INTO clusters (run, cluster, size, protocols, critical, high, medium, low, cohesion, priority, "
+                 "terms, typical_titles) VALUES ('r', 0, 2, 1, 0, 2, 0, 0, 0.9, 1.0, '[\"signature\"]', "
+                 "'[\"Signature can be replayed\"]')")
+    conn.executemany("INSERT INTO finding_clusters VALUES ('r', ?, 0, 0.9)", [("in-1",), ("in-2",)])
+    mapping = tmp_path / "map.json"
+    mapping.write_text(json.dumps({"run": "r", "families": {"signatures-and-proofs": [0]}}))
+    monkeypatch.setattr(dossier, "FAMILY_MAP", mapping)
+
+    text = dossier.build(conn, "signatures-and-proofs")
+    assert "uid: `in-1`" in text
+    assert "uid: `in-2`" not in text      # near-identical title skipped for diversity
+    assert "uid: `out-1`" in text         # tagged finding from outside the family's clusters
