@@ -28,6 +28,11 @@ def add_commands(sub) -> None:
     score_cmd = audit_sub.add_parser("score", help="Write matching candidates, or score with judgments.json")
     score_cmd.add_argument("audit_dir")
 
+    cov_cmd = audit_sub.add_parser("coverage", help="Entry points vs functions hunters examined")
+    cov_cmd.add_argument("audit_dir")
+    cov_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
+    cov_cmd.add_argument("--min", type=int, default=2, help="Minimum hunters per entry point")
+
     report_cmd = audit_sub.add_parser("report", help="Apply verdicts and PoC results, write report.md")
     report_cmd.add_argument("audit_dir")
     report_cmd.add_argument("--project-name", default=None)
@@ -78,6 +83,12 @@ def run(args) -> int:
         result = score(gt, hypotheses, json.loads(judgments_path.read_text()))
         (audit_dir / "score.json").write_text(json.dumps(result, indent=1))
         print(json.dumps(result, indent=1))
+        return 0
+
+    if args.audit_cmd == "coverage":
+        from src.audit.coverage import ledger, render
+        table = ledger(Path(args.audit_dir), tuple(args.scope))
+        print(render(table, args.min))
         return 0
 
     if args.audit_cmd == "report":

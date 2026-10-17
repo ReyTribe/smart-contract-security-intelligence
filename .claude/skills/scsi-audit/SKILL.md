@@ -74,6 +74,16 @@ Add two gap hunters:
 - `gap-economic`: no heuristics. Thinks like an attacker with a flash
   loan and arbitrary contracts: multi-step, multi-transaction and
   cross-contract sequences that extract value.
+- `gap-consistency`: no heuristics. Enumerates pairs of code that must agree
+  on the same data and diffs their assumptions: encoder vs decoder, check
+  vs execute (e.g. checkUpkeep vs performUpkeep, validation vs use),
+  cached vs source value, raw vs scaled amounts/decimals, and sibling
+  functions or contracts that should behave alike. (Most public criticals
+  found by Grego AI are such mismatches; see docs/design/grego-lessons.md.)
+- `gap-lifecycle`: no heuristics. Walks every state transition (creation,
+  fill/cancel, expiry, admin parameter changes, role rotation, pause,
+  migration/upgrade) and asks which stored values are not resynced, which
+  checks become stale, and what an in-flight object sees after the change.
 
 Launch all hunters in one message (parallel Agent calls), each with this
 prompt (fill the placeholders):
@@ -108,11 +118,21 @@ prompt (fill the placeholders):
 >    using paths relative to the target root), `description`, `attack_path`
 >    (ordered list of steps), `preconditions` (list), `impact`, `poc_plan`
 >    (how a Foundry test would prove it), `related_findings` (list of uids, may be empty).
-> 7. Do not modify the target codebase. Reply with one line per hypothesis
+> 7. Write `{AUDIT}/coverage/{FAMILY}.json`: a JSON list of "path:function" for
+>    every in-scope function you actually examined.
+> 8. Do not modify the target codebase. Reply with one line per hypothesis
 >    (id, severity, title) and anything that blocked you.
 
 Use family prefixes from `src/knowledge/heuristics.py` (`PREFIX`); gap hunters
-use `GBL` and `GEC`.
+use `GBL`, `GEC`, `GCP` (consistency) and `GLC` (lifecycle).
+
+Every hunter also writes `{AUDIT}/coverage/{FAMILY}.json`: a JSON list of
+"path:function" for each in-scope function it actually read and reasoned
+about. After the hunters finish run
+`SCSI audit coverage "AUDIT" --scope <in-scope path prefixes> --min 2` and send
+one extra general hunter (prompt as above, family "gap-coverage", prefix GCV,
+no heuristics, told to examine exactly the listed functions in depth and
+everything they call) at the under-covered entry points.
 
 ## Phase 4: merge
 
