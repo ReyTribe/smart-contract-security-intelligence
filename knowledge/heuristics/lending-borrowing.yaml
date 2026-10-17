@@ -1,0 +1,1218 @@
+family: lending-borrowing
+version: 1
+summary: >
+  Bugs in how lending protocols, CDP/stablecoin systems, P2P/NFT loan
+  marketplaces and leverage helpers account for debt and collateral: interest
+  accrual and rate models, borrow/repay/write-off bookkeeping, solvency and
+  collateral-ratio checks, binding of loan terms and collateral to offers,
+  repayment liveness, collateral lifecycle (pause, sunset, delist),
+  redemptions and flash-loan leverage loops. The recurring failure is that
+  the debt the protocol believes exists, the collateral it believes backs it,
+  or the borrower's ability to settle it diverges from reality, so value
+  leaks to borrowers, lenders get bad debt, or positions get stuck.
+specialist_brief: >
+  First map the debt model: where per-position debt lives (principal +
+  borrowIndex snapshot, debt shares, elastic/base), where the global totals
+  live (totalBorrow, totalDebt, totalAssets, utilization inputs), and which
+  function accrues interest. For every external entry point (borrow, repay,
+  addCollateral, removeCollateral, withdraw, refinance, buyout, close,
+  write-off, redeem, leverage up/down, liquidation hooks) list: does it accrue
+  first, which per-position fields and which global totals it writes, the
+  solvency check it runs and whether that check runs after the state change,
+  and every external call or token push it makes. Then check the unit and
+  decimal path of every collateral/debt valuation, the rounding direction of
+  share conversions, and whether loan terms used at execution (collateral
+  token/id/amount, duration, rate, borrower) are the ones the counterparty
+  signed or committed. Finally test liveness: can a lender, a blacklist, a
+  pause, a sunset collateral or an arithmetic edge case make repay revert
+  while interest or liquidation still proceeds? Leave pure liquidation
+  incentive/eligibility math to the liquidation specialist and oracle
+  freshness to the oracle specialist, but do flag when a lending path feeds
+  them wrong debt or collateral numbers.
+triggers:
+  - "borrow( / borrowMore( / repay( / repayBorrow( / makePayment("
+  - "accrueInterest( / _accrue( / addInterest( / updateState( / borrowIndex"
+  - "totalBorrow / totalDebt / totalBorrows / debtShares / userBorrowPart"
+  - "getHypotheticalAccountLiquidity / healthFactor / collateralRatio / ICR / LTV"
+  - "addCollateral / removeCollateral / withdrawCollateral / commitCollateral"
+  - "utilization / interestPerSecond / borrowRatePerBlock / baseRatePerYear"
+  - "refinance / buyoutLien / mergeTranches / rollover / takeOverDebt"
+  - "redeemCollateral / proposeRedemption / trove / shortRecord"
+  - "leverage / increaseLever / decreaseLever / flashLoan callback in a position manager"
+  - "debtWriteOff / lastRepay / overdue / default / grace period"
+variants:
+  - id: LND-01
+    name: Position or loan record not written correctly on borrow, repay or close
+    severity: high
+    root_cause: >
+      A borrow/repay/close/lend path computes the right new value but writes
+      it to the wrong place, writes a no-op expression, updates the wrong
+      record (e.g. same-chain balance on a cross-chain repay), forgets to
+      flip a status flag, or never credits the lender's claim. The ledger
+      then disagrees with the funds that actually moved.
+    preconditions:
+      - Per-loan or per-account state (borrowed, principal, status, isActive, lender, receipt token balance) is updated by hand in several code paths.
+      - At least one path computes a value into a local variable or uses a branch condition that does not match the path being executed.
+    code_signals:
+      - "`Loans[user].borrowed - newBorrow;` as a bare expression statement (result discarded)"
+      - "repay function with an `_isSameChain` / mode flag where the balance-update block runs unconditionally"
+      - "delete/close helpers that emit and decrement counters but never set `isActive = false`"
+      - "lend/deposit variants where only some branches mint the lender's receipt token (iPT, lien, share)"
+      - "lender identity read from `bid.lender` in one place and from NFT ownerOf in another"
+    questions:
+      - For each repay path, which storage slot holds the borrower's debt and does the code assign (not just compute) the reduced value to it?
+      - When the function has several modes (same-chain vs cross-chain, partial vs full, ERC20 vs ETH), does each mode update only the records belonging to that mode?
+      - After a close/delete action, which flag makes a second identical call revert, and is it set before any counters are decremented?
+      - Does every lend/deposit variant mint or record the lender's claim with the same amount that was transferred in?
+      - Is the lender/beneficiary of a loan derived from one canonical source everywhere repayments and claims are routed?
+    invariant: >
+      After any borrow, repay, close or lend call, the stored debt/claim of
+      each affected position equals its previous value plus/minus exactly the
+      amount that moved, and the position's status reflects the action.
+    false_positive_guards:
+      - The apparent no-op is followed by a later storage write of the same value (e.g. via a helper that persists the memory struct).
+      - The other mode's records are keyed separately and the shared update is provably a no-op for that mode (e.g. zero balance).
+      - Repeated close/delete is blocked by a modifier or by deleting the record that the require reads.
+    exploit_scenario: >
+      In a token-backed loan contract, repay() takes native SONIC and computes
+      newBorrow = borrowed - msg.value but then evaluates
+      `Loans[msg.sender].borrowed - newBorrow;` without assigning it. Every
+      repayment is taken but the debt never decreases, so borrowers are
+      liquidated while fully paid. Conversely, in an omnichain lender a
+      cross-chain repayment also runs the same-chain branch and wipes the
+      user's same-chain debt, letting them keep borrowed funds for free.
+    poc_recipe:
+      - Open a position with a known debt D via the public borrow function.
+      - Call the repay/close path under test with amount A (and the mode flag that triggers the suspect branch).
+      - Read the stored debt/record (and any other mode's record) and assert it equals D - A (and that unrelated records are unchanged).
+      - For flag bugs, call the close/delete function twice and assert the second call reverts and global counters decreased once.
+    fix: >
+      Assign computed values to storage explicitly, gate each record update
+      on the mode it belongs to, set status flags before side effects, and
+      add post-condition tests on stored balances for every branch.
+    protocol_types: [lending, p2p-lending, cross-chain]
+    examples:
+      - "x23:x23:1564:10:repay-does-not-decrease-borrowed-amount-as-expected"
+      - "sherlock:2025-05-lend-audit-contest-judging:0:15:H-16"
+      - "code4rena:2022-06-illuminate-findings:0:10:H-11"
+      - "sherlock:2024-10-debita-judging:0:5:M-1"
+      - "sherlock:2024-04-teller-finance-judging:0:0:H-1"
+
+  - id: LND-02
+    name: Global debt or pool totals diverge from per-position accounting
+    severity: high
+    root_cause: >
+      The protocol keeps aggregate counters (totalBorrow, totalDebt,
+      totalAssets, vault slope, totalCdsDepositedAmount, cdsPoolValue) next to
+      per-position values, and some path updates one side but not the other,
+      or updates them by different amounts. Utilization, share price,
+      interest and withdrawal limits derived from the aggregate are then
+      wrong, and the last users underflow or get stuck.
+    preconditions:
+      - Both an aggregate and per-position values are stored and maintained incrementally.
+      - At least one state-changing path (liquidation, write-off, buyout, third-party repay, agent borrow, profit/loss distribution) touches only one side or uses a different amount.
+    code_signals:
+      - "`userBorrowPart[user] -= part` without a matching `totalBorrow.base/elastic -=`"
+      - "`debts[target] = 0; totalDebt -= amount;` where amount is caller-chosen and not capped at debts[target]"
+      - "privileged `borrow()` that transfers assets out without decreasing `_totalAssets` or recording the debt"
+      - "buyout/refinance that moves a lien between vaults without adjusting the vault slope/rate accumulator"
+      - "aggregate decremented by `needed - profit` while the per-user record is decremented by `needed`"
+      - "aggregate overwritten (`= previousTotal + netPL`) when a counter like noOfDeposits returns to 0"
+    questions:
+      - For every function that changes a position's debt or deposit, which aggregate counter must move by the same amount, and does it?
+      - Can a third party reduce one position's debt by an amount larger than that position's debt, so the aggregate drops more than the position?
+      - In liquidation/write-off/buyout paths, are both the borrower's share and the global elastic/base totals reduced?
+      - Is any aggregate ever reset or overwritten rather than adjusted, and can that happen while positions still exist?
+      - Does sum(per-position) == aggregate hold after every path, including profit and loss distribution paths?
+    invariant: >
+      At all times the aggregate debt/deposit counters equal the sum of the
+      per-position values they summarise (up to bounded rounding).
+    false_positive_guards:
+      - The aggregate is recomputed from per-position data on read rather than stored incrementally.
+      - The divergence is bounded rounding dust that cannot accumulate or cause an underflow.
+      - The off-books debt is explicitly tracked elsewhere and included in totalAssets/utilization.
+    exploit_scenario: >
+      A CDP market's liquidation reduces userBorrowPart[user] but leaves
+      totalBorrow untouched. Utilization stays inflated so all borrowers pay
+      excess interest, and once the remaining users repay, the last repay
+      underflows totalBorrow. In a credit vault, a generous user repays every
+      borrower's debt via repayDebt(target, totalDebt), zeroing the market
+      debts while totalDebt cannot go below zero, DoSing future borrows.
+    poc_recipe:
+      - Create two or more positions with known debts and record the aggregate.
+      - Execute the suspect path (liquidate, write off, buyout, repay-for-other with an oversized amount, profit distribution).
+      - Assert sum of per-position debts equals the aggregate; it will differ.
+      - Continue with normal repays/withdrawals until the last one and assert it reverts with underflow or that a user receives less than owed.
+    fix: >
+      Route every debt/deposit change through one internal function that
+      updates both per-position and aggregate values with the same amount,
+      cap third-party repay at the target's debt, and add a sum invariant to
+      fuzz tests.
+    protocol_types: [lending, cdp, stablecoin, nft-lending]
+    examples:
+      - "sherlock:2024-02-tapioca-judging:0:3:H-4"
+      - "code4rena:2022-01-insure-findings:0:13:M-01"
+      - "pashov:team/md/Omo-security-review_2025-01-25.md:0:5:C-06"
+      - "code4rena:2023-01-astaria-findings:0:5:H-06"
+      - "sherlock:2024-11-autonomint-judging:0:14:H-15"
+      - "sherlock:2024-11-autonomint-judging:0:11:H-12"
+      - "sherlock:2024-11-autonomint-judging:0:26:H-27"
+      - "sherlock:2024-11-autonomint-judging:0:53:M-17"
+
+  - id: LND-03
+    name: Checks or snapshots taken against a stale interest index
+    severity: high
+    root_cause: >
+      A function reads the borrower's debt (for a borrow cap, health check,
+      or before/after delta) before interest has been accrued, or reads the
+      raw stored principal instead of the index-adjusted balance. The check
+      under-states debt, letting users borrow or withdraw more than allowed,
+      or a strict equality on principal deltas reverts.
+    preconditions:
+      - Debt is stored as principal plus an index snapshot or as shares that grow with an accrual function.
+      - A state-changing function performs a debt-dependent check before calling the accrual function, or never calls it.
+    code_signals:
+      - "`require(borrowBalanceView(msg.sender) + amount <= max)` followed later by `accrueInterest()`"
+      - "withdrawCollateral / withdrawUniPosition / removeCollateral with a health check and no `accrue(...)` call first"
+      - "`accountBorrows[user].principal` used as 'debt before' around an internal borrow"
+      - "interest only added when the rate changed (`if (rateChanged) _addInterest()`) instead of every touch"
+    questions:
+      - Is the accrual function the first thing every debt-dependent entry point calls, before any require that reads debt?
+      - Does any check read stored principal instead of principal * currentIndex / userIndex?
+      - Are there conditional accrual shortcuts (skip if small, skip if rate unchanged) that leave totals stale for depositors or borrowers?
+      - Does any before/after equality assume principal changes by exactly the borrowed amount even though pending interest is capitalised in the same call?
+    invariant: >
+      Every solvency, cap or share-price computation uses debt accrued to the
+      current block.
+    false_positive_guards:
+      - The view function used in the check accrues internally (simulates the index to block.timestamp).
+      - The accrual is performed in a modifier that wraps the function.
+      - Time elapsed since the last accrual is always zero in that path (e.g. same-block callback after an accruing call).
+    exploit_scenario: >
+      A credit-union token's borrow() compares borrowBalanceView + amount
+      against maxBorrow and the credit limit, and only then calls
+      accrueInterest(). A borrower who has not been touched for months has a
+      large unaccrued interest; their check passes on the old balance and
+      they borrow beyond their limit. In a leverage helper, the strict
+      `principal_after - principal_before == borrowAmount` check always
+      reverts because the borrow call capitalised accrued interest.
+    poc_recipe:
+      - Open a borrow position and vm.warp far forward without touching the market.
+      - Call the target function (borrow max, withdraw collateral, leverage) in the same block.
+      - Assert it succeeds with a post-state where accrued debt exceeds the allowed limit (or that it reverts unexpectedly for the strict-delta case).
+      - Repeat with an explicit accrue call first and show the outcome changes.
+    fix: >
+      Accrue global and position interest at the top of every entry point
+      (or in a modifier), and use index-adjusted balances in all checks.
+    protocol_types: [lending, cdp]
+    examples:
+      - "code4rena:2021-10-union-findings:0:0:H-01"
+      - "code4rena:2021-09-wildcredit-findings:0:3:M-02"
+      - "sherlock:2024-12-numa-audit-judging:0:8:M-7"
+      - "sherlock:2025-01-peapods-finance-judging:0:10:M-4"
+
+  - id: LND-04
+    name: Rate or parameter change applied retroactively or computed from pre-update totals
+    severity: medium
+    root_cause: >
+      The interest rate is recomputed from totals before the current
+      action's debt/liquidity change is applied, or a rate/APY/block-time
+      parameter is changed without first checkpointing accrual, or getters
+      recompute rates differently from the cached state used for accrual.
+      Interest for the elapsed period is then charged at the wrong rate.
+    preconditions:
+      - Rates are derived from utilization or admin parameters and cached between accruals.
+      - Either the rate update precedes balance changes in the same function, or a setter changes inputs without calling the accrual/checkpoint routine first.
+    code_signals:
+      - "`updateInterestRates()` called before `debtToken.burn` / `handleRepayment` / balance updates"
+      - "admin `setApy` / `setBaseRate` / `setRewards` / `setBlockTimeParameters` with no `checkpoint()` / `accrue()` first"
+      - "view getters (getNormalizedDebt/Income) that recompute rates instead of using the stored current rate"
+      - "cancel/close functions recomputing an amount from current governance parameters instead of a stored value"
+    questions:
+      - In each borrow/repay/liquidate function, is the rate update called after every balance change that affects utilization?
+      - Does every setter that changes a rate input checkpoint accrual at the old value first, for all markets?
+      - Do the view getters used by other contracts return exactly what the next accrual would store?
+      - Are amounts that must be returned later (deposits, buffers) stored at creation, or recomputed from parameters that may have changed?
+    invariant: >
+      Interest for any interval is computed with the rate that was in force
+      during that interval and with totals that include all completed actions.
+    false_positive_guards:
+      - The rate update deliberately uses pre-action totals and the next accrual corrects it within the same block.
+      - The setter is only callable atomically with a global accrual (e.g. via a timelock action that calls accrue first).
+    exploit_scenario: >
+      In an Aave-fork repay, updateInterestRates runs before the debt tokens
+      are burned, so after the last borrower repays the stored liquidity rate
+      still reflects the old debt and suppliers keep accruing interest that
+      no borrower pays, creating insolvency. Separately, an admin raises APY
+      without checkpointing and the new rate is applied to the whole period
+      since the last touch.
+    poc_recipe:
+      - Set up a market with a borrower and a supplier; record rates and indices.
+      - Execute the action (repay full debt, or call the parameter setter) and then vm.warp.
+      - Accrue and compare supplier income or borrower debt to the expected value computed with correct ordering.
+      - Assert the discrepancy (e.g. supplier index grows while total debt is zero).
+    fix: >
+      Update balances first, then recompute rates; checkpoint accrual in every
+      parameter setter; store values that must be reproduced later.
+    protocol_types: [lending, cdp, rewards]
+    examples:
+      - "sherlock:2024-06-new-scope-judging:0:9:H-10"
+      - "code4rena:2022-11-paraspace-findings:0:2:H-03"
+      - "x23:x23:1678:7:missing-checkpoint-on-apy-change-will-create-unfair-interest-and-rewards"
+      - "pashov:team/md/RegnumAurum-security-review_2025-08-12.md:0:0:H-01"
+      - "code4rena:2024-03-neobase-findings:0:4:M-04"
+      - "sherlock:2025-06-superfluid-locker-system-judging:0:4:M-3"
+
+  - id: LND-05
+    name: Interest-rate or utilization model computed from wrong or manipulable inputs
+    severity: high
+    root_cause: >
+      The rate model uses an incorrect formula (utilization = borrowed /
+      available instead of borrowed / (borrowed + available), utilization
+      ignoring accrued interest, wrong precision base, simple vs compound
+      mismatch, a spot per-block rate applied to the whole loan) or inputs a
+      user can move in the same transaction (balances, zero averages at
+      launch), so borrowers pay the wrong interest or bypass utilization caps.
+    preconditions:
+      - Interest or a borrow cap depends on utilization, a rate curve or a per-period rate.
+      - The formula's inputs or constants differ from the specification, or can be changed by a deposit/withdraw in the same transaction.
+    code_signals:
+      - "`UTIL_PREC * totalBorrow / totalAssetAvailable` where available already excludes borrowed"
+      - "two different interest formulas for pool total vs position (calcLinearGrowth vs compounded index)"
+      - "`/ PERCENTAGE_BASE` where the rate was produced with PERCENTAGE_BASE_HIGH"
+      - "`rate = borrowRatePerBlock()` read once and multiplied by blocks elapsed"
+      - "utilization check `newUtil <= surgeThreshold` computed from current balance"
+      - "EMA/average assets that is 0 when `block.timestamp == lastAverageUpdate`"
+    questions:
+      - Write the utilization formula out; is the denominator total supplied (borrowed + idle) and does borrowed include accrued interest?
+      - Are the pool-level interest and the position-level interest computed with the same compounding method and precision?
+      - Is any rate read at one point in time used to price a debt that spans many blocks while the rate changes?
+      - Can a user deposit (or flash-borrow and deposit), act, and withdraw in one transaction to move utilization past a cap or to the lowest rate?
+      - What does the rate model return when total assets or the averaged assets are zero?
+    invariant: >
+      Interest charged equals the integral of the specified rate curve over
+      time, and borrow caps hold even after same-transaction balance changes.
+    false_positive_guards:
+      - The formula matches the documented spec and the difference is intentional and symmetric for pool and positions.
+      - Deposits are locked for at least one block/epoch, preventing same-transaction utilization games.
+    exploit_scenario: >
+      A Fraxlend-style pair computes utilization as borrowed / idle. A lender
+      repeatedly calls addInterest when the miscomputed rate crosses the
+      update threshold, inflating borrowers' interest by more than 10% a day.
+      In another pool a user deposits a flash-loaned amount, borrows all the
+      remaining liquidity under the surge threshold check, and withdraws the
+      deposit, leaving utilization at 100%.
+    poc_recipe:
+      - Deploy the market with realistic parameters and seed suppliers and a borrower.
+      - Compute the expected utilization and rate by hand (or with the documented formula) and compare to the contract's values.
+      - For the bypass, in one test transaction deposit X, borrow up to the cap, withdraw X, and assert utilization exceeds the cap.
+      - vm.warp and assert accrued interest differs from the expected value by more than rounding.
+    fix: >
+      Implement the specified formulas with consistent precision, use the same
+      accrual method everywhere, include accrued interest in utilization, use
+      time-weighted or previous-snapshot utilization for caps, and default to
+      the maximum rate when the denominator is zero.
+    protocol_types: [lending, cdp, leverage]
+    examples:
+      - "code4rena:2023-07-tapioca-findings:0:29:H-30"
+      - "sherlock:2025-01-peapods-finance-judging:0:22:M-16"
+      - "sherlock:2023-06-unstoppable-judging:0:7:H-8"
+      - "code4rena:2024-07-loopfi-findings:0:9:H-10"
+      - "code4rena:2023-04-rubicon-findings:0:6:H-07"
+      - "sherlock:2024-04-interest-rate-model-judging:0:14:M-13"
+      - "sherlock:2023-02-surge-judging:0:3:M-2"
+
+  - id: LND-06
+    name: Rounding lets debt, interest or required collateral round to zero
+    severity: medium
+    root_cause: >
+      Conversions from assets to debt shares, from elapsed time to interest,
+      or from principal to required collateral round down in the borrower's
+      favour and are not rejected when the result is zero, so a borrower can
+      repeat tiny operations to borrow for free, accrue no interest, or take
+      principal without posting collateral.
+    preconditions:
+      - Debt shares, interest or collateral amounts are computed with integer division where the borrower controls the numerator size or call frequency.
+      - No check rejects a zero result while the counter-asset is still transferred.
+    code_signals:
+      - "`share = amount * totalShare / totalDebt` on borrow with no `require(share > 0)` and rounding down"
+      - "`interest = totalDebt * rate * dt / 1e18` with low-decimals debt and permissionless accrual updating lastAccrueTime"
+      - "`collateralUsed = lendAmount * 10**collDecimals / ratio` with no non-zero check"
+    questions:
+      - On borrow, does the debt share calculation round up (against the borrower), and does it revert if shares are zero?
+      - If anyone can trigger accrual every block, does the interest for one block round to zero while lastAccrue is still advanced?
+      - Can a borrower split a loan across many small orders so each order's required collateral rounds to zero?
+      - What is the profit per call versus gas on the target chain (L2s make dust attacks viable)?
+    invariant: >
+      Every unit of principal transferred to a borrower creates a non-zero
+      debt and requires non-zero collateral; interest is never lost to
+      truncation when time passes.
+    false_positive_guards:
+      - Shares/collateral round up (mulDivUp) on the borrow side.
+      - Accrual does not advance the timestamp when computed interest is zero, or debt is stored with extra precision.
+      - Minimum borrow sizes make the rounded-away amount negligible and unprofitable.
+    exploit_scenario: >
+      A bank has 1,000,000 debt over 100,000 shares. Bob borrows 9 tokens
+      repeatedly; each borrow mints 9*100000/1000000 = 0 shares, so he drains
+      the pool without accruing debt. In a P2P aggregator with an 18-decimal
+      principal and 6-decimal collateral, matching 100 offers of 1e12-1
+      principal each requires 0 collateral.
+    poc_recipe:
+      - Seed the market so that totalDebt/totalShares > 1 (or use mismatched decimals).
+      - Loop the borrow/match call with the largest amount that still rounds to zero.
+      - Assert the attacker's token balance increased while their debt shares/collateral stayed zero.
+      - For interest, call the accrual every block for N blocks and assert total debt is unchanged.
+    fix: >
+      Round debt shares and required collateral up, revert on zero shares or
+      zero collateral, and do not advance accrual timestamps when interest
+      truncates to zero (or keep debt in higher precision).
+    protocol_types: [lending, p2p-lending]
+    examples:
+      - "sherlock:2023-02-blueberry-judging:0:23:M-14"
+      - "sherlock:2023-02-surge-judging:0:10:M-9"
+      - "sherlock:2024-10-debita-judging:0:21:M-17"
+
+  - id: LND-07
+    name: Solvency check missing, misplaced, inverted or using the wrong quantity
+    severity: high
+    root_cause: >
+      The collateral/health check guarding borrow or collateral withdrawal
+      is absent on some path, runs before the action that changes
+      collateralization, compares the wrong quantities (raw collateral without
+      existing debt, a recomputed borrow amount, nominal ICR instead of
+      priced ICR), picks the borrower-favourable price, or has an inverted
+      comparison. Users end up undercollateralised, or valid operations
+      become impossible.
+    preconditions:
+      - Borrow, collateral withdrawal or position adjustment is gated by a computed collateral vs debt comparison.
+      - The comparison's inputs or placement differ from the canonical solvency definition on at least one path.
+    code_signals:
+      - "`(borrowed, collateral) = getHypotheticalAccountLiquidity(...)` followed by a recomputation instead of `require(collateral >= borrowed)`"
+      - "cross-chain borrow sending only `collateral` (not `collateral - borrowed`) to the destination chain"
+      - "health check placed before `_initiateWithdraw` / swap / unwrap that changes the collateral held"
+      - "takeCollateral / withdrawCollateral with no post-transfer health check"
+      - "`min(twap, spot)` / `max(...)` choice that favours the borrower for the token ordering"
+      - "`getNominalICR` used where a priced ICR is needed; `>=` and `<=` swapped in post-op checks"
+    questions:
+      - For every path that increases debt or removes collateral, where is the solvency check and does it run after all state changes and swaps?
+      - Does the check include all existing debt (all markets, all chains) and all collateral exactly once?
+      - When choosing between two prices, which one makes required collateral larger, and is that the one used?
+      - Are comparison operators and min/max directions correct for both token orderings?
+      - Does a newly-borrowed market with no prior borrow index make any recomputed term zero and skip the check?
+    invariant: >
+      After any borrow or collateral removal completes, the account's
+      risk-adjusted collateral value is at least its total debt across all
+      markets and chains.
+    false_positive_guards:
+      - A later global check (e.g. at the end of a multicall/flash action) validates the final state.
+      - The unchecked path can only add collateral or reduce debt.
+      - The cross-chain message also carries the current debt and the destination subtracts it.
+    exploit_scenario: >
+      An omnichain lender's borrowCrossChain sends only the user's raw
+      collateral value to the destination chain. A user with 100 collateral
+      borrows 70 on chain A, then borrows 70 again on chain B against the
+      same 100, leaving the protocol with 140 debt on 100 collateral. In a
+      lender-commitment pool the code picks min(twap, spot) when the larger
+      price would require more collateral, so users swap to skew spot and
+      borrow at a discount.
+    poc_recipe:
+      - Deposit collateral C and borrow close to the limit via the normal path.
+      - Use the suspect path (second market, other chain, withdraw before/after unwrap, chosen token ordering) to borrow or withdraw more.
+      - Compute total debt and collateral value with the oracle and assert collateral < debt after the call succeeded.
+      - For inverted checks, show a healthy operation reverts and an unhealthy one passes.
+    fix: >
+      Use a single canonical solvency function that aggregates all debt and
+      collateral, call it at the end of every debt-increasing or
+      collateral-reducing path, and pick prices conservatively for the
+      protocol.
+    protocol_types: [lending, cdp, cross-chain, leveraged-vaults]
+    examples:
+      - "sherlock:2025-05-lend-audit-contest-judging:0:26:H-27"
+      - "sherlock:2025-05-lend-audit-contest-judging:0:5:H-6"
+      - "sherlock:2025-05-lend-audit-contest-judging:0:22:H-23"
+      - "sherlock:2024-06-leveraged-vaults-judging:0:15:M-3"
+      - "x23:x23:108:1:false-positive-missing-health-check-on-withdraw"
+      - "sherlock:2024-04-teller-finance-judging:0:6:H-7"
+      - "code4rena:2024-04-noya-findings:0:16:H-17"
+      - "code4rena:2024-06-badger-findings:0:0:M-01"
+
+  - id: LND-08
+    name: Decimal or unit mismatch in collateral and debt valuation
+    severity: high
+    root_cause: >
+      Collateral and debt are compared or converted without normalising token
+      decimals or price precision (raw amounts of different decimals divided,
+      an extra or missing 1e18 factor, a token amount added to a USD value,
+      10**(18 - decimals) underflowing for >18 decimals, interest not scaled
+      like the principal). Required collateral, collateral ratios or interest
+      are off by orders of magnitude for some token pairs.
+    preconditions:
+      - Collateral and debt tokens can have different decimals, or prices/rates use a fixed precision different from token decimals.
+      - The calculation mixes raw token units with normalised or USD units.
+    code_signals:
+      - "`debt * 1e18 / collateralBalance` with debt and collateral in native decimals"
+      - "`* STANDARD_EXPANSION_FACTOR` or a trailing `/ 1e18` that does not cancel"
+      - "`10 ** (18 - decimals)` without handling decimals > 18"
+      - "`collateralLot = debtLot * DECIMAL_PRECISION / price` assuming 18-decimal collateral"
+      - "`decimalScaling(amount, decimals)` applied to the amount but not to the interest passed alongside"
+    questions:
+      - For each collateral/debt formula, what are the units of every term, and do numerator and denominator cancel to the intended unit?
+      - Does the code work for a 6-decimal debt with an 18-decimal collateral, and vice versa, and for tokens with more than 18 decimals?
+      - When one argument of a call is scaled to 1e18, are all its sibling arguments scaled the same way?
+      - Is the ratio computed in a precision that can be zero for realistic balances (e.g. 1e6 * 1e18 / 1e23)?
+    invariant: >
+      The protocol's valuation of a position is independent of the decimals
+      chosen for the collateral and debt tokens.
+    false_positive_guards:
+      - Only 18-decimal tokens can be listed and listing enforces it on-chain.
+      - Both terms are normalised by a helper (toWad) before the formula.
+    exploit_scenario: >
+      A lender pool computes required collateral as price * principal *
+      1e18 where price already lacks the 1e18 factor, so a borrower takes
+      10,000 DAI with 4 wei-equivalent of WETH. In a USDC/SHIB pool, a
+      collateral ratio of 1e6 * 1e18 / 100001e18 truncates to 0 and the
+      position can never be liquidated.
+    poc_recipe:
+      - Deploy mock tokens with the problematic decimals (6/18, 18/6, 24).
+      - Compute the expected collateral requirement or ratio off-chain in high precision.
+      - Call the borrow/quote function and assert the contract's value differs by orders of magnitude (or is zero).
+      - Borrow with the contract's under-required collateral and assert the position is insolvent at oracle prices.
+    fix: >
+      Normalise all amounts to a common precision before combining them,
+      document units on every variable, and test every formula with
+      mismatched-decimals tokens.
+    protocol_types: [lending, cdp, stablecoin, p2p-lending]
+    examples:
+      - "sherlock:2023-02-surge-judging:0:0:H-1"
+      - "sherlock:2024-04-teller-finance-judging:0:5:H-6"
+      - "code4rena:2021-04-maple-findings:0:0:M-01"
+      - "pashov:team/md/Roots-security-review_2025-02-09.md:0:13:M-07"
+      - "sherlock:2022-11-opyn-judging:0:0:H-1"
+      - "sherlock:2023-05-USSD-judging:0:5:H-6"
+      - "sherlock:2024-06-union-finance-update-2-judging:0:2:H-3"
+
+  - id: LND-09
+    name: Loan execution not bound to the committed collateral or offer terms
+    severity: high
+    root_cause: >
+      When a loan is accepted, refinanced or deposited into, the contract
+      uses collateral details or terms supplied at execution time instead of
+      enforcing the ones the counterparty agreed to: collateral info can be
+      overwritten or added after acceptance, the new loan's NFT id or
+      borrower is not matched to the old loan, only the first of several
+      collateral tokens is locked, durations exceed the offer, or arbitrary
+      collateral tokens are accepted.
+    preconditions:
+      - Loan terms or collateral are described in one step (bid, offer, commitment) and executed in another.
+      - The execution step reads mutable storage or caller-supplied data and does not compare it to the agreed terms.
+    code_signals:
+      - "`collateral.collateralInfo[addr] = _collateralInfo;` overwrite on a duplicate commit"
+      - "commitCollateral callable without checking bid state is PENDING"
+      - "refinance using `executionData.tokenId` / `executionData.borrower` without equality to the existing loan"
+      - "bid validation summing all collateral tokens while the lock loop handles index 0 only"
+      - "missing `executionData.duration <= offer.duration` / tolerance helper defined but never called"
+      - "collateral token parameter not checked against an allowlist (`vaultManagers[token] != address(0)`)"
+    questions:
+      - Between the counterparty's acceptance and the transfer of funds, can the borrower change any collateral amount, token, or id that the lender priced?
+      - In refinance/rollover, is the new loan required to use the same collateral and the same borrower as the loan being repaid?
+      - Does the code that validates multi-asset collateral lock exactly the same list it validated?
+      - Is every field of the offer (duration, capacity, rate, tick range, liquidity) enforced at execution, not just stored?
+      - Are collateral tokens checked against the supported list on every entry point?
+    invariant: >
+      The collateral locked and the terms of an executed loan are exactly
+      those the lender's offer or acceptance committed to.
+    false_positive_guards:
+      - The lender passes the expected collateral/terms in the accept call and the contract compares them.
+      - Commit functions are only callable while the bid is pending and acceptance hashes the committed set.
+    exploit_scenario: >
+      A borrower creates a bid with 10 WETH collateral. When a lender submits
+      lenderAcceptBid, the borrower front-runs with commitCollateral for the
+      same token and amount 1 wei, overwriting the stored amount; the lender
+      funds a loan backed by 1 wei. In a refinance flow a second borrower
+      signs execution data that reuses another borrower's escrowed NFT as
+      collateral for their own loan.
+    poc_recipe:
+      - Create a bid/offer with honest terms from the borrower.
+      - As the borrower (or an attacker), call the commit/refinance/deposit function with altered collateral or terms before or during acceptance.
+      - Have the lender accept/execute and record what is locked.
+      - Assert the locked collateral or executed terms differ from what the lender approved (e.g. 1 wei collateral, different NFT id, longer duration).
+    fix: >
+      Make commitments immutable after submission or after acceptance, have
+      the lender pass and verify a hash of the expected terms, check old/new
+      loan collateral and borrower equality in refinance, iterate all
+      collateral entries when locking, and enforce every offer field.
+    protocol_types: [p2p-lending, nft-lending, auction-lending]
+    examples:
+      - "sherlock:2023-03-teller-judging:0:2:H-3"
+      - "sherlock:2023-03-teller-judging:0:0:H-1"
+      - "code4rena:2024-04-gondi-findings:0:3:H-04"
+      - "code4rena:2024-04-gondi-findings:0:18:M-02"
+      - "code4rena:2024-04-gondi-findings:0:12:H-13"
+      - "x23:x23:1182:5:bids-only-transfer-collateral-for-the-first-token-type"
+      - "pashov:team/md/Saffron-security-review_2026-03-06.md:0:1:H-02"
+      - "x23:x23:697:37:re-audit-users-may-supply-arbitrary-collateral-contrary-to-specification"
+
+  - id: LND-10
+    name: Collateral released without settling the debt it backs
+    severity: critical
+    root_cause: >
+      A withdraw/close/burn/seize path lets collateral leave (or be counted
+      twice) while the debt it secures is still outstanding: user-supplied
+      collateral amounts not checked against the deposit, generic token
+      rescue functions bypassable via a double-entrypoint token, close on a
+      non-existent credit id decrementing counters, seizure that decreases
+      only the locked amount and not the deposit, removal allowed while an
+      auction is pending, or instruction introspection that does not bind
+      the repay to the specific position.
+    preconditions:
+      - There is more than one path that can move collateral out of a position or escrow.
+      - At least one path derives the amount or authorisation from caller input or from a token address instead of from the position's recorded state.
+    code_signals:
+      - "burn/redeem taking `collateralAmount` and `debtAmount` arguments instead of reading them from the deposit id"
+      - "`withdraw(token, ...)` rescue function with `if (token == collateral) withdrawCollateral()` special case"
+      - "`close(bytes32 id)` that does not check `credits[id]` exists before `count--`"
+      - "seize branch updating `lockedAmount` but not `depositAmount`"
+      - "removeCollateral / mergeOrRemoveCollateral missing `_revertIfAuctionClearable`"
+      - "Solana: checking instruction discriminator and pool account but not the position account of the paired repay ix"
+    questions:
+      - List every function that transfers collateral out; for each, what proves the related debt is zero or the remaining position stays solvent?
+      - Are the amounts burned and returned read from the recorded position, or provided by the caller?
+      - Can a token with two addresses (proxy/legacy) or an upgradeable token bypass a `token == collateral` guard?
+      - After liquidation seizes collateral, is the borrower's withdrawable deposit reduced by the same amount?
+      - Does closing or deleting a position verify it exists and has zero principal?
+    invariant: >
+      Collateral backing an open debt can only leave the protocol through
+      repayment or liquidation, and each unit of collateral is withdrawable
+      by exactly one party.
+    false_positive_guards:
+      - The withdrawal path ends with a health check on the position and the debt is still recorded.
+      - The rescue function excludes all collateral by balance delta (balance before/after) rather than by address.
+    exploit_scenario: >
+      A stablecoin's burn(depositId, collateralAmount, zeUSDAmount) trusts
+      the caller's collateralAmount; the attacker burns a small amount of
+      stablecoin while asking for the sub-vault's entire balance. In an
+      asset manager, after liquidation the borrower's depositAmount is not
+      reduced, so the borrower withdraws the full deposit that the lender
+      also received.
+    poc_recipe:
+      - Open a position with collateral C and debt D.
+      - Call the suspect exit path (burn with inflated amount, rescue with legacy token, close fake id, withdraw after seizure, remove during auction).
+      - Assert the attacker received collateral while D is still outstanding, or that total withdrawable collateral exceeds collateral held.
+    fix: >
+      Derive release amounts from the recorded position, check existence and
+      zero principal before closing, update all collateral fields on seizure,
+      gate removal on auction state, and use balance-delta checks in rescue
+      functions.
+    protocol_types: [lending, cdp, stablecoin, p2p-lending, solana]
+    examples:
+      - "x23:x23:1523:10:missing-validation-of-collateral-amount-allows-user-to-drain-subvault-from-all-tokens"
+      - "code4rena:2023-04-frankencoin-findings:0:1:H-02"
+      - "code4rena:2022-11-debtdao-findings:0:3:H-04"
+      - "pashov:solo/md/Lumin-security-review.md:0:0:C-01"
+      - "sherlock:2023-01-ajna-judging:0:6:H-7"
+      - "code4rena:2024-04-lavarage-findings:0:0:H-01"
+      - "code4rena:2024-03-dittoeth-findings:0:2:H-03"
+
+  - id: LND-11
+    name: Repayment pushes funds or calls into lender-controlled code, so the lender can block it
+    severity: high
+    root_cause: >
+      Repay (and often liquidation) transfers the repayment directly to the
+      current lender/creditor/lien owner, calls a lender-set callback, or
+      looks up the lender via ownerOf on a token the lender can burn. A
+      lender who becomes blacklisted (USDC/USDT), transfers the claim to a
+      blocked address, burns the position NFT, or installs a reverting
+      callback makes every repayment revert, then seizes the collateral at
+      default.
+    preconditions:
+      - The repayment path performs a push transfer or external call whose success depends on the lender side.
+      - Default/liquidation transfers collateral to the lender if the loan is not repaid by a deadline.
+    code_signals:
+      - "`lendingToken.safeTransferFrom(borrower, lender, amount)` inside repay"
+      - "`creditor = positionManager.ownerOf(tokenId)` inside repay/liquidate loops"
+      - "`try ILoanRepaymentListener(listener).repayLoanCallback{gas: N}(...)` with listener set by lender"
+      - "`extcodesize > 0` check at set time only (bypassable via selfdestruct in the same tx)"
+      - "transferable lien/loan NFTs whose owner is the payee"
+    questions:
+      - Which external calls and transfers in repay depend on an address the lender controls, and what happens if each reverts?
+      - Can the lender change the payee (transfer the claim NFT, set a listener) after the loan starts?
+      - Does try/catch actually catch the failure mode (non-contract target, missing function, abi decode failure)?
+      - If repayment is blocked, does the loan still default and give the lender the collateral?
+    invariant: >
+      A borrower who holds the full amount owed can always repay and recover
+      their collateral before the deadline, regardless of lender behaviour.
+    false_positive_guards:
+      - Repayment is credited to an internal balance/escrow that the lender withdraws later (pull pattern).
+      - The token has no blocklist/hooks and the payee cannot be changed or burned.
+      - The callback is low-level `.call` with gas cap and ignored return data.
+    exploit_scenario: >
+      A USDC lender transfers their lien token to a USDC-blacklisted address.
+      The borrower's makePayment reverts because USDC refuses the transfer,
+      and liquidation auction settlement also reverts. When the loan expires
+      the lender (or colluding liquidator) seizes the NFT collateral.
+    poc_recipe:
+      - Use a mock loan token with a blocklist (or a lender contract whose callback reverts/selfdestructs, or burn the UniV3 position NFT).
+      - Create and fund a loan; then, as the lender, block the payee.
+      - vm.prank(borrower) and call repay with sufficient funds; assert it reverts.
+      - vm.warp past the deadline, trigger default/liquidation and assert the lender receives the collateral.
+    fix: >
+      Use pull-based repayments (escrow credited to the lender), store the
+      lender/creditor at origination instead of ownerOf at repayment, and
+      isolate callbacks behind low-level calls whose failure cannot revert
+      the repayment.
+    protocol_types: [p2p-lending, nft-lending, leverage]
+    examples:
+      - "sherlock:2023-03-teller-judging:0:3:H-4"
+      - "sherlock:2023-01-cooler-judging:0:3:H-4"
+      - "sherlock:2024-09-predict-fun-judging:0:0:M-1"
+      - "code4rena:2023-01-astaria-findings:0:0:H-01"
+      - "sherlock:2023-10-real-wagmi-judging:0:2:H-3"
+      - "sherlock:2023-10-real-wagmi-judging:0:7:M-4"
+      - "sherlock:2024-11-teller-finance-update-judging:0:1:H-2"
+      - "sherlock:2024-04-teller-finance-judging:0:10:H-11"
+
+  - id: LND-12
+    name: Repay path reverts because of its own checks or arithmetic
+    severity: medium
+    root_cause: >
+      The repay function has a strict precondition that a third party can
+      break (amount must be <= current debt), an arithmetic step that
+      underflows in reachable states (repay limit minus borrow value, rate
+      accumulator minus percentage), calls a dependency that only accepts a
+      different caller, burns tokens through a borrower-controlled allowance,
+      or tries to repay more debt than exists. Borrowers cannot repay and
+      are pushed into default or liquidation.
+    preconditions:
+      - Repay contains a revert condition that is not purely "insufficient funds from the payer".
+      - That condition can be triggered by another user, by normal state evolution, or by a full-repay edge case.
+    code_signals:
+      - "`require(debt >= amount)` in a repay that anyone can call for any user"
+      - "`netRepayLimit.sub(borrowValue)` where borrowValue can exceed the adjusted limit"
+      - "repay calling `userManager.updateFrozenInfo` / other hook restricted by `onlyComptroller`"
+      - "`burnFrom(borrower, ...)` during repay/liquidation relying on the borrower's allowance"
+      - "residual from a swap used to repay extra debt (`modifyCollateralAndDebt(..., -residual)`) after a full repay"
+      - "memory struct `paymentAmount = owed` not propagated to the transferred amount (overpay path)"
+    questions:
+      - Can anyone else change this borrower's debt between submission and execution so that the exact amount check fails?
+      - For each subtraction in the repay path, is there a reachable state (high utilisation, near-liquidation, large missing collateral) where it underflows?
+      - Do all callees reached from repay accept this contract as msg.sender?
+      - Does repaying the entire debt via the max/helper path ever attempt to repay a non-zero residual on zero debt?
+      - Can the borrower revoke an approval or otherwise make repayment/liquidation burn fail?
+    invariant: >
+      For any position with outstanding debt, a payer with enough funds can
+      repay any amount up to the full debt.
+    false_positive_guards:
+      - Repay clamps the amount to min(amount, debt) instead of reverting.
+      - The underflowing state is unreachable because a liquidation threshold below it always triggers first.
+    exploit_scenario: >
+      A market's repay(user, amount) requires debt >= amount. An attacker
+      watches the mempool and front-runs every full repay with a 1 wei repay
+      for the victim, so the victim's transaction reverts each time. In a
+      leveraged set token, once borrowValue exceeds liquidationThreshold *
+      (1 - unutilizedLeverage) every repayment calculation underflows and the
+      position can only be liquidated.
+    poc_recipe:
+      - Create a position and prepare a full repay transaction for the borrower.
+      - Front-run from a different address with a minimal repay (or move the state into the underflow region by price/time).
+      - Execute the borrower's repay and assert it reverts.
+      - Show that liquidation/default proceeds while repay keeps reverting.
+    fix: >
+      Clamp repay amounts to current debt, guard subtractions with saturating
+      logic where the business meaning allows, allow both expected callers in
+      hooks, and route residual amounts back to the user when debt is zero.
+    protocol_types: [lending, cdp, leverage, p2p-lending]
+    examples:
+      - "code4rena:2022-10-inverse-findings:0:4:M-05"
+      - "sherlock:2023-05-Index-judging:0:1:H-2"
+      - "sherlock:2023-10-real-wagmi-judging:0:10:M-7"
+      - "sherlock:2022-10-union-finance-judging:0:2:H-3"
+      - "x23:x23:794:4:c05-denial-of-service-vulnerability"
+      - "code4rena:2024-10-loopfi-findings:0:3:M-02"
+      - "sherlock:2024-04-teller-finance-judging:0:12:M-1"
+      - "sherlock:2022-10-astaria-judging:0:9:H-10"
+
+  - id: LND-13
+    name: Pause, sunset or term expiry blocks borrower actions while debt keeps running
+    severity: medium
+    root_cause: >
+      Administrative states (protocol pause, asset pause, collateral sunset/
+      decommission, repay-time expiry, zero obligation) disable repay, close,
+      add-collateral or withdraw-excess paths, but interest keeps compounding
+      and liquidation/default become possible the moment the state lifts, or
+      leftover collateral can never be withdrawn.
+    preconditions:
+      - Repay/close/addCollateral/withdraw share a validity check (collateralValid, whenNotPaused, isActive, obligation > 0) with risk-increasing actions.
+      - Interest accrual or liquidation eligibility does not account for the period in which the borrower could not act.
+    code_signals:
+      - "`require(collateralValid[c])` in closeLoan and liquidation as well as in openLoan"
+      - "`whenNotPaused` on repay and addCollateral; borrow index `_updateBorrowIndex` unaware of pause duration"
+      - "unlock/withdraw functions reverting when `obligation == 0`"
+      - "escrow claim requiring a non-recovery-mode check for a decommissioned collateral"
+      - "partial repayments unclaimable after repay deadline or LTV parameter change"
+    questions:
+      - Which modifiers/validity checks gate repay, close, add collateral and withdraw-excess, and are they the same ones that gate borrow?
+      - While paused or sunset, does interest accrue and can the borrower's health factor deteriorate?
+      - After unpause, is there a grace period before liquidation?
+      - After full repayment, default or liquidation, can the borrower still withdraw leftover collateral?
+    invariant: >
+      Risk-reducing actions (repay, add collateral, close, withdraw surplus)
+      remain available whenever risk-increasing consequences (interest,
+      liquidation, default) can still apply.
+    false_positive_guards:
+      - Pause also stops interest and the protocol enforces a post-unpause grace period.
+      - Paused collateral only blocks new borrows; close and repay use a separate check.
+    exploit_scenario: >
+      Governance pauses a volatile collateral type, which sets
+      collateralValid=false. Borrowers cannot close loans or add collateral
+      while the price falls; liquidations also revert, accumulating bad debt.
+      When governance unpauses, liquidators immediately seize the positions
+      that went underwater during the pause.
+    poc_recipe:
+      - Open a position, then trigger the admin state (pause, sunset, expiry) via the admin role.
+      - Attempt repay/close/addCollateral as the borrower and assert they revert.
+      - vm.warp and move the oracle price; lift the admin state.
+      - Assert the position is immediately liquidatable or debt grew for the paused period, or that leftover collateral is unwithdrawable.
+    fix: >
+      Exempt risk-reducing actions from pause/sunset gates, freeze interest
+      during pauses, add a grace period after unpause, and allow withdrawing
+      surplus collateral when the obligation is zero.
+    protocol_types: [lending, cdp, p2p-lending]
+    examples:
+      - "sherlock:2022-11-isomorph-judging:0:5:H-6"
+      - "code4rena:2024-07-benddao-findings:0:9:M-02"
+      - "pashov:solo/md/Lumin-security-review.md:0:3:M-02"
+      - "pashov:team/md/Ouroboros-security-review_2024-12-06.md:0:9:M-10"
+      - "x23:x23:794:5:c06-funds-lock"
+      - "x23:x23:1182:6:borrowers-cannot-withdraw-excess-collateral-after-liquidation-or-default"
+
+  - id: LND-14
+    name: Collateral registry changes corrupt state of existing positions
+    severity: medium
+    root_cause: >
+      Adding, overwriting, revoking, reordering or toggling a collateral type
+      does not reset or migrate the per-collateral state that existing
+      positions and pools depend on (gain sums, error offsets, indices,
+      configuration fields), or the toggle/add validation is wrong, so old
+      data is attributed to the new collateral or emergency controls do not
+      work.
+    preconditions:
+      - Collateral types are stored in arrays/slots that can be reused, reordered or toggled by governance.
+      - Per-collateral accumulators or parameters are keyed by index rather than by token, or are not cleared on change.
+    code_signals:
+      - "`_overwriteCollateral(idx, newToken)` clearing some mappings (epochToScaleToSums) but not others (depositSums, lastError_Offset)"
+      - "revokeCollateral using swap-and-pop on `collateralList` while redeem takes `minAmountsOut[]` by index"
+      - "`if (validCollateral[0] != _collateral)` duplicate check that skips index 0"
+      - "toggle function reverting when `precision > 0` (inverted existence check)"
+      - "cleanup clearing configuration fields (capacity, ticks) along with position fields"
+      - "collateral type requiring an external integration (Convex booster) with no way to switch type"
+    questions:
+      - When a collateral slot is reused or removed, which mappings keyed by that index or token still hold old values?
+      - Do user-supplied arrays (minAmountsOut, weights) depend on an ordering that governance can change?
+      - Can the existence/duplicate checks in add/toggle functions be bypassed or always revert for valid entries?
+      - If an external integration for a collateral type shuts down, can the type be changed without trapping deposits?
+    invariant: >
+      Changing the set or order of collateral types never alters the claims,
+      gains or parameters of positions in other or previous collateral types.
+    false_positive_guards:
+      - All per-collateral state is keyed by token address and new tokens start from fresh storage.
+      - Overwrites are only allowed when all positions and pending gains in that slot are zero.
+    exploit_scenario: >
+      A stability pool overwrites a sunset collateral after 180 days.
+      epochToScaleToSums is cleared but depositor gain snapshots are not, so
+      depositors' pending gains in the old token are paid out in the new
+      token, draining it from other depositors and making the last claimer's
+      call underflow.
+    poc_recipe:
+      - Create depositor/position state in collateral slot i (pending gains, error offsets).
+      - Have governance sunset and overwrite/revoke/reorder slot i.
+      - Claim or redeem as an existing user; assert the payout differs from what they were owed or the call underflows.
+      - For validation bugs, call add/toggle with a valid input and assert wrong revert or duplicate entry.
+    fix: >
+      Key per-collateral accounting by token, fully reset (or forbid reuse
+      of) slots, pass (token, amount) pairs instead of index-based arrays,
+      and test add/remove/toggle flows with active positions.
+    protocol_types: [cdp, stablecoin, stability-pool, lending]
+    examples:
+      - "pashov:team/md/Roots-security-review_2025-02-09.md:0:1:H-01"
+      - "pashov:team/md/Roots-security-review_2025-02-09.md:0:7:M-01"
+      - "code4rena:2023-06-angle-findings:0:9:M-07"
+      - "code4rena:2021-12-yetifinance-findings:0:7:M-06"
+      - "pashov:team/md/GainsNetwork-security-review-February.md:0:7:H-06"
+      - "code4rena:2023-07-amphora-findings:0:5:M-03"
+      - "code4rena:2023-01-reserve-findings:0:17:M-16"
+      - "pashov:team/md/Saffron-security-review_2026-03-06.md:0:4:M-03"
+
+  - id: LND-15
+    name: Surplus collateral or seized value left stuck after repay or liquidation
+    severity: high
+    root_cause: >
+      After a position is repaid, liquidated or defaulted, value that belongs
+      to the borrower or the protocol (surplus collateral, leftover collateral
+      balance, protocol seize share, liquidated collateral) is recorded but
+      cannot be withdrawn: the claim reads from the wrong contract (collateral
+      staked elsewhere), the branch that credits it is skipped, there is no
+      withdrawal function, or the collateral is sent to the contract itself.
+    preconditions:
+      - Repay/liquidation computes a remainder owed to someone other than the payer.
+      - The remainder is moved to or tracked in a location without a working exit path.
+    code_signals:
+      - "`claimCollateral` doing `token.transfer` while collateral is held by a staking contract"
+      - "`if (collateralBalance > 0 && fees > MIN) { bonus += collateralBalance } else {...}` dropping collateral in the else branch"
+      - "protocolReward mapping only incremented, never decremented or withdrawn"
+      - "liquidateCollateral transferring collateral to `address(this)` with no withdraw function"
+    questions:
+      - For every repay/liquidation, where does each unit of collateral end up, and is there a function that lets its owner retrieve it?
+      - Do conditional branches that adjust payouts cover the case where collateral is positive but fees are small?
+      - Is collateral staked/deposited into an external contract, and do claim functions unstake before transferring?
+      - Are protocol fees/seize shares withdrawable by some role?
+    invariant: >
+      Every token held by the lending contracts is attributable to a party
+      that can withdraw it.
+    false_positive_guards:
+      - A sweep/rescue function exists for the stranded asset and is documented as the intended path.
+      - The remainder is dust below a documented minimum.
+    exploit_scenario: >
+      In recovery mode a trove is liquidated at MCR leaving collSurplus for
+      the borrower, but all collateral was staked in a Staker contract;
+      claimCollateral tries to transfer from the trove manager and always
+      reverts, locking the surplus permanently.
+    poc_recipe:
+      - Open a position, deposit extra collateral, and reach the repay/liquidation path that yields a surplus.
+      - Execute repay/liquidation and record the expected surplus owed to the borrower/protocol.
+      - Call the claim/withdraw function and assert it reverts or pays less than owed.
+      - Assert the contract's token balance retains the stranded amount.
+    fix: >
+      Credit every remainder to a withdrawable balance, unstake before
+      transferring, add withdrawal paths for protocol shares, and add
+      conservation tests.
+    protocol_types: [lending, cdp, leverage]
+    examples:
+      - "pashov:team/md/Roots-security-review_2025-02-09.md:0:4:H-04"
+      - "sherlock:2023-10-real-wagmi-judging:0:11:M-8"
+      - "sherlock:2025-05-lend-audit-contest-judging:0:1:H-2"
+      - "x23:x23:1107:5:fund-lock-in-loanlogic-contract-during-liquidatecollateral-process"
+
+  - id: LND-16
+    name: Leverage or flash-loan position helper uses the wrong token, amount or recipient
+    severity: high
+    root_cause: >
+      Lever-up/lever-down and rollover helpers chain flash loans, swaps,
+      deposits and repays. A step uses the wrong token (paired LP vs borrow
+      token), the wrong amount (asset amount passed where shares are
+      expected), pulls funds twice, deposits from the wrong address, omits
+      the final collateral supply, or leaves residual tokens in the helper.
+      Users lose funds, positions are under-collateralised, or the action
+      always reverts.
+    preconditions:
+      - A contract executes multi-step leverage/deleverage/rollover in a flash-loan callback on behalf of users.
+      - Intermediate balances are tracked by parameters rather than by actual balance deltas.
+    code_signals:
+      - "`_acquireBorrowTokenForRepayment` passing asset amounts to `redeem(shares)`"
+      - "transfer of `PAIRED_LP_TOKEN` to the user when the leftover is the borrow token"
+      - "`_addCollateral(from, ...)` pulling from the user after the borrow already bought the collateral"
+      - "flash callback depositing into the vault from `address(this)` that is not the position proxy, then depositing again"
+      - "borrow loop ending with a swap but no final `_supply` of the last swapped amount"
+      - "EXACT_OUT swap followed by EXACT_IN aux swap with hardcoded amountIn and no sweep of the remainder"
+    questions:
+      - For each step of the flash-loan callback, which token and unit (assets vs shares) does the callee expect, and which is passed?
+      - Is each asset pulled from the user exactly once, and is every intermediate output either used or returned to the user?
+      - After the loop, is all acquired collateral actually supplied to the position?
+      - Who is msg.sender at each step (proxy via delegatecall vs helper contract), and does the vault credit the right position?
+      - Can a user-supplied token in the leverage call re-enter and repay or clear leverage debt of another frame?
+    invariant: >
+      A leverage operation changes the user's collateral and debt by exactly
+      the amounts implied by the swaps, and the helper holds no tokens after
+      the transaction.
+    false_positive_guards:
+      - The helper sweeps all balances of every touched token to the user at the end.
+      - Amounts are re-derived from balance deltas, and units are converted via previewRedeem/convertToShares.
+    exploit_scenario: >
+      In a self-lending pod leverage manager, removing leverage redeems
+      lending-pair shares using an amount denominated in underlying assets.
+      Because each share is worth more than one asset, more shares are
+      burned than needed and the surplus remains in the manager; the final
+      transfer then sends PAIRED_LP_TOKEN instead of the borrow token, so the
+      user's remaining funds are stuck or the call reverts.
+    poc_recipe:
+      - Fork or deploy the lending market, DEX and leverage helper; open a leveraged position.
+      - Call the deleverage/leverage/rollover entry point with realistic slippage parameters.
+      - Record balances of every token at the helper and user before and after.
+      - Assert the helper retains tokens, the user received the wrong token/amount, the position's collateral is short, or that the call reverts.
+    fix: >
+      Convert between assets and shares explicitly, pull user funds once,
+      supply all acquired collateral, credit the correct position owner, and
+      sweep all residual balances to the user; block reentrancy and
+      user-supplied token contracts.
+    protocol_types: [leverage, lending, cdp]
+    examples:
+      - "pashov:team/md/Peapods-security-review_2024-11-16.md:0:2:C-03"
+      - "pashov:team/md/Peapods-security-review_2024-11-16.md:0:4:C-05"
+      - "pashov:team/md/Peapods-security-review_2024-11-16.md:0:9:H-05"
+      - "sherlock:2025-01-peapods-finance-judging:0:5:H-6"
+      - "code4rena:2024-07-loopfi-findings:0:47:M-33"
+      - "code4rena:2024-07-loopfi-findings:0:19:M-05"
+      - "sherlock:2024-02-tapioca-judging:0:45:M-31"
+      - "code4rena:2023-04-rubicon-findings:0:14:H-15"
+
+  - id: LND-17
+    name: Reentrancy in borrow, repay or refinance before loan state is updated
+    severity: high
+    root_cause: >
+      Loan lifecycle functions send ETH, call swap routers, user-supplied
+      tokens, offer validators or repayment listeners before writing the
+      updated loan/borrow state, and sibling functions lack a shared
+      reentrancy lock. The attacker re-enters to borrow again against
+      unchanged state, take over or merge a loan mid-close, or repay before
+      ownership transfers.
+    preconditions:
+      - An external call to an attacker-influenced target happens before the loan state write.
+      - At least one other state-changing loan function is reachable during that call without a common nonReentrant guard.
+    code_signals:
+      - "`sendSonic(msg.sender, amount)` / `.call{value:}` before `Loans[msg.sender]` update in borrowMore"
+      - "takeOverDebt / mergeTranches / refinancePartial without nonReentrant while repay/refinance perform swaps or validator callbacks"
+      - "`_sendOrEscrowFunds` (with listener callback) before `totalRepaid += ...`"
+      - "lend()/buyout transferring funds to the previous lender before transferring the lend ticket"
+      - "user-supplied `_collateral` token address used in a leverage function"
+    questions:
+      - In each loan function, list external calls in order; is every storage write that depends on them done before the first call?
+      - Which functions share the guarded state, and do they all use the same reentrancy lock?
+      - Can a user supply a token, validator, callback or receiver contract that gets control mid-function?
+      - Could the borrower be their own lender (or listener) and use reentrancy to repay/close in the middle of a buyout?
+    invariant: >
+      Re-entering any loan function during an external call observes the
+      final state of the outer call or reverts.
+    false_positive_guards:
+      - All lifecycle functions use the same nonReentrant lock (including view-reentrancy-sensitive ones).
+      - "Checks-effects-interactions holds: every state write precedes external calls."
+      - All call targets are trusted fixed contracts with no user hooks.
+    exploit_scenario: >
+      In a token-backed lending contract, borrowMore sends native tokens to
+      the caller before updating Loans[msg.sender]. The attacker's receive()
+      re-enters borrowMore with the same parameters; the price check still
+      passes because collateral is unchanged, and the contract is drained.
+    poc_recipe:
+      - Deploy an attacker contract whose receive/callback/validator/token hook re-enters the target function or a sibling.
+      - Open a position from the attacker contract and call the vulnerable function.
+      - Re-enter N times and assert the attacker's received amount exceeds what a single call allows (or the loan record is inconsistent).
+      - Add a nonReentrant guard locally to confirm the test then reverts.
+    fix: >
+      Apply checks-effects-interactions, add a shared nonReentrant lock to
+      every loan lifecycle function, and avoid user-supplied token or
+      callback addresses.
+    protocol_types: [lending, p2p-lending, nft-lending, leverage]
+    examples:
+      - "x23:x23:1564:11:the-contract-can-be-drained-of-its-sonic-via-reentrancy"
+      - "sherlock:2023-10-real-wagmi-judging:0:1:H-2"
+      - "code4rena:2022-04-backed-findings:0:1:H-02"
+      - "code4rena:2022-04-backed-findings:0:2:H-03"
+      - "code4rena:2024-04-gondi-findings:0:13:H-14"
+      - "sherlock:2024-11-teller-finance-update-judging:0:6:M-4"
+      - "sherlock:2024-12-numa-audit-judging:0:0:H-1"
+
+  - id: LND-18
+    name: Loan management function trusts the wrong caller or caller-supplied counterparties
+    severity: high
+    root_cause: >
+      Functions that move loan funds or change loan structure (makePayment,
+      mergeTranches, flash-loan executeOperation, rate updaters, fee
+      sources, transfer-from helpers, backup creditors) do not restrict who
+      may call them or read authoritative data from caller-supplied
+      contracts, so a lender, borrower or outsider can execute actions on
+      someone else's loan or substitute fake fee/lender contracts.
+    preconditions:
+      - A function affecting a specific loan or user's funds is externally callable.
+      - Authorisation or critical parameters come from msg.sender-agnostic logic or from an address argument the caller controls.
+    code_signals:
+      - "`makePayment()` with no `msg.sender == borrower` that pays from drawable funds"
+      - "`fundLoan(lender_)` reading `treasuryFee()`/`mapleTreasury()` from `lender_`"
+      - "`executeOperation(...)` flash callback without checking `initiator == address(this)`"
+      - "`depositEUR(address from, ...)` doing transferFrom(from) for arbitrary from"
+      - "public `updateBaseRate()` with only a time gate"
+      - "approvedCreditor / callback flags not reset on account or loan transfer"
+    questions:
+      - For each function that touches a specific loan, who should be allowed to call it, and is that enforced?
+      - Are any fee rates, treasury addresses or lender properties read from an address supplied by the caller rather than from protocol storage?
+      - Do flash-loan callbacks verify both msg.sender (the pool) and the initiator?
+      - When ownership of an account/loan changes (including via liquidation buy-in), are delegated roles reset?
+      - Can transferFrom be invoked with a `from` other than msg.sender?
+    invariant: >
+      Only the loan's designated parties can trigger actions that move that
+      loan's funds or alter its structure, and protocol parameters come only
+      from trusted storage.
+    false_positive_guards:
+      - The function is intentionally permissionless and its effect is strictly beneficial to the loan owner (e.g. repaying with the caller's own funds).
+      - The caller-supplied contract is checked against a registry/factory allowlist.
+    exploit_scenario: >
+      Right after funding a loan, a malicious lender calls makePayment()
+      repeatedly; each call pays the next instalment out of the borrower's
+      undrawn funds, returning most of the principal to the lender while the
+      borrower still owes the remaining payments or loses the collateral.
+    poc_recipe:
+      - Create a loan between borrower B and lender L (or an account with an approved creditor).
+      - vm.prank(attacker or counterparty) and call the unrestricted function (makePayment, mergeTranches, executeOperation with crafted params, depositEUR with victim as from).
+      - Assert funds or loan structure for B changed without B's action, and quantify the loss.
+    fix: >
+      Add explicit role checks per loan, read parameters only from trusted
+      storage, verify flash-loan initiator, reset delegated roles on transfer,
+      and use msg.sender as the source of funds.
+    protocol_types: [p2p-lending, lending, credit-accounts]
+    examples:
+      - "code4rena:2021-12-maple-findings:0:0:H-01"
+      - "code4rena:2021-12-maple-findings:0:2:M-02"
+      - "code4rena:2024-04-gondi-findings:0:0:H-01"
+      - "code4rena:2022-04-mimo-findings:0:1:H-02"
+      - "sherlock:2023-08-cooler-judging:0:3:H-4"
+      - "pashov:team/md/Arcadia-security-review.md:0:0:H-01"
+      - "code4rena:2022-06-canto-findings:0:0:H-01"
+      - "pashov:solo/md/FlorenceFinance-security-review.md:0:0:C-01"
+
+  - id: LND-19
+    name: Counterparty can worsen loan terms after the borrower commits
+    severity: medium
+    root_cause: >
+      Interest rate, loan amount, vault fee or loan owner can be changed by
+      the lender/strategist/refinancer after the borrower submits a request
+      or while a loan is active, and the borrower has no slippage bound
+      (max rate, exact amount, consent). Borrowers are front-run into worse
+      terms or into a state where repayment fails.
+    preconditions:
+      - Rates/fees are stored at pool or vault level and read at execution, or loans can be refinanced/bought out without borrower consent.
+      - The borrower's transaction does not include a maximum acceptable rate/fee or exact amount.
+    code_signals:
+      - "rate stored on trading pool and read at position open (`pool.interest_rate`) with no `max_rate` argument"
+      - "loan amount treated as a minimum (`amount >= loan.minLoanAmount`) when matching"
+      - "permissionless refinance/buyout checking only better rate and duration but not fees or recipient vault"
+    questions:
+      - Which loan terms are read from mutable lender/pool state at execution time, and can the borrower bound them?
+      - Can a lender or third party refinance/buy out a loan into a vault whose fee or parameters break repayment?
+      - Is the borrower charged interest on more than they requested?
+    invariant: >
+      The terms a borrower pays are no worse than the terms they signed or
+      passed as bounds in their transaction.
+    false_positive_guards:
+      - Rates are snapshot per position at origination and cannot change afterward.
+      - The borrower passes maxRate/exact amount and the contract enforces it.
+    exploit_scenario: >
+      A lender sees a pending open-position transaction and front-runs it by
+      setting the pool's interest rate to 99%. Since the minimum elapsed
+      period is one day, the borrower pays a day of 99% interest even if
+      they close immediately. In an NFT loan market, a lender matches a loan
+      with a far larger amount than desired, and the borrower pays interest
+      on the whole amount.
+    poc_recipe:
+      - Borrower prepares a request with expected terms.
+      - Lender/strategist front-runs by changing the rate, amount or fee (or refinancing into a high-fee vault).
+      - Execute the borrower's transaction and later repay; assert the borrower paid more than the original terms or repay reverts.
+    fix: >
+      Snapshot terms per position, accept borrower-supplied max rate/fee and
+      exact amounts, and validate all economic parameters on refinance and
+      vault creation.
+    protocol_types: [p2p-lending, nft-lending, leverage]
+    examples:
+      - "code4rena:2024-04-lavarage-findings:0:5:M-03"
+      - "code4rena:2022-04-backed-findings:0:0:H-01"
+      - "code4rena:2023-01-astaria-findings:0:10:H-11"
+
+  - id: LND-20
+    name: Overdue, default or protection window computed from a stale or wrong reference
+    severity: high
+    root_cause: >
+      Time-based loan state (overdue, write-off eligibility, protection
+      maturity, renewal grace period) is derived from a timestamp or status
+      that is not maintained correctly: lastRepay not reset after full
+      write-off, set by a zero-amount borrow, option expiry not checked at
+      withdrawal, or status checked with the wrong helper. Loans are written
+      off immediately, borrowers get benefits after expiry, or legitimate
+      renewals are refused.
+    preconditions:
+      - Eligibility for write-off, default, protection or renewal depends on a stored timestamp or lending-pool status.
+      - Some path (full write-off, zero/dust borrow, renewal, withdrawal) does not update or validate that reference.
+    code_signals:
+      - "`if (accountBorrows[b].lastRepay == 0) lastRepay = block.number` only on first borrow"
+      - "debtWriteOff setting principal to 0 without resetting lastRepay"
+      - "borrow that can succeed with actual transferred amount 0 or < minBorrow"
+      - "withdraw computing downside protection without checking `optionsRenewedTimeStamp + maturity >= now`"
+      - "renewal path reusing the new-purchase `verifyLendingPoolIsActive` check"
+    questions:
+      - Which timestamp determines overdue/default for a loan, and is it reset or set correctly on every borrow, repay and write-off path?
+      - Can a borrow succeed with zero or dust actual amount and set the timing reference early?
+      - Are time-limited benefits (protection, discounts, grace) checked against their expiry at the moment they are used?
+      - Do renewal and new-purchase flows require different status checks, and are they distinguished?
+    invariant: >
+      A loan's overdue/default status and any time-limited benefits depend
+      only on the current loan's own timeline.
+    false_positive_guards:
+      - The reference is cleared whenever principal reaches zero and set on the next non-zero borrow.
+      - Benefits are recomputed from a fresh expiry check at use time.
+    exploit_scenario: >
+      A staker writes off a borrower's full debt; lastRepay is left at its old
+      block. Ninety days later the borrower borrows again and lastRepay is not
+      refreshed because it is non-zero, so any member can write off the new
+      loan immediately and the vouching staker loses their stake.
+    poc_recipe:
+      - Create a loan and fully write it off (or perform a zero-amount borrow / let an option expire).
+      - vm.roll/vm.warp past the overdue period, then open a fresh loan.
+      - Immediately call the write-off/default/withdraw path as a third party and assert it succeeds (or that expired protection is still applied).
+    fix: >
+      Reset timing references when principal returns to zero, require
+      non-zero effective borrow amounts, check expiries at use time, and use
+      dedicated status checks for renewals.
+    protocol_types: [credit-lending, cdp, protection-markets]
+    examples:
+      - "sherlock:2022-10-union-finance-judging:0:3:H-4"
+      - "sherlock:2024-06-union-finance-update-2-judging:0:7:M-4"
+      - "sherlock:2024-11-autonomint-judging:0:30:H-31"
+      - "sherlock:2023-02-carapace-judging:0:4:H-5"
+
+  - id: LND-21
+    name: Redemption flow mis-validates candidates, curves or claim ownership
+    severity: high
+    root_cause: >
+      Stablecoin/CDP redemption logic relies on invariants that some path
+      breaks: modification timestamps not updated by every function that
+      changes a position's ratio (enabling false disputes), wrong boolean
+      logic in claim ownership checks, a piecewise curve that reverts below
+      its first point, a discontinuous redeem-rate threshold, or a balance
+      precondition that blocks the last position from being redeemed.
+    preconditions:
+      - Users can redeem stablecoin against positions/collateral using ordering, curves or dispute windows.
+      - The redemption logic depends on fields or thresholds maintained elsewhere.
+    code_signals:
+      - "`disputeSR.updatedAt + BUFFER <= timeProposed` while decreaseCollateral does not update updatedAt"
+      - "`if (a != msg.sender && b != id) revert` (should be ||)"
+      - "piecewiseLinear lookup with no handling for x < xArray[0]"
+      - "redeem rate `collateralLevel > THRESHOLD ? 100 : tvl * 80% / supply` with a jump at the threshold"
+      - "`_requireLUSDBalanceCoversRedemption` against per-collateral debt that the last trove cannot satisfy"
+    questions:
+      - Does every function that changes a position's collateral ratio update the fields used by redemption ordering and disputes?
+      - Are ownership/eligibility checks using the right boolean operator for every field?
+      - Is the redemption price function continuous and defined over its whole input domain?
+      - Can the final position or the final unit of debt always be redeemed?
+    invariant: >
+      Redemptions follow the specified ordering and price curve for all
+      reachable states, and only the rightful owner can claim leftover
+      collateral.
+    false_positive_guards:
+      - The discontinuity is intended and arbitrage around it is bounded by fees.
+      - The curve's first point is enforced to be 0 at configuration time.
+    exploit_scenario: >
+      A redeemer proposes the lowest-CR short records. An attacker then
+      calls decreaseCollateral on another record, which does not bump
+      updatedAt, making it lower-CR than the proposal while appearing older
+      than the dispute buffer; the attacker disputes the valid proposal and
+      takes the proposer's penalty fee.
+    poc_recipe:
+      - Create several positions and a valid redemption proposal (or reach the curve/threshold edge).
+      - Modify a position via the path that skips the timestamp update (or call claim with mismatched id/owner).
+      - Execute dispute/claim/redeem and assert a valid proposal is penalised, a wrong party claims, or redeem reverts/jumps in price.
+    fix: >
+      Update modification timestamps in every ratio-changing function, fix
+      boolean logic, clamp curve lookups, keep price functions continuous,
+      and remove preconditions that cannot hold for the last position.
+    protocol_types: [stablecoin, cdp]
+    examples:
+      - "code4rena:2024-03-dittoeth-findings:0:6:H-07"
+      - "code4rena:2024-03-dittoeth-findings:0:4:H-05"
+      - "code4rena:2023-06-angle-findings:0:3:M-01"
+      - "sherlock:2024-12-plaza-finance-judging:0:8:H-9"
+      - "code4rena:2023-02-ethos-findings:0:11:M-09"

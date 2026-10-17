@@ -1,0 +1,1215 @@
+family: rewards-staking
+version: 1
+summary: >
+  Bugs in how protocols accrue, distribute and pay out staking rewards and
+  emissions: reward-per-token / accumulator (MasterChef, Synthetix
+  StakingRewards, index-based) accounting, notifyRewardAmount and reward-rate
+  updates, epoch and Merkle distributors, gauges and allocation weights, lock
+  periods, cooldowns and boost multipliers. The recurring failure is that the
+  per-user share of a reward stream is computed from state that is stale,
+  rounded away, attributed to the wrong account, double counted, or not
+  backed by tokens the contract actually holds, so rewards are stolen,
+  diluted, lost or locked together with principal.
+specialist_brief: >
+  First map the reward model: what is the global accumulator (rewardPerToken,
+  accRewardPerShare, index, integral), what updates it (updateReward modifier,
+  updatePool, _checkpoint, _accrue), and what per-user snapshot it is compared
+  against (userRewardPerTokenPaid, rewardDebt, userIndex, lastClaim). Then list
+  EVERY path that changes a user's balance or the total supply (stake,
+  unstake, withdraw, emergencyWithdraw, transfer/transferFrom/_update hooks,
+  mint/burn, deposit-for, restake/compound, liquidation, slashing, migration)
+  and confirm each one settles the user and the global accumulator BEFORE the
+  balance changes and re-snapshots AFTER. List every path that changes the
+  emission rate or weights (notifyRewardAmount, setRewardRate, set/add
+  allocPoint, gauge kill/revive, reward token add/remove) and check it accrues
+  at the old rate first. Then check the money: is every promised reward
+  backed by a reserved balance separate from principal, are rewards derived
+  from balanceOf deltas that other flows can move, and what happens with
+  totalSupply == 0, tiny totals, low-decimal reward tokens and very frequent
+  updates. Finally check claim bookkeeping (claimed flags, epochs, Merkle
+  roots), who receives payouts (msg.sender vs user vs router), and lock /
+  cooldown / boost rules against both bypass and third-party griefing.
+  Ignore admin-trust remarks (centralization family), generic reentrancy
+  without a reward-specific consequence (reentrancy family), LST exchange
+  rates and validator lifecycles (liquid-staking family).
+triggers:
+  - "rewardPerToken / rewardPerTokenStored / userRewardPerTokenPaid"
+  - "accRewardPerShare / accTokenPerShare / rewardDebt"
+  - "notifyRewardAmount("
+  - "rewardRate / periodFinish / lastUpdateTime / lastTimeRewardApplicable"
+  - "updateReward( modifier / updatePool( / massUpdatePools("
+  - "allocPoint / totalAllocPoint"
+  - "earned( / getReward( / claimRewards( / harvest("
+  - "stake( / unstake( / withdraw( on a staking contract"
+  - "cooldown / unstakeWindow / lockPeriod / unlockTime"
+  - "gauge / Voter.distribute / killGauge / reviveGauge"
+  - "epoch / currentEpoch / isEpochClaimed"
+  - "MerkleDistributor / merkleRoot claim of rewards"
+  - "boost / multiplier / bonus tied to lock duration"
+variants:
+  - id: RWD-01
+    name: Reward accumulator not settled before a balance or supply change
+    severity: high
+    root_cause: >
+      The global reward index and the user's snapshot must be updated before
+      the user's balance or the total supply changes. When a path changes the
+      balance first (transfer hook checkpointing after the balance update),
+      skips the update entirely (unstake without updateReward, extra reward
+      tokens not refreshed on deposit, LP token transfers that never touch the
+      reward index), or initialises a new position's snapshot to 0 instead of
+      the current index, the elapsed-period rewards are computed with the new
+      balance, letting users claim rewards they never earned or shifting other
+      stakers' rewards.
+    preconditions:
+      - Rewards are proportional to balance x (globalIndex - userIndex) or a similar accumulator.
+      - At least one path that changes a user's balance or the total supply does not call the settle/checkpoint routine first, or calls it after the balance change.
+    code_signals:
+      - "_transfer / _update / _beforeTokenTransfer override on a staking/receipt token with no reward checkpoint, or checkpoint after super._transfer"
+      - "unstake/withdraw/emergencyWithdraw without the updateReward(account) modifier that stake() has"
+      - "userRewardPerTokenPaid[token] = rewardPerTokenStored for extra reward tokens without first updating rewardPerTokenStored"
+      - "checkpoint(from, -v); checkpoint(to, +v) using balanceOf(user) with from == to allowed"
+      - "MasterChef deposit() that adds to user.amount without harvesting pending or updating rewardDebt/lastRewardBlock"
+      - "new staker struct read from memory with lastGaugeLoss/lastIndex == 0"
+    questions:
+      - For every function that changes balanceOf/stake/totalSupply (including token transfers, mint to a receiver and liquidations), is the reward settle routine executed for the affected users before the change?
+      - Is the checkpoint computed with the balance before or after the transfer, and what happens when from == to?
+      - For each extra/secondary reward token, is its per-token index refreshed before the user's snapshot is overwritten with it?
+      - When a user stakes for the first time, is their snapshot initialised to the current index (or current loss timestamp), not 0?
+      - Is the accrual step for the period (e.g. _accrueRewardsPeriod) run with the pre- or post-update staked total?
+    invariant: >
+      The sum of all users' earned rewards for any interval equals the rewards
+      emitted in that interval, and each user's share uses the balance they
+      held during that interval.
+    false_positive_guards:
+      - The receipt token is non-transferable and every mutating entry point uses the same updateReward modifier.
+      - The protocol uses a time-weighted balance checkpoint (e.g. ERC20Votes-style) and computes rewards from historical checkpoints rather than current balance.
+      - The missing update is on a path where the index cannot have moved (same block as a prior update and no rewards in between).
+    exploit_scenario: >
+      A staking vault calls the gauge's userCheckpoint() in every function
+      except transfer(), where it runs after balances are updated. Alice
+      stakes once, waits, then transfers her vault tokens to a fresh address
+      B: B is checkpointed with the full balance against an index of 0 and can
+      claim all rewards since inception. She repeats with C, D and drains the
+      gauge.
+    poc_recipe:
+      - Deploy staking + reward token, fund rewards and notifyRewardAmount; Alice and Bob stake equal amounts.
+      - vm.warp forward; have Alice transfer her receipt tokens to a fresh address (or call the path missing the update, e.g. unstake or a self-transfer).
+      - Claim from the fresh address and from Alice; assert total claimed by Alice's addresses exceeds her pro-rata share (or Bob's earned dropped).
+      - Assert sum of earned() across users > rewards emitted for the interval.
+    fix: >
+      Apply a single updateReward(account) / _checkpoint(account) before any
+      balance or supply mutation on every path (including token transfer
+      hooks, for both from and to), handle from == to, refresh every reward
+      token's index before snapshotting, and initialise new positions to the
+      current index.
+    protocol_types: [staking, yield-farming, gauge, lp-rewards]
+    examples:
+      - "code4rena:2022-04-backd-findings:0:0:H-01"
+      - "x23:x23:1424:7:missing-reward-updates-in-unstake-function-results-in-incorrect-reward-calculations"
+      - "pashov:team/md/StakeDAO-security-review_2025-07-21.md:0:0:C-01"
+      - "pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:1:C-02"
+      - "pashov:team/md/Resolv-security-review_2025-07-25.md:0:0:C-01"
+      - "x23:x23:3141:19:token-supply-manipulation"
+      - "code4rena:2023-12-ethereumcreditguild-findings:0:3:H-04"
+
+  - id: RWD-02
+    name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
+    severity: medium
+    root_cause: >
+      Per-user reward or timing state (rewardPerTokenPaid, lastTime/avgStart,
+      cached rewards, multiplier start, cooldown/withdraw-request timestamp,
+      lock period) is overwritten on deposit or on an action that a third
+      party can trigger for the victim (depositFor, stake(receiver),
+      transferFrom of 0, public updateUserRewards) without first paying out or
+      caching what the user already accrued. The user silently loses rewards,
+      has their multiplier reset, or has their lock extended.
+    preconditions:
+      - A write to per-user reward/timing state happens without first crediting pending rewards to the user.
+      - The write is reachable by the user's own deposit, or by any caller acting on behalf of the user (receiver parameter, 0-value transfer, public update function).
+    code_signals:
+      - "checkpoint.rewardPerTokenPaid = globalIntegral inside _deposit with no prior claim/accrue into a rewards[user] bucket"
+      - "mapMemberLastTime[member] = block.timestamp + minDepositTime in depositForMember"
+      - "avgStart[to] updated in _update while _claim pays msg.sender"
+      - "public updateUserRewards(user) that assigns (=) rather than accumulates (+=)"
+      - "stakers[receiver].lockPeriod set by the first stake from any caller"
+      - "_afterTokenTransfer resetting withdraw-prepared timestamp even for amount == 0"
+      - "multiplierStart reset when newPosition <= prevPosition"
+      - "userRewardDebts reset to 0 before computing the cached difference"
+    questions:
+      - Before any per-user snapshot/timestamp is overwritten, is the user's pending reward computed and stored or paid?
+      - Can someone other than the user call a function (deposit for receiver, transfer of 0, public update) that rewrites the user's reward, lock, cooldown or multiplier state?
+      - Does a zero-amount or dust-amount action pass through the same reset logic as a real action?
+      - In a two-step computation (cache difference, reset debt), is the reset done after the difference is computed?
+    invariant: >
+      A user's accrued rewards and timing state can only decrease through the
+      user's own claim/withdraw, never through another account's action or
+      through an unrelated deposit.
+    false_positive_guards:
+      - The function harvests pending rewards into a per-user rewards[user] mapping (or pays them) immediately before the overwrite.
+      - Acting on behalf of a receiver requires the receiver's signature/approval, or a minimum amount makes griefing uneconomic and the reset is harmless.
+      - The reset only affects a cosmetic/UI field not used in payout math.
+    exploit_scenario: >
+      A synth vault lets anyone call depositForMember(member, 1 wei), which
+      sets mapMemberLastTime[member] into the future. Rewards are computed
+      from that timestamp, so the attacker zeroes a victim's accrued rewards
+      each time just before they harvest. Similarly, a dust stake(receiver,
+      lockPeriod=21 months) locks a victim into a longer lock they never
+      chose, or a 0-value transferFrom resets their withdrawal delay forever.
+    poc_recipe:
+      - Victim stakes and vm.warp so that earned(victim) > 0 (or their cooldown/delay has elapsed).
+      - From an attacker address call the on-behalf path (depositFor(victim, 1), stake(1, victim, longLock), transferFrom(victim, x, 0), updateUserRewards(victim)).
+      - Assert earned(victim) dropped (or victim's unlock/cooldown end moved later / withdraw reverts).
+      - For the self-inflicted variant, have the victim deposit again without claiming and assert prior rewards are no longer claimable.
+    fix: >
+      Accrue and store the user's pending rewards before every overwrite, use
+      += accumulation, compute differences before resetting debts, ignore zero
+      amounts in hooks, and require receiver consent (receiver == msg.sender
+      or signed permit) for actions that change the receiver's lock or timing.
+    protocol_types: [staking, yield-farming, lending-pool-shares]
+    examples:
+      - "pashov:team/md/StakeDAO-security-review_2025-07-21.md:0:6:M-05"
+      - "code4rena:2021-07-spartan-findings:0:16:M-04"
+      - "sherlock:2024-07-exactly-stacking-contracts-judging:0:0:M-1"
+      - "x23:x23:1346:51:user-rewards-can-be-permissionlessly-erased"
+      - "sherlock:2023-02-olympus-judging:0:3:H-4"
+      - "pashov:team/md/BOB-Staking-security-review_2025-10-18.md:0:6:M-03"
+      - "sherlock:2024-11-teller-finance-update-judging:0:0:H-1"
+      - "pashov:team/md/Increment-security-review.md:0:4:H-04"
+
+  - id: RWD-03
+    name: Just-in-time stake captures step-wise reward distributions
+    severity: medium
+    root_cause: >
+      Rewards are added to the pool as a lump sum (distributeRewards,
+      depositFees, rebase, rewardValidators, fee swap) that instantly raises
+      the per-share value for whoever holds shares at that moment, rather than
+      being streamed over time or restricted to stake that existed for the
+      whole epoch. An attacker stakes right before the distribution
+      (front-running it, or sandwiching with a flash loan) and exits right
+      after, capturing rewards earned by long-term stakers.
+    preconditions:
+      - A function increases accRewardPerShare / exchange rate by a discrete amount in one transaction.
+      - New stake is counted immediately and there is no warm-up, epoch boundary or sufficient withdrawal delay.
+    code_signals:
+      - "feeIntegral += amount.scaledDiv(totalStaked) in depositFees()/distributeRewards()"
+      - "pointsPerShare += amount * MAG / totalShares"
+      - "rebase() increasing supply proportionally to current balances"
+      - "stake() allowed while _payoutRewards() is skipped (paused/frozen branch)"
+      - "reward computed from current balance only, ignoring deposit time"
+      - "first depositor into an empty pool receives all rewards accumulated since lastUpkeepTime"
+    questions:
+      - When rewards enter the contract, are they released over a duration (rewardRate) or credited instantly to current shareholders?
+      - Can a user stake in the same block (or the block before) the distribution and unstake right after, and what withdrawal delay or cooldown stops them?
+      - Is there any path where staking is allowed but the pending distribution is not paid out first (paused, frozen, short-circuit flags)?
+      - Is the first staker into an empty pool entitled to rewards that accrued before they arrived?
+    invariant: >
+      Rewards attributable to period P are paid only to stake that was present
+      during P, in proportion to stake x time.
+    false_positive_guards:
+      - Rewards are streamed linearly via rewardRate over a duration, so a one-block stake earns only one block of rewards.
+      - A cooldown/unbonding period longer than the distribution interval makes the attack capital-inefficient and the protocol accepts it.
+      - Distribution uses a snapshot taken before the distribution transaction is known (previous epoch balances).
+    exploit_scenario: >
+      The staking manager periodically calls rewardValidators(), crediting
+      the reward to all current delegators pro rata. An attacker watches the
+      mempool, stakes a large amount just before the call and immediately
+      requests unstake after, earning a share of an epoch they did not
+      participate in and diluting honest stakers.
+    poc_recipe:
+      - Honest staker stakes; warp most of an epoch.
+      - Attacker stakes a large amount (deal or flash loan) immediately before the distribution call in the same test.
+      - Call the distribution function, then have the attacker claim/unstake (warp only the minimum delay if any).
+      - Assert the attacker's reward is a large fraction of the distribution and the honest staker received less than the full amount.
+    fix: >
+      Stream rewards over time (Synthetix rewardRate model), count new stake
+      only from the next epoch (pending stake / checkpoints), always settle
+      before accepting new stake, and initialise emission timers at launch so
+      no backlog accrues to the first depositor.
+    protocol_types: [staking, yield-farming, rebasing-token, validator-delegation]
+    examples:
+      - "sherlock:2023-11-covalent-judging:0:2:M-3"
+      - "code4rena:2023-01-reserve-findings:0:22:M-21"
+      - "code4rena:2022-05-backd-findings:0:6:M-05"
+      - "sherlock:2022-10-merit-circle-judging:0:6:M-4"
+      - "pashov:team/md/Rivus-security-review-October.md:0:3:M-03"
+      - "x23:x23:567:16:time-independent-accumulated-reward-distribution"
+      - "pashov:team/md/Peapods-security-review_2024-11-16.md:0:3:C-04"
+      - "code4rena:2024-01-salty-findings:0:1:H-02"
+
+  - id: RWD-04
+    name: Rewards emitted while total staked is zero are lost or stuck
+    severity: medium
+    root_cause: >
+      In rewardPerToken-style accounting, when totalSupply == 0 the index is
+      not incremented but lastUpdateTime is still advanced, so rewards for
+      that interval are never assigned to anyone and remain locked in the
+      contract (or, in other implementations, the division by zero reverts
+      and blocks claims). This is common when rewards are queued or
+      distributed to a gauge before its first depositor, or when the first
+      staker triggers accrual before the staked total is updated.
+    preconditions:
+      - Rewards can be notified/streamed while no one is staked.
+      - The accrual function moves the time cursor without assigning the elapsed rewards when supply is zero, and there is no recovery path.
+    code_signals:
+      - "if (totalSupply == 0) return rewardPerTokenStored; ... lastUpdateTime = lastTimeRewardApplicable()"
+      - "notifyRewardAmount / queueNewRewards with no totalSupply > 0 check"
+      - "Voter.distribute sends emissions to a gauge regardless of its supply"
+      - "_accrueRewardsPeriod() called before programStakedLiquidity += amount"
+      - "x / totalSupply() without a zero guard in a claim path"
+    questions:
+      - What happens to rewards for the interval in which totalSupply was zero; are they carried forward, refundable, or stranded?
+      - Is lastUpdateTime advanced even when the index cannot be advanced?
+      - Can rewards be notified or auto-distributed before anyone has staked (fresh gauge, new pool)?
+      - Does any claim/aggregate path divide by a supply that can be zero and thereby revert for everyone?
+    invariant: >
+      Every reward token notified to the contract is eventually claimable by
+      some staker or recoverable by the funder; none is stranded.
+    false_positive_guards:
+      - The contract skips updating lastUpdateTime (or extends periodFinish) while supply is zero, so the rewards are distributed later.
+      - Admin has a sweep/recoverUndistributed function limited to provably undistributed rewards.
+      - Protocol seeds a permanent dead stake at deployment so supply never reaches zero.
+    exploit_scenario: >
+      A rewarder queues 1,000 tokens over 7 days before any vault shares
+      exist. Two days pass before the first deposit; rewardPerToken returns
+      the stored value while lastUpdateTime moves forward, so 2/7 of the
+      rewards are never attributable and are locked forever.
+    poc_recipe:
+      - Deploy with zero stakers, fund and notifyRewardAmount(R) for duration D.
+      - vm.warp(D/2), then a user stakes; vm.warp past periodFinish and claim.
+      - Assert claimed is about R/2 and rewardToken.balanceOf(staking) retains about R/2 with no function able to release it.
+    fix: >
+      Do not advance lastUpdateTime (or roll undistributed rewards into the
+      next period) while supply is zero, refuse to notify when supply is zero,
+      update the staked total before accrual, and guard divisions by zero.
+    protocol_types: [staking, gauge, yield-farming]
+    examples:
+      - "sherlock:2023-06-tokemak-judging:0:17:M-2"
+      - "pashov:team/md/Bunni-security-review-October.md:0:8:M-03"
+      - "sherlock:2024-06-velocimeter-judging:0:14:M-6"
+      - "x23:x23:761:6:invalid-calculations"
+      - "code4rena:2022-11-redactedcartel-findings:0:15:M-10"
+
+  - id: RWD-05
+    name: Reward-rate recomputation errors and permissionless dilution in notifyRewardAmount
+    severity: medium
+    root_cause: >
+      When new rewards are added mid-period the rate must combine leftover and
+      new rewards over a well-defined duration. Implementations overwrite the
+      existing rate with only the new amount, re-spread leftover over a full
+      new duration on every call (letting anyone push periodFinish forward
+      with 1 wei and dilute the rate), allow repeated setRewards calls that
+      move the schedule, or make the emitted amount depend on how often the
+      update function is called.
+    preconditions:
+      - notifyRewardAmount / incentivize / setRewards / performUpkeep can be called while a period is active.
+      - The caller is unrestricted, or the rate math is not invariant to call frequency.
+    code_signals:
+      - "newRewardRate = amount / remaining; state.rewardRate = newRewardRate (no += existing rate)"
+      - "rewardRate = (reward + leftover) / rewardsDuration; periodFinish = block.timestamp + rewardsDuration in a public function"
+      - "pending -= pending * elapsed / day inside an upkeep that can run many times per day"
+      - "monthly emission step computed from lastDropUpdate with integer months elapsed"
+      - "setRewards(start, end) callable multiple times without checks"
+    questions:
+      - If a period is active, does the new rate equal oldRate + newAmount/remaining (or (leftover + new)/duration) without dropping the old rate?
+      - Who can call notifyRewardAmount, and can a 1-wei call extend periodFinish and lower rewardRate?
+      - Is the total emitted over a day/week independent of how often the update/upkeep function is called?
+      - Can the schedule (start, end, duration) be changed after users staked based on it?
+    invariant: >
+      Adding rewards never decreases the instantaneous reward rate, and the
+      total emitted over an interval does not depend on call frequency.
+    false_positive_guards:
+      - notifyRewardAmount is restricted to a trusted distributor and the dilution is a documented design.
+      - A minimum notify amount relative to leftover makes dilution impractical.
+      - The rate formula already adds leftover and new rewards over the remaining time without extending the period.
+    exploit_scenario: >
+      A staking contract lets anyone call notifyRewardAmount. Halfway through
+      a 100 USDC/week period, an attacker adds 1 wei: the remaining 50 USDC are
+      re-spread over a fresh week, halving the rate. Repeating every few hours
+      drags payouts out indefinitely. In another protocol, incentivising an
+      active pool replaces rewardRate with just the new incentive, so the
+      previous incentive is never paid and is stuck.
+    poc_recipe:
+      - Fund and notify R over duration D; staker stakes.
+      - vm.warp(D/2); from an attacker call notifyRewardAmount(1) (or a second incentive while active).
+      - Read rewardRate and periodFinish; assert rate dropped (or old rate dropped from the sum).
+      - Warp to the original periodFinish and assert earned(staker) is materially less than R (and the shortfall remains in the contract).
+    fix: >
+      Restrict who can notify, add leftover and new rewards correctly, do not
+      extend the period on small top-ups (or enforce a minimum), and make
+      emission math path-independent (compute from total elapsed time, not
+      repeated fractional decrements).
+    protocol_types: [staking, gauge, yield-farming]
+    examples:
+      - "pashov:team/md/Bunni-security-review-October.md:0:2:C-03"
+      - "sherlock:2025-03-symm-io-stacking-judging:0:4:M-4"
+      - "code4rena:2022-09-y2k-finance-findings:0:19:M-11"
+      - "code4rena:2024-01-salty-findings:0:28:M-23"
+      - "code4rena:2022-03-paladin-findings:0:0:H-01"
+      - "pashov:solo/md/TopiaStaking-security-review.md:0:1:M-01"
+
+  - id: RWD-06
+    name: Reward liabilities not reserved or segregated from principal (insolvent reward promises)
+    severity: high
+    root_cause: >
+      The contract promises rewards (fixed APR, finish amounts, notified
+      rates, game payouts) without ensuring that tokens covering those
+      promises are held and earmarked separately from user principal. When
+      the reward token equals the staking token, or a single counter tracks
+      deposits, reserved rewards and pending claims together, rewards are paid
+      from other users' stakes, already-promised rewards are re-notified, or a
+      liability counter drifts and makes withdrawals revert.
+    preconditions:
+      - Reward payouts and principal come from the same balance or the same accounting variable.
+      - No check ties newly promised rewards to unallocated funded balance, or admin can withdraw funded rewards after they are accrued.
+    code_signals:
+      - "stakingToken == rewardToken with rewards paid via token.transfer from the same balance as stakes"
+      - "depositedRewardTokens / _totalSkiesBalance incremented on deposit but not decremented on payout"
+      - "notifyRewardAmount checks balanceOf(this) >= rate * duration without subtracting unclaimed rewards or principal"
+      - "maxPotentialDebt -= stakeReward on withdraw"
+      - "adminRewardWithdraw / withdrawRewardTokens with no accrued-liability check"
+      - "liquidity check uses this game's lockedLiquidity rather than total locked across all games"
+    questions:
+      - What variable represents rewards owed to users, and is it reduced exactly once on every payout and increased on every new promise?
+      - When the reward and staking token are the same, how does the contract stop a reward payout from using another user's principal?
+      - Does notifyRewardAmount (or a rate setter) verify funding against balance minus principal minus already-earned-but-unclaimed rewards?
+      - Can an owner or another module withdraw reward tokens that are already accrued to users?
+      - If several consumers lock liquidity in the same pool, is the solvency check global?
+    invariant: >
+      balanceOf(contract) >= totalPrincipal + totalAccruedUnclaimedRewards at
+      all times; any user can withdraw principal plus earned rewards.
+    false_positive_guards:
+      - Rewards are minted on claim by a token the protocol controls and supply caps are enforced elsewhere.
+      - Principal and rewards are tracked in separate variables that are both updated on every path, and notify validates against the free balance.
+    exploit_scenario: >
+      A staking pool pays a fixed reward multiplier out of the same token
+      balance that holds deposits and never earmarks the finish amounts. Early
+      stakers finish and are paid partly from later stakers' principal; the
+      last stakers cannot withdraw. In a rewards platform, the owner calls
+      notifyRewardAmount for a new period using a balance that still includes
+      unclaimed rewards from the previous period, double-spending them.
+    poc_recipe:
+      - Fund rewards R; users A and B stake; configure rates/finish amounts per the contract.
+      - Have A claim/finish, then (optionally) admin re-notifies or withdraws reward tokens.
+      - Have B withdraw principal plus earned; assert it reverts or B receives less than principal + earned.
+      - Assert the invariant balanceOf(contract) >= sum(principal) + sum(earned) is violated at some step.
+    fix: >
+      Track principal, reserved rewards and unclaimed earned rewards in
+      separate variables, validate every new reward promise against free
+      balance, never let reward payouts or admin withdrawals touch principal,
+      and recompute liabilities instead of decrementing approximate counters.
+    protocol_types: [staking, fixed-apr-staking, gamefi, yield-farming]
+    examples:
+      - "x23:x23:505:5:depositing-logic-is-corrupted-pending-rewards-reused"
+      - "x23:x23:505:3:depositing-logic-is-corrupted-loyalty-bonus-not-decremented"
+      - "x23:x23:754:18:funds-lock"
+      - "x23:x23:754:3:c02-data-consistency"
+      - "x23:x23:665:12:insufficient-balance"
+      - "x23:x23:1012:4:stake-and-reward-locking-in-staking-contract-for-consecutive-reward-periods"
+      - "x23:x23:753:1:f-2023-1165-highly-permissive-role-access"
+      - "pashov:team/md/Coinflip-security-review_2025-02-05.md:0:0:C-01"
+
+  - id: RWD-07
+    name: Reward or share accounting derived from raw balanceOf that includes non-reward funds
+    severity: high
+    root_cause: >
+      New rewards (or the pool value used for shares/payouts) are measured as
+      balanceOf(this) or a balance delta, but the same balance also holds
+      staked principal, pending stake requests, failed payouts, idle ETH or
+      unclaimable external rewards, or the staked token is the reward token.
+      Unrelated flows then inflate or deflate the computed reward, letting
+      attackers mint value from thin air or causing losses for later users.
+    preconditions:
+      - Reward accrual or share price reads token.balanceOf(address(this)) (or address(this).balance) directly.
+      - Some flow moves that balance without being reward income (deposits, pending requests, failed transfers, idle funds bookkeeping).
+    code_signals:
+      - "unprocessed = address(this).balance + totalClaimed - idleETH - totalETHSeen"
+      - "lpSupply = pool.lpToken.balanceOf(address(this)) where lpToken may equal the reward token"
+      - "totalBalance = IERC20(token).balanceOf(address(this)) used in finalizeStake/finalizeUnstake/lockLiquidity"
+      - "_currentBalance() = asset.balanceOf(this) + pendingRewards() where pending rewards are not withdrawable"
+      - "single accumulator variable used for both deposits and reward/share ratios"
+    questions:
+      - Which deposits, refunds, pending requests or failed payouts change the balance that the reward/share math reads?
+      - Can the staked token be the same as the reward token in any pool, and is that rejected at pool creation?
+      - Is every subtraction from the reported balance (idleETH, pendingPayouts, pendingStakes) updated symmetrically on both inflow and outflow paths?
+      - Are rewards included in reported value actually liquid and withdrawable at the time a user exits?
+    invariant: >
+      Reward income credited to stakers equals tokens actually received as
+      rewards; deposits, pending requests and internal transfers never change
+      accRewardPerShare or share price.
+    false_positive_guards:
+      - The contract tracks reward income through explicit internal counters (e.g. notified amounts) and never reads balanceOf for accrual.
+      - Pool creation rejects stakingToken == rewardToken and the balance is otherwise exclusively rewards.
+    exploit_scenario: >
+      A giant pool computes rewards as balance + claimed - idleETH - seen.
+      bringUnusedETHBackIntoGiantPool returns ETH from a staking pool without
+      increasing idleETH, so the returned principal is treated as new reward;
+      an attacker cycles deposits and returns to inflate accumulatedETHPerLP
+      and withdraw other users' ETH as "rewards".
+    poc_recipe:
+      - Stake from two users and snapshot accRewardPerShare / share price.
+      - Perform the non-reward flow (request stake, return idle funds, failed payout, deposit into the pool whose token equals the reward token).
+      - Trigger accrual (claim/update) and assert accRewardPerShare or share price changed although no reward was received.
+      - Have the attacker claim/withdraw and assert they received more than deposited plus legitimate rewards.
+    fix: >
+      Account reward income explicitly (notified/claimed amounts or tracked
+      lastBalance of a dedicated reward escrow), keep principal and pending
+      amounts in separate variables excluded from share math, and forbid
+      stakingToken == rewardToken unless handled specially.
+    protocol_types: [staking, yield-farming, gamefi-bankroll, liquid-staking-pool]
+    examples:
+      - "code4rena:2022-11-stakehouse-findings:0:9:H-10"
+      - "code4rena:2022-05-aura-findings:0:13:M-13"
+      - "pashov:team/md/Coinflip-security-review_2025-02-19.md:0:1:C-02"
+      - "pashov:team/md/Coinflip-security-review_2025-02-19.md:0:0:C-01"
+      - "pashov:team/md/TapiocaDAO-security-review-february.md:0:1:C-02"
+      - "x23:x23:1023:1:calculation-discrepancy-in-marketplacepool-post-campaign-distribution"
+      - "pashov:team/md/Coinflip-security-review_2025-02-19.md:0:3:M-02"
+
+  - id: RWD-08
+    name: Precision loss in the reward accumulator (increment rounds to zero while the cursor advances)
+    severity: medium
+    root_cause: >
+      The per-period index increment (elapsed x rate / totalSupply, accrued /
+      totalShares, interest / total) is computed without enough scaling, or
+      divides before multiplying. With low-decimal reward tokens, large total
+      stake or frequent updates the increment truncates to zero, but the time
+      cursor or lastBalance still advances, so the rewards for that interval
+      are permanently lost; attackers can grief by calling the update every
+      block. The inverse also appears: rounding in favour of the user lets
+      dust-sized operations claim extra, and rounding the index up makes the
+      contract promise more than it holds.
+    preconditions:
+      - Index increment = numerator / denominator where numerator can be smaller than denominator for realistic inputs.
+      - lastUpdateTime/lastBalance is advanced regardless of whether the index moved, or rounding direction favours the caller.
+    code_signals:
+      - "(timeDelta * rewardRate) / totalSupply without * 1e18 (or with 1e18 but 6-decimal reward vs 18-decimal stake)"
+      - "index += accrued.divDown(totalShares); lastBalance += accrued"
+      - "(userShare / globalShare) * poolValue (division before multiplication)"
+      - "mulDivRoundingUp when increasing a reward index"
+      - "virtualRewardsToRemove = virtualRewards * amount / userShare rounding down for a user-chosen amount"
+    questions:
+      - With the smallest-decimal reward token and the largest plausible total stake, what is the minimum elapsed time for the index increment to be non-zero?
+      - If the increment truncates to zero, does the code still advance lastUpdateTime or lastBalance?
+      - Is any division performed before a multiplication in the reward formula?
+      - Does each rounding step round against the user (claims down, debts up) and does the index round down?
+      - Can a user split an action into dust-sized calls to exploit rounding in their favour?
+    invariant: >
+      Total rewards claimable after any sequence of updates equals (within a
+      dust bound independent of the number of updates) the rewards emitted.
+    false_positive_guards:
+      - The accumulator is scaled by 1e18 (or more) on top of decimal normalisation, and realistic parameters keep increments non-zero.
+      - Unassigned remainders are carried forward (lastBalance advanced only by delta x totalShares).
+      - The impact is bounded dust and the protocol documents it.
+    exploit_scenario: >
+      A staking contract pays USDC (6 decimals) to SYMM stakers (18 decimals)
+      with rewardPerToken += elapsed * rate * 1e18 / totalSupply. With 1M SYMM
+      staked and a 2-second block, the increment is 0, yet lastUpdated moves.
+      An attacker calls deposit(1) every block; stakers receive no USDC and it
+      stays locked in the contract.
+    poc_recipe:
+      - Deploy with a 6-decimal reward token and a large total stake; notify rewards.
+      - In a loop, vm.warp(block.timestamp + 2) and call the public update path (deposit 1 wei, claim, poke).
+      - After the period, assert rewardPerTokenStored did not increase (or users' earned is far below emitted) and the reward balance is stranded.
+      - For the user-favoured direction, repeat a tiny partial withdraw and assert claimed rewards exceed the pro-rata entitlement.
+    fix: >
+      Scale the index by a large precision factor (and normalise decimals),
+      multiply before dividing, advance the cursor only by what was actually
+      distributed (or carry remainders), round indexes down and user
+      deductions up.
+    protocol_types: [staking, yield-farming, lp-rewards]
+    examples:
+      - "sherlock:2025-03-symm-io-stacking-judging:0:0:H-1"
+      - "code4rena:2024-10-loopfi-findings:0:0:H-01"
+      - "pashov:solo/md/TopiaStaking-security-review.md:0:0:C-01"
+      - "pashov:solo/md/LizardStarking-security-review.md:0:1:C-02"
+      - "sherlock:2023-01-ajna-judging:0:17:M-7"
+      - "code4rena:2023-07-reserve-findings:0:6:M-04"
+      - "code4rena:2024-01-salty-findings:0:6:M-01"
+      - "pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:22:M-14"
+
+  - id: RWD-09
+    name: Reward formula scaling, operator or constant errors (over- or under-paying)
+    severity: high
+    root_cause: >
+      The reward formula itself is wrong: decimals or precision factors are
+      missing or mismatched between index and user delta, operands are
+      reversed or parenthesised incorrectly, + is used instead of *, an
+      accumulator is overwritten instead of incremented, compounding is
+      applied where linear accrual is intended, or hard-coded caps/rates are
+      off by orders of magnitude. Results range from draining the reward pool
+      to rewards that are 100x too small or functions that always revert.
+    preconditions:
+      - Reward amount is computed by a custom formula rather than a well-tested library implementation.
+      - Units (token decimals, 1e18 precision, basis points, seconds vs weeks) are mixed in one expression.
+    code_signals:
+      - "timeDiff * rate * liquidity * xp with no division by precision"
+      - "balanceOf(receiver) * convertToAssets(1e18) without / 1e18"
+      - "deltaIndex computed with 1e18 but supplierDelta with token decimals (or vice versa)"
+      - "lastRewardTimestamp.sub(block.timestamp) (reversed operands)"
+      - "accAmount = accPerShare + share instead of accPerShare * share / UNIT"
+      - "amount + amount * (12 - claimed) * 10025 / 10000"
+      - "_total = blockReward.add(userReward[i]) inside a loop (overwrite instead of accumulate)"
+      - "constants like HARD_CAP = 45_000 * 1e18 vs spec of 50 tokens; rate * 1e7 where docs say 1e9"
+    questions:
+      - Writing out the units of every term in the reward formula, does the result come out in reward-token base units?
+      - Are the same precision factors used when the index is increased and when the user's delta is multiplied by balance?
+      - Does any subtraction have reversed operands that will underflow (or wrap in unchecked) on the normal path?
+      - Do hard-coded constants (rates, caps, multipliers) match the documented economics?
+      - Is compounding intended, and if so is the exponent applied once per period rather than per call?
+    invariant: >
+      For a reference scenario (one staker, known rate, known duration) the
+      contract pays exactly rate x duration (or the documented APR), within
+      dust.
+    false_positive_guards:
+      - The apparent mismatch is compensated elsewhere (e.g. division by 1e18 occurs at claim time) — trace the full path before reporting.
+      - Constants are configurable and the deployed configuration is correct.
+    exploit_scenario: >
+      A note staking contract returns timeDiff * rewardsRate * liquidity * xp
+      where xp is an 18-decimal number. A user stakes 1 wei of liquidity and
+      after a few seconds can claim most of the reward token's supply. Another
+      contract pays amount + amount*(12-claimed)*10025/10000 on unstake,
+      returning roughly 12x the stake.
+    poc_recipe:
+      - Set up a single staker with simple parameters (1e18 stake, known rate, 1 day).
+      - vm.warp the duration and call earned()/claim().
+      - Assert the payout equals the expected rate x duration; show the order-of-magnitude deviation (or a revert from underflow).
+      - For drain impact, stake a dust amount and show the claim empties the reward balance.
+    fix: >
+      Normalise all terms to a single precision, divide by precision exactly
+      once, multiply before dividing, fix operand order, accumulate with +=,
+      and add a unit test comparing against a hand-computed reference.
+    protocol_types: [staking, fixed-apr-staking, yield-farming, node-rewards]
+    examples:
+      - "pashov:team/md/Dyad-security-review.md:0:0:C-01"
+      - "code4rena:2023-01-popcorn-findings:0:0:H-01"
+      - "pashov:team/md/Nexus-security-review_2024-11-29.md:0:1:C-02"
+      - "x23:x23:1181:6:wrong-order-of-operations-leads-to-exponentiation-of-rewardpertokenstored"
+      - "x23:x23:760:14:tidal-reward-arithmetic-errors"
+      - "x23:x23:1242:3:underflow-error-in-reward-calculation-in-neuralstaking-contract"
+      - "x23:x23:1629:8:excessive-payout-in-unstake-and-claim-functions-causes-severe-fund-loss"
+      - "pashov:team/md/Dyad-security-review.md:0:2:H-01"
+
+  - id: RWD-10
+    name: Accrual window not clamped to the reward period or epoch bounds
+    severity: high
+    root_cause: >
+      Elapsed time used for accrual must be bounded by the funded period
+      (min(block.timestamp, periodFinish) / endBlock / epoch duration) and
+      claims must be limited to finished periods. When elapsed time is not
+      clamped, rewards beyond the funded amount are computed; when the end of
+      the window is handled by skipping the update, stale pools lose rewards
+      they earned before the end; when a user can claim a current or future
+      period, they take rewards before other participants are counted.
+    preconditions:
+      - Reward amount uses block.timestamp/block.number minus a start or last-update value.
+      - The period has an end (periodFinish, endBlock, epoch length) or claims are per period.
+    code_signals:
+      - "(block.timestamp - startEpochTime) * amount / epochDuration with no min()"
+      - "if (block.number >= endBlock) return; inside updatePool (no final accrual up to endBlock)"
+      - "expected / (blocksRemaining / 1 weeks) where blocksRemaining shrinks toward period end"
+      - "getRewardForPeriod(period) without require(period < currentPeriod)"
+    questions:
+      - Is every elapsed-time term clamped to the end of the funded period (and to the start for not-yet-started periods)?
+      - When a pool is updated for the first time after the end, does it still accrue rewards up to the end?
+      - Can a user claim rewards for the current or a future period whose participant totals are not final?
+      - Does any divisor shrink toward the end of the period, making rewards blow up near the end?
+    invariant: >
+      Rewards attributed to a period never exceed the amount funded for that
+      period and are only claimable once the period's totals are final.
+    false_positive_guards:
+      - The code uses lastTimeRewardApplicable() = min(block.timestamp, periodFinish) consistently.
+      - Future-period claims return zero because per-period totals are only written at period close.
+    exploit_scenario: >
+      A voting reward contract records incentives for the next period. Bob is
+      the first to vote for the pool in that period and immediately calls
+      getRewardForPeriod(nextPeriod); as the only voter so far he receives the
+      entire incentive, and later voters receive nothing.
+    poc_recipe:
+      - Fund a period/epoch and stake/vote from the attacker.
+      - Either warp beyond periodFinish/endBlock before the first update, or call the claim for the current/future period immediately.
+      - Assert claimed rewards exceed the funded amount for the period (or a stale pool received less than its share up to the end).
+    fix: >
+      Clamp elapsed time with min(now, periodEnd) and max(start, lastUpdate),
+      perform a final accrual up to the end when updating after it, and only
+      allow claims for closed periods.
+    protocol_types: [staking, gauge, vote-incentives, emissions]
+    examples:
+      - "x23:x23:765:29:c01-invalid-calculations"
+      - "code4rena:2022-02-concur-findings:0:30:M-20"
+      - "x23:x23:1203:7:exponential-reward-increase-due-to-flawed-time-based-calculation"
+      - "pashov:team/md/KittenSwap-security-review_2025-06-12.md:0:2:C-03"
+
+  - id: RWD-11
+    name: Claim not recorded, not checked or not reset (double claim of rewards)
+    severity: high
+    root_cause: >
+      After paying a reward the contract must make the same reward
+      unclaimable. Bugs include writing a claimed flag that is never read,
+      not checking an epoch-claimed flag on one of several entry points,
+      caching rewards that are never zeroed after payout, += instead of = for
+      a credit that already includes the previous credit, not deleting stake
+      records on unregister/finish, sending the full balance when a requested
+      amount is 0, or sending fees without deducting them from the user's
+      amount. Claiming the same epoch via a freshly created position id in the
+      same block is a variant.
+    preconditions:
+      - A claim/finish path transfers rewards based on a stored amount or a per-epoch calculation.
+      - The storage write that zeroes or marks that amount is missing, unchecked, or bypassable via another id/entry point.
+    code_signals:
+      - "round.frontRewarded[msg.sender] = true but never checked in the view used for payout"
+      - "isEpochClaimed mapping written in claimRewards but not checked in moveStakedLiquidity/_claimReward"
+      - "cachedUserRewards[user] added to payout but never set to 0"
+      - "credit[token][user] += rewardOf(user) where rewardOf already includes credit"
+      - "finishStake(id) transfers without marking stakes[id].finished"
+      - "if (amountRequested != 0 && amountRequested < reward) — 0 means 'all'"
+      - "per-tokenId claimed check where tokenIds can be merged/recreated in the same block"
+    questions:
+      - For each claim-like function, which storage write makes a second identical call pay zero, and is that write before any external call?
+      - If there are several entry points that pay the same reward (claim, move, unstake, withdraw), do all of them check and set the same claimed state?
+      - Are cached/credited reward buckets reset to zero when paid?
+      - Can the claim key (tokenId, position id, lock id) be recreated or changed to claim the same epoch again?
+      - Is every fee or split deducted from the amount sent to the user?
+    invariant: >
+      For each (user/position, epoch or accrual interval), rewards are paid at
+      most once and total paid never exceeds total accrued.
+    false_positive_guards:
+      - The accrual is cumulative and the contract pays only total - alreadyClaimed, so repeated calls pay zero.
+      - The claimed flag is enforced in a shared internal function that every entry point routes through.
+    exploit_scenario: >
+      A front-end fee claim sets round.frontRewarded[msg.sender] = true but
+      _viewFrontFee never checks it. The front-end owner calls withdrawFrontFee
+      in a loop and drains every bettor's stake from the contract. In an
+      LP-vault, cachedUserRewards is never cleared, so the user calls
+      claimRewards repeatedly and receives the cached amount every time.
+    poc_recipe:
+      - Accrue a reward for the attacker (stake + warp, or finish an epoch).
+      - Call the claim path twice (or claim, then call the alternate entry point, or transfer the lock to a new tokenId in the same block and claim).
+      - Assert the second call pays a non-zero amount and the attacker received more than their accrued reward.
+    fix: >
+      Mark rewards as claimed (or zero the bucket) before transferring, check
+      the mark in every entry point via one internal function, track claims
+      cumulatively, delete records on finish/unregister, and deduct fees from
+      the user's payout.
+    protocol_types: [staking, epoch-rewards, betting, yield-farming]
+    examples:
+      - "pashov:solo/md/Azuro-third-security-review.md:0:0:C-01"
+      - "code4rena:2023-05-ajna-findings:0:9:H-10"
+      - "sherlock:2023-02-olympus-judging:0:2:H-3"
+      - "shieldify:CSX-Security-Review.md:0:0:C-01"
+      - "x23:x23:754:63:unauthorized-access-multiple-withdrawals-finishstake"
+      - "code4rena:2022-07-golom-findings:0:8:H-09"
+      - "pashov:team/md/Subsquid-security-review.md:0:0:C-01"
+      - "code4rena:2024-07-loopfi-findings:0:0:H-01"
+
+  - id: RWD-12
+    name: Epoch or Merkle distributor bookkeeping blocks or mis-scopes legitimate claims
+    severity: medium
+    root_cause: >
+      Claims are tracked with state that does not match the distribution
+      model: a single "already claimed" flag/amount per user across all
+      epochs, claims tied to a specific Merkle root that the admin replaces,
+      "last claimed amount" compared against a smaller later amount, cumulative
+      Merkle amounts treated as incremental by an integrator, claims allowed
+      during a dispute window or racing a root update, or debt that includes
+      already-claimed rewards making a later calculation underflow. Users lose
+      or cannot claim rewards (or claim twice across root changes).
+    preconditions:
+      - Rewards are distributed per epoch, per Merkle root, or with cached/cumulative amounts.
+      - Claim state is not keyed by (epoch/root, user/index) or not consistent with cumulative amounts.
+    code_signals:
+      - "require(claim.amount == 0, 'Already claimed')"
+      - "claimed[user] compared with amount from a new root; root replaced by setMerkleRoot"
+      - "require(amount > lastClaimed[user])"
+      - "integrator transfers `amounts[i]` after Distributor.claim, which only sends amount - alreadyClaimed"
+      - "getMerkleRoot() returns current tree while disputer != address(0)"
+      - "totalAccumulated = shares * accPerShare - rewardDebt (underflows when debt includes claimed cached rewards)"
+    questions:
+      - Is claim state keyed per epoch/root, and can a user who claimed in epoch N still claim in N+1?
+      - When the Merkle root is updated, do unclaimed amounts from the previous root survive, and are already-claimed amounts subtracted?
+      - Does the integrating contract assume the external distributor pays the leaf amount rather than the delta?
+      - Can claims execute against a root under dispute or in the same block as a root update?
+      - Can any intermediate reward expression underflow for a user who previously claimed cached rewards?
+    invariant: >
+      Every user can claim exactly their cumulative entitlement across epochs
+      and root updates, no more and no less.
+    false_positive_guards:
+      - The distributor uses cumulative amounts per (user, token) and pays amount - claimed, and integrators use balance deltas.
+      - Root updates are only allowed after all claims for the previous root are closed by design and documented.
+    exploit_scenario: >
+      A rewarder rejects any claim when claim.amount != 0. After a user claims
+      epoch 1, every later epoch's reward for that user is permanently
+      unclaimable and stays in the contract.
+    poc_recipe:
+      - Build a Merkle tree / epoch with an entitlement for the user and claim it successfully.
+      - Publish the next epoch/root (with a larger or smaller cumulative amount as appropriate).
+      - Attempt the next claim; assert it reverts (or pays wrong amount) although the user is entitled.
+    fix: >
+      Key claim state by (epoch or root, index/user), use cumulative
+      entitlements with amount - claimed payouts, block claims while a root is
+      disputed, and include cached rewards in the base before subtracting debt.
+    protocol_types: [merkle-distributor, epoch-rewards, airdrop, staking]
+    examples:
+      - "sherlock:2024-10-gamma-rewarder-judging:0:0:H-1"
+      - "x23:x23:544:1:cannot-claim-rewards-in-case-of-root-change"
+      - "x23:x23:615:34:requirements-violation-merkle-claims-monotonic-amount"
+      - "code4rena:2023-07-arcade-findings:0:4:M-05"
+      - "pashov:team/md/AegisVault-security-review.md:0:1:M-02"
+      - "code4rena:2023-06-angle-findings:0:2:H-03"
+      - "code4rena:2022-02-redacted-cartel-findings:0:11:M-12"
+      - "sherlock:2023-02-olympus-judging:0:6:M-3"
+
+  - id: RWD-13
+    name: Rewards credited to or pulled from the wrong account
+    severity: high
+    root_cause: >
+      The reward path identifies the beneficiary incorrectly: it uses
+      msg.sender inside a function reached through a router, a VRF callback or
+      an external self-call (this.stake), it derives the owner from an NFT
+      that the staking contract itself now holds, it restricts withdrawal to a
+      role that can never be the beneficiary, or it calls transferFrom in the
+      wrong direction. Rewards go to the router, the contract or nobody, or
+      claims always revert.
+    preconditions:
+      - Reward accounting is keyed by a user parameter, but the payout or credit step reads a different identity.
+      - The function can be invoked by an intermediary (router, coordinator, the contract itself) or ownership is custodied.
+    code_signals:
+      - "internal _unstake(_sender) that calls public claimRewards() which uses msg.sender"
+      - "this.stake(amount) inside reStake()/compound()"
+      - "fulfillRandomWords crediting balances[msg.sender]"
+      - "owner = nft.ownerOf(tokenId) when the NFT is held by the gauge/staker contract"
+      - "withdrawReward() requiring isIncentiveReporter(msg.sender) while rewards are keyed by trader"
+      - "USDC.transferFrom(msg.sender, address(this), reward) in claimReward"
+      - "Solana position account without seeds/bump constraints in claim/unstake"
+    questions:
+      - In every path that credits or pays rewards, which identity is used, and can that identity differ from the user whose balance was used to compute the reward?
+      - Does any internal function call a public/external function (or this.f()) that re-reads msg.sender?
+      - If the contract custodies the staked NFT, how does it know the real staker at claim time?
+      - Is the transfer direction (transfer vs transferFrom) correct for a payout?
+    invariant: >
+      Rewards computed for user U are only ever transferred or credited to U
+      (or U's chosen recipient).
+    false_positive_guards:
+      - The router forwards rewards to the user in the same transaction and accounting is consistent.
+      - Staker identity is stored at stake time (e.g. stakedBy[tokenId]) and used for payouts.
+    exploit_scenario: >
+      A staking contract supports unstaking via a router: unstakeNFTsRouter
+      passes _sender, but _unstakeNFTs calls claimRewards(), which uses
+      msg.sender (the router). Users who unstake through the router lose all
+      accumulated rewards to the router contract. A compound function calls
+      this.stake(reward), staking the rewards for the contract itself where
+      they are stuck.
+    poc_recipe:
+      - User stakes and accrues rewards (vm.warp).
+      - Exit or compound via the indirect path (router, VRF callback mock, compound/reStake, NFT custody).
+      - Assert the user's reward balance increase is zero and the router/contract received (or was credited) the rewards.
+    fix: >
+      Pass the beneficiary explicitly to internal functions, never call
+      external self-functions that rely on msg.sender, store the staker at
+      stake time, and fix the payout transfer direction.
+    protocol_types: [staking, nft-staking, gauge, gamefi]
+    examples:
+      - "pashov:team/md/HYBUX-security-review_2025-11-11.md:0:0:C-01"
+      - "shieldify:Yeet-Cup-Security-Review.md:0:0:C-01"
+      - "shieldify:Guanciale-Stake-Security-Review.md:0:1:C-02"
+      - "pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:1:C-02"
+      - "code4rena:2021-04-marginswap-findings:0:7:H-08"
+      - "pashov:solo/md/LizardStarking-security-review.md:0:0:C-01"
+      - "x23:x23:1629:20:missing-seed-and-bump-constraints-in-position-account-in-claim-and-unstake"
+
+  - id: RWD-14
+    name: Reward payout loop or reward-token transfer can block claims and principal withdrawal
+    severity: medium
+    root_cause: >
+      Claiming iterates over reward tokens, pools, epochs or denoms that can
+      grow without bound or include a token whose transfer reverts (zero
+      amount, paused, blocklisted recipient, malicious token added via a
+      permissionless notifyRewardAmount), and unstake/withdraw is coupled to
+      that claim. One failing or expensive reward transfer locks every user's
+      principal, or (in chain modules) halts block production. Loop-control
+      bugs (continue before ++i, uint8 epoch counters) cause the same.
+    preconditions:
+      - Withdraw/unstake/distribute calls the reward payout for all reward tokens/epochs in the same transaction.
+      - The reward token list is externally controllable or unbounded, or a reward transfer can revert for reasons outside the user's control.
+    code_signals:
+      - "for (i < rewardTokens.length) token.transfer(user, reward[i]) inside withdraw()"
+      - "notifyRewardAmount(token, amt) callable by anyone adds token to rewards list"
+      - "transfer(rewards) without if (rewards > 0) for tokens that revert on zero transfers"
+      - "for (...) { if (cond) continue; ... ++i; }"
+      - "uint8 currentEpoch / loop from epoch 0 to current in getClaimableAmount"
+      - "BeginBlock iterating GetAllBalances or unbounded denom lists"
+      - "massUpdatePools() over all pools on every deposit"
+    questions:
+      - Can a user withdraw principal without successfully transferring every reward token (emergencyWithdraw or skip-on-failure)?
+      - Who can add reward tokens or denoms, and is the list bounded?
+      - Can any reward amount be zero, and does the token revert on zero transfers?
+      - Can the reward recipient be blocklisted or the reward token paused, and is the recipient changeable?
+      - Do loop counters and epoch types overflow or skip their increment on some branch?
+    invariant: >
+      A staker can always withdraw principal regardless of the state of any
+      reward token or the size of the reward list.
+    false_positive_guards:
+      - An emergencyWithdraw that skips rewards exists and cannot be disabled.
+      - Reward tokens are admin-whitelisted standard tokens and the list has a small hard cap.
+      - Transfers are wrapped in try/catch or amounts of zero are skipped.
+    exploit_scenario: >
+      A gauge lets anyone call notifyRewardAmount with any token, appending it
+      to the reward list. An attacker adds a token whose transfer always
+      reverts; deliverBribes/getReward loops over all tokens and reverts, so
+      no user can claim and, where withdraw claims first, no one can exit.
+    poc_recipe:
+      - Deploy a reverting (or zero-transfer-reverting / pausable) ERC20 and get it into the reward token list (permissionless notify or admin add).
+      - Stake from a user and accrue.
+      - Call withdraw/unstake/getReward; assert it reverts and the user's principal remains locked.
+      - For loop bugs, set up the triggering condition and assert out-of-gas.
+    fix: >
+      Decouple principal withdrawal from reward claims (or provide an
+      unconditional emergencyWithdraw), restrict and cap reward tokens, skip
+      zero amounts, isolate token failures with try/catch, allow changing
+      reward recipients, and use full-width counters with correct increments.
+    protocol_types: [staking, gauge, multi-reward-staking, cosmos-module]
+    examples:
+      - "code4rena:2022-05-factorydao-findings:0:4:M-02"
+      - "code4rena:2022-05-velodrome-findings:0:13:M-08"
+      - "code4rena:2024-05-olas-findings:0:13:M-12"
+      - "sherlock:2023-06-bond-judging:0:11:M-10"
+      - "code4rena:2022-05-sturdy-findings:0:5:M-04"
+      - "sherlock:2023-02-olympus-judging:0:10:M-7"
+      - "shieldify:Yeet-Cup-Security-Review.md:0:1:C-02"
+      - "x23:x23:1521:12:unbounded-reward-denoms-in-rewards-plans-can-be-exploited-to-permissionlessly-halt-chain"
+
+  - id: RWD-15
+    name: Allocation weights changed without first updating pool accruals
+    severity: medium
+    root_cause: >
+      In MasterChef-style multi-pool emissions each pool's share is
+      allocPoint / totalAllocPoint. When add() or set() changes allocPoint or
+      totalAllocPoint without first running updatePool for the target pool
+      (or massUpdatePools for all), the elapsed interval since each pool's last
+      update is accrued at the new weights, retroactively over- or
+      under-paying pools.
+    preconditions:
+      - Multiple pools share an emission rate weighted by allocation points.
+      - add/set accept a _withUpdate flag or otherwise do not always update pools before changing weights.
+    code_signals:
+      - "function set(uint256 _pid, uint256 _allocPoint, bool _withUpdate) { if (_withUpdate) massUpdatePools(); ... }"
+      - "totalAllocPoint = totalAllocPoint - old + new without updatePool(_pid)"
+      - "setAllocPoint() not calling _updatePool()"
+    questions:
+      - Before totalAllocPoint or any pool's allocPoint changes, are all affected pools accrued up to the current block?
+      - Can the owner skip the update via a flag, and is that path used in practice?
+      - Does adding a new pool change other pools' rates retroactively?
+    invariant: >
+      Rewards for any past interval are distributed according to the weights
+      in force during that interval.
+    false_positive_guards:
+      - add/set always call massUpdatePools (or update every pool) before changing weights.
+      - Pools are updated so frequently (e.g. same block) that no interval is mis-weighted, and the protocol enforces it.
+    exploit_scenario: >
+      Pool A has not been updated for a week. The owner calls set(A,
+      10x allocPoint, false). The next deposit into A accrues the entire week
+      at the new 10x weight, overpaying A's stakers out of other pools'
+      emissions.
+    poc_recipe:
+      - Create two pools, stake in both, warp N blocks without updates.
+      - Call set()/add() with _withUpdate = false to change weights.
+      - Update pools and claim; assert the reward split for the past N blocks follows the new weights rather than the old.
+    fix: >
+      Always update all pools (or at least the target pool and totalAllocPoint
+      consumers) before changing allocation points; remove the _withUpdate
+      flag.
+    protocol_types: [yield-farming, masterchef, multi-pool-staking]
+    examples:
+      - "x23:x23:3217:2:possible-rewards-lost-or-receive-more"
+      - "x23:x23:311:0:possible-rewards-lost-or-receive-more-when-changing-allocpoint-without-update-in-bentpoolmanager-set"
+      - "x23:x23:756:1:data-inconsistency"
+      - "code4rena:2022-05-aura-findings:0:21:M-21"
+      - "x23:x23:182:2:reward-allocation-manipulation"
+
+  - id: RWD-16
+    name: Eligibility or reward-config lifecycle changes do not settle accrued rewards
+    severity: high
+    root_cause: >
+      Transitions that change who is eligible or what is paid (gauge kill /
+      revive / add, reward token remove / re-add / swap, exclude / include
+      from reflection rewards, distribution for a period a gauge did not exist
+      in) do not settle or reset the associated accounting. Killed gauges zero
+      claimable rewards without returning them, revived gauges keep a stale
+      index and over-claim, stale per-token weights survive removal, unclaimed
+      balances of an old reward token are paid in a new token, or excluded
+      accounts keep accruing hidden rewards.
+    preconditions:
+      - An admin or permissionless lifecycle function changes eligibility or reward token configuration.
+      - The function does not checkpoint pending rewards, reset indexes, or clear dependent mappings.
+    code_signals:
+      - "killGauge: claimable[gauge] = 0 without transferring it back to minter"
+      - "reviveGauge: isAlive = true without state.index = index"
+      - "removeRewardToken without deleting _marketWeightsByToken[token][market]"
+      - "setRewards(newToken) while rewards[user] of the old token remain unpaid"
+      - "excludeFromReward / includeInReward recomputing balance from _rOwned"
+      - "distribute(period, gauge) for a past period where gaugeTotalVotes == 0 still calls notifyRewardAmount(0) / claims fees"
+      - "new gauge added without initialising time_weight / votingReward"
+    questions:
+      - When a gauge/pool/reward token is disabled, where do its accrued-but-undistributed rewards go?
+      - When it is re-enabled, is its snapshot reset to the current global index?
+      - Are all mappings keyed by a removed reward token cleared, so re-adding it starts clean?
+      - Can the reward token be swapped while users have unclaimed balances denominated in the old token?
+      - Do excluded accounts stop accruing, and does inclusion avoid paying the accrued backlog?
+    invariant: >
+      Lifecycle transitions neither create nor destroy rewards: amounts
+      accrued before the transition are paid or returned, and nothing accrues
+      to ineligible participants.
+    false_positive_guards:
+      - The kill function forwards claimable rewards back to the minter/treasury and revive resets the index (Velodrome V2 pattern).
+      - Reward tokens are immutable after deployment.
+    exploit_scenario: >
+      A first reward program pays DAI (18 decimals); the owner switches the
+      reward token to USDC (6 decimals) for the next program. A user with
+      1e18 unclaimed DAI rewards claims after the switch and receives 1e18
+      USDC base units (one trillion USD), draining the contract.
+    poc_recipe:
+      - Accrue rewards for a user / gauge.
+      - Execute the lifecycle transition (kill then revive, remove then re-add token, swap reward token, exclude then include).
+      - Claim; assert either previously accrued rewards are lost (stuck in contract) or the claimant receives more than accrued.
+    fix: >
+      Checkpoint and settle (or return to the funder) all accrued rewards on
+      every lifecycle transition, reset indexes on re-enable, clear dependent
+      mappings on removal, and disallow reward token swaps with outstanding
+      balances.
+    protocol_types: [gauge, ve-tokenomics, multi-reward-staking, reflection-token]
+    examples:
+      - "code4rena:2021-08-yield-findings:0:2:H-03"
+      - "code4rena:2024-09-fenix-finance-findings:0:6:M-06"
+      - "pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:3:H-02"
+      - "sherlock:2024-06-velocimeter-judging:0:3:H-4"
+      - "pashov:team/md/KittenSwap-security-review_2025-06-12.md:0:5:M-02"
+      - "pashov:team/md/Increment-security-review.md:0:12:M-07"
+      - "x23:x23:511:3:critical-2-excluding-from-rewards-logic-is-corrupted"
+      - "pashov:team/md/KittenSwap-security-review_2025-07-31.md:0:2:H-02"
+
+  - id: RWD-17
+    name: Broken integration with an external reward source (gauge, Convex/Aura, Merkl)
+    severity: high
+    root_cause: >
+      Protocols that harvest rewards from an external staking system assume
+      the wrong interface or token semantics: wrong getReward signature,
+      treating Convex VirtualBalanceRewardPool/stash wrappers as ERC20 tokens,
+      a claim branch that is never implemented for one strategy, relying on
+      balance deltas while anyone can claim on the protocol's behalf directly
+      on the external contract, or several internal pools sharing one reward
+      token balance. Rewards are lost, stuck, or siphoned between pools.
+    preconditions:
+      - Rewards are pulled from an external protocol (Curve gauge, Convex/Aura BaseRewardPool, Berachain RewardVault, Merkl distributor).
+      - The local accounting depends on the external call shape or on balance-before/after deltas.
+    code_signals:
+      - "interface IGauge { function getReward(address) } used against a contract with getReward(address,address)"
+      - "IERC20(extraRewards(i)).balanceOf / safeTransfer on a VirtualBalanceRewardPool address"
+      - "if (rewardPool == address(0)) return; in _claimVaultRewards (gauge branch unimplemented)"
+      - "balanceBefore/After around getReward when BaseRewardPool.getReward(account) is permissionless"
+      - "single contract wrapping multiple pids that share CRV/CVX as reward tokens and uses balance deltas"
+    questions:
+      - Do the local interface definitions exactly match the deployed external contracts (selectors, argument count)?
+      - Can a third party trigger the external claim for this contract's account, and if so, does local accounting still see those rewards?
+      - For Convex extra rewards, is the actual reward token (rewardToken()/token()) used rather than the reward pool address?
+      - If multiple internal pools share a reward token, how is the claimed amount attributed per pool?
+      - Is every configured staking route (booster vs direct gauge) able to claim?
+    invariant: >
+      Every reward token earned by the protocol's external positions is
+      eventually attributed to the internal pool and users that earned it.
+    false_positive_guards:
+      - Accounting reads total balance after claim (not deltas) and the contract holds only reward tokens for that pool.
+      - The external claim is restricted to the account owner.
+    exploit_scenario: >
+      A wrapper uses balanceBefore/After around Convex getReward to compute
+      newly claimed rewards. Anyone can call BaseRewardPool.getReward(wrapper)
+      directly; the rewards land in the wrapper outside the measured window,
+      so they are never distributed and remain stuck (or, across multiple
+      pools, are credited to whichever pool claims next).
+    poc_recipe:
+      - Fork mainnet (vm.createSelectFork) and deposit through the integration so it holds a position in the external reward pool.
+      - vm.warp; from a random address call the external getReward(integration) (or exercise the pool/branch under test).
+      - Call the protocol's harvest/claim; assert users receive nothing and the reward tokens sit in the contract (or the call reverts due to interface mismatch).
+    fix: >
+      Match external interfaces exactly, resolve Convex extra-reward tokens via
+      the reward pool, implement every strategy branch, and account rewards
+      from absolute balances or per-pool claim results rather than deltas.
+    protocol_types: [yield-aggregator, leveraged-vault, convex-wrapper, gauge-integration]
+    examples:
+      - "sherlock:2023-06-tokemak-judging:0:15:H-16"
+      - "code4rena:2022-02-concur-findings:0:10:H-11"
+      - "sherlock:2024-03-zivoe-judging:0:5:H-6"
+      - "sherlock:2024-03-zivoe-judging:0:6:H-7"
+      - "sherlock:2025-06-notional-exponent-judging:0:21:M-11"
+      - "pashov:team/md/Roots-security-review_2025-02-09.md:0:0:C-01"
+      - "sherlock:2022-09-notional-judging:0:12:M-8"
+
+  - id: RWD-18
+    name: Incentive token or incentive id not validated against the reward pool configuration
+    severity: critical
+    root_cause: >
+      Functions that add or claim incentives accept a token or incentive
+      identifier from the caller and do not check it against the pool's
+      configured reward token or against existing incentives. An attacker
+      funds with a worthless token but credits the pool's real reward rate,
+      claims a valuable token using accounting for another, subscribes to
+      not-yet-created incentive ids, or sets the fee/reward amount to the
+      contract's full balance.
+    preconditions:
+      - A function takes (token, amount) or (incentiveId) parameters that drive reward accounting.
+      - The token/id is not required to equal the configured reward token of the key, or existence is not checked.
+    code_signals:
+      - "incentivize(params[], address incentiveToken) updating state.rewardRate for key.rewardToken"
+      - "claim(params[i].incentiveToken, keys[]) where keys can have different rewardToken"
+      - "subscribeToIncentive(incentiveId) without incentiveId <= incentiveCount"
+      - "incentivize(token) allowed in a reward contract whose payout path assumes a single token"
+      - "tokenAmountsRequested assigned in full to frontendRecipient"
+      - "external addReward() without access control"
+    questions:
+      - For every function that takes a token address and a pool key/id, is token == key.rewardToken enforced?
+      - Can an incentive id that does not exist yet be referenced, and what default values does it read?
+      - Can a reward contract that pays only one token receive incentives in other tokens, and where do they go?
+      - Can anyone call the function that adds rewards or sets reward amounts?
+    invariant: >
+      Reward accounting for token T only increases when T itself is
+      transferred in, and is only paid out in T.
+    false_positive_guards:
+      - The token is derived from the stored key (not a parameter) and the parameter is unused.
+      - Only whitelisted tokens are accepted and each key maps to exactly one token.
+    exploit_scenario: >
+      incentivizeRecurPool(params, incentiveToken) pulls a worthless token
+      chosen by the attacker but increases rewardRate for keys whose
+      rewardToken is WETH. The attacker stakes in those pools and claims WETH
+      funded by other incentivisers.
+    poc_recipe:
+      - Deploy a worthless ERC20 and a legitimate pool with a valuable reward token funded by an honest user.
+      - Call the incentive function with the worthless token but the legitimate pool key (or reference a future incentive id).
+      - Stake, warp and claim; assert the attacker received the valuable token beyond what honest funding supports.
+    fix: >
+      Derive the token from the key or require equality, validate incentive
+      ids exist, restrict reward-adding functions, and override inherited
+      incentivize paths in single-token reward contracts.
+    protocol_types: [incentive-hooks, staking, gauge, orderbook-incentives]
+    examples:
+      - "pashov:team/md/Bunni-security-review-October.md:0:1:C-02"
+      - "pashov:team/md/Bunni-security-review-October.md:0:0:C-01"
+      - "pashov:team/md/KittenSwap-security-review_2025-06-12.md:0:0:C-01"
+      - "x23:x23:1173:5:missing-input-validation-allows-subscribing-to-non-existent-incentives"
+      - "x23:x23:1346:56:vulnerability-in-filllporder-allows-draining-of-reward-tokens"
+      - "x23:x23:2751:4:regulator-addreward-externally-accessible-not-restricted"
+
+  - id: RWD-19
+    name: Cooldown, unstake window or lock period mis-enforced (bypass or permanent lock)
+    severity: high
+    root_cause: >
+      The time gate between requesting and completing an unstake is computed
+      or bound incorrectly: the request timestamp is not tied to the staked
+      amount (request before staking, or cooldown on one amount reused for
+      later deposits), a zero default passes the check, units differ
+      (milliseconds vs seconds), the window formula has a sign error, a
+      recover/restake path skips the cooldown, or the required wait compounds
+      with each claim. Users either exit instantly (defeating
+      slashing/front-running protections) or are locked far longer than
+      intended (including after cooldown is switched off).
+    preconditions:
+      - Exits are gated by a cooldown, unbonding period, unstake window or lock period.
+      - The gate is derived from per-user timestamps that are not reset/bound on stake, or the comparison math is wrong.
+    code_signals:
+      - "withdrawalRequestTimestamps[user] set independently of staked amount and not reset in stake()"
+      - "require(block.timestamp >= withdrawAllowedTime) where withdrawAllowedTime defaults to 0"
+      - "now_ms compared with cooldown_end set in seconds"
+      - "block.timestamp - start + COOLDOWN > WINDOW (sign error)"
+      - "recoverUnstaking / cancelUnstake with no cooldown"
+      - "require(block.timestamp >= start + YEAR * (claimed + 1))"
+      - "unstake() requiring cooldownEnd even when cooldownDuration == 0"
+    questions:
+      - Is the cooldown start tied to the exact amount being withdrawn, and is it reset when more is staked?
+      - What is the default value of the unlock timestamp before unstake is requested, and does it pass the check?
+      - Are all time values in the same units, and is the window formula start + cooldown <= now <= start + cooldown + window?
+      - Are there alternate exit/re-entry paths (recover, transfer, instant withdraw) that skip the gate?
+      - If the admin disables cooldown, can users already in cooldown exit?
+      - Can the required wait grow with other actions (claims, partial withdrawals) beyond the documented period?
+    invariant: >
+      Any amount can leave only after it has been in cooldown for exactly the
+      configured duration, and every amount can leave once that duration has
+      elapsed.
+    false_positive_guards:
+      - Cooldown is enforced per withdrawal request with the amount snapshotted, and stake() clears pending requests.
+      - Instant exit is intended and charges a penalty that removes the economic benefit.
+    exploit_scenario: >
+      A staking module lets users call requestWithdrawal before staking. An
+      attacker requests once, waits out withdrawalDelay, then stakes right
+      before a reward distribution and withdraws right after with no delay,
+      repeatedly capturing rewards with zero lock-up.
+    poc_recipe:
+      - From a fresh user, perform the request/cooldown action first (or rely on the default zero value), then vm.warp past the delay.
+      - Stake a large amount and immediately withdraw/unstake.
+      - Assert withdrawal succeeds within the same block (bypass), or, for the over-lock variant, warp the documented period and assert withdrawal still reverts.
+    fix: >
+      Bind cooldown to a snapshotted amount per request, reset on new stake,
+      reject zero/default timestamps, use consistent units, fix window math,
+      apply cooldown to recover/restake paths, and honour cooldown changes for
+      users already waiting.
+    protocol_types: [staking, safety-module, staked-stablecoin, validator-delegation]
+    examples:
+      - "sherlock:2023-02-telcoin-judging:0:5:M-5"
+      - "x23:x23:1790:4:withdrawal-bypasses-unstaking-and-cooldown"
+      - "pashov:team/md/Elixir-security-review_2025-08-17.md:0:0:H-01"
+      - "pashov:team/md/Increment-security-review.md:0:0:C-01"
+      - "code4rena:2022-01-notional-findings:0:1:H-02"
+      - "sherlock:2023-11-covalent-judging:0:4:M-5"
+      - "code4rena:2023-10-ethena-findings:0:2:M-03"
+      - "x23:x23:1629:15:incorrect-time-validation-in-unstake-leads-to-permanent-lock"
+
+  - id: RWD-20
+    name: Boost or lock-bonus multiplier not bounded or not bound to the actual commitment
+    severity: high
+    root_cause: >
+      Bonuses, boosts and coin-age multipliers are computed from
+      user-controlled inputs (unlock time, lock period, investment value) that
+      are not capped, not enforced for subsequent deposits, can be reduced
+      after the bonus is granted, or are accumulated repeatedly because the
+      "last updated" marker is not advanced. Users obtain outsized rewards or
+      voting/staking power without bearing the corresponding lock.
+    preconditions:
+      - Rewards or weight scale with a duration, lock period or external value supplied/controlled by the user.
+      - No cap, no consistency check across deposits, or the multiplier input is read live rather than snapshotted.
+    code_signals:
+      - "bonus = (_unlockTime - block.timestamp) * maxBonus / maxBonusTime with no min(maxBonusTime)"
+      - "lockedCoinAge += (block.number - vouch.lastUpdated) * locked without updating lastUpdated"
+      - "bonus paid on stake(amount, lockPeriod) while existing position's unlockTimestamp is not updated"
+      - "discount/bonus computed from current investment value that the user can shrink by transferring NFTs"
+      - "boost/drop functions that require a queue step never called (boost never adjusted)"
+    questions:
+      - Is every duration or multiplier input clamped to the documented maximum?
+      - If a user adds to an existing position with a different lock/bonus parameter, is the lock extended or the bonus refused?
+      - Is the input used to compute the bonus snapshotted at stake time, or can the user change it afterwards?
+      - When a time-weighted accumulator is incremented, is the per-item last-updated timestamp advanced in every branch?
+      - If bonus parameters change, do existing positions keep unfair advantages or get stuck with stale ones?
+    invariant: >
+      A position's bonus or boost is never greater than the documented maximum
+      for the lock it actually holds, and is accrued at most once per unit of
+      time.
+    false_positive_guards:
+      - The bonus is capped by a min() and paid only from a pre-funded bonus budget with lock enforced on the whole position.
+      - Multiplier inputs are immutable once staked.
+    exploit_scenario: >
+      A staking contract computes stakedTimeBonus from _unlockTime without
+      enforcing maxStakeBonusTime. An attacker stakes one NFT with an
+      unlockTime far in the future (or via a wrapper whose lock is then
+      bypassed) and receives an enormous bonus, dominating voting and
+      rewards.
+    poc_recipe:
+      - Stake with an extreme lock/unlock parameter (or stake small with a long lock then add with lockPeriod 0, or trigger the branch that skips lastUpdated).
+      - Read the bonus/weight/coin-age and compare to the documented cap.
+      - Assert the attacker's reward share or voting power exceeds what any compliant position could reach, or that they can exit without serving the lock.
+    fix: >
+      Clamp all duration inputs, snapshot multiplier inputs at stake time,
+      enforce a single consistent lock per position (extending lock on top-ups),
+      and update last-accrued markers in every branch.
+    protocol_types: [staking, ve-tokenomics, governance-staking, credit-network]
+    examples:
+      - "sherlock:2022-11-frankendao-judging:0:2:H-3"
+      - "sherlock:2023-02-union-judging:0:1:H-2"
+      - "pashov:team/md/BOB-Staking-security-review_2025-10-18.md:0:2:H-01"
+      - "x23:x23:955:7:historical-investment-bypass-in-staking-discount-calculation"
+      - "sherlock:2022-11-frankendao-judging:0:9:M-6"
+      - "pashov:team/md/Roots-security-review_2025-02-09.md:0:3:H-03"
