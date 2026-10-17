@@ -88,7 +88,7 @@ def find_call_paths(
                 and declaration.get("nodeType") == "FunctionDefinition"
                 and declaration.get("body")
                 and reference not in visited
-                and False
+                and len(trail) < max_depth
             ):
                 visit(
                     declaration,
