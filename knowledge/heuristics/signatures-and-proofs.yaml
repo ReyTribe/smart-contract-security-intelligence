@@ -1,0 +1,1178 @@
+family: signatures-and-proofs
+version: 1
+summary: >
+  Bugs in how contracts authenticate off-chain authorisations and proofs:
+  ECDSA/ecrecover and EIP-712 signatures, permits (EIP-2612, Permit2),
+  EIP-1271/6492 contract signatures, multisig and aggregate signer sets, and
+  Merkle inclusion proofs. The recurring failure is that the bytes that were
+  signed or proven do not uniquely and completely pin down the action that
+  the contract then performs: the signature can be replayed, redirected,
+  reinterpreted, forged from a degenerate input, or griefed.
+specialist_brief: >
+  Start by listing every entry point that calls ecrecover, ECDSA.recover/
+  tryRecover, SignatureChecker/isValidSignature(Now), permit/permit2,
+  MerkleProof.verify or a hand-rolled verifier. For each, write down three
+  things side by side: (1) the exact preimage of the digest (typehash, every
+  field, the domain separator and how/when it is computed); (2) every
+  parameter the function actually uses to move value or change state,
+  including msg.sender, recipients, token addresses, accounts passed
+  separately and the function/action being performed; (3) the storage write
+  that makes the authorisation single-use. Any field in (2) that is not in (1)
+  is a redirect/repurpose bug; a missing (3) is replay. Then check the
+  degenerate inputs: address(0) recovery, empty signer arrays, duplicate
+  signers, high-s/compact signatures, 64-byte Merkle leaves, empty proofs,
+  proof length vs index. Check who else can touch the nonce/cancel/timelock
+  state, and whether verification can revert or be front-run. Ignore pure
+  style (e.g. "use OZ ECDSA") unless a concrete consequence exists, such as a
+  signature used as a uniqueness key or an address(0) signer with privileges.
+triggers:
+  - "ecrecover("
+  - "ECDSA.recover"
+  - "ECDSA.tryRecover"
+  - "SignatureChecker.isValidSignatureNow"
+  - "isValidSignature("
+  - "_hashTypedDataV4"
+  - "DOMAIN_SEPARATOR"
+  - "TYPEHASH"
+  - "toEthSignedMessageHash"
+  - "permit("
+  - "permitTransferFrom"
+  - "IAllowanceTransfer / ISignatureTransfer (Permit2)"
+  - "MerkleProof.verify"
+  - "nonces[ / usedNonces / usedSignatures"
+  - "threshold / signers[] / checkSignatures"
+variants:
+  - id: SIG-01
+    name: Signature not consumed (no nonce or used-digest tracking)
+    severity: high
+    root_cause: >
+      The contract checks that an authorised signer produced the signature but
+      never records that this authorisation was spent (no nonce in the digest,
+      a nonce that is only a salt and never compared with storage, or a
+      used-hash mapping that is not written on every path), so the same signed
+      payload is accepted repeatedly. Variants of this shape include nonces
+      incremented only after external calls (reentrant replay), and
+      authorisations that become replayable after the state they granted is
+      revoked.
+    preconditions:
+      - A function accepts a signature that authorises minting, withdrawing,
+        depositing, granting a role/KYC status or executing calls.
+      - No storage write on the success path makes the same (payload, signature)
+        fail on a second call, or that write happens after an external call.
+    code_signals:
+      - "digest built from (user, amount, deadline) with no nonce/id field"
+      - "nonce passed as a function argument and hashed, but never checked against or written to storage"
+      - "mapping(bytes32 => bool) used declared but only set in some entry points"
+      - "nonce++ / incrementNonce() placed after .call{value:} or token transfer"
+      - "validator module (ERC-4337) verifying a sub-structure of callData while relying on EntryPoint nonce that is not part of the signed hash"
+      - "grant-by-signature function whose only guard is `!alreadyGranted[user]` while a separate revoke function exists"
+    questions:
+      - After this signature is accepted, which exact storage write makes the same signature fail on a second call, and is it executed on every successful path?
+      - Is the nonce part of the signed digest and compared to a stored per-signer value, or is it only a free-form salt?
+      - Does the nonce/used-flag update happen before any external call, token transfer or callback that could re-enter the same entry point?
+      - If the granted state can be revoked (role, KYC, allowlist), can the original signature re-grant it before its deadline?
+      - In an account-abstraction validator, is the signature over the whole userOpHash (which includes the EntryPoint nonce) or only over data extracted from callData?
+    invariant: >
+      For any signed payload P, the state change authorised by P is applied at
+      most once, and revoking that state cannot be undone by resubmitting P.
+    false_positive_guards:
+      - The payload contains a unique id (order hash, claim id, paymentId) that is marked filled/claimed before external calls in the same transaction.
+      - The action is idempotent (sets a value to the same thing, or the signed amount is cumulative and the contract pays only the delta).
+      - The signature is over an ERC-4337 userOpHash, whose EntryPoint nonce already provides replay protection.
+    exploit_scenario: >
+      A timelock token pool lets anyone call withdraw(to, sig) where sig is
+      the user's signature over "Withdraw unlocked token to: <to>". The user
+      signs once to withdraw what is unlocked today. Every time more tokens
+      vest, an attacker resubmits the same signature and pushes the newly
+      unlocked balance to `to` (or, for a backend-signed deposit voucher,
+      mints/credits the same deposit again and again).
+    poc_recipe:
+      - Create the signer with vm.addr(pk) and register it as the authorised signer/owner.
+      - Build the digest exactly as the contract does and sign it with vm.sign(pk, digest).
+      - Call the target function with the signature; then call it again with identical arguments (for reentrancy, call it again from the receiver's fallback).
+      - Assert the second call succeeds and the effect (balance, minted amount, granted status) applied twice.
+      - For the revocation variant, revoke the state via the admin function between the two calls and assert the status is restored.
+    fix: >
+      Include a per-signer nonce or unique id in the signed struct, require it
+      to equal/not yet be used in storage, and mark it consumed before any
+      external interaction. For AA validators, sign the full userOpHash.
+    protocol_types: [any, account-abstraction, bridge, nft]
+    examples:
+      - "shieldify:Etherspot-CredibleAccountModule-Security-Review.md:0:6:C-07"
+      - "code4rena:2024-03-taiko-findings:0:4:H-05"
+      - "code4rena:2023-01-biconomy-findings:0:6:H-07"
+      - "code4rena:2023-01-ondo-findings:0:4:M-04"
+      - "x23:x23:1131:6:operations-are-vulnerable-to-signature-replay-via-reentrancy"
+      - "x23:x23:876:0:c01-signature-replay-attack-can-led-to-unlimited-deposits"
+      - "x23:x23:1237:2:signature-replay-attack"
+      - "pashov:team/md/HYTOPIAWallet-security-review.md:0:4:M-02"
+
+  - id: SIG-02
+    name: Signature not bound to the caller or beneficiary (front-run and redirect)
+    severity: high
+    root_cause: >
+      The signed message authorises an action but does not include who may
+      submit it or who receives its effect; the contract instead takes the
+      recipient, token account or nonce owner from msg.sender or a separate
+      argument. Anyone who sees the signature in the mempool or on-chain can
+      submit it themselves and become the beneficiary, or consume it first so
+      the legitimate call reverts.
+    preconditions:
+      - The signed payload omits msg.sender / intended recipient / destination account.
+      - The function derives the beneficiary or the nonce from msg.sender or from an unsigned argument.
+    code_signals:
+      - "nonce = userNonce[msg.sender] while msg.sender is not in the hash"
+      - "recipient or token account argument not included in keccak256(abi.encode(...)) that is signed"
+      - "backend/oracle signature over (secret, amount) used in a permissionless provision/claim/buy function"
+      - "Solana: token account only marked #[account(mut)] with no owner/mint constraint and not in the signed message"
+    questions:
+      - Which parameters of this call decide who receives the value, and is each of them inside the signed digest?
+      - If msg.sender is used anywhere (nonce lookup, mint to, credit), is msg.sender also hashed into the digest or required to equal the recovered signer?
+      - Can a third party copy the signature from a pending transaction and call the same function first, and what do they gain or block?
+      - Is the per-user nonce keyed by the signer whose signature is checked, or by the caller (so different callers with nonce 0 can reuse it)?
+    invariant: >
+      Only the party the signer intended can obtain the benefit of a
+      signature; changing msg.sender or any unsigned recipient argument makes
+      verification fail.
+    false_positive_guards:
+      - The function requires recovered signer == msg.sender (the caller signs for themselves).
+      - The beneficiary is fixed inside the signed struct and the unsigned arguments cannot influence where funds go.
+      - The only effect of front-running is executing exactly what the signer authorised for the signer's own benefit (and the protocol tolerates the revert).
+    exploit_scenario: >
+      A mint/commit function verifies a backend signature over
+      (collectionId, spins, nonce, msg.value, minter) where nonce is read from
+      userNonce[msg.sender]. Every fresh address has nonce 0, so an attacker
+      replays every nonce-0 signature ever posted on-chain from new addresses.
+      In a bridge HTLC, an attacker copies (secret, signature) from the
+      mempool, front-runs provisionHTLC and is set as recipient of the pool's
+      ETH.
+    poc_recipe:
+      - Sign a valid payload for victim/user A with vm.sign as the authorised signer.
+      - vm.prank(attacker) and submit the identical payload and signature (or with the attacker's token account as recipient).
+      - Assert the attacker received the value (or the nonce was consumed) and that A's subsequent legitimate call reverts.
+    fix: >
+      Hash msg.sender (or the explicit executor) and every beneficiary/
+      destination account into the signed struct, key nonces by the signer,
+      and validate account ownership for passed-in token accounts.
+    protocol_types: [any, bridge, nft, marketplace]
+    examples:
+      - "pashov:team/md/Sofamon-security-review-August.md:0:0:H-01"
+      - "x23:x23:1293:10:the-provisionhtlc-function-can-be-front-run"
+      - "x23:x23:3139:10:the-provisionhtlc-function-can-be-front-run"
+      - "x23:x23:1188:27:potential-for-frontrunning-in-recover-function"
+      - "pashov:team/md/Enclave-security-review_2025-10-25.md:0:0:C-01"
+
+  - id: SIG-03
+    name: Signed payload omits critical parameters (repurposed or partially bound signature)
+    severity: high
+    root_cause: >
+      The digest covers only some of the parameters that drive the action
+      (e.g. a tx id but not the tx data, IV but not period, execution data but
+      not the route/Merkle leaf, the old instance but not the new one). The
+      submitter supplies the unsigned parameters freely, so a valid signature
+      is applied to an action the signer never approved.
+    preconditions:
+      - At least one value used by the function to price, size, route or target the action is not part of the signed preimage.
+      - The submitter (relayer, operator, taker, user) controls that value.
+    code_signals:
+      - "function takes struct Params and a signature, but the hash uses only a subset of Params fields"
+      - "abi.decode(...) of signed data with ignored positional fields (e.g. `uint256 artId_,, bytes32 data_`)"
+      - "signature over an id (transactionId, orderId) while the full data is looked up or passed separately"
+      - "Merkle leaf params and EIP-712 struct verified independently with no hash linking them"
+      - "signed quote missing deadline/period/maturity fields that the pricing function reads"
+    questions:
+      - For every argument and every struct field this function reads, is it in the signed preimage, and if not can the caller choose it?
+      - If two independent authorisations are checked (signature + Merkle proof, signature + order), is one cryptographically bound to the other?
+      - Can the same signature be paired with different amounts, tokens, periods, route parameters or a different new-signer/instance address?
+      - Is any field decoded from the signed blob and then discarded or replaced by an unsigned argument?
+    invariant: >
+      Changing any parameter that affects value, pricing, routing or authority
+      changes the digest and invalidates the signature.
+    false_positive_guards:
+      - The unsigned parameter is constrained by an on-chain check to a single value (e.g. token must equal the vault asset) so choosing it gives no freedom.
+      - The unsigned field only affects the submitter's own funds (e.g. relayer tip paid by the relayer).
+    exploit_scenario: >
+      An options protocol has the pricing signer sign
+      (iv, asset, type, maturityDate, strike) but not the period or a
+      deadline. A user obtains IV for a 14-day option, waits 7 days and buys a
+      7-day option with the same maturity using the 14-day IV, or holds the
+      signature until spot moves and buys at a stale strike. A relayer in a
+      counterfactual deposit pool reuses a signature intended for route A with
+      route B's Merkle leaf.
+    poc_recipe:
+      - Obtain a valid signature for parameters P from the signer (vm.sign over the contract's own hashing).
+      - Call the function with the same signature but altered unsigned parameters P' (amount, period, route leaf, new instance address).
+      - Assert the call succeeds and the resulting state reflects P' (mispriced option, redirected route, replaced signer).
+    fix: >
+      Hash the full parameter struct (or hashStruct of nested structs) into
+      the EIP-712 message, including the hash of any companion Merkle leaf,
+      and add a deadline and nonce.
+    protocol_types: [any, derivatives, bridge, oracle, account-abstraction]
+    examples:
+      - "pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:16:M-08"
+      - "code4rena:2021-07-connext-findings:0:5:M-01"
+      - "x23:x23:2991:7:tko-02-insufficient-signature-hashing-for-sgx-addinstances"
+      - "x23:x23:2023:0:eip-712-signature-not-bound-to-merkle-leaf-enables-cross-route-replay-in-counterfactualdepositspokepool"
+      - "code4rena:2024-08-phi-findings:0:0:H-01"
+      - "x23:x23:2793:3:incomplete-eip-712-signature-verification-allows-parameter"
+      - "code4rena:2024-06-krystal-defi-findings:0:1:M-02"
+
+  - id: SIG-04
+    name: Cross-function or cross-contract replay (missing action type or verifyingContract)
+    severity: high
+    root_cause: >
+      Two different actions, functions, contracts or marketplaces accept
+      signatures over the same preimage shape, and nothing in the digest
+      (typehash, action tag, verifyingContract, marketplace address, mode
+      flag) distinguishes them. A signature produced for one action is valid
+      for another.
+    preconditions:
+      - At least two verification sites share a signer and hash structurally identical data.
+      - The digest has no domain separator with verifyingContract, no distinct typehash, or a distinguishing flag is left out of the hash.
+    code_signals:
+      - "two functions both calling recoverSigner(abi.encodePacked(user, blockNumber), sig)"
+      - "same backend signer key used by several contracts with raw keccak256 digests"
+      - "mode/flag byte (e.g. SIGMODE_CANCEL vs SIGMODE_RECOVER) parsed from the signature but not hashed"
+      - "credit/offer struct without a marketplace/contract address field"
+      - "ERC-7739 nested EIP-712 domain whose verifyingContract is the module rather than the account"
+    questions:
+      - Which other functions or contracts verify signatures from the same signer, and do their digests differ by a typehash or action tag?
+      - Does the domain separator include address(this) (or the account address for wallet modules), so a sibling deployment cannot accept it?
+      - Is every byte of the signature envelope that selects behaviour (mode, type, flag) included in the hash?
+      - Could a signature for a cheap action (cancel, allowlist) be submitted to an expensive one (withdraw, burn)?
+    invariant: >
+      A signature is valid for exactly one (contract, function/action) pair;
+      submitting it to any other verifier fails.
+    false_positive_guards:
+      - Each action uses a distinct EIP-712 typehash and the domain contains verifyingContract.
+      - The two actions are deliberately equivalent and the same authorisation is intended for both.
+    exploit_scenario: >
+      A payment app signs (user, currentBlock) for both
+      submitWithdrawalRequest and cancelSubscriptionRequest. The relayer given
+      a cancellation signature submits it to the withdrawal function instead.
+      In a smart wallet, the recovery-schedule hash excludes the cancel flag,
+      so anyone flips the mode byte of the recovery signature and cancels the
+      victim's scheduled recovery.
+    poc_recipe:
+      - Have the signer sign the payload intended for function A (or contract A).
+      - Submit the same signature to function B (or a second deployment B / with the flag byte flipped).
+      - Assert B accepts it and performs its action.
+    fix: >
+      Use EIP-712 with a distinct typehash per action, verifyingContract set to
+      the contract (or account) whose state changes, and hash every
+      behaviour-selecting flag.
+    protocol_types: [any, wallet, marketplace]
+    examples:
+      - "pashov:team/md/Nume-security-review.md:0:7:M-02"
+      - "pashov:solo/md/Ambire-security-review.md:0:0:C-01"
+      - "code4rena:2022-11-paraspace-findings:0:25:M-17"
+      - "x23:x23:536:5:insufficient-signature-verification-critical"
+      - "x23:x23:1362:36:erc-7739-incorrect-verifyingcontract-address"
+      - "x23:x23:640:37:signature-replay"
+
+  - id: SIG-05
+    name: Cross-chain replay (chain id not bound)
+    severity: medium
+    root_cause: >
+      The signed or proven message carries no chain identifier (raw
+      keccak/EIP-191 digest, EIP-712 without chainId, or a chainId field that
+      is decoded and ignored), or a cross-chain confirmation is not checked
+      against the chain the request targeted. The same authorisation is valid
+      on every chain where the contract (or a same-address deployment) exists.
+    preconditions:
+      - The protocol is, or could be, deployed on more than one chain with the same signer or validator set.
+      - The digest or message validation does not compare against block.chainid / the expected source chain.
+    code_signals:
+      - "keccak256(abi.encodePacked(...)).toEthSignedMessageHash() with no block.chainid"
+      - "EIP712Domain without uint256 chainId"
+      - "chainId decoded from signed data but not compared with block.chainid"
+      - "bridge/withdrawal confirmation keyed only by an id, ignoring the event's source chain"
+      - "receiver relying on an upgradeable settlement contract for replay state"
+    questions:
+      - Is block.chainid (read at verification time) part of the digest, either in the domain or the struct?
+      - If a chainId is in the signed data, is it compared with block.chainid or simply decoded and dropped?
+      - Would the same signer/validator key be accepted by deployments on other chains at the same or another address?
+      - For cross-chain messages, is the processed-message record kept in the receiver itself, and does it check source and destination chain ids?
+    invariant: >
+      A signature or message produced for chain X is rejected on any chain Y != X.
+    false_positive_guards:
+      - The protocol uses distinct signer keys per chain and this is enforced on-chain (signer set per chainid).
+      - The signed data includes address(this) and the contract can never exist at the same address elsewhere (e.g. CREATE with nonce on a single chain) and the team commits to single-chain deployment.
+    exploit_scenario: >
+      A reward claim is signed by the protocol signer over
+      (expiresIn, minter, ref, verifier, artId, chainId, data); the factory
+      decodes the blob but discards chainId. A user who obtained a signature
+      on chain A replays it on chains B and C, claiming rewards on each.
+    poc_recipe:
+      - Sign the payload under chain A with vm.chainId(A).
+      - Deploy the same contract (same signer) and call vm.chainId(B).
+      - Submit the chain-A signature on B and assert it succeeds.
+    fix: >
+      Use EIP-712 with chainId in the domain computed from block.chainid, or
+      hash block.chainid into the struct; validate source/destination chain ids
+      of cross-chain messages and keep replay state in the receiver.
+    protocol_types: [any, bridge, cross-chain]
+    examples:
+      - "code4rena:2024-08-phi-findings:0:0:H-01"
+      - "x23:x23:628:10:high-5-signed-message-replay-no-chain-id"
+      - "x23:x23:1182:3:authentication-tokens-reusable-across-chains-or-projects"
+      - "sherlock:2022-09-harpie-judging:0:1:M-2"
+      - "x23:x23:1353:26:use-eip-712-style-signed-hashing-to-prevent-cross-chain-signature-replaying"
+      - "pashov:team/md/Spicenet-security-review_2026-04-06.md:0:3:M-02"
+      - "code4rena:2024-08-chakra-findings:0:21:M-08"
+
+  - id: SIG-06
+    name: Domain separator cached at deploy or init (fork replay)
+    severity: medium
+    root_cause: >
+      DOMAIN_SEPARATOR is computed once (constructor or initializer) with the
+      chain id at that time and never recomputed. After a chain fork both
+      chains share the cached value, so permits and signed orders are valid
+      on both forks.
+    preconditions:
+      - Domain separator stored in an immutable/storage variable and returned without comparing cached chain id with block.chainid.
+    code_signals:
+      - "DOMAIN_SEPARATOR = keccak256(abi.encode(..., chainId, address(this))) in constructor/initialize"
+      - "no `if (block.chainid == _CACHED_CHAIN_ID) return cached; else rebuild` pattern"
+      - "EIP712_DOMAIN_TYPEHASH/hash precomputed with chainid captured once"
+    questions:
+      - Is the domain separator recomputed when block.chainid differs from the cached chain id?
+      - Is the chain id read via block.chainid at verification time anywhere in the digest?
+      - In a proxy, was the cached value computed in the implementation's constructor (wrong address) or in the proxy's initializer?
+    invariant: >
+      The domain separator used for verification always reflects the current
+      block.chainid and address(this).
+    false_positive_guards:
+      - Uses OpenZeppelin EIP712 (>=4.x) or solmate/solady which rebuild the separator on chain id change.
+      - The struct itself includes block.chainid at verification time.
+    exploit_scenario: >
+      A token with permit caches its domain separator at deployment. After a
+      contentious hard fork, an attacker takes a permit the victim signed on
+      the canonical chain and submits it on the forked chain, gaining
+      allowance and draining the victim's forked-chain balance.
+    poc_recipe:
+      - Deploy the token, sign a permit with vm.sign under the original chain id.
+      - Call vm.chainId(newId) to simulate the fork.
+      - Submit the permit and assert it is still accepted (allowance set).
+    fix: >
+      Cache both the separator and the chain id, and rebuild the separator
+      whenever block.chainid differs (OpenZeppelin EIP712 pattern).
+    protocol_types: [any, token]
+    examples:
+      - "x23:x23:154:8:lack-of-chainid-validation-allows-reuse-of-signatures-across-forks"
+      - "code4rena:2022-07-golom-findings:0:15:M-05"
+      - "x23:x23:631:15:replay-attack-on-forked-chain"
+      - "x23:x23:71:3:lack-of-chainid-validation-allows-signatures-to-be-re-used-across-forks"
+
+  - id: SIG-07
+    name: Domain separator wrong, uninitialised or stale after name/version change
+    severity: medium
+    root_cause: >
+      The domain separator does not match what signers compute: it is never
+      initialised in the proxy (zero domain, enabling cross-application
+      replay), hardcodes a chain id, is cached before the name is set, is not
+      updated when governance changes the token name, or keeps the old
+      version string after an upgrade so pre-upgrade signatures stay valid
+      against new logic.
+    preconditions:
+      - The separator depends on mutable or late-initialised inputs (name, version, chainId, proxy address), or the init call that sets it is optional.
+    code_signals:
+      - "initializeDomainSeparator() separate from initialize()"
+      - "chainId := 1 (hardcoded) in assembly"
+      - "setName()/changeNameAndSymbol() that does not re-run __EIP712_init"
+      - "reinitializer(2) upgrade that keeps __EIP712_init(name, \"1\")"
+      - "DOMAIN_SEPARATOR computed in constructor before name is assigned"
+      - "permit-capable token that does not expose DOMAIN_SEPARATOR()"
+    questions:
+      - Is every input to the domain separator final at the moment it is computed, and recomputed when any of them changes?
+      - In a proxy deployment, which call sets the domain separator, and can any signature be verified before that call?
+      - After an upgrade that changes signed semantics, does the version string change so old signatures are rejected?
+      - Does the separator a wallet would compute (name, version, block.chainid, address(this)) equal the on-chain one?
+    invariant: >
+      The on-chain domain separator equals the EIP-712 domain an honest wallet
+      computes for this contract on this chain at this version.
+    false_positive_guards:
+      - Name/version are immutable and set before the separator is computed.
+      - The upgrade does not change the meaning of any signed type (old signatures authorise exactly the same actions).
+    exploit_scenario: >
+      A governance contract's DOMAIN_SEPARATOR is never initialised and stays
+      zero; any application using the same typehash and a zero domain
+      produces signatures that are valid here, so an attacker replays them.
+      In the benign-impact case, renaming a token silently breaks every
+      permit-based deposit path.
+    poc_recipe:
+      - Deploy via proxy and skip the optional domain init (or call setName), then compute the expected separator off-chain.
+      - Sign a permit/typed message with the honestly computed domain and assert verification fails (DoS), or sign with a zero/old domain and assert it succeeds (replay).
+    fix: >
+      Initialise the domain in the initializer, read block.chainid, recompute
+      on name/version change or make them immutable, and bump the version on
+      semantic upgrades.
+    protocol_types: [any, token, governance]
+    examples:
+      - "x23:x23:699:7:lgo-is-vulnerable-to-replay-attacks"
+      - "x23:x23:176:0:domain-separator-not-initialized-by-default"
+      - "code4rena:2023-01-reserve-findings:0:19:M-18"
+      - "x23:x23:1914:5:permits-will-break-after-calling-changenameandsymbol"
+      - "pashov:team/md/SushiSwap-security-review.md:0:0:M-01"
+      - "code4rena:2023-09-centrifuge-findings:0:2:M-03"
+      - "pashov:team/md/YuzuUSD-security-review_2026-01-14.md:0:10:L-09"
+
+  - id: SIG-08
+    name: Missing or ambiguous signature deadline
+    severity: medium
+    root_cause: >
+      A signed authorisation has no expiry, or the expiry field has an
+      ambiguous sentinel (0 treated as "never expires" in code but "expired"
+      in docs), or one execution path forgets to check it. Signatures stay
+      usable indefinitely, so stale prices, revoked intent or changed signer
+      sets can be exploited later.
+    preconditions:
+      - Signed struct has no deadline/expiry, or a code path skips the expiry check.
+    code_signals:
+      - "struct signed without deadline/validUntil/expiration"
+      - "if (expiry != 0 && block.timestamp > expiry) revert"
+      - "two fill/accept functions where only one checks signingTime + expiration"
+      - "_canSettleOrder logic changed so expirationTime == 0 now fails or passes unintentionally"
+    questions:
+      - Does every function that accepts this signature compare a signed deadline with block.timestamp?
+      - What does expiry == 0 mean in code, and does every path agree with that meaning and with the documentation?
+      - If the signed data is a price/quote, how long can a user hold it before using it, and what can change in the meantime?
+    invariant: >
+      A signature is unusable after its signed deadline, on every path that
+      accepts it.
+    false_positive_guards:
+      - The signed payload has a nonce that the signer can cheaply invalidate and the data has no market-sensitive content.
+      - Expiry 0 meaning "no expiry" is documented and intentional and the signed content is not price-sensitive.
+    exploit_scenario: >
+      A lending marketplace checks offer expiration in acceptOffer but not in
+      acceptGlobalOffer. A borrower accepts a lender's global offer months
+      after it expired, at terms the lender would no longer accept.
+    poc_recipe:
+      - Sign an order/offer with a deadline (or none) using vm.sign.
+      - vm.warp past the deadline.
+      - Call each entry point that consumes it and assert one of them still succeeds.
+    fix: >
+      Include a deadline in every signed struct, enforce it on all paths and
+      define sentinel values explicitly.
+    protocol_types: [any, marketplace, lending, derivatives]
+    examples:
+      - "x23:x23:789:47:f-2023-0417-data-consistency-assets-integrity"
+      - "x23:x23:1598:1:ambiguity-in-signature-expiration-interpretation"
+      - "code4rena:2022-11-non-fungible-findings:0:3:M-03"
+      - "code4rena:2023-01-rabbithole-findings:0:10:M-09"
+      - "x23:x23:3161:7:signed-message-replay-attack-irrevocable-signed-message"
+
+  - id: SIG-09
+    name: Invalid signature recovers address(0) and is accepted
+    severity: high
+    root_cause: >
+      ecrecover (and some custom recoverers: Schnorr, multisig with empty
+      array, spoof modes) returns address(0) for invalid input instead of
+      reverting. The contract compares the result to a value that can itself
+      be zero (unset signer, burned-NFT owner, order.signer, privileges
+      mapping entry for address(0)), so garbage signatures pass.
+    preconditions:
+      - The recovered address is compared to a stored/argument address that may be zero, or used as a key into a mapping where address(0) has a non-default value.
+      - No explicit `recovered != address(0)` check.
+    code_signals:
+      - "address signer = ecrecover(hash, v, r, s); require(signer == expected)"
+      - "if (recovered != address(0) && recovered != owner) revert (inverted logic)"
+      - "privileges[recoverAddrImpl(...)] != 0"
+      - "isAdmin(signer) || agents(0) == signer where agents(0) may be unset"
+      - "isValidSigner returns magic when owner() == address(0)"
+    questions:
+      - Can the expected signer value be address(0) (unset, burned, user-supplied struct field)?
+      - What does the recover function return for an invalid signature or empty signer array, and is that value rejected before comparison?
+      - Is the zero-check written with the correct boolean logic (|| vs &&)?
+    invariant: >
+      No input that fails to prove knowledge of a private key yields a
+      successful verification, regardless of zero-valued storage.
+    false_positive_guards:
+      - OpenZeppelin ECDSA.recover (reverts on address(0)) is used and the comparison target can never be zero.
+      - The action is impossible for address(0) anyway (e.g. pulling tokens from address(0) reverts) and there is no other effect.
+    exploit_scenario: >
+      An ERC20 permit implementation reverts only if
+      `recovered != address(0) && recovered != owner`. An attacker calls
+      permit(owner = address(0)... or any owner) with an invalid signature;
+      recovered is 0 so the check passes and the attacker grants themselves
+      unlimited allowance on behalf of address(0), then recycles burned tokens.
+    poc_recipe:
+      - Craft an invalid signature (e.g. v = 0 or r = s = 0) so ecrecover returns address(0).
+      - Arrange the expected signer to be zero (unset role, order.signer = 0, privileges[0] != 0) if needed.
+      - Call the function and assert it succeeds.
+    fix: >
+      Use ECDSA.recover/tryRecover and reject address(0) explicitly; never
+      allow zero as a configured signer; make custom recoverers revert
+      instead of returning zero.
+    protocol_types: [any, wallet, marketplace, token]
+    examples:
+      - "x23:x23:1182:17:no-checks-for-non-zero-output-address-when-using-ecrecover"
+      - "pashov:team/md/Omo-security-review_2025-01-25.md:0:16:H-10"
+      - "code4rena:2022-07-swivel-findings:0:7:M-07"
+      - "pashov:solo/md/Ambire-security-review.md:0:1:M-01"
+      - "code4rena:2022-08-rigor-findings:0:8:M-03"
+      - "x23:x23:1635:1:eip-6551-violation-unexpected-valid-signer"
+
+  - id: SIG-10
+    name: Signature bytes used as uniqueness key despite malleability
+    severity: medium
+    root_cause: >
+      Replay protection keys on the signature bytes (or its hash) instead of
+      the message/nonce. ECDSA signatures are malleable (s -> n - s with v
+      flipped; 65-byte vs 64-byte EIP-2098 compact encodings), so a second,
+      different-looking but valid signature for the same message bypasses the
+      used-signature check.
+    preconditions:
+      - A mapping keyed by signature or keccak256(signature) is the only replay guard.
+      - Verification uses raw ecrecover, Solady SignatureCheckerLib, or OpenZeppelin ECDSA < 4.7.3 with bytes signatures (accepts compact form).
+    code_signals:
+      - "usedSignatures[keccak256(signature)] = true"
+      - "ecrecover( without `uint256(s) > 0x7FFF...5D576E7357A4501DDFE92F46681B20A0` check"
+      - "@openzeppelin/contracts version < 4.7.3 and ECDSA.recover(hash, bytes)"
+    questions:
+      - Is the replay guard keyed on the digest/nonce or on the signature bytes?
+      - Does the recovery path reject high-s values and accept only one encoding length?
+      - Can an attacker who sees signature S produce S' (flip s, or convert to 64-byte compact) that the contract accepts as unused?
+    invariant: >
+      Each message can be authorised at most once regardless of how many valid
+      encodings of its signature exist.
+    false_positive_guards:
+      - Replay protection is via a nonce or digest mapping, not signature bytes (malleability then has no impact).
+      - OpenZeppelin ECDSA >= 4.7.3 with s-value check and no compact acceptance.
+    exploit_scenario: >
+      A user calls changeRecipientAddress with a signed request, notices a
+      mistake and submits a corrected request. Because the contract stores
+      used signatures, an attacker takes the first signature, computes the
+      malleable twin (r, n - s, v ^ 1) and re-applies the old request before
+      it expires, reverting the user's correction.
+    poc_recipe:
+      - Sign a message, submit it once.
+      - "Compute s2 = secp256k1n - s and flip v (27 <-> 28), or re-encode as a 64-byte r||vs compact signature."
+      - Submit (r, s2, v2) and assert it is accepted a second time.
+    fix: >
+      Key replay protection on a nonce or the message digest, and use a
+      recovery routine that enforces low-s and a single encoding.
+    protocol_types: [any]
+    examples:
+      - "sherlock:2024-04-titles-judging:0:11:M-9"
+      - "sherlock:2022-09-harpie-judging:0:5:M-6"
+      - "x23:x23:1617:3:improper-ecrecover-implementation-allows-signature-malleability"
+      - "x23:x23:1479:24:signature-malleability-and-insufficient-signature-validation"
+      - "x23:x23:578:3:ecdsa-malleability-risk-for-eip-2098-compact-signatures"
+
+  - id: SIG-11
+    name: EIP-712 typehash or struct encoding mismatch
+    severity: medium
+    root_cause: >
+      The on-chain hashStruct differs from the EIP-712 spec that wallets
+      implement: the type string does not match the struct (wrong field name,
+      type, count or order), referenced struct types are not appended,
+      nested structs are abi.encoded instead of hashed, or dynamic arrays and
+      bytes are passed raw instead of keccak256-hashed. Honest signatures
+      fail (DoS) and, where fields are omitted from the type string, values
+      escape the user's authorisation.
+    preconditions:
+      - Hand-written TYPEHASH constants or hashStruct functions.
+    code_signals:
+      - "keccak256(\"Foo(uint256 a,...)\") whose field list differs from struct Foo"
+      - "abi.encode(TYPEHASH, nestedStruct.field1, ...) or abi.encode(INNER_TYPEHASH, ...) without keccak256 around it"
+      - "abi.encode(TYPEHASH, uint256[] ids, ...) / bytes or string fields not wrapped in keccak256"
+      - "type string referencing TradeGive[] without appending TradeGive(...) definitions"
+    questions:
+      - Does each TYPEHASH string list exactly the struct's members, with matching Solidity types, names and order?
+      - Are nested structs encoded as keccak256(hashStruct) and referenced types appended alphabetically to the type string?
+      - Are bytes/string fields hashed with keccak256 and arrays encoded as keccak256 of concatenated element encodings?
+      - Does a signature produced by a standard library (viem/ethers signTypedData) for this struct verify on-chain?
+    invariant: >
+      hashStruct computed on-chain equals the EIP-712 hashStruct computed by a
+      compliant wallet for the same typed data, and covers every field the
+      function uses.
+    false_positive_guards:
+      - The protocol signs with a custom off-chain encoder matching the contract, EIP-712 compliance is not claimed, and no field escapes the hash (then it is a low-severity compatibility note).
+    exploit_scenario: >
+      A swap wrapper's PARAMS_TYPE_HASH lists a single swapAmount while the
+      struct has fromAmount and toAmount. Wallet signatures never verify
+      (feature unusable) and, in the integrator's custom encoding, the amount
+      fields are not bound to the user's signature, so a solver can change
+      them.
+    poc_recipe:
+      - Use vm.signTypedData-equivalent (compute the spec digest in Solidity test from the documented type string with keccak256 of dynamic fields).
+      - Call the verifying function with that signature and assert it reverts (DoS), or show that changing an un-hashed field leaves the digest unchanged.
+    fix: >
+      Derive type strings from the struct definitions, hash nested structs and
+      dynamic fields per spec, and add a test that verifies signatures created
+      by a standard EIP-712 library.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:1992:3:eip-712-type-string-mismatch-for-collateralswapprooms"
+      - "code4rena:2023-10-brahma-findings:0:2:M-03"
+      - "sherlock:2024-09-predict-fun-judging:0:4:M-5"
+      - "pashov:team/md/Reya-security-review-October.md:0:1:M-01"
+      - "pashov:team/md/RipIt-security-review_2025-04-25.md:0:10:M-04"
+      - "code4rena:2023-12-revolutionprotocol-findings:0:17:M-14"
+      - "code4rena:2023-07-lens-findings:0:5:M-06"
+
+  - id: SIG-12
+    name: Ambiguous hash preimage (abi.encodePacked collisions, truncated hashes, overlapping key packing)
+    severity: medium
+    root_cause: >
+      A security-relevant hash (signed message, id, salt, storage key) is
+      built from an ambiguous encoding: abi.encodePacked with two or more
+      dynamic values, packed values with no type prefix shared by several
+      signature types, bit-shifted fields that overlap, or a keccak output
+      truncated to 15-16 bytes. Different inputs collide, letting a signature
+      for one input validate another or one record overwrite another.
+    preconditions:
+      - The hashed fields can be chosen or influenced by an attacker.
+      - Collisions change authorisation or storage identity.
+    code_signals:
+      - "keccak256(abi.encodePacked(string a, bytes b, ...)) with >= 2 dynamic args"
+      - "abi.encodePacked(..., uint256[] ids, uint256[] prices, ...)"
+      - "several verify* functions hashing packed data without a distinct prefix"
+      - "key = (nonce << 8) | domainId where domainId is wider than 8 bits"
+      - "bytes15(keccak256(...)) / bytes16(keccak256(...))"
+    questions:
+      - Does any hashed tuple contain two adjacent variable-length values under encodePacked, so bytes can shift between them?
+      - Can two different signed message types produce the same packed bytes (no type/function prefix)?
+      - When fields are combined with shifts/ORs, do their bit ranges overlap given the declared types?
+      - Is any security hash truncated below 32 bytes, making birthday collisions feasible?
+    invariant: >
+      The hashing function is injective over all inputs an attacker can
+      supply for a given purpose.
+    false_positive_guards:
+      - Only one dynamic value, or all values are fixed size, under encodePacked.
+      - Truncated hash is only a gas-saving cache compared against a full-width value elsewhere.
+    exploit_scenario: >
+      A factory's signedOnly modifier verifies a signature over
+      keccak256(abi.encodePacked(name, symbol, uri)). The attacker reuses a
+      signature for ("Ab", "c", uri) to deploy ("A", "bc", uri) or moves bytes
+      into the attacker-controlled field to pass verification for parameters
+      never signed.
+    poc_recipe:
+      - Find two inputs with identical packed encodings (move bytes across the dynamic boundary).
+      - Sign (or register) the first input; submit the second with the same signature/id.
+      - Assert it verifies or overwrites the original record.
+    fix: >
+      Use abi.encode (or EIP-712 with hashed dynamic fields), add per-type
+      prefixes, size packed keys correctly and keep full 32-byte hashes.
+    protocol_types: [any]
+    examples:
+      - "sherlock:2023-06-symmetrical-judging:0:3:H-4"
+      - "x23:x23:864:0:abi-encode-packed-can-lead-to-hash-collisions"
+      - "x23:x23:429:0:TOB-API-1"
+      - "sherlock:2022-10-nftport-judging:0:0:M-1"
+      - "code4rena:2022-09-party-findings:0:9:M-03"
+      - "x23:x23:881:6:proposals-mapping-key-collision"
+
+  - id: SIG-13
+    name: Permit front-running griefs the bundled action
+    severity: medium
+    root_cause: >
+      A function calls token.permit (or Permit2.permit/permitTransferFrom)
+      unconditionally and then performs the action. Anyone can extract the
+      permit parameters from the mempool and call permit directly first,
+      consuming the nonce; the original transaction reverts even though the
+      allowance it needs now exists.
+    preconditions:
+      - Permit call is not wrapped in try/catch with an allowance fallback.
+      - Permit and the protected action are in the same transaction submitted publicly.
+    code_signals:
+      - "IERC20Permit(token).permit(msg.sender, address(this), ...); followed by transferFrom"
+      - "depositWithPermit / repayWithPermit / removeLiquidityWithPermit / TRANSFER_FROM_WITH_PERMIT command"
+      - "permit2.permit(...) without checking existing allowance"
+      - "unordered nonces (PermitC) allowing multiple outstanding permits"
+    questions:
+      - If the permit call reverts because the nonce is already used, does the function still succeed when the allowance is sufficient?
+      - Is any non-permit step (liquidation, repayment, deadline-sensitive action) lost or harmed if this transaction is delayed by a revert?
+      - With unordered nonces, can an attacker execute several outstanding permits in an order that leaves unintended allowance?
+    invariant: >
+      A third party executing the user's permit first cannot make the user's
+      intended action fail.
+    false_positive_guards:
+      - Permit is in try/catch and the code checks allowance afterwards.
+      - The action is only callable through a private relay / the user's own bundle (document as low).
+    exploit_scenario: >
+      A router's depositWithPermit calls permit then deposit. A griefer
+      watches the mempool, calls permit with the same (owner, spender, value,
+      deadline, v, r, s); the user's deposit reverts on "invalid nonce". For a
+      time-critical repay, the user is liquidated meanwhile.
+    poc_recipe:
+      - User signs a permit with vm.sign for the router as spender.
+      - vm.prank(attacker) calls token.permit with the same params.
+      - vm.prank(user) calls depositWithPermit and assert it reverts although allowance is set.
+    fix: >
+      Wrap permit in try/catch and proceed if allowance(owner, spender) is
+      sufficient; consider skipping permit when allowance already exists.
+    protocol_types: [any, dex, lending, vault]
+    examples:
+      - "pashov:team/md/Spectra-security-review.md:0:0:M-01"
+      - "pashov:team/md/SushiSwap-security-review.md:0:1:M-02"
+      - "x23:x23:1467:0:calls-can-be-front-run-permit-delegatebysig"
+      - "shieldify:StackingSalmon-Security-Review.md:0:7:M-06"
+      - "pashov:team/md/TapiocaDAO-security-review-february.md:0:10:M-06"
+      - "code4rena:2024-02-tapioca-findings:0:35:M-24"
+
+  - id: SIG-14
+    name: Permit or Permit2 data not validated against the operation it funds
+    severity: high
+    root_cause: >
+      The contract forwards user-supplied permit data to the token/Permit2 but
+      does not check that the permit's owner equals the user being acted for,
+      that its token equals the asset the operation expects, that its amount
+      covers the operation, or that the call is really a permit. The caller
+      can fund an operation with someone else's permit, a different token, or
+      turn the "permit" step into an arbitrary call. Mis-managed Permit2
+      nonces cause the opposite failure (DoS).
+    preconditions:
+      - Permit/Permit2 structs or calldata are passed in by the caller.
+      - Downstream logic uses separate arguments (user, token, amount) that are not compared with the permit's fields.
+    code_signals:
+      - "permit2.permitTransferFrom(permit, transferDetails, owner, sig) without require(permit.permitted.token == asset)"
+      - "permit.user / owner not compared to the `user` argument"
+      - "permitSingle.details.token not compared to order.inputToken"
+      - "target.call(actionCalldata) where actionCalldata is supposed to be a permit but selector is not checked"
+      - "single global nonce passed to Permit2.permit for different (token, spender) pairs"
+      - "isValidSignature on a vault/pool approving Permit2 signatures without binding the receiver"
+    questions:
+      - Is permit.owner/user equal to the account whose position is being credited/debited?
+      - Is the permitted token equal to the asset the operation accounts for, and the permitted amount >= the amount used?
+      - Is the 4-byte selector and target of a "permit" call restricted to the permit function of the expected token?
+      - Are Permit2 nonces tracked per (owner, token, spender) and can external calls invalidate them?
+    invariant: >
+      Funds pulled via a permit always come from the user being acted for,
+      are the token the protocol accounts for, and are at least the amount
+      credited.
+    false_positive_guards:
+      - The contract checks token/owner/amount equality right after decoding the permit.
+      - The credited amount is computed from the actual balance delta of the expected token.
+    exploit_scenario: >
+      A lending vault accepts Permit2 data for deposits but never checks
+      permit.permitted.token == USDC. An attacker signs a Permit2 transfer of
+      a worthless token and is credited as if they deposited USDC, then
+      borrows real assets. In a limit-order executor, a taker pairs a maker's
+      WBTC permit with the maker's USDT order and keeps the WBTC.
+    poc_recipe:
+      - Deploy a worthless ERC20 and sign a Permit2 PermitTransferFrom for it with vm.sign.
+      - Call deposit/fill with that permit while the operation expects a different asset (or with a victim's permit and the attacker as user).
+      - Assert the attacker is credited/receives value while the protocol received the wrong token or pulled from the victim.
+    fix: >
+      Validate permit.owner == user, permit token == expected asset,
+      permit amount >= amount, restrict permit calls to the permit selector
+      on the expected token, and manage Permit2 nonces per tuple.
+    protocol_types: [lending, dex, aggregator, vault]
+    examples:
+      - "x23:x23:1462:18:f-2024-7080-missing-validation-of-permit-user-in-routertransfertokens-function"
+      - "code4rena:2024-03-revert-lend-findings:0:0:H-01"
+      - "x23:x23:1358:27:malicious-taker-can-use-permit-from-different-trades-for-gains"
+      - "code4rena:2023-07-tapioca-findings:0:48:H-49"
+      - "x23:x23:1812:11:erc1271-signature-validation-in-aspispool-lacks-transfer-receiver-verification-allowing-front-running-attacks"
+      - "x23:x23:1783:2:incorrect-nonce-passed-to-permit2-permit"
+      - "x23:x23:1358:17:incorrect-integration-of-permit2-in-starbasedca-starbaselimitorder"
+
+  - id: SIG-15
+    name: Contract-signature path trusts attacker-controlled code (EIP-1271/6492 misuse)
+    severity: critical
+    root_cause: >
+      The verifier asks a contract whether a signature is valid, but the
+      contract asked is chosen by the attacker (msg.sender, an address
+      decoded from the signature, an ERC-6492 prepareTo target) or the
+      ERC-6492 path executes arbitrary calls before verification. The
+      attacker returns the magic value or mutates the victim wallet during
+      "preparation", so verification passes for actions the owner never
+      signed. Related: signature type chosen per call lets an attacker skip
+      re-validation.
+    preconditions:
+      - isValidSignature is called on an address not fixed by the protocol's own state for that account.
+      - Or ERC-6492 wrapped signatures are accepted for already-deployed signers / with arbitrary prepareTo calldata.
+      - Or the signature type that decides whether validation runs is attacker-selected.
+    code_signals:
+      - "IERC1271(msg.sender).isValidSignature(...)"
+      - "(address id, ...) = abi.decode(signature, ...); Identity(id).privileges(...)"
+      - "ERC6492 wrapper handling: prepareTo.call(prepareData) before isValidSignature"
+      - "_doesSignatureRequireRegularValidation(signatureType) skipping validation after first fill"
+    questions:
+      - Which address receives the isValidSignature call, and can the caller influence it?
+      - Does any side-effecting call (ERC-6492 factory/prepare) run before the signature is verified, and can it target an existing wallet?
+      - Is the signature type/mode bound to the account or order, or chosen freshly on each call?
+      - Is the signer's owner/privilege data read from the protocol's storage or from attacker-supplied data?
+    invariant: >
+      Only the account's registered owner (EOA key or the account contract
+      itself) can make a signature valid for that account, and verification
+      has no side effects.
+    false_positive_guards:
+      - isValidSignature is called only on the stored owner/account address for which the action is performed.
+      - ERC-6492 prepare is restricted to a trusted factory and only when the signer has no code.
+    exploit_scenario: >
+      A spend-permission manager that is an owner of smart wallets accepts
+      ERC-6492 signatures. The attacker wraps an approval with prepareTo =
+      victim wallet and prepareData = executeBatch(transfer all funds to
+      attacker, deploy a signer that approves anything). The manager executes
+      the batch as owner, then verifies the signature against the freshly
+      deployed signer, which passes.
+    poc_recipe:
+      - Deploy a malicious contract whose isValidSignature always returns 0x1626ba7e (or a 6492 prepare payload targeting the victim).
+      - Call the verifying entry point so that the malicious contract is the one consulted (as msg.sender or via decoded id).
+      - Assert an action on the victim account (transfer, call) executed without the victim's signature.
+    fix: >
+      Call isValidSignature only on the account whose authority is required,
+      read owner data from trusted storage, disallow side-effecting ERC-6492
+      paths for deployed wallets, and re-validate signatures on every use.
+    protocol_types: [wallet, account-abstraction, exchange]
+    examples:
+      - "code4rena:2021-10-ambire-findings:0:3:H-04"
+      - "x23:x23:1471:1:anyone-can-execute-arbitrary-calls-from-a-smart-contract-wallet"
+      - "x23:x23:1407:3:erc-6492-allows-draining-of-any-wallet-with-spendpermissionmanager"
+      - "x23:x23:1407:4:erc-6492-implementation-allows-draining-wallet-funds-by-manipulating-ownerindex"
+      - "x23:x23:20:20:signature-revalidation-can-be-bypassed-after-partial-fill"
+
+  - id: SIG-16
+    name: Verifier rejects or reverts on valid signatures (contract wallets, formats, batch atomicity)
+    severity: medium
+    root_cause: >
+      The verification routine only supports one signature form or reverts
+      instead of returning false: wrong EIP-1271 selector/magic value,
+      EOA recovery attempted before the EIP-1271 branch, 64-byte compact
+      signatures passed to a 65-byte-only recover, non-standard permit
+      signatures (DAI) called with the EIP-2612 interface, or ECDSA.recover
+      reverting inside a loop meant to skip bad items. Valid users are locked
+      out or a single bad item blocks a batch.
+    preconditions:
+      - Users include smart-contract wallets, compact signatures or non-standard permit tokens, or verification runs inside a non-atomic batch.
+    code_signals:
+      - "isValidSignature(bytes,bytes) / magic 0x20c13b0b instead of isValidSignature(bytes32,bytes) / 0x1626ba7e"
+      - "ECDSA.recover(digest, sig) before checking signer.code.length"
+      - "ECDSA.recover inside a for loop of a function documented as non-atomic"
+      - "IERC20Permit(asset).permit(...) where asset may be DAI"
+      - "contract advertises ERC-1271 support but does not implement isValidSignature"
+    questions:
+      - Does verification branch on signer.code.length and use the correct EIP-1271 interface and magic value?
+      - Which signature lengths are accepted, and can any valid encoding cause a revert rather than false?
+      - In batch processors, does an invalid signature revert the whole batch or just skip the item (tryRecover / try-catch)?
+      - Which tokens will be passed to permit, and do they all implement EIP-2612's signature?
+    invariant: >
+      Every valid signature format the protocol claims to support verifies,
+      and invalid signatures return false without reverting where the caller
+      expects a boolean.
+    false_positive_guards:
+      - The protocol explicitly supports only EOAs and enforces that at registration.
+      - The batch function is documented as atomic.
+    exploit_scenario: >
+      A keeper batch resolves queued trades with oracle signatures. An
+      attacker gets one malformed signature into the queue; ECDSA.recover
+      reverts and every batch containing it fails, freezing settlement until
+      manual intervention.
+    poc_recipe:
+      - Deploy a Safe-like contract wallet as owner, or craft a malformed/compact signature.
+      - Call the verifying function with a valid contract-wallet or compact signature and assert it reverts.
+      - For batches, include one malformed item and assert the whole batch reverts.
+    fix: >
+      Use SignatureChecker.isValidSignatureNow / tryRecover, check
+      code.length first, accept documented encodings, and special-case
+      non-standard permit tokens.
+    protocol_types: [wallet, any]
+    examples:
+      - "code4rena:2023-01-biconomy-findings:0:12:M-06"
+      - "x23:x23:1863:19:pr28-signature-validation-incorrectly-handles-contract-and-short-signatures"
+      - "x23:x23:1559:6:isvalidsignaturenow-reverts-on-invalid-ecdsa"
+      - "sherlock:2022-11-buffer-judging:0:4:M-3"
+      - "code4rena:2024-03-pooltogether-findings:0:8:M-08"
+      - "x23:x23:707:8:eip-standard-violation"
+
+  - id: SIG-17
+    name: Signer-set, threshold or aggregate-signature verification flaws
+    severity: high
+    root_cause: >
+      Multi-signer verification counts something other than distinct
+      authorised signers over the right message: empty signature arrays
+      return a default signer, duplicate signers or duplicate attestations
+      are counted twice, BLS public keys are accepted without proof of
+      possession (rogue-key cancellation), signer removal leaves fewer
+      signers than the threshold, votes are checked against an arbitrary
+      root, or old partial signatures remain valid after the signer set
+      changes.
+    preconditions:
+      - Authorisation requires k-of-n signatures, aggregated signatures or weighted votes.
+    code_signals:
+      - "for (i; i < sigs.length; ) loops with no `require(signer > lastSigner)` ordering/uniqueness check"
+      - "function returns `signer` default (address(0)) when signatures array is empty"
+      - "aggregated BLS public keys from user-registered wallets without PoP"
+      - "attesting balance summed per submission without per-validator dedupe"
+      - "removeSigner comparing signers.length (not length - 1) with threshold"
+      - "anyone can call verifyMessage with an arbitrary validator set"
+    questions:
+      - Is each counted signer distinct (strictly increasing addresses or a seen-set), and is the empty array rejected?
+      - Is the signer set used for verification the stored, current one, not one supplied by the caller?
+      - Do partial signatures collected for a proposal stay valid after signer/weight changes, and is there a set-version nonce in the digest?
+      - For aggregate signatures, is every public key registered with proof of possession and is the message bound to the public key?
+      - After add/remove signer, is threshold <= number of signers enforced?
+    invariant: >
+      An action executes only if at least threshold distinct, currently
+      authorised signers signed exactly this message.
+    false_positive_guards:
+      - Signatures are required sorted by signer address with strict inequality.
+      - Duplicates are impossible because each signer index is a bitmap position checked once.
+    exploit_scenario: >
+      A light-client verifier sums the stake of validators in each submitted
+      attestation for a (source, target) link. The attacker submits the same
+      attestation several times with different committee bits, counting
+      overlapping validators repeatedly until the supermajority threshold is
+      crossed and a false checkpoint is justified.
+    poc_recipe:
+      - Configure a threshold-2 signer set with one key controlled by the attacker.
+      - Submit the attacker's signature twice (or an empty array, or a rogue BLS key).
+      - Assert the action executes.
+    fix: >
+      Enforce sorted unique signers, reject empty input, use stored signer
+      sets with a version nonce in the digest, deduplicate attestations, and
+      require proof of possession for aggregatable keys.
+    protocol_types: [multisig, bridge, wallet, consensus]
+    examples:
+      - "pashov:solo/md/Ambire-security-review.md:0:1:M-01"
+      - "x23:x23:1809:0:attestation-manipulation-via-committee-bits-and-aggregate-signature-modification"
+      - "x23:x23:1809:4:no-replay-protection-in-attestation-verification-process"
+      - "x23:x23:1131:0:bls-rogue-key-attack-allows-executing-arbitrary-transactions"
+      - "x23:x23:1134:5:inconsistent-code-paths-in-the-multisig-actor"
+      - "x23:x23:1300:8:insufficient-validation-in-addvotes-and-verifyvoteextension"
+      - "pashov:team/md/HYTOPIAWallet-security-review.md:0:4:M-02"
+      - "x23:x23:271:6:no-restrictions-on-the-message"
+
+  - id: SIG-18
+    name: Nonce, cancellation or verification state mutable by the wrong party
+    severity: medium
+    root_cause: >
+      State that controls signature validity (nonces, cancel flags, timelocks,
+      nonce namespaces) can be written by someone other than the signer: a
+      cancel function authorises any delegate of an account, the cancel path
+      verifies signer but cancels for a different account, a helper that
+      consumes nonces and charges balances is public, or nonces are global
+      across users so one user's nonce blocks another's.
+    preconditions:
+      - A function writes nonce/cancel/timelock state keyed by an account and is callable without proving that account's (or its signer's) intent.
+    code_signals:
+      - "cancelSignature(accountId, nonce) gated only by isAuthorizedToTrade"
+      - "validateAndCancel(common) where signer != account is not checked"
+      - "public/external checkTimelock / verifyAndConsume helpers"
+      - "mapping(uint256 => bool) usedNonces shared by all users"
+    questions:
+      - Who can call each function that writes nonce, cancellation or timelock state, and is it the signer or owner of that namespace?
+      - Is the nonce namespace keyed by the signer/account, or shared so that one user's nonce collides with another's?
+      - Are internal verification helpers that mutate state declared internal/private?
+      - When signer and account differ, is the signer checked to be authorised for that account before the account's nonce is cancelled?
+    invariant: >
+      Only the signer (or the account owner) can invalidate or delay that
+      signer's outstanding authorisations.
+    false_positive_guards:
+      - Every delegate is fully trusted by design and cancellation by any delegate is documented.
+    exploit_scenario: >
+      An intent verifier lets anyone call cancelGroupWithSignature with
+      common.signer = attacker and common.account = victim; the signature is
+      valid (attacker signed) and the modifier cancels the victim's nonce
+      group, griefing every outstanding intent. In a wallet recovery module,
+      a public checkTimelock lets an attacker set a huge unlock time for a
+      victim's recovery identifier.
+    poc_recipe:
+      - Have the victim sign an order/intent with nonce N.
+      - From the attacker, call the cancel/consume/timelock function targeting the victim's account or nonce (signing with the attacker's own key if needed).
+      - Assert the victim's valid order now reverts as cancelled/used/locked.
+    fix: >
+      Key nonces by signer/account, require msg.sender (or the recovered
+      signer) to be the account owner or its authorised signer for
+      cancellation, and make state-mutating helpers internal.
+    protocol_types: [any, perps, wallet, account-abstraction]
+    examples:
+      - "sherlock:2024-08-perennial-v2-update-3-judging:0:15:M-9"
+      - "pashov:team/md/ReyaNetwork-security-review-August.md:0:7:M-08"
+      - "x23:x23:1182:2:authenticate-tracked-nonces-not-unique-per-address"
+      - "pashov:solo/md/Ambire-second-security-review.md:0:2:C-03"
+      - "x23:x23:1353:19:public-visibility-on-checkmerklerootandverifysignatures-allows-for-dos-attacks-and-user-fund-loss"
+
+  - id: SIG-19
+    name: Merkle leaf indistinguishable from internal node (second preimage)
+    severity: medium
+    root_cause: >
+      Leaves are hashed the same way, and to the same length, as internal
+      nodes: a raw 32-byte value (tokenId) used directly as a leaf,
+      keccak256 of exactly 64 bytes, or a fixed tree height that becomes
+      wrong after a format change. An attacker presents an internal node (the
+      hash of two children) as a leaf with a shorter proof and proves
+      membership of data that was never in the tree.
+    preconditions:
+      - Leaf preimage is 64 bytes, or the leaf is an unhashed 32-byte value, or no leaf/node domain tag is used.
+      - The attacker controls the leaf value or can choose which internal node to present.
+    code_signals:
+      - "MerkleProof.verify(proof, root, keccak256(abi.encodePacked(uint256 a, uint256 b)))"
+      - "leaf = tokenId (no hashing) in criteria resolution"
+      - "proof length not fixed to the tree depth"
+      - "hardcoded tree height for a structure whose field count changed (e.g. beacon ExecutionPayload after Deneb)"
+    questions:
+      - What is the byte length of the leaf preimage, and can it equal the 64-byte concatenation of two node hashes?
+      - Is the leaf double-hashed or domain-separated (prefix byte) so it cannot equal an internal node?
+      - Is the proof length enforced to equal the tree depth, and is that depth correct for the current data format?
+      - Can the caller supply the leaf value itself (e.g. a tokenId) rather than data the contract hashes?
+    invariant: >
+      Only values that were inserted as leaves can be proven members of the
+      tree.
+    false_positive_guards:
+      - Leaf = keccak256(bytes.concat(keccak256(abi.encode(...)))) (OZ double-hash) or a leaf prefix is used.
+      - Proof length is fixed and equals the tree depth.
+    exploit_scenario: >
+      A collection offer accepts any tokenId in a Merkle root of rare tokens,
+      with leaf = tokenId. The seller computes an internal node of the tree,
+      mints/owns the token whose id equals that node value (or a
+      low-value token if possible) and fills the offer with a one-level-
+      shorter proof.
+    poc_recipe:
+      - Build a Merkle tree in the test with 4 leaves; compute internal node H(l0, l1).
+      - Call the verifying function with leaf = H(l0, l1) (or 64-byte preimage l0||l1) and proof = [H(l2, l3)].
+      - Assert verification passes for data never inserted.
+    fix: >
+      Double-hash or prefix leaves, keep leaf preimages != 64 bytes, never
+      accept caller-supplied raw leaves, and fix proof length to the depth.
+    protocol_types: [airdrop, marketplace, staking, bridge]
+    examples:
+      - "code4rena:2022-05-opensea-seaport-findings:0:2:M-01"
+      - "sherlock:2023-04-footium-judging:0:6:M-5"
+      - "code4rena:2022-05-factorydao-findings:0:6:M-04"
+      - "x23:x23:2709:30:hnkl-31-insufficient-validation-of-access-token-existence"
+      - "x23:x23:1656:5:verifying-beacon-chain-withdrawals-break-after-deneb"
+
+  - id: SIG-20
+    name: Merkle proof position or tree bounds not enforced
+    severity: high
+    root_cause: >
+      The verifier lets the prover choose control flow: proof length is not
+      tied to the index, the index is ignored when the proof is empty or has
+      unconstrained high bits, or tree insertion does not bound the index.
+      The same leaf proves membership at several positions (so nullifiers
+      keyed by index can be bypassed), roots are forged at unintended
+      generalized indices, or inserts overflow and overwrite commitments.
+    preconditions:
+      - Nullifiers/claims are keyed by leaf index or position, or the verifier reconstructs a root from prover-supplied length/index.
+    code_signals:
+      - "loop `for (i < proof.length)` with index bits read independently"
+      - "if (proof.length == 0) return leafHash (index unused)"
+      - "claimed[index] used as nullifier"
+      - "require(newIndex != 2 ** LEVELS) instead of <"
+      - "padding odd levels with default hashes that are themselves valid leaves"
+    questions:
+      - Is index < 2^(proof.length) (or == depth) enforced, and do all index bits affect the computed root?
+      - What does the verifier return for an empty proof or a single-leaf tree?
+      - Is the nullifier keyed by the leaf content rather than an index the prover can vary?
+      - Can tree insertion exceed capacity or store a zero/uncomputed root?
+    invariant: >
+      Each leaf has exactly one provable position and each claim can be
+      redeemed once.
+    false_positive_guards:
+      - Nullifier is keyed by the leaf hash (content), not the index.
+      - Proof length is fixed by a constant depth and index range checked.
+    exploit_scenario: >
+      A rollup withdrawal verifier returns hash_leaf(leaf) when the proof is
+      empty. A proposer sets withdrawal_root to one chosen leaf digest; the
+      withdrawer calls withdraw repeatedly with leaves_count = 1, empty proof
+      and a different leaf_index each time, bypassing the index-keyed
+      nullifier and withdrawing many times.
+    poc_recipe:
+      - Construct a tree and a valid proof for leaf L at index i.
+      - Submit the same leaf with index i + 2^depth (or an empty proof with a different index).
+      - Assert the second claim succeeds and funds are paid twice.
+    fix: >
+      Iterate over the index bits up to a fixed depth, require
+      index < 2^depth, key nullifiers by leaf content, and bound tree
+      insertion.
+    protocol_types: [bridge, rollup, privacy, airdrop]
+    examples:
+      - "x23:x23:36:19:merkle-checkmembership-multiple-indices"
+      - "x23:x23:1255:5:withdrawal-roots-can-be-specifically-crafted-such-that-multiple-withdrawals-are-possible"
+      - "x23:x23:662:6:merkle-root-reconstruction-is-vulnerable-to-forgery-via-proofs-of-incorrect-length"
+      - "x23:x23:2709:28:hnkl-3-commitments-can-be-overwritten-by-overflowing-the-tree"
+      - "x23:x23:2728:2:default-values-and-out-of-bounds-panics-in-merkle-tree-implementation"
+
+  - id: SIG-21
+    name: Verified bytes differ from executed bytes (parsing and introspection mismatch)
+    severity: critical
+    root_cause: >
+      The signature is checked over data read from one place while the
+      action uses data from another: hardcoded calldata offsets in assembly
+      vs Solidity's decoded arguments, Solana Ed25519 instruction
+      introspection that does not check program id, inline-mode indexes and
+      offsets, or an AA validator that signs a struct extracted from callData
+      rather than the full userOp. The attacker makes the verifier look at
+      benign bytes while the executor acts on malicious ones.
+    preconditions:
+      - Verification reads input through a different parser/offset than the business logic, or verifies a proof produced by another instruction/frame.
+    code_signals:
+      - "calldataload(add(data.offset, 0x80)) for an array also accessed via Solidity"
+      - "load_instruction_at_checked(index - 1) for Ed25519 without checking program_id == ed25519_program and *_instruction_index == u16::MAX"
+      - "validateUserOp extracting a struct from userOp.callData and verifying a signature over that struct only"
+    questions:
+      - Is the data whose signature is verified byte-for-byte the same data later used for the action, decoded by the same code?
+      - For sysvar/instruction introspection, are program id, signature count, instruction indexes and offsets all validated?
+      - Can the caller craft ABI encoding with non-standard offsets so assembly and Solidity read different arrays?
+    invariant: >
+      The exact bytes the action consumes are the bytes covered by the
+      verified signature.
+    false_positive_guards:
+      - Verification and execution both use standard ABI decoding of the same calldata argument.
+      - Ed25519 checks enforce inline mode and exact offsets.
+    exploit_scenario: >
+      A Solana pool's borrow instruction checks the previous instruction's
+      raw data at fixed byte positions for the expected signer, message and
+      signature. The attacker places those benign bytes there but sets the
+      offsets so the Ed25519 program actually verifies the attacker's own
+      signature over attacker data; the pool approves a borrow nobody signed.
+    poc_recipe:
+      - Construct calldata (or a preceding instruction) with non-canonical offsets so two readers see different data.
+      - Sign only the benign data; submit the crafted call.
+      - Assert the action executes with the malicious data (or an honest submission is challengeable).
+    fix: >
+      Decode once with the standard decoder and verify over that value; for
+      introspection, validate program id, inline indexes, counts and bounds;
+      sign the full userOpHash.
+    protocol_types: [oracle, solana, account-abstraction]
+    examples:
+      - "pashov:team/md/Enclave-security-review_2025-10-25.md:0:1:C-02"
+      - "x23:x23:896:7:valid-oppoke-schnorr-signatures-can-be-challenged-by-using-custom-calldata"
+      - "shieldify:Etherspot-CredibleAccountModule-Security-Review.md:0:7:C-08"
+
+  - id: SIG-22
+    name: Off-chain signing service signs unconstrained payloads
+    severity: critical
+    root_cause: >
+      A backend, snap or key-management service holding a privileged key
+      signs whatever typed data or payload a less-privileged caller submits
+      (any primaryType, domain, message), or signs without explicit user
+      consent. The signature then authorises actions the caller is not
+      permitted to perform on-chain (fund transfers, approvals).
+    preconditions:
+      - An off-chain component signs on behalf of a vault/user key.
+      - The signing endpoint is reachable by roles weaker than the key owner, or by third-party origins.
+    code_signals:
+      - "POST /sign endpoints forwarding arbitrary {domain, types, primaryType, message} to a wallet SDK"
+      - "no allowlist of primaryType / domain / destination in signing service"
+      - "snap/wallet RPC signing without a user confirmation prompt"
+    questions:
+      - Which roles can request a signature, and is the set of signable message types restricted to what those roles may do on-chain?
+      - Is the domain (chainId, verifyingContract) and destination/amount constrained before signing?
+      - Does the user see and approve a human-readable preview before any signature?
+    invariant: >
+      A signing service never produces a signature for an action the
+      requester could not perform directly.
+    false_positive_guards:
+      - The signing endpoint is owner-only and only signs a fixed set of message types with fixed domains.
+    exploit_scenario: >
+      A vault service lets the "trader" role call /sign with arbitrary typed
+      data. The trader requests a UsdSend transfer to their own address,
+      receives the vault master's signature and submits it directly to the
+      exchange, draining the vault even though transfers are owner-only.
+    poc_recipe:
+      - As the low-privilege role, call the signing endpoint (or its unit) with a fund-moving typed message.
+      - Submit the returned signature to the target contract/exchange in a fork test and assert funds move.
+    fix: >
+      Allowlist primaryTypes and domains per role, enforce destination/amount
+      policies, gate fund-moving signatures to the owner, and require explicit
+      user consent.
+    protocol_types: [vault, wallet, offchain]
+    examples:
+      - "shieldify:PearProtocol-Vault-Offchain-Security-Review.md:0:1:C-02"
+      - "x23:x23:1075:7:public-rpc-methods-and-consent-management"
+      - "x23:x23:720:10:off-chain-signature-schema-may-be-a-target-for-phishing"
