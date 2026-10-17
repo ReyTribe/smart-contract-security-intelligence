@@ -1,0 +1,1062 @@
+family: liquidation
+version: 1
+summary: >
+  Bugs in the mechanism that closes unhealthy positions: who is eligible, how
+  much debt may be repaid, how much collateral, bonus and fee is seized, who
+  pays and who receives, and what state is left afterwards. The recurring
+  failures are liquidations that pay the wrong amount (too much to the
+  liquidator, too little to the protocol, or profit to a self-liquidating
+  borrower), liquidations that cannot execute (reverts, borrower-controlled
+  blockers, no incentive, all-or-nothing size), and liquidations that leave
+  the system in a worse state (bad debt not written off, position not cleared,
+  health worsened).
+specialist_brief: >
+  Start from every entry point that closes or reduces someone else's position:
+  liquidate/liquidateCall/liquidatePosition/deleverageAccount/absorb/seize,
+  auction start/bid/settle, keeper-only liquidation, bad-debt and write-off
+  helpers. For each, write down (1) the eligibility predicate and compare it
+  with the predicate used when the position was opened or modified (same
+  thresholds, same price, same rounding, same inclusion of interest, pending
+  rewards and pending PnL); (2) the formula for collateral seized versus debt
+  repaid: base amount, bonus, penalty, protocol fee, caps against the
+  position's actual collateral, and the behaviour when the position is
+  underwater; (3) what the liquidator must pay and where that payment is
+  actually pulled from; (4) every external call or transfer on the path
+  (refund to borrower, NFT safeTransfer, ETH send, oracle read, pool
+  withdrawal) and whether the borrower or a third party can make it revert;
+  (5) every storage write the liquidation should make (borrower collateral,
+  borrower debt, global totals, liquidated flag, reward hooks, bad-debt
+  bookkeeping). Then try the adversarial roles: borrower liquidating himself,
+  borrower front-running with a tiny repay/transfer, liquidator choosing a
+  tiny or duplicated repay amount, liquidator choosing which collateral or
+  positions to take. Pure oracle staleness/decimals belongs to the oracle
+  specialist, interest-index bookkeeping outside liquidation to
+  lending-borrowing, PnL/funding math of perps to derivatives-perps.
+triggers:
+  - "liquidate( / liquidatePosition( / liquidationCall( / liquidateAccount("
+  - "deleverageAccount( / absorb( / seize( / seizeTokens"
+  - "liquidationBonus / liquidationIncentive / liquidationPenalty / liquidationFee"
+  - "closeFactor / maxLiquidatable / liquidationThreshold / liquidationRatio"
+  - "healthFactor / isSolvent / isLiquidatable / canLiquidate / maintenance("
+  - "badDebt / handleBadDebt / writeOff / socialize / redistribute"
+  - "DutchAuction / startAuction / bid( during liquidation"
+  - "warn( / flagShort / grace period before liquidation"
+variants:
+  - id: LIQ-01
+    name: Self-liquidation is profitable because the penalty or bonus is mis-applied
+    severity: high
+    root_cause: >
+      The collateral handed to the liquidator is computed from the gross repay
+      amount (or with a discount larger than the penalty), so the liquidator
+      receives more value than the debt he cancels. When the liquidator is
+      the borrower himself, the bonus that should compensate a third party
+      becomes free profit, or the protocol/buffer absorbs part of a loss the
+      borrower would otherwise bear.
+    preconditions:
+      - Liquidation is permissionless and does not forbid msg.sender == borrower (or a second account he controls).
+      - The value received by the liquidator exceeds the debt repaid plus fees the borrower would pay on a normal repay, or a protocol buffer pays the shortfall.
+    code_signals:
+      - "takeCollateral = repayAmount / discount computed before deducting liquidationPenalty"
+      - "penalty computed into a variable that is not used in the collateral formula"
+      - "LiquidationBuffer / insurance fund / vault topping up the liquidator reward when collateral is short"
+      - "no require(msg.sender != owner) and no check that the borrower is worse off than on repay()"
+    questions:
+      - For a liquidation repaying D of debt, what collateral value does the liquidator receive, and is the penalty subtracted before or after that is computed?
+      - If the borrower liquidates his own position, is his net result better than calling repay() plus withdraw()?
+      - When collateral is insufficient for the bonus, who pays the difference (protocol buffer, other depositors), and can the borrower capture it by self-liquidating?
+      - Can a borrower open a position at max LTV and make it liquidatable within one transaction (price tick, fee deduction) to harvest the bonus?
+    invariant: >
+      For every liquidation, collateral value transferred to the liquidator is
+      at most debt repaid times (1 + bonus) minus the protocol penalty, and a
+      borrower liquidating himself never ends with more value than by repaying.
+    false_positive_guards:
+      - The penalty is deducted from the repay amount before converting to collateral and exceeds the discount.
+      - Liquidation is restricted to a keeper/auction that cannot be the borrower, and the reward is not funded from shared buffers.
+      - The protocol explicitly allows self-liquidation and it is strictly worse than repaying.
+    exploit_scenario: >
+      A CDP vault sells collateral to liquidators at a 5% discount and intends
+      to charge a 10% penalty, but computes collateral from repayAmount before
+      the penalty. A user deposits collateral, borrows to the limit, waits
+      for a small price move, then liquidates himself from a second address,
+      buying his own collateral at a discount and keeping the borrowed funds;
+      repeated, the pool loses the discount each time.
+    poc_recipe:
+      - Deposit collateral and borrow at max LTV from account A.
+      - Move the mock oracle price just past the liquidation threshold.
+      - From account B (controlled by the same actor) call liquidate on A with the full debt.
+      - Assert combined balance of A and B (borrowed tokens + seized collateral - repay) exceeds the initial collateral value.
+    fix: >
+      Apply the penalty to the repay amount before computing collateral,
+      ensure penalty >= discount so self-liquidation is never profitable, and
+      do not fund the bonus from shared buffers for self-initiated
+      liquidations.
+    protocol_types: [lending, cdp, stablecoin]
+    examples:
+      - "code4rena:2024-07-loopfi-findings:0:1:H-02"
+      - "pashov:team/md/Hyperstable-security-review_2025-02-26.md:0:5:M-05"
+      - "code4rena:2023-01-astaria-findings:0:40:M-20"
+      - "code4rena:2024-04-dyad-findings:0:9:H-10"
+      - "x23:x23:1745:22:users-can-reduce-self-liquidation-fees-by-manipulating-the-swap"
+
+  - id: LIQ-02
+    name: Seized collateral computed from the wrong base or proportion
+    severity: high
+    root_cause: >
+      The amount of collateral released to the liquidator is derived from a
+      ratio that does not represent the share of the position actually paid
+      off: share of one debt token instead of total debt value, borrow part
+      without accrued interest, a subset of collateral, or a repay amount
+      that can be counted more than once (type(uint).max sentinel or
+      duplicate entries). The liquidator is overpaid or underpays.
+    preconditions:
+      - Positions can hold several debt tokens, several collateral buckets, or debt with an interest component.
+      - The seize formula uses a quantity other than the value of debt repaid relative to total debt value.
+    code_signals:
+      - "liqSize = pos.collateralSize * share / oldShare (per-debt-token share)"
+      - "callerReward / seize computed from userBorrowPart without accrued fees"
+      - "if (amt == type(uint256).max) amt = getBorrowsOf(...) inside a loop over caller-supplied arrays"
+      - "debtData[] / assetData[] arrays with no uniqueness or ordering check"
+      - "collateral percentage computed against private/pure collateral while payout includes normal collateral"
+    questions:
+      - When a position has multiple debts, is the fraction of collateral seized equal to value repaid / total debt value, or to the fraction of one debt token repaid?
+      - Can a caller list the same pool or asset twice in the repay/seize arrays, and does each entry count toward the allowed seize value?
+      - Does the debt figure used for the bonus include accrued interest and fees, consistently with the figure used for solvency?
+      - Is the collateral base used to compute the seize percentage the same set of balances that is actually transferred?
+    invariant: >
+      Value of collateral seized <= value of debt actually extinguished times
+      (1 + bonus), computed over the position's total debt and the same
+      collateral set that is transferred.
+    false_positive_guards:
+      - The position can only hold one debt token and one collateral token.
+      - Arrays are validated as strictly increasing by id, so duplicates revert.
+      - Seize is computed from amountPaid and getDebtValue(position) after repayment.
+    exploit_scenario: >
+      A position borrows 1 USDC and 1000 DAI against LP collateral. A
+      liquidator repays the entire 1 USDC debt; since share/oldShare for USDC
+      is 100%, the formula transfers 100% of the LP collateral to him while
+      the DAI debt remains, leaving the protocol with unbacked debt.
+    poc_recipe:
+      - Open a position with two debt tokens of very different size against one collateral.
+      - Make it liquidatable via the mock oracle.
+      - Liquidate by repaying only the small debt token in full (or pass duplicate repay entries).
+      - Assert collateral received by the liquidator is worth far more than the debt repaid times (1 + bonus).
+    fix: >
+      Compute the seize fraction as value repaid / total debt value of the
+      position, include interest in both sides, reject duplicate entries in
+      repay arrays, and validate seized value after all repayments are summed.
+    protocol_types: [lending, leveraged-yield, margin]
+    examples:
+      - "sherlock:2023-02-blueberry-judging:0:5:H-6"
+      - "sherlock:2024-08-sentiment-v2-judging:0:1:H-2"
+      - "code4rena:2024-02-wise-lending-findings:0:3:H-04"
+      - "code4rena:2023-07-tapioca-findings:0:20:H-21"
+
+  - id: LIQ-03
+    name: Bonus or fee not capped to the position's remaining collateral
+    severity: high
+    root_cause: >
+      The liquidation computes debtToCover * (1 + bonus) (plus fees) and
+      transfers or burns that amount without bounding it by the borrower's
+      actual collateral. When the position is between 100% and (100% +
+      bonus) collateralised, the transfer either underflows and reverts
+      (making exactly the positions that most need liquidation
+      unliquidatable) or pulls the excess from other users' collateral held
+      in the same contract.
+    preconditions:
+      - Collateral of all users is pooled in one contract or accounted by internal balances.
+      - Seize amount = repay value converted to collateral times (1 + bonus) with no min(…, userCollateral).
+    code_signals:
+      - "totalCollateralToRedeem = tokenAmountFromDebtCovered + bonusCollateral; _redeemCollateral(...)"
+      - "collateralBalance -= seized (checked math) or transfer(liquidator, seized) from a pooled contract"
+      - "fee = min(totalCollateral, ...) where totalCollateral is read before closing fees are debited"
+      - "adjustedDebtToBurn sent to transmuter without capping to account.collateralBalance"
+    questions:
+      - When the borrower's collateral is worth less than debt repaid times (1 + bonus), does the code revert, cap the amount, or take the excess from another balance?
+      - Is the collateral amount used for the cap read after all fees on this path have been debited?
+      - Is the seize transfer sourced from the borrower's own balance or from a pooled contract balance?
+      - If capped, does the debt cancelled shrink proportionally so the protocol does not cancel more debt than it covers?
+    invariant: >
+      A liquidation never moves more collateral than the liquidated position
+      owns, and any position below the liquidation threshold can be
+      liquidated.
+    false_positive_guards:
+      - Seized amount is min(computed, userCollateral) and the debt cancelled is reduced accordingly.
+      - Positions between 100% and 100%+bonus are routed to a bad-debt path that does not pay the bonus.
+    exploit_scenario: >
+      A stablecoin engine pays a fixed 10% bonus. ETH drops so a user's health
+      factor is 1.05: debtToCover in ETH times 1.1 exceeds his deposited ETH,
+      _redeemCollateral underflows and every liquidation reverts. The price
+      keeps falling and the position becomes pure bad debt. In a pooled
+      variant the transfer succeeds and takes other users' ETH.
+    poc_recipe:
+      - Create a position and move the oracle so collateral/debt is between 1 and 1 + bonus.
+      - Call liquidate for the full debt.
+      - Assert it reverts (DoS case), or assert the contract's other users' collateral sum decreased (pooled case).
+    fix: >
+      Cap seized collateral at the borrower's balance (after fees), reduce
+      the bonus or debt covered accordingly, and send the shortfall to an
+      explicit bad-debt path.
+    protocol_types: [lending, cdp, stablecoin]
+    examples:
+      - "x23:x23:814:16:liquidation-prevented-due-to-strict-liquidation-bonus"
+      - "x23:x23:1717:9:liquidate-fails-to-adjust-debttoburn-uses-others-collateral"
+      - "code4rena:2023-07-tapioca-findings:0:2:H-03"
+      - "sherlock:2023-05-perennial-judging:0:12:M-12"
+      - "sherlock:2024-12-numa-audit-judging:0:7:M-6"
+
+  - id: LIQ-04
+    name: Liquidation can leave the position less healthy or full reward with bad debt
+    severity: high
+    root_cause: >
+      There is no post-condition that the liquidated position is healthier
+      (or closed) afterwards. Liquidators choose the repay amount, the
+      collateral to receive, or the penalty is larger than the bonus math
+      assumes, so a liquidation can lower the health factor, enabling chained
+      liquidations beyond the close factor, or let the liquidator take a full
+      bonus while leaving an undercollateralised remainder as bad debt.
+    preconditions:
+      - Liquidator controls repay size (maxBorrowPart, repayAmount) and/or which collateral asset he receives.
+      - Bad-debt handling or reward reduction only triggers on a code path the liquidator can avoid.
+    code_signals:
+      - "if (collateralPartInAsset < borrowAmountWithBonus) { shrink reward } else { full reward } with caller-chosen repay amount"
+      - "liquidate(user, repaidDebt, receiveToken) with no health check after"
+      - "forceRemoveCollateral without solvency check in the liquidation path"
+      - "penalty = min(max(equity, reward), maxLoss)"
+    questions:
+      - After liquidation, is the borrower's health factor required to increase (or the position to be closed)?
+      - Can the liquidator choose a repay amount small enough to avoid the bad-debt branch while still taking the bonus?
+      - If the liquidator picks the highest collateral-factor asset to seize, does the position's weighted health go down and allow another round?
+      - Is the penalty taken from the liquidatee bounded by the bonus actually paid?
+    invariant: >
+      health(after) >= health(before) for any partial liquidation, and a
+      liquidation that leaves an insolvent remainder does not pay the full
+      bonus.
+    false_positive_guards:
+      - The protocol checks health after liquidation and reverts if it decreased.
+      - Partial liquidation is only allowed while collateral/debt > 1 + bonus, so each step improves health.
+    exploit_scenario: >
+      A market reduces the liquidator reward proportionally only when the
+      user's whole collateral cannot cover borrow+bonus. A liquidator repays a
+      tiny part so the branch is not hit, takes the full 10% bonus, and
+      repeats until the collateral is gone; the remaining debt is unbacked.
+    poc_recipe:
+      - Create a position with collateral/debt slightly above 1 but below 1 + bonus.
+      - Liquidate repeatedly with small repay amounts (or always receiving the highest-factor collateral).
+      - Record health factor after each step and the final debt with zero collateral.
+      - Assert health decreased and/or debt remains with no collateral while the liquidator received full bonus each time.
+    fix: >
+      Enforce that each liquidation improves health or fully closes the
+      position, compute bonus reduction from the post-liquidation state,
+      and fix the order in which collateral types are seized.
+    protocol_types: [lending, cdp, perps]
+    examples:
+      - "sherlock:2024-02-tapioca-judging:0:1:H-2"
+      - "x23:x23:1745:13:liquidationmanager-liquidate-allows-bonus-and-leaves-bad-debt"
+      - "code4rena:2024-02-wise-lending-findings:0:13:M-09"
+      - "code4rena:2022-10-inverse-findings:0:9:M-10"
+      - "x23:x23:1841:5:excessive-perp-liquidation-penalty-worsens-liquidatee-health"
+
+  - id: LIQ-05
+    name: All-or-nothing or exact-amount liquidation makes large positions unliquidatable
+    severity: high
+    root_cause: >
+      Liquidation must repay the entire debt, must reduce debt below a
+      minimum-borrow size, or must match the current debt to the wei (which
+      grows every second). Large positions exceed any liquidator's capital,
+      and min-borrow checks or underflow on overpayment make partial or full
+      liquidation revert, so underwater positions accumulate bad debt.
+    preconditions:
+      - Liquidate takes no amount parameter, or checkMinBorrow / exact-debt requirements apply on the liquidation path.
+      - Debt accrues continuously or can be split across currencies so the required amount is unpredictable or huge.
+    code_signals:
+      - "liquidate(id) burning dyad.mintedDyad(id) in full"
+      - "checkMinBorrow = true inside deleverageAccount / liquidation"
+      - "calcDecrease(deltaDebt, ...) underflows when repayAmount * penalty > totalDebt"
+      - "no clamp: if (deltaDebt > maxRepayment) deltaDebt = maxRepayment"
+    questions:
+      - Can a liquidator repay any amount between 1 and the max, or only the whole debt?
+      - Does the liquidation path enforce a minimum-borrow or minimum-position check that a partially liquidated position cannot satisfy?
+      - If the liquidator passes more than the debt at execution time, is it clamped or does it revert?
+      - Can a borrower split debt across currencies/positions so each liquidation hits the min-borrow check?
+    invariant: >
+      Any unhealthy position can be reduced by a liquidator with bounded
+      capital, and overpayment is clamped rather than reverting.
+    false_positive_guards:
+      - Flash loans of the debt asset are available in sufficient size and the protocol has no cap on them (still note whale positions above flash-loan liquidity).
+      - Repay amounts are clamped to current debt and min-borrow checks are skipped for liquidations.
+    exploit_scenario: >
+      A stablecoin vault allows only full liquidation. A whale mints 50M of
+      the stablecoin; when his collateral ratio drops, no liquidator holds or
+      can borrow 50M, so the position sinks into bad debt that depegs the
+      token.
+    poc_recipe:
+      - Open a very large position (or one whose debt is just above min borrow in two currencies).
+      - Make it liquidatable.
+      - Attempt liquidation with a partial amount and with the exact debt fetched one block earlier (vm.warp a few seconds).
+      - Assert both revert while the position remains unhealthy.
+    fix: >
+      Support partial liquidation with collateral paid pro rata, clamp
+      repay to current debt, and only require min-borrow on the remaining
+      debt when it is non-zero, or allow full close below min borrow.
+    protocol_types: [lending, cdp, stablecoin, leveraged-vault]
+    examples:
+      - "code4rena:2024-04-dyad-findings:0:1:H-02"
+      - "sherlock:2023-03-notional-judging:0:9:H-10"
+      - "sherlock:2023-03-notional-judging:0:8:H-9"
+      - "code4rena:2024-07-loopfi-findings:0:10:H-11"
+
+  - id: LIQ-06
+    name: Borrower front-runs liquidation with a cheap state change that blocks it
+    severity: high
+    root_cause: >
+      Liquidation depends on state the borrower can cheaply change right
+      before it executes: the exact debt (a 1-wei repay makes the
+      liquidator's full repay underflow), a warning/grace flag that a tiny
+      self-liquidation clears, a nonce embedded in the liquidation proof,
+      or the position's owner/id (transferring ownership or the position NFT
+      cancels the record the liquidator targets).
+    preconditions:
+      - Liquidation reverts when the parameters the liquidator signed/calculated no longer match exactly.
+      - The borrower (or anyone) can perform the changing action while unhealthy.
+    code_signals:
+      - "repay with no minimum amount and liquidation that reverts if repayAmount > debt"
+      - "liquidate() clearing warn/strain slot without re-checking health"
+      - "nonce incremented by user actions and required in the liquidation signature"
+      - "transferShortRecord / transferAccountOwnership callable while position is unhealthy"
+      - "liquidate(1 wei) allowed and resets interest bookkeeping"
+    questions:
+      - Which values passed to liquidate() (amount, nonce, owner, position id) can the borrower change in a front-running transaction?
+      - Does a partial or 1-wei liquidation/repay reset a timer, flag or warning that the next liquidation requires?
+      - Can an unhealthy position be transferred, re-keyed or re-created?
+      - Does liquidate clamp the repay amount to the current debt?
+    invariant: >
+      No action available to an unhealthy borrower can make a pending valid
+      liquidation revert or reset its preconditions.
+    false_positive_guards:
+      - Repay amount is clamped to current debt and the liquidation re-reads state on execution.
+      - Transfers and nonce-changing actions are blocked while the account is unhealthy or flagged.
+      - Warning status is cleared only when the account is healthy after the action.
+    exploit_scenario: >
+      A lending vault requires liquidators to pass repayAmount, and the
+      debt-decrease math underflows if it exceeds the current debt. The
+      borrower watches the mempool and front-runs every full liquidation with
+      a 1-wei repay, so each liquidation reverts while the position keeps
+      sinking.
+    poc_recipe:
+      - Make a position liquidatable and compute the liquidator's full repay amount.
+      - As the borrower, repay 1 wei (or transfer the position, bump the nonce, self-liquidate 1 wei).
+      - Execute the liquidator's prepared transaction.
+      - Assert it reverts and the position is still unhealthy.
+    fix: >
+      Clamp repay to current debt, re-evaluate eligibility from on-chain
+      state, block transfers/ownership changes and nonce bumps while
+      unhealthy, and clear warnings only on a healthy result.
+    protocol_types: [lending, cdp, perps, margin]
+    examples:
+      - "code4rena:2024-07-loopfi-findings:0:5:H-06"
+      - "code4rena:2023-12-initcapital-findings:0:0:H-01"
+      - "sherlock:2023-10-aloe-judging:0:0:H-1"
+      - "sherlock:2023-06-symmetrical-judging:0:6:H-7"
+      - "x23:x23:1148:15:liquidation-avoidance-by-front-running-liquidatecreditaccount-with-ownership-transfer"
+      - "x23:x23:871:81:owner-of-a-bad-shortrecord-can-front-run-flagshort-and-liquidatesecondary-to-prevent-liquidation"
+
+  - id: LIQ-07
+    name: Liquidation depends on a transfer, callback or approval the borrower controls
+    severity: high
+    root_cause: >
+      The liquidation path pushes something to the borrower (leftover
+      collateral, a Uniswap NFT via safeTransferFrom, native ETH, a token
+      that can blacklist) or pulls from him via transferFrom/burnFrom using
+      his allowance. A borrower who is a contract (or EIP-7702 delegated
+      EOA), revokes approval, or gets blacklisted makes every liquidation
+      revert.
+    preconditions:
+      - The liquidation transaction performs a push transfer or callback to the borrower, or relies on his ERC20 allowance.
+      - The borrower can choose his address type, approval, or blacklist status.
+    code_signals:
+      - "nonfungiblePositionManager.safeTransferFrom(address(this), owner, tokenId) in _cleanUpLoan"
+      - "unwrapWETH / payable(borrower).call{value: x}('') with require(success)"
+      - "token.transferFrom(borrower, ...) or burnFrom(borrower, ...) in liquidate"
+      - "refundWithCheck(borrower, ...) on USDC/USDT"
+    questions:
+      - Which transfers or calls in the liquidation path have the borrower as recipient or source?
+      - Can the borrower make that call revert (reject ETH, revert in onERC721Received, revoke allowance, get blacklisted)?
+      - Is the collateral held by the protocol so liquidation needs no borrower cooperation?
+      - Are leftovers credited to a claimable balance instead of pushed?
+    invariant: >
+      Liquidation succeeds regardless of the borrower's code, approvals or
+      token-level blacklist status.
+    false_positive_guards:
+      - Leftovers are recorded as claimable and pulled later; NFTs use transferFrom (not safe) or are returned in a separate call.
+      - Collateral is escrowed in a protocol contract and moved via internal accounting.
+    exploit_scenario: >
+      A lending protocol returns the Uniswap V3 LP NFT to the borrower with
+      safeTransferFrom during liquidation. The borrower opened the loan from
+      a contract whose onERC721Received reverts while it is unhealthy, so no
+      one can liquidate it and lenders absorb the loss.
+    poc_recipe:
+      - Deploy a borrower contract that reverts in receive()/onERC721Received or revokes approval.
+      - Open a position from it and push it underwater.
+      - Call liquidate from a third party.
+      - Assert revert and that the position remains open.
+    fix: >
+      Escrow collateral, avoid push transfers to the borrower in the
+      liquidation path, use pull-based claims for leftovers, and transfer
+      wrapped tokens instead of native ETH.
+    protocol_types: [lending, nft-lending, margin]
+    examples:
+      - "code4rena:2024-03-revert-lend-findings:0:5:H-06"
+      - "x23:x23:1148:16:liquidation-avoidance-through-rejecting-native-ether-transfers"
+      - "code4rena:2023-12-particle-findings:0:0:H-01"
+      - "x23:x23:2622:1:h-01-liquidationmanager_liquidateposition-liquidation-can-be-pushed-to-baddebt-by-using-eip-7702-griefing-attack"
+      - "x23:x23:1107:8:liquidating-is-not-possible-if-the-borrower-do-not-approve-enough-tokens"
+      - "x23:x23:794:4:c05-denial-of-service-vulnerability"
+
+  - id: LIQ-08
+    name: Attacker-inflatable state makes liquidation run out of gas or fail a precondition
+    severity: high
+    root_cause: >
+      Liquidation iterates over per-account lists (positions, NFTs,
+      collateral tokens) that the account owner can grow without bound, or
+      requires the liquidator's account to satisfy a property (cash-only
+      balance) that anyone can break by sending it dust assets. The attacker
+      inflates the list or poisons the bidder, and liquidation reverts.
+    preconditions:
+      - An unbounded loop over user-controlled data in liquidation, or a liquidator-side check that third parties can falsify by depositing.
+    code_signals:
+      - "for (i < positionIdList.length) in liquidate / burn all positions"
+      - "erc721ByContract[account][token].push(id) with no cap"
+      - "_ensureBidderCashBalance / require(only cash asset) on the bidder"
+      - "deposit(recipient) without recipient approval"
+    questions:
+      - Which loops in liquidation iterate over data the borrower can append to, and what bounds them?
+      - What is the gas cost of liquidation at the maximum list size the borrower can create cheaply?
+      - Can a third party send assets or positions into the liquidator's account and make its bid revert?
+    invariant: >
+      Liquidation cost is bounded independently of borrower-chosen list
+      lengths, and liquidators cannot be blocked by unsolicited deposits.
+    false_positive_guards:
+      - Lists are capped (e.g. max 32 positions) at insertion.
+      - Deposits into another account require that account's approval.
+    exploit_scenario: >
+      An options account mints thousands of dust positions; liquidation must
+      burn all positions in one call and exceeds the block gas limit, so the
+      underwater account can never be liquidated.
+    poc_recipe:
+      - From the borrower, create N dust positions/NFT deposits in a loop (or deposit 1 wei of a non-cash asset into the liquidator's account).
+      - Make the account liquidatable.
+      - Call liquidate with gas limit = block gas limit and assert out-of-gas/revert.
+    fix: >
+      Cap per-account list sizes, allow batched liquidation, and require
+      recipient approval for deposits into another account.
+    protocol_types: [options, margin, perps, lending]
+    examples:
+      - "x23:x23:1264:12:liquidation-can-be-avoided-due-to-unbounded-position-list"
+      - "pashov:team/md/SharwaFinance-security-review.md:0:3:C-04"
+      - "x23:x23:1550:1:bids-can-be-blocked-by-depositing-tokens-to-liquidator"
+      - "x23:x23:1367:5:bids-can-be-blocked-by-sending-option-to-liquidator"
+
+  - id: LIQ-09
+    name: Seized collateral cannot be paid out because liquidity was lent or withdrawn
+    severity: high
+    root_cause: >
+      Liquidation pays the liquidator in the underlying collateral token from
+      a shared reserve that other users can borrow or withdraw, or the pool
+      enforces a minimum-reserve/dust check. When the reserve is empty, or
+      when the liquidated user is the last liquidity holder, the payout
+      reverts and liquidation is impossible. A variant pulls the bad-debt
+      payment from the wrong account.
+    preconditions:
+      - Collateral deposits are also lendable/withdrawable liquidity, or removal is gated by a reserve floor.
+      - Liquidation pays out underlying rather than transferring the collateral claim (aToken/LP share).
+    code_signals:
+      - "_safeTransfer(supplyToken, liquidator, supplyOutput) from a pool that only keeps minReserve"
+      - "require(reserve0 >= DUST && reserve1 >= DUST) in removeLiquidity called by liquidation"
+      - "safeTransferFrom(address(market), ...) where the liquidator should pay"
+    questions:
+      - Is the token sent to the liquidator always available, or can borrowers and withdrawers drain it first?
+      - Can the liquidator receive the collateral as a share/claim token instead of underlying?
+      - Does a reserve floor or dust check revert when the last position is liquidated?
+      - When remaining margin is negative, from which address is the shortfall pulled?
+    invariant: >
+      A liquidatable position can always be liquidated regardless of the pool's
+      free liquidity.
+    false_positive_guards:
+      - The liquidator receives collateral shares (aTokens, LP tokens) which do not require free liquidity.
+      - A fallback lets the liquidator receive shares when underlying is short.
+    exploit_scenario: >
+      In a two-token lending pair, a borrower supplies DAI and borrows almost
+      all the WETH. WETH rises; the position is liquidatable but liquidation
+      must send WETH supply tokens' underlying to the liquidator and the pair
+      holds only minReserve, so every liquidation reverts.
+    poc_recipe:
+      - Supply collateral from user A; let user B borrow or withdraw the collateral asset's liquidity until only the floor remains.
+      - Make A liquidatable and call liquidate.
+      - Assert revert due to insufficient balance / dust check.
+    fix: >
+      Pay liquidators in collateral share tokens, keep collateral segregated
+      from lendable liquidity, allow full removal of the last liquidity, and
+      pull shortfalls from the liquidator.
+    protocol_types: [lending, cdp]
+    examples:
+      - "code4rena:2021-07-wildcredit-findings:0:2:H-03"
+      - "sherlock:2024-06-new-scope-judging:0:2:H-3"
+      - "code4rena:2024-01-salty-findings:0:9:M-04"
+      - "code4rena:2024-05-predy-findings:0:3:H-04"
+
+  - id: LIQ-10
+    name: Liquidation path reverts on an edge case or a failing dependency
+    severity: high
+    root_cause: >
+      Code reached only during liquidation divides by a value that becomes
+      zero after full liquidation, subtracts amounts that can exceed the
+      balance (fees larger than PnL, profit larger than counterparty
+      allocation), calls an oracle or vol feed that can revert, or calls an
+      external position manager that reverts on a degenerate collateral
+      (zero-liquidity NFT, paused collateral). One revert blocks all
+      liquidations of that position or market.
+    preconditions:
+      - Liquidation unconditionally calls helper math or external contracts that have revert conditions reachable by normal or adversarial state.
+    code_signals:
+      - "x / usdValueOfTokens(..., 0) after full cover"
+      - "netAmount = pnl - feesUSD; allocated -= amount without min()"
+      - "require(rate > 0) in updateExchangeRate called from liquidate despite comment 'oracle can fail'"
+      - "positionManager.decreaseLiquidity on a position with liquidity == 0"
+      - "collateralValid(collateral) required in liquidate"
+    questions:
+      - For each subtraction and division in the liquidation path, can the right-hand side exceed or equal the left/zero after a full or partial liquidation?
+      - If the oracle, vol feed or external manager reverts, does liquidation fall back to a cached value or revert?
+      - Can a user deposit a degenerate collateral (zero liquidity, 0 amount) that makes unwrapping revert?
+      - Does pausing/delisting a collateral also block its liquidation?
+    invariant: >
+      Liquidation of an eligible position never reverts due to arithmetic
+      edge cases or the state of non-essential dependencies.
+    false_positive_guards:
+      - Every subtraction is clamped (min) and zero-denominator cases short-circuit.
+      - The external call is wrapped in try/catch with a safe fallback.
+    exploit_scenario: >
+      A borrower deposits a Uniswap V3 position with zero liquidity as
+      collateral. Liquidation calls decreaseLiquidity(0), which reverts in
+      the position manager, so the borrower's account is permanently
+      unliquidatable.
+    poc_recipe:
+      - Construct the edge state (full liquidation leaving zero obligation, fees > pnl, zero-liquidity NFT, oracle returning 0, paused collateral).
+      - Make the account liquidatable and call liquidate.
+      - Assert revert with the arithmetic/dependency error.
+    fix: >
+      Clamp subtractions, short-circuit zero cases, use cached prices when
+      the oracle fails, validate collateral on deposit, and keep liquidation
+      available when a collateral is paused.
+    protocol_types: [lending, perps, options, margin]
+    examples:
+      - "x23:x23:1182:13:liquidations-fail-with-division-by-zero-errors"
+      - "code4rena:2023-07-tapioca-findings:0:36:H-37"
+      - "code4rena:2021-09-wildcredit-findings:0:1:H-02"
+      - "sherlock:2023-06-symmetrical-judging:0:7:H-8"
+      - "pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:8:H-06"
+      - "sherlock:2022-11-isomorph-judging:0:5:H-6"
+      - "x23:x23:1367:6:denial-of-service-dos-during-manager-health-checks-affects-liquidations"
+
+  - id: LIQ-11
+    name: Dust positions too small to be worth liquidating
+    severity: medium
+    root_cause: >
+      No minimum position or debt size is enforced on open, adjust, partial
+      repay or partial liquidation, so positions can exist whose liquidation
+      bonus is smaller than gas. Rational liquidators skip them; collectively
+      they become bad debt, and an attacker can mass-produce them.
+    preconditions:
+      - minDebt/minCollateral is zero, configurable to zero, or not enforced on every path that reduces a position.
+      - Liquidator reward is proportional to position size with no fixed gas compensation.
+    code_signals:
+      - "minLoanSize = 0 / MIN_NET_COLL only checked on open"
+      - "_liquidateCDPPartially without post-check on remaining collateral"
+      - "deposit(1 wei) allowed and mint at 150% CR"
+    questions:
+      - Which paths (borrow, adjust, repay, partial liquidation, redemption) can leave a position below the minimum size, and which check it?
+      - At realistic gas prices, what is the smallest position whose liquidation is profitable?
+      - Is a fixed gas compensation reserved at open time and paid to the liquidator?
+    invariant: >
+      Every open position is at least the minimum size at which liquidation is
+      profitable, after every operation.
+    false_positive_guards:
+      - Minimum debt is enforced after every state change, and partial liquidation must either close the position or leave at least the minimum.
+      - A fixed liquidation reserve paid by the borrower covers gas.
+    exploit_scenario: >
+      Borrowing has no minimum; an attacker opens thousands of tiny loans at
+      max LTV on a chain with cheap gas. A price move makes them all
+      underwater; no liquidator acts because each bonus is below gas cost,
+      and the pool records the shortfall as lender losses.
+    poc_recipe:
+      - Open a position with debt of a few wei/dollars (or partially liquidate one down to that size).
+      - Make it liquidatable and compute liquidator profit = bonus value.
+      - Assert profit < gasUsed * a realistic gas price, and that no path rejected the dust position.
+    fix: >
+      Enforce a minimum debt and collateral after every operation, require
+      partial liquidations to leave at least the minimum or close fully, and
+      reserve a fixed gas compensation per position.
+    protocol_types: [lending, cdp, stablecoin]
+    examples:
+      - "x23:x23:1454:7:lack-of-minimum-debt-requirement-causes-bad-debt"
+      - "x23:x23:814:27:no-incentive-to-liquidate-small-positions"
+      - "x23:x23:810:26:dust-cdps-redeem-liquidation-unprofitable"
+      - "code4rena:2024-03-revert-lend-findings:0:8:M-03"
+      - "code4rena:2024-04-dyad-findings:0:14:M-05"
+
+  - id: LIQ-12
+    name: Liquidator incentive missing, mis-priced or wiped out
+    severity: medium
+    root_cause: >
+      The liquidator's compensation is computed on the wrong base (fee taken
+      from the whole seized amount instead of the profit), priced at an
+      average/oracle price that differs from the price at which he must
+      unwind, capped at collateral that can be worth less than the debt, or
+      simply absent. Liquidations become unprofitable and unhealthy positions
+      persist.
+    preconditions:
+      - Liquidation is permissionless and relies on economic incentive.
+      - The incentive formula can reach zero or negative under plausible conditions.
+    code_signals:
+      - "liquidationFee.mulDiv(seized, 1e18) charged on the whole seized amount"
+      - "all remaining collateral returned to the borrower on liquidation"
+      - "incentive computed at TWAP while swap executes at spot"
+      - "auction price capped at vault collateral"
+      - "no minCollateralOut parameter for the liquidator"
+    questions:
+      - For a position just past the threshold, what is the liquidator's net profit after protocol fee, swap and gas?
+      - Is the protocol fee charged on the liquidator's profit or on the gross seized collateral?
+      - Is the incentive priced at the same price the liquidator realises?
+      - Can the liquidator protect himself with a minimum-collateral-out parameter?
+    invariant: >
+      For any position eligible for liquidation and not yet underwater, the
+      liquidator's net profit is strictly positive.
+    false_positive_guards:
+      - Liquidation is performed by a protocol keeper or backstop pool that does not need profit.
+      - The fee is taken only from the bonus portion.
+    exploit_scenario: >
+      A margin protocol pays liquidators collateral equal to debt times 1.1
+      but then takes a 30% protocol fee from the whole seized amount, so the
+      liquidator receives 0.77 of debt value for repaying 1.0; no one
+      liquidates and the pool absorbs the losses.
+    poc_recipe:
+      - Make a position just liquidatable.
+      - Liquidate it and compute value received minus value paid for the liquidator.
+      - Assert the result is negative (or zero) under default parameters.
+    fix: >
+      Charge protocol fees only on the liquidator's profit, price the
+      incentive at the execution price, guarantee a minimum bonus funded at
+      open time, and add a minimum-out parameter.
+    protocol_types: [lending, margin, options, perps]
+    examples:
+      - "sherlock:2024-08-sentiment-v2-judging:0:4:M-2"
+      - "x23:x23:697:21:no-incentive-or-penalty-for-liquidation"
+      - "sherlock:2023-10-aloe-judging:0:7:M-4"
+      - "x23:x23:172:0:adverse-market-conditions-can-eliminate-liquidation-incentives"
+      - "code4rena:2023-03-polynomial-findings:0:15:M-02"
+
+  - id: LIQ-13
+    name: Liquidation fee or penalty bypassed, double-charged or mis-routed
+    severity: medium
+    root_cause: >
+      The protocol's share of a liquidation is computed after the liquidator
+      has already received the collateral (so he can return the minimum),
+      skipped when the borrower's balance is short, not deducted when
+      collateral is burned, charged twice, computed against the wrong cap,
+      or sent to an account that cannot use it.
+    preconditions:
+      - The liquidation charges a protocol fee/penalty in addition to the liquidator bonus.
+    code_signals:
+      - "callerShare / protocol fee derived from returnedShare - borrowShare where the liquidator controls returnedShare"
+      - "if (escrow.balance() >= liquidationFee) pay fee else skip"
+      - "withdrawCollateral(actualCollateralToLiquidate) without liquidationProtocolFeeAmount"
+      - "_pickUpPlatformFees called twice on the same fees"
+      - "fee transferred to a yieldBox/Penrose account with no sweep"
+    questions:
+      - Can the liquidator influence the quantity from which the protocol fee is computed?
+      - When the borrower cannot cover the full fee, is the remainder taken or the fee waived?
+      - Are total collateral removed from the borrower and total collateral distributed (liquidator + fee) equal?
+      - Is the fee reachable by its intended recipient after collection?
+    invariant: >
+      collateral removed from the borrower == collateral to liquidator +
+      protocol fee, and the fee equals the configured rate applied to its
+      documented base.
+    false_positive_guards:
+      - The fee is computed from the seized collateral before any liquidator-controlled swap.
+      - Partial fee payment is intended and documented.
+    exploit_scenario: >
+      A market sends the full collateral plus bonus to the liquidator's
+      receiver for swapping and computes the protocol fee as the surplus he
+      returns above the debt. The liquidator returns exactly the debt, so
+      the protocol fee and caller share are zero while he keeps the whole
+      bonus.
+    poc_recipe:
+      - Configure a non-zero liquidation fee and make a position liquidatable.
+      - Liquidate with a swapper that returns exactly the debt amount (or with borrower escrow slightly below the fee).
+      - Assert protocol fee balance did not increase while the liquidator received the bonus.
+      - Separately assert sum of borrower collateral decrease equals liquidator receipt plus fee.
+    fix: >
+      Compute and take protocol fees from seized collateral before handing
+      it to the liquidator, take the remaining balance when the fee cannot be
+      covered, burn/withdraw collateral including the fee, and route fees to
+      a claimable account.
+    protocol_types: [lending, cdp, margin]
+    examples:
+      - "sherlock:2024-02-tapioca-judging:0:2:H-3"
+      - "code4rena:2022-10-inverse-findings:0:5:M-06"
+      - "sherlock:2024-06-new-scope-judging:0:4:H-5"
+      - "pashov:team/md/Wagmi-security-review.md:0:0:M-01"
+      - "code4rena:2024-06-size-findings:0:2:H-03"
+      - "sherlock:2024-02-tapioca-judging:0:14:H-15"
+      - "sherlock:2023-02-gmx-judging:0:46:M-26"
+
+  - id: LIQ-14
+    name: Eligibility check inconsistent with the open/borrow check or mis-scaled
+    severity: high
+    root_cause: >
+      The predicate that allows a position to be opened or modified differs
+      from the predicate used to liquidate it: a different threshold (no gap
+      between max LTV and liquidation threshold), a missing factor, different
+      rounding/boundary (< vs <=), wrong precision, an admin multiplier that
+      can exceed the underlying protocol's threshold, or the wrong parameter
+      passed as hypothetical borrow. Healthy positions get liquidated
+      instantly, or unhealthy ones cannot be.
+    preconditions:
+      - Separate code computes "is safe" for borrow/modify and "is liquidatable" for liquidate, or eligibility uses a configurable factor.
+    code_signals:
+      - "_modifyPosition checks debt <= collateral * spot while liquidate multiplies by liquidationThreshold"
+      - "borrowLTV == liquidationLTV"
+      - "canLiquidate: collateral < min vs maxLiquidatableDebt: safetyRatio > 1e18"
+      - "healthFactor computed without * 1e18 but compared to 1e18"
+      - "ltFactor > 10000 allowed"
+      - "getHypotheticalAccountLiquidity(account, token, 0, payload.amount) with seize amount as borrow"
+    questions:
+      - Write the opening/borrow safety predicate and the liquidation predicate side by side; are they the same function of collateral, debt, price and threshold?
+      - Is there a buffer between the maximum borrow LTV and the liquidation threshold?
+      - At equality (ratio exactly at threshold), do view helpers and the liquidation function agree?
+      - What precision does each side of the health comparison have?
+      - Can a configurable multiplier make the threshold exceed what the underlying venue enforces?
+    invariant: >
+      A position accepted as safe by any open/modify path is not liquidatable
+      at the same price, and every position below the threshold is
+      liquidatable.
+    false_positive_guards:
+      - Both paths call the same isHealthy() with the same inputs and the borrow threshold is strictly below the liquidation threshold.
+    exploit_scenario: >
+      A pool lets users borrow while debt <= collateral * spot, but liquidates
+      when collateral * spot * liquidationThreshold < debt. A bot watches
+      for new max-LTV borrows and liquidates them in the next block, seizing
+      the bonus from users who were told their position was safe.
+    poc_recipe:
+      - Open a position at the maximum allowed by the borrow/modify check.
+      - Without moving the price, call the liquidation eligibility function or liquidate.
+      - Assert the position is liquidatable (or, for the reverse case, push the price below threshold and assert liquidate reverts).
+    fix: >
+      Use one health function for both paths, keep borrow LTV strictly below
+      the liquidation threshold, align boundary comparisons and precision,
+      and bound configurable threshold multipliers.
+    protocol_types: [lending, cdp, perps, options]
+    examples:
+      - "pashov:team/md/IonProtocol-security-review.md:0:7:M-06"
+      - "code4rena:2023-03-polynomial-findings:0:22:M-09"
+      - "x23:x23:1209:20:missing-gap-between-borrow-ltv-and-liquidation-threshold"
+      - "x23:x23:2971:14:precision-issue-in-health-factor-calculation"
+      - "x23:x23:1941:15:h-05-ltfactor-gt-10000-prevents-liquidation"
+      - "x23:x23:1841:13:liquidation-threshold-mismatch-enables-spot-liquidation-evasion"
+      - "sherlock:2025-05-lend-audit-contest-judging:0:21:H-22"
+
+  - id: LIQ-15
+    name: Health evaluated on stale or incomplete position state at liquidation time
+    severity: high
+    root_cause: >
+      The liquidation check or seize calculation runs before pending state is
+      folded in: interest not accrued to the global index, an earnings
+      accumulator not distributed to the liquidatee's shares, pending rewards
+      mis-valued, pending intent/order PnL or collateral deductions
+      ignored. Healthy accounts are liquidated, unhealthy ones escape, or
+      collateral is left behind after "full" seizure.
+    preconditions:
+      - The value of collateral or debt depends on lazily-updated accumulators or pending orders.
+      - liquidate() does not call the same accrue/settle routine as other entry points before evaluating health.
+    code_signals:
+      - "_accrueAccountInterest without accrue/updateCumulativeRate first"
+      - "totalAssets() excluding earningsAccumulator in checkLiquidation"
+      - "pendingRewards() of a wrapper used in health but returning wrong tokens"
+      - "InvariantLib.validate(protected) using collateral without pending guarantees"
+    questions:
+      - Which accumulators (interest index, earnings, rewards, pending PnL) affect this position's collateral or debt, and are all updated before eligibility and seize amounts are computed?
+      - Does the health check used for liquidation include the same pending adjustments as the one used for opening orders?
+      - After a seize-all liquidation, can the liquidatee withdraw value that appeared only after accrual?
+    invariant: >
+      Liquidation decisions and amounts are computed on fully accrued state
+      identical to what the next state-changing call would observe.
+    false_positive_guards:
+      - The liquidate function is wrapped in the same accrue/settle modifier as other entry points.
+      - Pending amounts are immaterial by design (e.g. updated every block by a keeper and bounded).
+    exploit_scenario: >
+      A market liquidates "all available collateral" computed from
+      totalAssets(), which excludes not-yet-accrued lender earnings. After
+      the liquidation and bad-debt handling, the accumulator is distributed
+      and the liquidatee's shares are worth more again, letting him withdraw
+      collateral that should have covered his debt.
+    poc_recipe:
+      - Let interest/earnings/pending PnL accrue without any interaction (vm.warp).
+      - Call liquidate as the first interaction.
+      - Compare the eligibility/seized amounts with those computed after explicitly calling the accrue/settle function first.
+      - Assert the results differ in a way that wrongly liquidates or leaves value with the liquidatee.
+    fix: >
+      Accrue all global and account accumulators and settle pending orders
+      at the start of liquidate, and use the same health function with
+      pending adjustments as order placement.
+    protocol_types: [lending, perps, leveraged-yield]
+    examples:
+      - "code4rena:2021-07-wildcredit-findings:0:1:H-02"
+      - "sherlock:2024-04-interest-rate-model-judging:0:10:M-9"
+      - "sherlock:2023-04-blueberry-judging:0:11:H-12"
+      - "sherlock:2025-01-perennial-v2-4-update-judging:0:5:M-2"
+      - "sherlock:2025-01-perennial-v2-4-update-judging:0:0:H-1"
+
+  - id: LIQ-16
+    name: Liquidator-supplied actions not constrained during liquidation
+    severity: critical
+    root_cause: >
+      Liquidation lets the liquidator submit an order, a multicall, a set of
+      positions to close, or a callback, and skips the normal margin checks
+      because the account is "protected". If the action is not constrained
+      to strictly reduce the liquidated position (or external calls are
+      allowed before value is measured), the liquidator can enlarge the
+      position, inject balances that distort loss accounting, or liquidate
+      a hand-picked subset to inflate the counterparty's PnL.
+    preconditions:
+      - Liquidation accepts liquidator-chosen orders, position lists or multicall data.
+      - Collateral/size invariants are skipped for the protected account.
+    code_signals:
+      - "if (protected && (!closable.isZero() || ...)) without newOrder.magnitude <= latest magnitude"
+      - "totalValue computed before _multicall() in liquidateCreditAccount"
+      - "liquidatePositionsPartyB(partyB, quoteIds[]) with caller-selected quotes"
+      - "managerData external calls during submitTransfer before risk checks"
+    questions:
+      - What can the liquidator change on the account besides closing it, and is the order required to only decrease exposure?
+      - Are values used for loss/fee accounting computed after all liquidator-controlled external calls?
+      - Can the liquidator choose a subset of positions such that intermediate state benefits a related account?
+      - Can liquidation be started or completed re-entrantly during another account operation?
+    invariant: >
+      During liquidation, the liquidated account's absolute position only
+      decreases and all accounting is computed after liquidator actions.
+    false_positive_guards:
+      - The liquidation order is constructed by the protocol (full close) with no liquidator input.
+      - External calls are disallowed in the liquidation multicall.
+    exploit_scenario: >
+      A perps market lets the liquidator submit an order for a protected
+      account and only checks that the closable amount is zero. An attacker
+      liquidates an account whose close is already pending and submits an
+      order that opens a 2^62-1 position; the opening fee credited to makers
+      exceeds the market's collateral and the attacker's maker account
+      withdraws everything.
+    poc_recipe:
+      - Make an account liquidatable (with a pending close if required by the bypass).
+      - Call the liquidation entry with an order that increases the position (or a multicall that donates tokens before measurement).
+      - Assert the position grew / reported loss exceeds the true loss, and an attacker account can withdraw more than deposited.
+    fix: >
+      Require liquidation orders to strictly reduce the position toward
+      zero, compute value after any allowed calls (or forbid them), and
+      liquidate all of a counterparty's positions atomically or freeze
+      related accounts until done.
+    protocol_types: [perps, margin, credit-account]
+    examples:
+      - "sherlock:2023-10-perennial-judging:0:0:H-1"
+      - "sherlock:2025-01-perennial-v2-4-update-judging:0:3:H-4"
+      - "x23:x23:1148:17:liquidators-can-manipulate-pools-profit-or-loss-values"
+      - "sherlock:2023-06-symmetrical-judging:0:1:H-2"
+      - "x23:x23:1367:13:funds-can-be-drained-from-the-protocol-by-liquidating-an-account-during-an-asset-transfer"
+
+  - id: LIQ-17
+    name: Liquidated position not fully cleared or still usable afterwards
+    severity: high
+    root_cause: >
+      One liquidation branch omits storage writes that other paths perform:
+      the liquidated flag, the borrower's deposit/collateral balance (only
+      the locked part is reduced), the global borrow total, reward/staking
+      hooks, or the "is liquidated" gate on borrow. The borrower can
+      withdraw seized collateral, keep earning rewards, keep borrowing, or
+      global totals drift.
+    preconditions:
+      - More than one liquidation type/branch exists, or liquidation reuses only part of the close-position bookkeeping.
+    code_signals:
+      - "liquidationType1 sets depositDetail.liquidated = true but liquidationType2 does not"
+      - "Seize: userDepositFrom.lockedAmount -= amount without depositAmount -= amount"
+      - "userBorrowPart[user] -= x without totalBorrow.elastic/base update"
+      - "position closed without onDecreasePosition hooks"
+      - "utilize() with no isLiquidated / health check"
+    questions:
+      - List every storage field written by a normal close/repay; which of them does each liquidation branch write?
+      - After liquidation, can the borrower still withdraw, borrow, claim rewards or repay against the old position?
+      - Are global totals (totalBorrow, totalCollateral, staking totals) updated with the same deltas as the per-user fields?
+    invariant: >
+      After liquidation, the borrower's claims on seized collateral, rewards
+      and borrowing capacity are exactly those of a position with the
+      remaining balances, and global totals equal the sum of positions.
+    false_positive_guards:
+      - All branches call a shared _closePosition that performs the writes.
+    exploit_scenario: >
+      An asset manager reduces only lockedAmount on seize. After Bob's loan is
+      liquidated and his collateral goes to the lender, Bob withdraws his full
+      depositAmount, paid from other users' deposits.
+    poc_recipe:
+      - Open and liquidate a position via each liquidation branch.
+      - As the borrower, attempt withdraw/borrow/claimRewards/repay on the liquidated position.
+      - Assert success where it should fail, or assert global totals != sum of per-user values.
+    fix: >
+      Route every liquidation branch through a common close routine that
+      updates per-user and global balances, flags, and hooks.
+    protocol_types: [lending, cdp, perps, staking]
+    examples:
+      - "sherlock:2024-11-autonomint-judging:0:9:H-10"
+      - "pashov:solo/md/Lumin-security-review.md:0:0:C-01"
+      - "sherlock:2024-02-tapioca-judging:0:3:H-4"
+      - "x23:x23:824:38:permanent-reward-accrual-after-liquidation"
+      - "x23:x23:2971:2:operator-can-continue-to-utilize-the-protocol-after-being-liquidated"
+
+  - id: LIQ-18
+    name: Bad debt not recognised, written off or socialised correctly
+    severity: high
+    root_cause: >
+      When a liquidation leaves debt with no collateral, the shortfall is not
+      deducted from lender assets (or is only on a separate path nobody is
+      incentivised to call), continues to accrue interest, is computed
+      against a snapshot that goes stale when the credit multiplier changes,
+      is redistributed only once at the end of a batch, or can be bypassed
+      by the liquidator. Early withdrawers escape the loss and late lenders
+      pay for it, or global bad-debt counters break dependent functions.
+    preconditions:
+      - Lenders' share price is based on totalAssets that includes outstanding debt.
+      - Bad-debt recognition is separate from the standard liquidation or depends on liquidator choices.
+    code_signals:
+      - "liquidate() and liquidateClean() where only the latter writes off bad debt"
+      - "totalBadDebtETH incremented without subtracting the previous per-position bad debt"
+      - "callDebt snapshot used during auction while creditMultiplier changes"
+      - "finalizeLiquidation redistribution after a batch loop"
+      - "if (!hasPosition) { check remaining margin } only"
+    questions:
+      - When collateral reaches zero with debt outstanding, which function removes that debt from totalAssets, and is it called automatically?
+      - Does bad debt keep accruing interest that inflates lender assets?
+      - In batch liquidations, does each iteration see the redistribution from the previous ones?
+      - Can a liquidator choose parameters so the negative-margin/bad-debt check is skipped?
+    invariant: >
+      Immediately after a liquidation, lender share price reflects all
+      unrecoverable debt and the loss is borne pro rata.
+    false_positive_guards:
+      - The standard liquidation writes off residual debt atomically when collateral is exhausted.
+      - An insurance fund covers bad debt and that coverage is itself correctly accounted.
+    exploit_scenario: >
+      A lending pair's liquidate() leaves dust collateral and unrecognised
+      bad debt. A lender who notices redeems at the inflated share price
+      before anyone calls the write-off function; the last lenders absorb
+      the whole loss.
+    poc_recipe:
+      - Create a position, crash the price below 100% collateralisation and liquidate through the normal path.
+      - Read lender share price before and after; have lender A redeem.
+      - Trigger write-off; assert lender B's loss exceeds pro-rata share (or that bad debt still accrues interest).
+    fix: >
+      Write off residual debt in the same transaction that exhausts
+      collateral, stop interest accrual on bad debt, recompute debt
+      dynamically during auctions, and apply redistribution per liquidation.
+    protocol_types: [lending, cdp, stablecoin, perps]
+    examples:
+      - "code4rena:2022-08-frax-findings:0:1:H-02"
+      - "code4rena:2024-07-benddao-findings:0:4:H-05"
+      - "x23:x23:1472:7:bad-debt-redistribution-not-happening-between-liquidations-in-batch-mode"
+      - "code4rena:2023-12-ethereumcreditguild-findings:0:2:H-03"
+      - "code4rena:2024-02-wise-lending-findings:0:2:H-03"
+      - "code4rena:2024-05-predy-findings:0:1:H-02"
+      - "code4rena:2022-04-jpegd-findings:0:8:H-09"
+
+  - id: LIQ-19
+    name: Borrower cannot defend the position while liquidation stays open
+    severity: medium
+    root_cause: >
+      Liquidation remains callable while the borrower's defensive actions
+      (repay, add collateral, close) are paused, gated by sequencer grace,
+      or delayed to the next settlement, or the defensive action itself
+      deducts fees immediately while reducing risk only later. On unpause
+      or right after the grace window, liquidators front-run the borrower.
+    preconditions:
+      - Pause/grace/settlement-delay logic applies to repay/collateral actions but not, or not equally, to liquidation.
+    code_signals:
+      - "whenNotPaused / repayAllowed() on repay but not on liquidate"
+      - "sequencer grace period then immediate liquidation eligibility"
+      - "takerFee deducted from collateral immediately while position change applies at next oracle version"
+      - "liquidation via internal accounting while user close requires a token transfer that can revert"
+    questions:
+      - For every pause flag, which of repay, addCollateral, close and liquidate does it block?
+      - After unpausing or after the sequencer grace period, do borrowers get a window to restore health before liquidation?
+      - Can a deleveraging action make the account liquidatable before its risk reduction takes effect?
+      - Can liquidation proceed when the collateral token's transfers are paused but user closes cannot?
+    invariant: >
+      Whenever liquidation is enabled, the borrower can repay or add
+      collateral, and a risk-reducing action never makes a healthy account
+      liquidatable.
+    false_positive_guards:
+      - The same pause gate covers liquidation and repayment, and a post-unpause grace period exists.
+    exploit_scenario: >
+      An admin disables repayments during an incident while liquidations
+      stay enabled. Prices move; borrowers try to repay but revert, while
+      liquidators seize their collateral with a bonus.
+    poc_recipe:
+      - Pause repay (or simulate sequencer downtime / pending deleverage).
+      - Move price so a position becomes liquidatable.
+      - Assert the borrower's repay/addCollateral reverts while a third-party liquidate succeeds.
+    fix: >
+      Gate liquidation with the same pause as repayment, add a grace window
+      after unpause/sequencer recovery, and enforce the maintenance check
+      on deleveraging actions or defer their fees.
+    protocol_types: [lending, perps, margin]
+    examples:
+      - "sherlock:2023-02-blueberry-judging:0:11:M-2"
+      - "x23:x23:1745:19:pausing-mechanism-exposes-users-to-instant-liquidations-on-unpause"
+      - "pashov:solo/md/Lumin-security-review.md:0:3:M-02"
+      - "x23:x23:1309:61:unfair-liquidation-after-sequencer-grace-period"
+      - "sherlock:2023-05-perennial-judging:0:9:M-9"
+      - "sherlock:2023-02-gmx-judging:0:31:M-11"
+      - "sherlock:2023-05-perennial-judging:0:15:M-15"
+
+  - id: LIQ-20
+    name: Liquidator's payment not collected or not matched to what he receives
+    severity: critical
+    root_cause: >
+      The liquidator receives collateral but the debt-side payment is never
+      pulled (cross-chain message sent without transferring tokens), is
+      booked as a negative balance without a sufficiency check, or the
+      amount burned/pulled from him differs from what the debt reduction or
+      collateral payout implies.
+    preconditions:
+      - Payment from the liquidator and payout to the liquidator are performed in different functions, chains or accounting systems.
+    code_signals:
+      - "cross-chain liquidate sends seize message with no transferFrom(liquidator, repayAmount)"
+      - "_symmetricManagerAdjustment(bidder, -cash) with no non-negative check"
+      - "powerPerp.burn(msg.sender, debtRepaying) while collateral returned was capped"
+    questions:
+      - Where exactly is the repay amount transferred from the liquidator, and on which chain/contract?
+      - Can the liquidator end the transaction with a negative or unbacked balance?
+      - Is the amount taken from the liquidator equal to the debt reduction booked and consistent with the collateral he receives when that is capped?
+    invariant: >
+      Debt reduction booked == value actually received from the liquidator,
+      and his post-liquidation balance is non-negative.
+    false_positive_guards:
+      - The payment pull happens before the seize in the same transaction with balance-delta checks.
+    exploit_scenario: >
+      In a cross-chain lender, liquidation on chain B sends a message to seize
+      collateral on chain A but never pulls the repayment from the
+      liquidator; he receives seized collateral for free.
+    poc_recipe:
+      - Make a position liquidatable (cross-chain mock endpoint if needed).
+      - Liquidate from an account with zero balance of the debt token / zero cash.
+      - Assert the liquidator received collateral and the borrower's debt was reduced while the liquidator paid nothing (or has a negative balance).
+    fix: >
+      Pull the repayment before seizing, check non-negative balances for
+      bidders, and derive burned/pulled amounts from the actual collateral
+      paid.
+    protocol_types: [lending, cross-chain, options, perps]
+    examples:
+      - "sherlock:2025-05-lend-audit-contest-judging:0:9:H-10"
+      - "x23:x23:1367:17:liquidator-can-bid-with-insufficient-cash"
+      - "code4rena:2023-03-polynomial-findings:0:0:H-01"

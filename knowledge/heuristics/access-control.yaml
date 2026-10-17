@@ -1,0 +1,989 @@
+family: access-control
+version: 1
+summary: >
+  Exploitable authorization gaps: a privileged or user-scoped code path that
+  the wrong caller can reach. The recurring failures are a missing or broken
+  modifier on a setter, mint, burn or internal helper; a function that acts on
+  a caller-supplied account, tokenId or position without checking that
+  msg.sender owns or is approved for it; a caller-supplied `from` address that
+  lets anyone spend other users' allowances; unauthenticated callbacks; and
+  privileged contracts (holding roles, approvals or delegatecall context) that
+  execute user-directed calls. Role wiring errors that lock legitimate callers
+  out, tx.origin checks and authority derived from attacker-controlled data
+  complete the family.
+specialist_brief: >
+  Start by building an entry-point table: every external/public function
+  (including inherited ones such as safeTransferFrom, sendFrom, burnFrom,
+  ERC4626 withdraw/redeem, UUPS upgradeTo, diamondCut, and every callback such
+  as uniswapV3*Callback, onFlashLoan, onERC721Received, hook handlers). For each
+  write down (1) the guard that decides who may call it, and read the guard's
+  body, not just its name: does it revert, is the boolean logic right, can its
+  stored authority be address(0) or uninitialised; (2) every address/id
+  parameter that names whose assets or position are affected (from, owner,
+  onBehalfOf, account, benefactor, tokenId, loanId, requestId) and whether it
+  is tied to msg.sender by ownership, approval or allowance that is consumed;
+  (3) whether the function performs a call/delegatecall to a target or with
+  calldata the caller chooses while the contract holds approvals, roles or
+  funds. Then check the role graph: who grants each role, whether every role
+  used by a modifier is ever granted, and whether wrapper contracts (factories,
+  routers, managers, multisig guards) can actually reach the onlyOwner
+  functions they are supposed to call, and whether the restriction enforced in
+  a wrapper is also enforced on the underlying contract. Ignore generic
+  "consider access control" and trusted-admin power complaints (that is
+  centralization-admin), unprotected initializers (initialization-upgradeability),
+  signature-based auth (signatures-and-proofs) and cross-chain message origin
+  checks (cross-chain), unless the root cause is plainly a missing caller check.
+triggers:
+  - "external / public functions without onlyOwner / onlyRole / require(msg.sender == ...)"
+  - "function set* / update* / configure* / register* / reset* / pause() without a modifier"
+  - "mint( / burn( / burnFrom( taking an address parameter"
+  - "transferFrom(from, ... ) / safeTransferFrom(user, ...) where from is a parameter"
+  - "onBehalfOf / owner / account / benefactor / receiver parameters next to msg.sender"
+  - "uniswapV3SwapCallback / uniswapV3MintCallback / pancakeV3SwapCallback / onFlashLoan / receiveFlashLoan / onAfter* hooks"
+  - "delegatecall( / callcode / .call(data) with user-supplied target or calldata"
+  - "tx.origin"
+  - "AccessControl / _grantRole / _setupRole / hasRole / Ownable(msg.sender)"
+  - "ERC2771Context / _msgSender() / trustedForwarder"
+  - "isApprovedOrOwner / ownerOf(tokenId) / getApproved / _spendAllowance"
+  - "modifier bodies containing || between msg.sender comparisons, or calls whose bool result is ignored"
+variants:
+  - id: ACL-01
+    name: Privileged setter or admin action callable by anyone
+    severity: high
+    root_cause: >
+      A function that changes protocol configuration or performs an
+      administrative action (set an address of a dependency, settler, forwarder,
+      relayer, pair, owner, oracle, pause/unpause, reset, upgrade
+      authorisation, diamondCut) is declared external/public with no modifier
+      or an empty authorisation hook. Any caller can repoint the protocol at an
+      attacker contract, take ownership, or toggle safety switches.
+    preconditions:
+      - The function writes a storage slot that other privileged or value-moving code trusts (an address, a role, a flag).
+      - No require/modifier on msg.sender exists in the function or in every path that reaches the write.
+    code_signals:
+      - "function setX(address) external { x = _x; } with no onlyOwner/onlyRole"
+      - "function setOwner(address) public in a custom Ownable"
+      - "_authorizeUpgrade(address) internal override {} (empty body)"
+      - "diamondCut selector registered in the diamond without an owner check in the facet"
+      - "pause()/unpause()/resetGame()/setTrustedForwarder()/setDestinationSettler() lacking a modifier"
+      - "NatSpec says 'only owner' / 'called by factory' but no check present"
+    questions:
+      - For every function that writes an address, role, or boolean flag used elsewhere as a trust anchor, which line restricts msg.sender, and is it reachable before the write?
+      - Does every UUPS _authorizeUpgrade / diamondCut / setImplementation path carry an owner or role check?
+      - If an attacker sets this value to a contract they control, which later call (transfer, approve, swap, oracle read) would route funds or authority to it?
+      - Does the NatSpec or a comment claim a restriction that the code does not implement?
+    invariant: >
+      Only the designated admin role can change trusted configuration; for any
+      non-admin caller every setter and admin action reverts.
+    false_positive_guards:
+      - The function can only be called once and is invoked atomically in the constructor or deployment transaction (then it is an initializer issue, if anything).
+      - The written value only affects the caller's own state (e.g. setWorkerPublicKey keyed by msg.sender) and no other party trusts it without its own check.
+      - The contract is only reachable through a proxy/router that enforces the check and the implementation cannot be called directly with effect.
+    exploit_scenario: >
+      An order-depositor contract exposes setDestinationSettler(chainId,
+      settler) without onlyOwner. Fillers must approve the destination settler
+      to fill orders. The attacker sets the settler for a chain to a contract
+      that, when called with the filler's approval, transfers the filler's
+      tokens to the attacker.
+    poc_recipe:
+      - Deploy the system as in the deployment script and record the owner.
+      - From a fresh address (vm.prank(attacker)) call the setter with an attacker-controlled contract address and assert it does not revert.
+      - Exercise the normal user flow that uses the configured address and assert funds or authority reach the attacker contract.
+      - For upgrade paths, call upgradeToAndCall from attacker with a malicious implementation and assert storage/owner changed.
+    fix: >
+      Add the intended modifier (onlyOwner/onlyRole) to every setter and admin
+      action; prefer immutables or constructor arguments for addresses that
+      never need to change; give _authorizeUpgrade a role check.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:1724:14:missing-access-control-for-setdestinationsettler"
+      - "x23:x23:1682:17:unauthorized-users-can-change-crucial-roles"
+      - "x23:x23:2968:1:improper-access-control-to-a-core-method"
+      - "pashov:team/md/Burve-security-review_2025-01-29.md:0:2:C-03"
+      - "pashov:team/md/Primodium-security-review_2024-10-02.md:0:3:C-04"
+      - "x23:x23:1011:15:unprotected-upgrade-at-registry"
+      - "x23:x23:945:2:anyone-can-pause-reservefund-coverage"
+      - "x23:x23:605:1:access-control-violation-pair-addresses"
+
+  - id: ACL-02
+    name: Unrestricted mint, or burn/transfer from an arbitrary holder
+    severity: critical
+    root_cause: >
+      A token's mint function is public, or a burn/burnFrom/debit function
+      takes the holder address as a parameter and burns or moves it without
+      checking that msg.sender is that holder or holds an allowance/approval.
+      Sometimes a check exists but on a different variable than the one used
+      (a `by`/`_from` argument checked, but the burn uses tokenId's real
+      owner), or the "operator" argument can be address(0) to skip the check.
+    preconditions:
+      - A mint/burn/debit function is externally reachable (directly or via an inherited entry such as ONFT sendFrom).
+      - The holder address is caller-controlled and no ownership/allowance check binds it to msg.sender, or the check is on an unused argument.
+    code_signals:
+      - "function mint(address to, uint256 amt) public with no role"
+      - "function burn(address account, uint256 amount) external { _burn(account, amount); }"
+      - "burnFrom(address by, address from, ...) where by == address(0) skips the approval check"
+      - "_debitFrom(address _from, ..., uint _tokenId) burning or transferring tokenId without ownerOf(tokenId) == _from == msg.sender"
+      - "token.burn(o, amount) in a redeem path where o is a user parameter"
+    questions:
+      - For each mint/burn/debit entry point, what restricts the caller, and is the holder address compared to msg.sender or checked against an allowance that is then spent?
+      - If an authorisation check exists, is it on the same variable that determines whose balance changes (e.g. `_from` vs ownerOf(tokenId))?
+      - Can any "operator/by/spender" argument be set to address(0) or to the holder itself to skip the approval branch?
+      - Are inherited bridge/ONFT/OFT hooks (_debitFrom, sendFrom) overridden in a way that removes the base ownership check?
+      - Can the contract itself be passed as the holder so its own balance or its approvals are burned/moved?
+    invariant: >
+      A holder's balance only decreases when the holder or an address they
+      approved (with allowance consumed) initiates it, and supply only
+      increases through the authorised minter.
+    false_positive_guards:
+      - The burner/minter is a role held only by a protocol contract that itself enforces ownership (then it is a centralization concern, not this variant).
+      - The function burns only from msg.sender or spends allowance via _spendAllowance before burning.
+      - The burn happens on tokens escrowed by the contract for that user's own request.
+    exploit_scenario: >
+      A redeemer calls principalToken.burn(o, amount) where o is a user
+      argument, then pays the underlying to msg.sender. An attacker holding a
+      few principal tokens passes a whale's address as o, burns the whale's
+      tokens and receives the underlying.
+    poc_recipe:
+      - Mint tokens to victim; from attacker call burn/burnFrom/redeem with victim as the holder (and address(0) as operator where applicable).
+      - Assert victim balance decreased and attacker received value or the tokens were destroyed.
+      - For ONFT bridges, call sendFrom(portal or victim, dstChain, attacker, tokenId) and assert the NFT left its owner.
+      - For public mint, call mint(attacker, 1e30) and assert totalSupply increased.
+    fix: >
+      Burn only from msg.sender, or require owner == msg.sender ||
+      allowance/approval and spend it; check ownership of the tokenId being
+      moved; restrict mint to a minter role held by a specific contract.
+    protocol_types: [token, nft, bridge, yield, any]
+    examples:
+      - "pashov:team/md/OnchainHeroes-security-review_2025-01-13.md:0:0:C-01"
+      - "pashov:solo/md/BearCave-second-security-review.md:0:1:C-02"
+      - "pashov:solo/md/BearCave-security-review.md:0:0:C-01"
+      - "code4rena:2022-06-illuminate-findings:0:12:H-13"
+      - "x23:x23:3174:0:F-2023-0701"
+      - "x23:x23:937:8:unrestricted-access-to-minting-functions"
+      - "pashov:team/md/NFTMirror-security-review_2024-12-30.md:0:0:C-01"
+
+  - id: ACL-03
+    name: Flow-internal function or helper exposed externally
+    severity: high
+    root_cause: >
+      A function meant to be called only by a sibling contract or as one step
+      of a larger flow (an accounting hook, a "receive" notification, a
+      timelock/validation helper, an order-cleanup routine, an internal
+      `_execute*` function) is public/external and unguarded. Calling it
+      directly skips the surrounding checks and corrupts accounting, debits
+      users, front-runs the legitimate flow, or resets approvals.
+    preconditions:
+      - The function mutates balances, nonces, quotas, approvals or request state.
+      - Its correctness assumes it is called by a specific contract or after specific checks, but it does not verify the caller.
+    code_signals:
+      - "public function with a leading underscore (_executeControllerCommand)"
+      - "receiveCollateral / notify* / onDeposit / update(...) 'called by ActivePool/factory/token' with no msg.sender check"
+      - "checkTimelock / checkMerkleRootAndVerifySignatures / executeSetterFunction public"
+      - "cleanUpOrders / beneficiaryWithdrawable / claim() that should be called by a vault"
+      - "handler.update(tokenContract, to, tokenId, auth) external without onlyToken"
+    questions:
+      - Which functions have a comment or naming convention implying a single intended caller, and does each verify msg.sender is that caller?
+      - If this function is called directly with chosen arguments, which storage changes happen without the checks or transfers the normal flow performs?
+      - Can calling it first (front-running) consume a nonce, reset approvals, or set a lock that makes the legitimate transaction fail?
+      - Is the function external only because a sibling contract calls it, and is that sibling's address stored and checked?
+    invariant: >
+      State that is only meant to change as part of flow F changes only when F
+      executes; direct calls by other addresses revert.
+    false_positive_guards:
+      - The function is a pure/view helper or only reads and returns.
+      - The function is idempotent and permissionless by design (e.g. sync/poke that recomputes from on-chain truth) and cannot be used to set arbitrary values.
+      - The caller check is in a modifier on an overriding implementation that is the deployed one.
+    exploit_scenario: >
+      A stability pool's receiveCollateral(tokens, amounts) is meant to be
+      called by the active pool when collateral is sent, but has no caller
+      check. An attacker calls it with large amounts, inflating the pool's
+      recorded collateral, and then withdraws a share of collateral that never
+      arrived, draining other depositors.
+    poc_recipe:
+      - Identify the intended caller from comments/call graph; from an unrelated address call the function directly with crafted parameters.
+      - Assert the call succeeds and the protocol's recorded state (balances, quotas, nonces, approvals) changes.
+      - Follow with the normal user flow (withdraw/claim/execute) and assert loss of funds or that the legitimate call now reverts.
+    fix: >
+      Make helpers internal/private, or require msg.sender == the specific
+      sibling contract; keep the flow's checks inside the function that writes
+      state.
+    protocol_types: [any]
+    examples:
+      - "code4rena:2021-12-yetifinance-findings:0:0:H-01"
+      - "x23:x23:1353:19:public-visibility-on-checkmerklerootandverifysignatures-allows-for-dos-attacks-and-user-fund-loss"
+      - "pashov:solo/md/Ambire-second-security-review.md:0:2:C-03"
+      - "sherlock:2024-11-autonomint-judging:0:52:M-16"
+      - "x23:x23:252:0:qsp-1-executecontrollercommand-can-be-used-to-deploy-or-withdraw-liquidity-by-anyone"
+      - "sherlock:2022-10-astaria-judging:0:13:H-14"
+      - "x23:x23:945:37:unaccounted-funds-due-to-unprotected-lendingmarket-cleanuporders"
+      - "pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:1:H-02"
+
+  - id: ACL-04
+    name: Caller-chosen payer address spends other users' allowances
+    severity: critical
+    root_cause: >
+      A function pulls tokens with transferFrom(from, ...) where `from`
+      (sender, caller, benefactor, sponsor, payer, source, allowedFrom) is a
+      parameter instead of msg.sender. Any user who has approved the contract
+      (often max approval, or just before their own transaction) can be
+      charged: the attacker repays/buys/stakes with the victim's funds and
+      directs the result to themselves or forces an unwanted action.
+    preconditions:
+      - Users approve the contract (or Permit2) to pull tokens.
+      - A function uses a caller-supplied address as the transferFrom source without requiring it equals msg.sender or holding a per-caller allowance.
+    code_signals:
+      - "safeTransferFrom(_from, address(this), amount) where _from is a function argument"
+      - "buy(address caller, ...) / sell(address caller, ...) using caller for transfers"
+      - "sponsor(address _sponsorAddress, uint256 amount) external"
+      - "order.benefactor not compared to msg.sender in mint/redeem"
+      - "repayLoan(loanId) pulling from loan.borrower instead of msg.sender"
+      - "flashLoan(receiver, ...) burning amount + fee from an arbitrary receiver"
+    questions:
+      - For every transferFrom/safeTransferFrom/permit2.transferFrom, where does the `from` address come from, and is it msg.sender or verified to have authorised msg.sender?
+      - If a victim has a standing approval to this contract, which function lets a third party move it, and where do the resulting assets/shares go?
+      - Is the beneficiary/receiver separable from the payer, letting the attacker pay with the victim's funds and receive the output?
+      - Can a fee or burn be charged to an arbitrary address (flash-loan receiver, sponsor) repeatedly to drain it?
+    invariant: >
+      Tokens leave address A only in transactions where A is msg.sender or A
+      explicitly authorised msg.sender for that amount.
+    false_positive_guards:
+      - The function requires from == msg.sender, or checks and decrements an internal per-(owner, operator) allowance.
+      - The pull source is the contract itself or an escrow that only the owner can direct.
+      - The `from` is authenticated by a signature from `from` that binds the recipient and amount (signatures-and-proofs handles defects there).
+    exploit_scenario: >
+      A bonding-curve token's sell(caller, amount) burns tokens from `caller`
+      and sends ETH to msg.sender. A victim approved the contract to buy
+      earlier. The attacker calls sell(victim, victimBalance) and receives the
+      proceeds of the victim's tokens.
+    poc_recipe:
+      - Have the victim approve the contract (max or a pending amount) as in the documented user flow.
+      - From attacker, call the function passing victim as the from/caller/benefactor and attacker as receiver.
+      - Assert victim balance decreased and attacker gained assets, shares, or the victim was forced into an unwanted position.
+    fix: >
+      Use msg.sender as the transfer source; if acting on behalf of others is
+      required, require an explicit operator approval from `from` and bind
+      receiver to `from` unless authorised.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:2410:0:h-01-bondingtoken-buy-sell-an-attacker-can-force-any-user-to-buy-or-sell-tokens-on-their-behalf"
+      - "x23:x23:1447:0:anyone-can-call-repayloan-on-the-borrower-and-pull-funds-from-their-account-to-repay-loan"
+      - "shieldify:Beraji-KO-Security-Review.md:0:0:H-01"
+      - "code4rena:2021-06-realitycards-findings:0:2:H-03"
+      - "x23:x23:2718:10:mint-initiate-redeem-and-redeem-lack-access-control"
+      - "code4rena:2023-07-tapioca-findings:0:14:H-15"
+      - "x23:x23:2411:5:lilypadpaymentengine-payescrow-lack-of-caller-verification-in-payescrow-function"
+      - "sherlock:2023-01-ajna-judging:0:1:H-2"
+
+  - id: ACL-05
+    name: Missing owner/approval check on a user-owned object (tokenId, position, loan, request)
+    severity: high
+    root_cause: >
+      A function operates on an object identified by id (NFT lock, LP
+      position, loan, lien, redemption request, module, vault) and changes its
+      state, delegation, ownership or collateral without checking that
+      msg.sender is the object's owner or an approved operator. Sometimes the
+      check exists but reads the wrong mapping key (operator instead of owner).
+    preconditions:
+      - Objects are keyed by an id and have an owner/operator stored somewhere.
+      - The mutating function takes the id as input and does not call isApprovedOrOwner/ownerOf or compare the stored owner to msg.sender.
+    code_signals:
+      - "function delegate(uint256 _from, uint256 _to) public { _delegate(_from, _to); }"
+      - "flashRepayFromColl(loanId, ...) / closePosition(id) / claimRewards(tokenId) without ownerOf check"
+      - "batchActionsOnSwappers(tokenIds[]) checking only one approval type"
+      - "req.byOperator[operator] used where req.byOperator[owner] intended; if (owner != msg.sender && operator != msg.sender)"
+      - "transferModuleOwnership / _deleteLienPosition public"
+    questions:
+      - For each function taking an object id, which statement proves msg.sender is the owner or an approved operator of that id, and does it consult the authoritative owner mapping?
+      - Does the check accept every approval form the protocol documents (getApproved, isApprovedForAll) and nothing broader?
+      - If the check uses an operator/owner argument, is the state that is mutated keyed by that same verified address?
+      - What can an attacker do to someone else's object with this function (redirect rewards, delegate votes, force close, take a loan against it, burn it)?
+    invariant: >
+      For any object id, state-changing actions on it succeed only when
+      msg.sender is its owner or an operator the owner approved.
+    false_positive_guards:
+      - The action is beneficial-only and permissionless by design (e.g. topping up someone else's collateral) and cannot harm the owner or third parties.
+      - Ownership is enforced in an internal function every path goes through (e.g. _burn checks _isApprovedOrOwner).
+      - Output always goes to the stored owner and the action has no timing or price-sensitive side effects.
+    exploit_scenario: >
+      A ve-token exposes delegate(fromLock, toLock) with no ownership check.
+      The attacker delegates every large lock's voting power to their own lock
+      before a gauge vote, then votes with the stolen power.
+    poc_recipe:
+      - Create a victim-owned object (lock, position, loan) through the normal flow.
+      - From attacker, call the target function with the victim's id.
+      - Assert the victim's object state changed (delegatee, collateral, debt, owner, rewards recipient) in the attacker's favour or to the victim's loss.
+    fix: >
+      Require _isApprovedOrOwner(msg.sender, id) (or the protocol's equivalent)
+      at the start of every function that mutates an object, and key all
+      subsequent state reads/writes by the verified owner.
+    protocol_types: [nft, lending, governance, dex, vault, any]
+    examples:
+      - "pashov:team/md/Hyperstable-security-review_2025-03-19.md:0:0:C-01"
+      - "x23:x23:1468:0:anyone-can-call-the-flashrepayfromcoll-function-for-any-loan"
+      - "x23:x23:1388:2:insufficient-access-control-in-the-batchactionsonswappers-function"
+      - "pashov:team/md/Astrolab-security-review.md:0:1:C-02"
+      - "code4rena:2023-01-astaria-findings:0:20:H-21"
+      - "code4rena:2024-02-tapioca-findings:0:2:H-03"
+      - "x23:x23:2412:0:lilypadmoduledirectory-transfermoduleownership-lack-of-caller-verification-in-transfermoduleownership-function"
+
+  - id: ACL-06
+    name: Permissionless action on behalf of another account with harmful side effects
+    severity: high
+    root_cause: >
+      A function is intentionally callable for any `account` (claim for,
+      sponsor, deposit for, complete withdrawal, take, request redeem with
+      arbitrary operator) on the assumption it can only help that account, but
+      it also triggers a harmful side effect: forfeiting vesting by claiming
+      early, overwriting delegation, starting or skipping a cooldown,
+      inflating shared counters, or forcing a trade at a bad time.
+    preconditions:
+      - The function accepts a target account (or operator) that may differ from msg.sender.
+      - Acting for the target changes something the target would not choose (timing, delegation, forfeiture, queue state, aggregate totals).
+    code_signals:
+      - "claim(address recipient, ...) in a vesting/airdrop where early claim forfeits the remainder"
+      - "sponsor(amount, account) / depositFor(account) that also sets delegation"
+      - "completeWithdraw(account) without a prior request by account"
+      - "requestRedeem(shares, operator, owner) where operator is unvalidated and adds to totals"
+    questions:
+      - For each function that takes an account parameter and is permissionless, list every state change applied to that account; can any of them be unfavourable (loss of vesting, delegation reset, lock extended, forced swap)?
+      - Does calling for another account bypass a step (request, cooldown start, consent) that the account must normally perform itself?
+      - Can repeated calls with different operator/receiver addresses inflate aggregate counters (total pending, totalRedemption) used in pricing or limits?
+    invariant: >
+      Actions taken for account A by a third party leave A at least as well off
+      as before under A's own preferences, and never change A's delegation,
+      vesting or queue position without A's consent.
+    false_positive_guards:
+      - Every side effect is strictly beneficial (adds funds, accrues rewards to A at the same rate A would get).
+      - The protocol documents and accepts third-party triggering and the side effect is independent of timing.
+    exploit_scenario: >
+      A variable-claim airdrop pays only an unlock percentage if claimed before
+      the end and forfeits the rest. Anyone can call claim(recipient, proof).
+      An attacker claims for every recipient on day one, forfeiting most of
+      their allocation to the protocol (or a griefing beneficiary).
+    poc_recipe:
+      - Set up victim state (vesting allocation, delegation, pending request) through the normal flow.
+      - From attacker, call the permissionless function targeting the victim at the most harmful moment.
+      - Assert the victim's entitlement, delegation, or queue state worsened, or aggregate totals are corrupted.
+    fix: >
+      Require msg.sender == account (or an approved operator) for actions with
+      timing-dependent or preference-dependent effects; separate the benign
+      part (top-up) from the harmful part.
+    protocol_types: [governance, rewards, vault, airdrop, any]
+    examples:
+      - "x23:x23:1766:0:anyone-can-prematurely-force-claim-merklevca-airdrops-for-all-recipients-causing-forfeiture-of-significant-airdrop-funds"
+      - "code4rena:2023-07-pooltogether-findings:0:4:H-05"
+      - "x23:x23:1550:8:withdrawals-can-be-forcefully-initialised-by-anyone"
+      - "pashov:team/md/Astrolab-security-review.md:0:0:C-01"
+      - "sherlock:2023-01-ajna-judging:0:1:H-2"
+
+  - id: ACL-07
+    name: On-behalf path skips or misattributes allowance/approval
+    severity: high
+    root_cause: >
+      A function supports an operator acting for an owner (ERC4626
+      withdraw/redeem with owner != msg.sender, overridden transferFrom,
+      approved-operator unstake/merge) but the allowance is not checked or not
+      spent, approvals survive a transfer, or the bookkeeping (votes, shares,
+      debt) is updated for msg.sender instead of the owner.
+    preconditions:
+      - The code has an owner parameter separate from msg.sender or overrides a standard transfer/withdraw function.
+      - The custom path omits _spendAllowance / approval reset, or uses msg.sender where owner is meant.
+    code_signals:
+      - "override transferFrom(...) { _transfer(from, to, amt); } without _spendAllowance"
+      - "_withdraw(caller, receiver, owner, ...) custom implementation without allowance when caller != owner"
+      - "custom ERC721 transfer that does not delete getApproved[tokenId]"
+      - "_burn/_unstake updating votes/balances of msg.sender instead of owner"
+    questions:
+      - In every function with both msg.sender and an owner/from argument, where is the allowance or approval checked, and is it decremented on use?
+      - After an NFT/position transfer, are prior single-token approvals cleared?
+      - When an approved operator acts, are votes/shares/debt updated for the owner (not the operator)?
+      - Does the override of a standard function preserve every check the base implementation performed?
+    invariant: >
+      An operator can move at most the allowance granted by the owner, the
+      allowance decreases by what was moved, and all accounting effects are
+      applied to the owner.
+    false_positive_guards:
+      - The base OpenZeppelin implementation is used unmodified for the on-behalf path.
+      - Infinite allowance is the only supported mode and the code documents it.
+    exploit_scenario: >
+      A staking token overrides transferFrom to check custom permission bits
+      but never spends ERC20 allowance. Any address with receive permission
+      calls transferFrom(victim, attacker, victimBalance) and takes the
+      victim's staked tokens.
+    poc_recipe:
+      - Give victim a balance; do not grant attacker any allowance (or a small one).
+      - From attacker call transferFrom/withdraw/redeem with victim as owner/from for the full balance.
+      - Assert the call succeeds and allowance is unchanged/insufficient; for NFTs, transfer then use the stale approval to pull it back.
+    fix: >
+      Call _spendAllowance(owner, msg.sender, amount) whenever msg.sender !=
+      owner, clear approvals on transfer, and apply accounting to the owner.
+    protocol_types: [token, vault, nft, governance]
+    examples:
+      - "x23:x23:2620:0:legacy-0001-4e97e686d764"
+      - "x23:x23:1061:19:security-risk-in-pool-redeem-and-pool-withdraw-due-to-missing-spendallowance"
+      - "code4rena:2024-08-superposition-findings:0:1:H-02"
+      - "sherlock:2022-11-frankendao-judging:0:3:H-4"
+      - "code4rena:2022-05-velodrome-findings:0:1:H-02"
+
+  - id: ACL-08
+    name: Unauthenticated callback or hook
+    severity: critical
+    root_cause: >
+      A callback that the contract expects only a specific pool, vault,
+      lender or token to invoke (uniswapV3SwapCallback/MintCallback,
+      flash-loan callbacks, Balancer hook onAfterRemoveLiquidity, NFT
+      before-update handlers) does not verify msg.sender. It typically pays
+      `amountOwed` to msg.sender or pulls from an address decoded from `data`,
+      so any caller can extract the contract's funds or users' approvals, or
+      corrupt bookkeeping.
+    preconditions:
+      - The callback is external and moves tokens or mutates per-user state.
+      - It does not check msg.sender against the canonical pool/vault address (computed or stored) or a transient "expected caller" flag set by the initiating call.
+    code_signals:
+      - "function uniswapV3SwapCallback(int256 a0, int256 a1, bytes calldata data) external { ... transfer(msg.sender, ...) }"
+      - "uniswapV3MintCallback decoding `source` from data and safeTransferFrom(token, source, pool, owed)"
+      - "onFlashLoan / receiveFlashLoan without require(msg.sender == lender && initiator == address(this))"
+      - "onAfterRemoveLiquidity / onAfterSwap hooks without onlyVault"
+    questions:
+      - For each callback, what proves msg.sender is the expected pool/vault/lender (CallbackValidation.verifyCallback, factory.getPool, stored address), and is it checked before any transfer?
+      - Where do the transferred amounts and the payer come from (msg.sender-provided arguments, decoded `data`, or contract-computed values)?
+      - For flash-loan callbacks, is the initiator checked to be this contract, so a third party cannot start a loan that calls into it?
+      - Can the hook be triggered by an attacker through the real vault (e.g. vault.unlock then call hook path) with crafted userData?
+    invariant: >
+      Callbacks only execute when this contract initiated the corresponding
+      operation with the genuine counterparty, and pay exactly the amount owed
+      for that operation.
+    false_positive_guards:
+      - The callback verifies msg.sender equals a pool computed from (factory, token0, token1, fee) or a stored immutable pool.
+      - The contract holds no balance and no approvals between transactions, and the callback only pays from the initiating user's transient funds.
+      - A transient lock set by the initiating function is required inside the callback.
+    exploit_scenario: >
+      A liquidity manager exposes uniswapV3MintCallback that decodes a payer
+      address from data and transfers token0/token1 from it to the pool. The
+      attacker calls it directly with data = a user who approved the manager
+      and owed amounts = their allowance, moving the user's tokens into the
+      pool where the attacker then withdraws them as liquidity they own.
+    poc_recipe:
+      - Fund the contract or have a victim approve it as in normal use.
+      - From an attacker EOA or contract, call the callback directly with chosen amounts and data.
+      - Assert tokens moved from the contract or victim to msg.sender/pool, or that hook state (deposits, fees) was deleted or altered.
+    fix: >
+      Verify msg.sender against the canonical counterparty, verify the
+      initiator, and gate callbacks behind a transient flag set only by this
+      contract's own initiating call.
+    protocol_types: [dex, lending, vault, any]
+    examples:
+      - "pashov:team/md/Burve-security-review_2025-01-29.md:0:3:C-04"
+      - "x23:x23:835:2:F-2023-0747"
+      - "x23:x23:2302:1:h-02-basepriceausd-uniswapv3swapcallback-unrestricted-callback-allows-fund-theft"
+      - "x23:x23:1542:12:h-02-critical-malicious-user-can-delete-all-users-deposited-liquidity"
+      - "pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:1:H-02"
+
+  - id: ACL-09
+    name: Delegatecall or callcode to a caller-supplied target
+    severity: critical
+    root_cause: >
+      A function delegatecalls (or callcodes) into an address taken from
+      calldata or from attacker-registrable storage. The callee runs with the
+      caller's storage, balance and identity, so the attacker can overwrite
+      owners, transfer every asset, or selfdestruct the implementation/module.
+      Implementations designed to be delegatecalled are also vulnerable when
+      called directly if they in turn delegatecall.
+    preconditions:
+      - delegatecall/callcode target is user-controlled (parameter, module id the user can register, plugin selector mapping writable by users).
+      - No allowlist of vetted implementations is enforced at call time.
+    code_signals:
+      - "module.delegatecall(data) where module is a function argument"
+      - "executeModule(moduleId, data) public"
+      - "plugins[selector] = plugin without checking for an existing entry (selector collision)"
+      - "implementation contracts with delegatecall and no onlyProxy / address(this) != __self check"
+      - "Safe guards checking operation only for some targets (DelegateCall allowed elsewhere)"
+    questions:
+      - For each delegatecall/callcode, where does the target come from, and can a non-admin influence it (argument, registry entry, selector map)?
+      - If the implementation contract is called directly (not via proxy), can it reach a delegatecall into an attacker contract that selfdestructs it?
+      - Do multisig guards or allowlists forbid Operation.DelegateCall for every target, not only the ones they inspect?
+      - Can a newly installed plugin/facet overwrite an existing selector?
+    invariant: >
+      Code executing in this contract's storage context is limited to a fixed,
+      admin-controlled set of implementations.
+    false_positive_guards:
+      - The target is immutable or read from storage writable only by the admin, and the arguments cannot select a different one.
+      - The function is only reachable through a proxy that itself restricts the target, and the implementation has onlyProxy guards.
+    exploit_scenario: >
+      An omnichain token's leverage module accepts a `module` address in
+      calldata and delegatecalls into it. The attacker passes a contract whose
+      function calls selfdestruct; the module is destroyed and every token
+      relying on it is bricked (or, pre-Cancun, the attacker drains balances
+      held by the caller's context).
+    poc_recipe:
+      - Write an attacker contract whose function overwrites owner slot / transfers all tokens / selfdestructs.
+      - Call the vulnerable entry point with the attacker contract as target.
+      - Assert owner changed, balances moved to attacker, or code size of the victim became 0 (on chains where selfdestruct still clears code).
+    fix: >
+      Read delegatecall targets from admin-controlled storage, never from
+      calldata; reject delegatecall in guards; add onlyProxy to implementation
+      functions; reject selector collisions on plugin install.
+    protocol_types: [proxy, wallet, cross-chain, any]
+    examples:
+      - "code4rena:2023-07-tapioca-findings:0:27:H-28"
+      - "sherlock:2024-02-tapioca-judging:0:12:H-13"
+      - "x23:x23:77:2:delegatecall-to-user-supplied-address"
+      - "x23:x23:1001:1:core-system-can-be-disabled"
+      - "code4rena:2023-12-autonolas-findings:0:1:H-02"
+      - "x23:x23:661:20:unprotected-callcode-allows-anyone-to-destroy-the-hyvm-master-contact"
+      - "x23:x23:757:32:plugins-can-be-maliciously-overridden-by-colliding-signatures"
+
+  - id: ACL-10
+    name: Confused deputy - privileged contract executes user-directed calls
+    severity: high
+    root_cause: >
+      A contract that holds user approvals, a privileged role in another
+      contract, or protocol funds performs `target.call(data)` with a target
+      and/or calldata chosen by the caller (swap aggregator data, wrap data,
+      callback modules, DAO execute, permit on a user-supplied token). The
+      attacker points the call at token.transferFrom(victim, attacker, ...) or
+      at a function gated by the deputy's role.
+    preconditions:
+      - The deputy contract has something valuable bound to its address (allowances from users, a role/allowlist entry elsewhere, a balance).
+      - A user-reachable path lets the caller choose the call target or calldata without an allowlist.
+    code_signals:
+      - "(bool ok,) = target.call(data) with target/data from calldata"
+      - "address(token).functionCall(wrapData)"
+      - "zrxTo.call(zrxData) / router.call(swapData) without router allowlist"
+      - "privileged module that issues callbacks to user-specified addresses"
+      - "contract X granted ROLE in Y while X has an arbitrary-call function"
+    questions:
+      - Which addresses have approved this contract or granted it a role, and can any user-reachable function make this contract call those addresses with chosen calldata?
+      - Is the call target restricted to an allowlist and is the selector restricted (e.g. no transferFrom/approve)?
+      - If this contract is msg.sender to another protocol contract, which privileged functions there accept it, and can a user route a call there?
+      - Does a blacklist (instead of an allowlist) leave a token or role-gated contract reachable?
+    invariant: >
+      Calls made by the deputy can only exercise authority belonging to the
+      user who triggered them, never the deputy's own approvals or roles.
+    false_positive_guards:
+      - The contract holds no approvals or balances outside a single atomic user transaction, and has no roles elsewhere.
+      - Targets and selectors are strictly allowlisted, and token addresses are excluded as targets.
+    exploit_scenario: >
+      A swap helper holds max approvals from users and executes
+      `zrxTo.call(zrxData)` for the 0x quote. The attacker sets zrxTo to USDC
+      and zrxData to transferFrom(victim, attacker, balance); the helper is
+      msg.sender, so the transfer succeeds against the victim's approval.
+    poc_recipe:
+      - Have a victim approve the deputy (or grant the deputy a role in another contract).
+      - From attacker call the entry point with target = token (or role-gated contract) and data = transferFrom(victim, attacker, amount) (or the privileged selector).
+      - Assert the victim's tokens moved to the attacker or the privileged action executed.
+    fix: >
+      Allowlist call targets and selectors, forbid calls to tokens, route
+      untrusted calls through a stateless executor that holds no approvals or
+      roles, and never grant roles to contracts with arbitrary-call features.
+    protocol_types: [dex, aggregator, bridge, dao, oracle, any]
+    examples:
+      - "code4rena:2021-10-tally-findings:0:0:H-01"
+      - "x23:x23:1236:15:use-of-low-level-calls-can-compromise-access-control"
+      - "x23:x23:1993:4:arbitrary-wrapdata-in-escrowhelper-allows-attacker-to-steal-user-funds"
+      - "x23:x23:1784:0:arbitrary-external-calls-enable-token-theft-through-approved-allowances"
+      - "sherlock:2023-04-jojo-judging:0:0:H-1"
+      - "pashov:team/md/StationX-security-review.md:0:29:M-15"
+      - "code4rena:2022-03-rolla-findings:0:11:M-08"
+      - "pashov:team/md/AmpleEarn-security-review_2025-12-12.md:0:0:C-01"
+
+  - id: ACL-11
+    name: Authorization derived from caller-controlled data
+    severity: critical
+    root_cause: >
+      The guard asks the caller (or data the caller supplies) whether the
+      caller is authorised: Ownable(msg.sender).owner(),
+      ICrossDomainMessenger(msg.sender).xDomainMessageSender(), "is msg.sender
+      an agent of the token passed in", "is msg.sender a module of the request
+      the caller created", or an `allowedFrom` field inside a struct signed by
+      the attacker. Since the attacker controls the answer, the check always
+      passes.
+    preconditions:
+      - The guard makes an external call to msg.sender or to an address/structure supplied in the same call, or reads a registry the caller can write to.
+      - No independent anchor (stored trusted address, immutable) is compared first.
+    code_signals:
+      - "Ownable(msg.sender).owner() == owner()"
+      - "ICrossDomainMessenger(msg.sender).xDomainMessageSender() == X without msg.sender == messenger"
+      - "IToken(tokenParam).isAgent(msg.sender)"
+      - "allowedModule(requestId, msg.sender) where the request is user-created"
+      - "auth.allowedFrom used as transfer source after verifying only the borrower's signature"
+    questions:
+      - Does any modifier call back into msg.sender or into a caller-provided address to decide authorisation?
+      - Is the trusted counterparty (messenger, factory, module) compared to a stored address before its answers are trusted?
+      - Can the attacker create the object (request, token, market) whose permissions are later consulted for authorisation?
+      - Is any address in a signed struct used as a victim/payer without that victim's own authorisation?
+    invariant: >
+      Authorization decisions depend only on state the attacker cannot write
+      and on msg.sender's identity compared to trusted stored addresses.
+    false_positive_guards:
+      - msg.sender is first checked against a stored trusted address and only then queried.
+      - The queried registry is admin-controlled and objects in it cannot be created by users.
+    exploit_scenario: >
+      A locker allows depositAndLock from msg.sender == owner() or
+      Ownable(msg.sender).owner() == owner(). The attacker deploys a contract
+      whose owner() returns the locker owner, calls depositAndLock with an
+      expiration of type(uint256).max, and the victim's tokens are locked
+      forever.
+    poc_recipe:
+      - Deploy an attacker contract that implements the queried interface (owner(), xDomainMessageSender(), isAgent()) returning the expected value.
+      - Call the guarded function from that contract.
+      - Assert the call succeeds and the privileged effect (lock, NFT transfer, balance change) happened.
+    fix: >
+      Compare msg.sender to stored trusted addresses before trusting any data
+      it returns; store migration vaults/messengers explicitly; never let user
+      created objects grant privileges over shared state.
+    protocol_types: [bridge, locker, rwa, oracle, lending, any]
+    examples:
+      - "pashov:team/md/Interpol-security-review.md:0:0:C-01"
+      - "sherlock:2024-08-flayer-judging:0:12:H-13"
+      - "x23:x23:1236:8:ineffective-access-control-can-lead-to-user-funds-being-stolen"
+      - "x23:x23:940:0:C01"
+      - "x23:x23:2562:0:h-02-predmartpoolextension-pullusdcforleverage-borrower-can-drain-any-address-that-has-approved-the-contract"
+      - "code4rena:2024-09-kakarot-findings:0:0:H-01"
+
+  - id: ACL-12
+    name: Role check not scoped to the affected resource
+    severity: high
+    root_cause: >
+      The caller is verified to hold a role (trader, agent, strategist, vault
+      user, module) but not verified to be authorised for the specific
+      resource being acted on (this trader's position, this vault, this user's
+      funds, this wallet's owners). Any holder of the role can act on every
+      other holder's resources, or a broadly granted role reaches functions
+      meant for a narrower one.
+    preconditions:
+      - Multiple independent parties hold the same role.
+      - The function's target resource belongs to one of them but the check is only role membership.
+    code_signals:
+      - "modifier onlyTraderOrSettler { require(isTraders[msg.sender] || ...) } used in settle(trader, ...)"
+      - "strategist functions missing manager.allowedVaults(vault) check that sibling functions have"
+      - "shared PDA / vault authority used for every user's withdrawal"
+      - "onlySelfOrModule on owner/validator management functions"
+      - "onboarding granting system-wide roles in addition to entity roles"
+    questions:
+      - For each role-gated function that takes a resource id or account, is there a second check binding msg.sender to that resource?
+      - Do sibling functions that act on the same resource apply a scoping check (allowedVaults, isOwnerOf) that this one omits?
+      - Which roles are granted to many or permissionless parties (every DAO, every module, every onboarded user), and which privileged functions accept them?
+    invariant: >
+      A role holder can only affect resources for which they are the
+      designated owner, operator or manager.
+    false_positive_guards:
+      - The role is held by a single trusted address and scoping is unnecessary.
+      - The function only reads or only benefits the resource owner.
+    exploit_scenario: >
+      A credit vault lets any whitelisted trader call settle(trader, ...) and
+      removeCollateral(trader, ...). A malicious trader settles another
+      trader's position at an unfavourable moment and withdraws that trader's
+      collateral to themselves.
+    poc_recipe:
+      - Grant the role to two parties (victim and attacker) via the normal onboarding flow.
+      - Create a resource (position, vault, wallet owner set) owned by the victim.
+      - From the attacker call the role-gated function against the victim's resource and assert the victim's state changed.
+    fix: >
+      Add per-resource authorisation (msg.sender == resource.owner or
+      approved) alongside role membership; narrow broad roles.
+    protocol_types: [derivatives, vault, wallet, lending, any]
+    examples:
+      - "x23:x23:1526:2:any-whitelisted-trader-can-settle-trades-and-remove-collateral-on-behalf-of-another-trader"
+      - "sherlock:2024-09-orderly-network-solana-contract-judging:0:1:H-2"
+      - "code4rena:2021-09-yaxis-findings:0:22:M-13"
+      - "pashov:team/md/Clave-security-review_2024-11-02.md:0:1:M-01"
+      - "x23:x23:1195:18:potential-excessive-privileges-for-onboarded-users"
+
+  - id: ACL-13
+    name: Broken guard logic (non-reverting check, inverted boolean, wrong comparison)
+    severity: high
+    root_cause: >
+      A guard exists but does not enforce what it means: the result of a
+      check function is computed and discarded (no require), `||` is used
+      where `&&` is required (or vice versa), a comparison uses the wrong
+      variable or a limit as a flag, or the function reverts on the very
+      condition its modifier requires. Outcomes are either anyone passes, or
+      nobody passes (privileged function permanently unusable).
+    preconditions:
+      - A modifier or inline check exists on a sensitive function.
+      - Its logic is wrong for at least one class of caller.
+    code_signals:
+      - "modifier onlyRole(bytes32 r) { governance.checkOnlyRole(r, msg.sender); _; } (bool ignored)"
+      - "if (msg.sender != A || msg.sender != B) revert"
+      - "if (msg.sender != creator && msg.sender != owner) intended as OR but written as two separate requires"
+      - "if (_allowed == 0 || index[to] > _allowed) revert (index 0 passes)"
+      - "onlyGovernance modifier followed by `if (isGovernance(msg.sender)) revert`"
+    questions:
+      - Does every check function's return value feed a require/revert, or does the check revert internally?
+      - Write the truth table of the guard for (authorised A, authorised B, stranger); does it admit exactly the intended callers?
+      - For allowlist index/limit checks, what does a non-listed address (default 0) evaluate to?
+      - Is there any revert inside the function body that contradicts its modifier?
+    invariant: >
+      For every sensitive function, the set of callers that pass the guard
+      equals the documented set of authorised callers.
+    false_positive_guards:
+      - The called check function itself reverts on failure (then ignoring its bool is harmless).
+      - A second check further down enforces the same restriction correctly.
+    exploit_scenario: >
+      A configurator's onlyRole modifier calls timelock.checkOnlyRole(role,
+      msg.sender), which returns false rather than reverting. Any address calls
+      setMintVault / setProtocolFee and mints or redirects fees.
+    poc_recipe:
+      - Enumerate caller classes (each authorised role, stranger) and call the guarded function as each with vm.prank.
+      - Assert the observed allow/deny matrix differs from the intended one (stranger allowed, or authorised denied).
+      - If strangers are allowed, chain into a value-extracting call; if authorised are denied, show the locked funds/config.
+    fix: >
+      Wrap boolean checks in require/revert, fix the operator, and unit-test
+      the guard's full truth table.
+    protocol_types: [any]
+    examples:
+      - "code4rena:2023-06-lybra-findings:0:2:H-03"
+      - "code4rena:2023-01-popcorn-findings:0:11:H-12"
+      - "pashov:team/md/Nexus-security-review_2024-11-29.md:0:3:H-01"
+      - "code4rena:2024-06-vultisig-findings:0:1:H-02"
+      - "x23:x23:692:14:TOB-ATL-22"
+
+  - id: ACL-14
+    name: Default or zero-valued authority passes the check
+    severity: high
+    root_cause: >
+      The check compares msg.sender (or an operator argument) to a stored
+      address or config that can be address(0)/unset, or treats an
+      uninitialised config as permissive: keeper == address(0), whitelist
+      contract unset returning true, operator argument address(0) skipping
+      approval, an unconfigured bundle/sale id whose zeroed timestamps pass
+      every time check, a burned token reverting to the default unlocked
+      state.
+    preconditions:
+      - An authority variable or config struct has a reachable zero/default state in production (never set, deleted, or id not yet created).
+      - The guard treats the zero value as "no restriction" or can be matched by passing address(0).
+    code_signals:
+      - "if (keeper != address(0)) require(msg.sender == keeper) style guards that are skipped while the authority is unset"
+      - "if (address(whitelist) == address(0)) return true"
+      - "if (by != address(0)) { require(approved) }"
+      - "mapping(uint => Config) reads for an id that does not exist yet (publicMintTime == 0 passes)"
+      - "delete or burn returning a token's lock flag to the default unlocked value"
+    questions:
+      - For each authority address or config used in a guard, can it be zero/unset in production, and what does the guard do then?
+      - Can a caller choose an id/key that has never been configured and pass time/price/limit checks against zeroed fields?
+      - Does any branch skip authorisation when an argument equals address(0)?
+      - After deletion/burn, does the object's default state grant more permissions than its pre-creation state should?
+    invariant: >
+      Unset or default authority state denies access; only explicitly
+      configured authorities and ids pass checks.
+    false_positive_guards:
+      - The authority is set in the constructor with a non-zero check and cannot be cleared.
+      - Unconfigured ids revert because a required field (e.g. existence flag) is checked first.
+    exploit_scenario: >
+      A vault's utilize() is restricted to the keeper, but keeper is only set
+      by an optional setKeeper call; with keeper and controller both zero, the
+      check is skipped and anyone can push the vault's available funds to the
+      zero address.
+    poc_recipe:
+      - Deploy with the default configuration (do not call optional setters) or pick an id that was never configured.
+      - Call the guarded function as a stranger, or pass address(0) as the operator argument.
+      - Assert success and the unauthorised effect (burn, mint, transfer).
+    fix: >
+      Require non-zero authorities at construction, treat unset configuration
+      as deny, check id existence explicitly, and reject address(0) operators.
+    protocol_types: [any]
+    examples:
+      - "code4rena:2022-01-insure-findings:0:0:H-01"
+      - "x23:x23:6:18:sharetoken-whitelist-cannot-be-initialized"
+      - "pashov:solo/md/BearCave-security-review.md:0:2:C-03"
+      - "pashov:team/md/OnchainHeroes-security-review_2025-01-13.md:0:0:C-01"
+      - "pashov:team/md/NFTMirror-security-review_2024-12-30.md:0:0:C-01"
+      - "x23:x23:1167:39:unprotected-storage-allows-compromise-during-deployment"
+
+  - id: ACL-15
+    name: Restriction enforced on one entry point but bypassable through another
+    severity: high
+    root_cause: >
+      An access, whitelist, pause or fee restriction lives in a wrapper,
+      overridden function, or one variant of an operation, while an
+      equivalent path (the underlying contract called directly, an inherited
+      overload such as safeTransferFrom, a sibling create/mint function, a
+      non-host chain deployment) performs the same effect without it.
+    preconditions:
+      - At least two code paths reach the same effect (mint, transfer, task submission, state write).
+      - Only some of them carry the restriction.
+    code_signals:
+      - "transferFrom overridden with checks but safeTransferFrom/_safeTransfer not"
+      - "createAgentWithWhitelistUsers gated, createAgentWithNFT not"
+      - "batcher/manager with checks, underlying service manager createNewTask external and unguarded"
+      - "implementation contract callable directly, bypassing the World/proxy's access control"
+      - "omnichain contract deployed on every chain with host-only functions not restricted to the host chain"
+    questions:
+      - For each restricted effect, list every function (including inherited and overloaded ones) that can produce it; does each carry the restriction?
+      - Can users call the underlying contract directly instead of the wrapper/router that performs the checks?
+      - When a function is overridden to add checks, are the internal hooks (_update, _beforeTokenTransfer, _safeTransfer) used by other overloads also covered?
+      - Are host-chain-only actions restricted by chain id or deployment role on non-host chains?
+    invariant: >
+      A restricted effect is unreachable for an unauthorised caller via any
+      entry point, inherited function, or deployment of the contract.
+    false_positive_guards:
+      - The restriction is in a shared internal hook every path calls.
+      - The underlying contract checks that msg.sender is the wrapper.
+    exploit_scenario: >
+      A permissioned NFT overrides transferFrom to enforce an access list but
+      inherits OpenZeppelin's safeTransferFrom, which calls _safeTransfer
+      directly. A non-allowlisted holder transfers tokens freely with
+      safeTransferFrom.
+    poc_recipe:
+      - Show the restricted path reverts for a stranger.
+      - Call the alternate path (overload, direct underlying call, sibling function, other-chain deployment) with the same intent.
+      - Assert the effect occurs without the restriction (transfer, mint, task accepted, fee unpaid).
+    fix: >
+      Enforce restrictions in the lowest shared internal function, restrict
+      underlying contracts to their wrapper, and restrict host-only actions
+      by chain.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:1646:2:erc721f-transfer-access-list-can-be-bypassed"
+      - "x23:x23:1353:6:batcherpaymentservice-onlybatcher-restriction-and-fees-bypassed-via-alignedlayerservicemanager-direct-calls"
+      - "sherlock:2025-03-crestal-network-judging:0:6:M-6"
+      - "code4rena:2023-07-tapioca-findings:0:18:H-19"
+      - "x23:x23:1001:1:core-system-can-be-disabled"
+
+  - id: ACL-16
+    name: Role or owner wiring leaves privileged functions unreachable
+    severity: medium
+    root_cause: >
+      AccessControl/Ownable is inherited but roles are never granted (no
+      DEFAULT_ADMIN_ROLE, no _grantRole in constructor), ownership is set to a
+      factory/router/deployer that cannot forward calls, or one contract's
+      privileged function calls another's function whose modifier expects a
+      different caller (owner vs factory, role A vs role B). Critical
+      configuration, rescue, shutdown or claim functions become permanently
+      unusable, often freezing funds.
+    preconditions:
+      - A function guarded by a role/owner is required for normal or emergency operation.
+      - No reachable address can satisfy the guard after deployment.
+    code_signals:
+      - "contract X is AccessControl with no _grantRole/_setupRole in constructor/initialize"
+      - "Ownable(msg.sender) in a contract deployed by a factory/manager that has no forwarding functions"
+      - "AdminRescue owner = address(this)"
+      - "privileged function A calls public function B guarded by onlyRole(otherRole)"
+      - "child.update() onlyOwner where owner() is factory().owner() but caller is factory"
+    questions:
+      - For every role used in a modifier, which code path grants it, and who holds its admin role after deployment?
+      - When a factory/manager deploys a contract, who becomes owner, and does the factory expose functions to call the child's onlyOwner methods?
+      - When a privileged function calls another guarded function internally via an external/public call, does msg.sender (this contract or the original caller) satisfy the callee's guard?
+      - Does the deployment script transfer ownership to the intended admin?
+    invariant: >
+      Every privileged function has at least one reachable, intended caller
+      after deployment.
+    false_positive_guards:
+      - Roles are granted by a separate script/initializer that is part of the audited deployment and is atomic.
+      - The function is intentionally disabled.
+    exploit_scenario: >
+      A reward vault inherits AccessControl but never grants
+      VAULT_CONFIG_ROLE or DEFAULT_ADMIN_ROLE. setVaultConfig can never be
+      called, so the vault config stays zero, claimer incentives and locker
+      rewards address are zero, and claim() routes rewards to address(0).
+    poc_recipe:
+      - Deploy exactly as the deployment script/factory does.
+      - For each privileged function, attempt the call from every plausible admin address (deployer, admin, factory, owner()).
+      - Assert all revert, and demonstrate the resulting locked funds or broken flow.
+    fix: >
+      Grant roles explicitly at construction to intended admins, make
+      factories forward admin calls or set the real owner, and call internal
+      functions instead of re-entering guarded external ones.
+    protocol_types: [any]
+    examples:
+      - "code4rena:2024-07-loopfi-findings:0:3:H-04"
+      - "x23:x23:746:0:access-control-violation"
+      - "x23:x23:2058:18:token-onlyowner-unusable-manager-owns-tokens-tax-misdirected"
+      - "x23:x23:2944:1:h-02-privateequityrouter-constructor-adminrescue-ownership-locked-to-router"
+      - "sherlock:2023-07-perennial-judging:0:12:M-7"
+      - "sherlock:2023-08-cooler-judging:0:4:M-1"
+      - "pashov:team/md/HypurrFi-security-review_2025-02-12.md:0:1:H-02"
+      - "x23:x23:2824:4:missing-constructor-and-assignment-of-admins-in-sockownable"
+
+  - id: ACL-17
+    name: tx.origin used for authorization or user identity
+    severity: medium
+    root_cause: >
+      A function authorises by tx.origin (== owner/guardian) or uses tx.origin
+      as the acting user. Any contract the victim interacts with can call the
+      protected function in the same transaction and act as the victim; it
+      also breaks for smart-contract wallets.
+    preconditions:
+      - tx.origin is compared to a privileged address or used as the account whose funds/position are affected.
+    code_signals:
+      - "require(tx.origin == owner)"
+      - "user = tx.origin in a core contract called via an API contract"
+      - "tx.origin == guardian during initialization"
+      - "creator = tx.origin used as identity/salt"
+    questions:
+      - Where is tx.origin read, and does it decide authorisation or whose assets are used?
+      - Can a victim (admin or user) be induced to call any external contract during a transaction where the protected function could be reached?
+      - Would replacing tx.origin by msg.sender break an intended relay, and is that relay authenticated otherwise?
+    invariant: >
+      Authorisation and account identity derive from msg.sender (or verified
+      signatures), never from tx.origin.
+    false_positive_guards:
+      - tx.origin == msg.sender is used only as an anti-contract filter with no authority implied (note EIP-7702/3074 caveats instead).
+      - tx.origin is used only for event logging.
+    exploit_scenario: >
+      A perpetuals core contract takes user = tx.origin. A user interacts with
+      an attacker's token or NFT contract; during that call the attacker
+      contract calls the protocol's API to open or close positions with the
+      user's collateral.
+    poc_recipe:
+      - Deploy an attacker contract that calls the protected function when invoked.
+      - vm.prank(victim, victim) (sets tx.origin) and call the attacker contract.
+      - Assert the protected function executed with the victim's authority.
+    fix: >
+      Use msg.sender and pass the user explicitly from trusted entry points.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:235:5:TOB-ROCKET-006"
+      - "sherlock:2024-08-velar-artha-judging:0:7:M-6"
+      - "x23:x23:264:1:dangerous-usage-of-tx-origin"
+      - "x23:x23:768:7:F-2023-1002"
+
+  - id: ACL-18
+    name: Sender-context mismatch (trusted forwarder, intermediaries, msg.sender attribution)
+    severity: high
+    root_cause: >
+      The code derives the acting identity inconsistently: ERC-2771
+      _msgSender() lets a trusted forwarder impersonate the owner on admin
+      functions, modifiers use raw msg.sender while logic uses _msgSender(),
+      or a router/gateway calls a protocol that attributes positions, roles
+      and checks to msg.sender (the router) instead of the end user, so
+      either anyone can use the router's privileges or users lose positions
+      to the router.
+    preconditions:
+      - Meta-transactions, a forwarder, a router, or a gateway sits between the user and the protocol.
+      - Authorisation or accounting reads msg.sender in a contract reached through that intermediary.
+    code_signals:
+      - "ERC2771Context with onlyOwner using _msgSender() and an upgradable/trusted forwarder"
+      - "modifier uses msg.sender while function uses _msgSender()"
+      - "router calling vault.privilegedFn() directly where the vault checks msg.sender role"
+      - "gateway calling borrow()/addCollateral() of a protocol that credits msg.sender"
+    questions:
+      - For each privileged function, which identity does the guard use (msg.sender, _msgSender(), EVC owner), and can a forwarder or router supply it?
+      - If a router/gateway is granted a role or holds positions, can any user cause it to exercise that role for them?
+      - Do external protocols called by the gateway support onBehalfOf, or will they attribute collateral/debt to the gateway?
+    invariant: >
+      The identity used for authorisation and accounting is the end user who
+      authorised the action, consistently across every layer.
+    false_positive_guards:
+      - The forwarder is immutable, trusted, and excluded from admin functions.
+      - The router performs its own per-user authorisation before invoking privileged calls.
+    exploit_scenario: >
+      A payout vault authorises setMerkleRoots via msg.sender being a payout
+      manager. The team grants the batch router that role so it can batch
+      updates; the router has no caller check, so anyone calls the router to
+      set merkle roots for any vault and steals payouts.
+    poc_recipe:
+      - Deploy with the intermediary (forwarder/router/gateway) configured as in tests or deployment scripts.
+      - As a stranger, call the intermediary to reach the privileged function, or have the forwarder append the owner's address to calldata.
+      - Assert the privileged effect occurred or positions are attributed to the intermediary rather than the user.
+    fix: >
+      Exclude admin functions from ERC-2771 handling, use one identity source
+      consistently, give routers per-user authorisation, and integrate only
+      with protocols supporting onBehalfOf.
+    protocol_types: [wallet, router, lending, any]
+    examples:
+      - "pashov:team/md/AmpleEarn-security-review_2025-12-12.md:0:0:C-01"
+      - "x23:x23:784:0:TOB-NESTED-PRS-01"
+      - "x23:x23:1065:16:risk-of-passing-incorrect-context-to-firewall-policies"
+      - "x23:x23:853:3:collateral-and-debt-position-may-be-accounted-to-silogateway-instead-of-user"

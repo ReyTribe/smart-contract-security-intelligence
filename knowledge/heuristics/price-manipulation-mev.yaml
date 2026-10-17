@@ -1,0 +1,1248 @@
+family: price-manipulation-mev
+version: 1
+summary: >
+  Bugs where an attacker profits by moving a price, rate or pool state inside
+  one transaction or block, or by ordering transactions around someone
+  else's. The recurring failures are: values read from state that a flash
+  loan or a large trade can move (AMM spot prices, LP reserves, vault
+  exchange rates, TVL), TWAPs that are too short or computed wrongly,
+  protocol swaps that can be sandwiched, discrete updates (oracle pushes,
+  NAV, rebases, admin parameter changes) that can be traded around, and
+  flash-loan plumbing (callbacks, fees, same-block guards) that is
+  unauthenticated or bypassable. Also covers front-running of first-come
+  actions such as pool initialisation and permissionless registration.
+specialist_brief: >
+  First list every value the protocol uses to price, mint, burn, lend,
+  liquidate or pay out, and trace each one to its source. Mark a source as
+  manipulable if one transaction can move it: slot0/globalState,
+  getReserves, balanceOf(pool), getAmountsOut/quoter/get_dy/
+  calc_withdraw_one_coin, get_virtual_price, previewRedeem/convertToAssets,
+  totalAssets/TVL, totalSupply, or a TWAP with a short or degenerate window.
+  For every manipulable source, write the round trip: borrow, move the
+  source, call the victim function, move it back, repay. Count it as a bug
+  only if the round trip makes a profit or causes a liquidation or DoS.
+  Next, list every swap or addLiquidity call the protocol makes with its own
+  funds. Check who can trigger it, when, and where minOut comes from. A
+  minOut computed on-chain from the same pool gives no protection. Then list
+  every discrete state change: oracle push, NAV/AUM/rate setter, rebase,
+  fee/param setter, reward distribution, pool creation, initialisation.
+  For each one, ask whether a user can act just before and just after it at
+  no cost (instant deposit/redeem, no fee, rate locked at request time).
+  Finally, review flash-loan receivers, lenders and same-block guards:
+  initiator checks, fee handling, reentrancy, and how tx.origin or
+  transferable shares let an attacker get around them. Skip plain missing
+  minOut on user-supplied swaps (slippage-swaps family) and Chainlink
+  staleness or decimals bugs (oracle family) unless the timing itself is
+  what gets exploited.
+triggers:
+  - "slot0("
+  - "globalState("
+  - "getReserves("
+  - "getAmountsOut( / getAmountOut( / quoteExactInput"
+  - "get_dy( / calc_withdraw_one_coin( / calc_token_amount("
+  - "get_virtual_price("
+  - "observe( / consult( / getTimepoints( / price0CumulativeLast"
+  - "previewRedeem( / convertToAssets( used as a price"
+  - "balanceOf(address(pool)) / balanceOf(pair)"
+  - "flashLoan( / onFlashLoan( / executeOperation( / receiveFlashLoan("
+  - "lastBlock[tx.origin] / lastTransactionBlock / flashProof"
+  - "updatePythPriceFeeds / updatePriceFeeds("
+  - "setPrice( / setNav( / updatePool( / rebase"
+  - "createPool( / initialize(sqrtPriceX96) / addLiquidityETH("
+variants:
+  - id: MEV-01
+    name: Instantaneous AMM spot price used as a valuation oracle
+    severity: high
+    root_cause: >
+      The protocol prices collateral, mints, rebalances or payouts from the
+      current state of an AMM: slot0/globalState sqrtPrice, reserve ratios,
+      router getAmountsOut, Uniswap quoter simulations, or the pool chosen by
+      a router. That state reflects only the last trade, so a flash-loaned
+      swap moves it for the length of one transaction. The protocol then acts
+      on that price and the attacker swaps back.
+    preconditions:
+      - A price read straight from an AMM's current state feeds a value-moving decision (borrow limit, mint amount, liquidation, rebalance, redemption).
+      - The pool's liquidity is small relative to the value at stake, or a flash loan can supply the capital.
+      - Nothing averages the price over time and nothing checks a deviation bound against an independent feed.
+    code_signals:
+      - "(uint160 sqrtPriceX96,,,,,,) = pool.slot0() / pool.globalState() used to compute a price"
+      - "IUniswapV2Pair(pair).getReserves() then reserve1 * 1e18 / reserve0"
+      - "router.getAmountsOut(amount, path) / getAmountsIn used in a PriceFeed or oracle"
+      - "IQuoter.quoteExactInputSingle used to value collateral"
+      - "router.getAmountOut returning (amount, stable) and require(stable == expected)"
+      - "fallback oracle that reads a Uniswap pair when the primary feed is down"
+    questions:
+      - For each price used in borrow, mint, redeem, liquidate or rebalance, which contract and function does it ultimately come from, and can a single swap change that value?
+      - What does it cost to move this pool by 10%, given its current depth, compared with the value the protocol releases at the moved price?
+      - Is there an independent feed (Chainlink, long TWAP) and a max-deviation check that rejects the spot value when it diverges?
+      - Can the attacker choose which pool or route is used (stable vs volatile, fee tier), and so force a revert or a worse route?
+      - If the spot price is only one input among several, which output can the attacker push in their favour within one transaction?
+    invariant: >
+      No value the protocol releases or credits can be changed by trades the
+      caller makes earlier in the same transaction.
+    false_positive_guards:
+      - The spot value is used only as a sanity bound against a robust oracle, with a tight max-deviation revert.
+      - The value is only informational (a view function or an event) and never drives transfers, mints or liquidations.
+      - Pool liquidity is protocol-owned and cannot be traded against by outsiders (no public swap function).
+      - The read is guarded by an explicit same-block lock or a commit-reveal across blocks, so the manipulation cannot be unwound in the same transaction.
+    exploit_scenario: >
+      A stablecoin rebalancer reads the DAI-USSD price from slot0. The
+      attacker flash-borrows DAI, buys USSD to push its price above peg,
+      calls rebalance(), which sells protocol collateral into the skewed
+      pool, then sells USSD back and repays, keeping the arbitrage. In a
+      margin protocol that values collateral via the Uniswap quoter, the
+      attacker inflates the quote, withdraws or borrows against it, and
+      unwinds the swap.
+    poc_recipe:
+      - Fork mainnet at a block where the target pool exists; record the protocol's price via the same view it uses.
+      - Use deal() or a Balancer/Aave flash loan to fund the attacker, then swap a large amount through the pool the protocol reads.
+      - Call the victim function (borrow / mint / rebalance / liquidate) and record the value released.
+      - Swap back, repay the flash loan, and assert the attacker's ending balance exceeds the starting balance (or that a healthy position was liquidated).
+    fix: >
+      Price assets from a manipulation-resistant source: a Chainlink feed or
+      a sufficiently long TWAP from a pool with enough observations. Cross-check
+      any AMM-derived value against it with a max-deviation revert. Query a
+      specific pool directly instead of a router that chooses the route.
+    protocol_types: [lending, stablecoin, cdp, yield, margin]
+    examples:
+      - "pashov:team/md/Peapods-security-review_2024-11-16.md:0:0:C-01"
+      - "sherlock:2023-05-USSD-judging:0:4:H-5"
+      - "pashov:team/md/SharwaFinance-security-review.md:0:0:C-01"
+      - "code4rena:2022-11-paraspace-findings:0:13:M-04"
+      - "x23:x23:774:11:f-2023-0437-flashloan-attack-front-running-attack-critical"
+      - "code4rena:2022-01-behodler-findings:0:4:H-05"
+      - "code4rena:2024-01-salty-findings:0:2:H-03"
+      - "sherlock:2022-11-isomorph-judging:0:3:H-4"
+
+  - id: MEV-02
+    name: LP token or liquidity position valued from manipulable reserves or composition
+    severity: high
+    root_cause: >
+      The value of an LP token, Uniswap V3 position, Curve LP or
+      boosted position is computed as (reserveA * priceA + reserveB *
+      priceB) / totalSupply, or from token amounts derived from the current
+      pool price. Even if priceA and priceB come from a robust oracle, the
+      reserves or amounts move with the pool's spot ratio. An imbalancing
+      swap therefore inflates or deflates the computed position value. Using
+      the minimum component price, or get_virtual_price with an imbalanced
+      pool, has the same weakness.
+    preconditions:
+      - Collateral value, voting weight, mint amount or IL compensation depends on current pool reserves, current position amounts, or the spot composition of an LP token.
+      - The pool can be traded by anyone in the same transaction.
+    code_signals:
+      - "(r0, r1) = pair.getReserves(); value = (r0 * p0 + r1 * p1) / pair.totalSupply()"
+      - "LiquidityAmounts.getAmountsForLiquidity(slot0.sqrtPriceX96, ...) used to value a position"
+      - "boostedPosition.getReserves() multiplied by external prices"
+      - "min(price of each coin) * get_virtual_price() for Curve LP"
+      - "user weight = lpUnits * pool.baseAmount / totalSupply"
+    questions:
+      - Does the LP or position valuation use current reserves or spot-derived amounts, or a fair-reserves formula built from oracle prices (sqrt(k * p0 * p1))?
+      - If the attacker imbalances the pool with a large swap, by how much does the computed value per LP token change compared with the swap's round-trip cost?
+      - For a V3/concentrated position, are amount0/amount1 computed at the oracle price or at slot0?
+      - For Curve, can an imbalanced pool or a read-only reentrancy window change get_virtual_price or the min-component price?
+    invariant: >
+      The valuation of one LP token or position stays within fee-sized bounds
+      when anyone swaps through the underlying pool.
+    false_positive_guards:
+      - Valuation uses fair-reserve pricing (reserves derived from k and oracle prices), not the raw reserves.
+      - Position amounts are computed at the oracle-implied sqrtPrice, not slot0.
+      - The pool is protocol-internal and only the protocol can trade it.
+    exploit_scenario: >
+      A lending market accepts LP tokens as collateral and values them as
+      reserve0*p0 + reserve1*p1 over supply. The attacker flash-borrows token0,
+      dumps it into the pool, deposits the LP (now valued higher because the
+      cheap token's reserve ballooned), borrows the maximum, swaps back and
+      leaves bad debt. A DAO that converts LP into voting points (fate)
+      lets the attacker swap EYE into the pool first and mint far more
+      points.
+    poc_recipe:
+      - Deploy or fork the pool and a position/LP holder; record the protocol's valuation of 1 LP unit.
+      - Execute a large one-sided swap through the pool (flash-loan funded).
+      - Re-read the valuation and call the deposit/borrow/mint function that depends on it.
+      - Swap back and repay; assert the attacker borrowed or minted more than the fair value of the position.
+    fix: >
+      Value LP tokens with the fair-reserves formula, and value concentrated
+      positions with amounts computed at the oracle price. Never use raw
+      reserves or slot0-derived amounts.
+    protocol_types: [lending, cdp, yield, governance, dex]
+    examples:
+      - "sherlock:2023-06-tokemak-judging:0:14:H-15"
+      - "code4rena:2024-01-salty-findings:0:32:M-27"
+      - "code4rena:2021-08-notional-findings:0:9:H-10"
+      - "code4rena:2024-03-revert-lend-findings:0:24:M-19"
+      - "code4rena:2022-01-behodler-findings:0:6:H-07"
+      - "sherlock:2023-04-blueberry-judging:0:3:H-4"
+      - "pashov:team/md/StakeDAO-security-review_2025-07-21.md:0:9:M-08"
+      - "code4rena:2021-07-spartan-findings:0:12:H-13"
+
+  - id: MEV-03
+    name: Value derived from protocol state the caller can change instantly (TVL, share rate, supply)
+    severity: high
+    root_cause: >
+      A price, reward rate, discount or collateral value is computed from
+      state the attacker can move inside the protocol itself: an ERC4626
+      previewRedeem/exchange rate, TVL divided by supply, circulating supply,
+      a strategy balance that temporarily drops, or a user's current (not
+      historical) investment. The attacker changes that state (deposit,
+      mint, claim, withdraw, trigger a loan reclaim), uses the skewed value,
+      and reverts the change.
+    preconditions:
+      - The value is a ratio of balances or supplies that public functions can change in the same transaction or block.
+      - The value is consumed by mint, borrow, reward, discount or liquidation logic.
+    code_signals:
+      - "IERC4626(token).previewRedeem(10 ** decimals) used as a price"
+      - "price = (tvl - debtSupply) / tokenSupply (TVL-derived token value)"
+      - "realFloorValue = backing / float where float changes on claim/mint"
+      - "rewardPerToken computed from totalSupply() or collateralFactor read in the same block as a mint"
+      - "tvl() that sums balances which are in transit between chains/components"
+      - "discount computed from current investment value rather than a snapshot"
+    questions:
+      - Which public functions change the numerator or denominator of this ratio, and can they be called right before the consumer in the same transaction?
+      - Can a donation, a flash-minted deposit, or a mint/claim by the attacker move the value by more than its cost?
+      - Is there a window (cross-chain transfer, loan reclaim, pending settlement) where the reported balance is temporarily wrong and deposits/withdrawals stay open?
+      - Is the value snapshotted at an earlier block or checkpoint, or read live?
+    invariant: >
+      Value-bearing ratios used for pricing cannot be moved by an atomic
+      sequence of the caller's own deposits, mints, transfers or claims.
+    false_positive_guards:
+      - The vault has virtual shares/assets offsets and donation-resistant accounting, and the price is cross-checked with a time-delayed snapshot.
+      - Deposits and withdrawals are disabled, or settled at a later price, while the reported balance is in transit.
+      - Values are read from historical checkpoints (block-1 or epoch snapshots).
+    exploit_scenario: >
+      A protocol prices its secondary token as (TVL - stablecoin supply) /
+      token supply. A whale mints a large amount of stablecoin against their
+      collateral, which instantly drops the token's price. Positions
+      collateralised with that token become liquidatable, the whale
+      liquidates them, then repays. A Hyperliquid vault under-reports TVL
+      while funds move from EVM to L1, so an attacker deposits during that
+      window and receives inflated shares.
+    poc_recipe:
+      - Read the consumer's value (price, reward, discount) before the attack.
+      - In one transaction (or with vm.roll unchanged), perform the state change (mint/deposit/donate/claim/trigger reclaim) that moves the ratio.
+      - Call the consumer function (deposit for shares, liquidate, claim reward) and record the gain.
+      - Undo the state change; assert the attacker's net position increased or a victim was liquidated.
+    fix: >
+      Derive prices from time-delayed snapshots or external oracles. Add
+      virtual offsets and donation-resistant accounting. Pause or delay
+      share issuance while balances are in transit, and use historical
+      values for discounts and rewards.
+    protocol_types: [cdp, stablecoin, vault, lending, staking]
+    examples:
+      - "sherlock:2022-08-sentiment-judging:0:17:M-10"
+      - "code4rena:2024-04-dyad-findings:0:18:M-09"
+      - "pashov:team/md/apDAO-security-review_2024-10-03.md:0:0:C-01"
+      - "pashov:team/md/Blueberry-security-review_2025-04-30.md:0:3:H-03"
+      - "sherlock:2022-09-sherlock-judging:0:0:H-1"
+      - "x23:x23:1041:11:F-2024-0521"
+      - "x23:x23:955:7:historical-investment-bypass-in-staking-discount-calculation"
+
+  - id: MEV-04
+    name: TWAP window too short, observation cardinality too low, or silent fallback to recent price
+    severity: medium
+    root_cause: >
+      The protocol uses a time-weighted average, but its window is seconds
+      or zero (periodSize 0, 60s, 15s instead of 900s). Or the pool only
+      holds one observation, or the code falls back to the oldest available
+      observation when history is shorter than requested. The "TWAP" then
+      collapses to a near-spot price that one or two blocks of manipulation
+      can set.
+    preconditions:
+      - A TWAP feeds pricing, minting, liquidation or slippage bounds.
+      - The effective averaging window is short, or the pool's observation cardinality cannot cover it.
+    code_signals:
+      - "periodSize = 0 / twapInterval = 15 / secondsAgo = 60 set as constant or constructor arg"
+      - "OracleLibrary.getOldestObservationSecondsAgo then secondsAgo = min(secondsAgo, oldest)"
+      - "newly created UniswapV3 pool with no increaseObservationCardinalityNext call"
+      - "getMarkPriceTwap(15) where the external docs say 900 seconds"
+      - "two oracles chained (A/B and B/C TWAPs) over thin pools"
+    questions:
+      - What is the effective TWAP window in seconds, and is it a hard-coded constant, a constructor arg, or read from the source of truth?
+      - Does the pool's observation cardinality cover the window at the chain's block time, and who calls increaseObservationCardinalityNext?
+      - If history is shorter than the window, does the code revert or silently use a shorter window?
+      - How much capital moves the TWAP enough to matter, given pool liquidity and whether the attacker can hold the price for several blocks (multi-block MEV)?
+    invariant: >
+      The price used reflects at least the configured averaging period of
+      real observations; a short burst of trades cannot move it materially.
+    false_positive_guards:
+      - The window is at least 30 minutes on a deep pool, cardinality is sized for it, and the code reverts when history is insufficient.
+      - The TWAP is only one input to a median or min/max with an independent feed and a deviation check.
+    exploit_scenario: >
+      A lending market prices a meme token with a 60-second Uniswap V3 TWAP
+      on a pool with cardinality 1. The attacker manipulates the price in
+      the block before borrowing (or as a validator over consecutive
+      blocks), so the TWAP equals the manipulated spot. They borrow against
+      inflated collateral and abandon the position.
+    poc_recipe:
+      - Fork with the target pool; read the oracle price at time t.
+      - Swap to move the price, then vm.warp/vm.roll forward by the configured window (or by one block if cardinality is 1).
+      - Read the oracle price again and assert it moved roughly as much as the spot price.
+      - Call the dependent borrow/mint function and show it releases excess value.
+    fix: >
+      Use windows of at least about 30 minutes, increase observation cardinality
+      when the pool is created, revert if the oldest observation is younger
+      than the window, and read the window from configuration rather than
+      hard-coding it.
+    protocol_types: [lending, perps, stablecoin, token-launch]
+    examples:
+      - "code4rena:2022-06-canto-v2-findings:0:3:H-04"
+      - "x23:x23:2312:7:h-07-pepemoneyoracle-sol-univ3oracle-sol-price-twap-period-set-in-deployment-leaves-users-vulnerable-to-price-manipulation"
+      - "pashov:team/md/TitanX-security-review.md:0:1:M-01"
+      - "pashov:team/md/ULTI-security-review-November.md:0:12:M-08"
+      - "pashov:team/md/Ouroboros-security-review_2024-12-06.md:0:5:M-06"
+      - "sherlock:2023-01-uxd-judging:0:4:H-5"
+
+  - id: MEV-05
+    name: TWAP or average computed incorrectly (update ordering, spot injection, dropped samples)
+    severity: high
+    root_cause: >
+      A hand-rolled average implements the time weighting wrong, so the
+      result is still manipulable. Common mistakes: the cumulative price is
+      updated after reserves change, so it records the new price; a fresh
+      spot snapshot is added to an accumulated average with heavy weight; a
+      future/empty cycle is read so the average reduces to one spot sample;
+      samples are paired or skipped, ignoring time deltas; the current
+      bucket contains a single attacker trade with high weight; or the
+      "TWAP" averages size-dependent amountOut values.
+    preconditions:
+      - The protocol maintains or consumes its own accumulator, snapshot list or bucketed average.
+      - An attacker can place a trade or snapshot that the averaging logic over-weights.
+    code_signals:
+      - "_twapUpdate() called after _BASE_RESERVE_/_QUOTE_RESERVE_ are written"
+      - "cumulativePrice += getSpotPrice(); count++ immediately before using cumulativePrice / count"
+      - "accumulator.getCycle(nextCycle()) returning zeros"
+      - "iterator over snapshots in pairs (tuples()) rather than adjacent windows"
+      - "pair.prices(token, amount, points) averaged as a price"
+      - "continue inside a loop that skips adding weights for pairs not yet due for update"
+    questions:
+      - Is the cumulative value updated with the price that held during the elapsed interval, that is before the reserves change?
+      - Can a single trade or spot read made by the caller in the current block get a weight that is not proportional to elapsed time?
+      - Which cycle/epoch does the consumer read, and can it be empty so that only a live sample remains?
+      - Does the average use every adjacent pair of samples weighted by their time delta, and does the total weight equal the sum of the parts?
+      - Does the price depend on the trade size passed in (amountOut averaging), so a large exercise gets a better unit price?
+    invariant: >
+      The average equals the integral of the actual price over the window
+      divided by its length; no single in-block action changes it by more
+      than its time share.
+    false_positive_guards:
+      - The implementation mirrors Uniswap V2/V3 oracle ordering (accumulate before updating reserves) and only completed periods are consumed.
+      - The live sample is used only as a bound, not mixed into the average.
+    exploit_scenario: >
+      An AMM updates its price accumulator after writing new reserves.
+      An integrator reads the TWAP in the same block in which the attacker
+      swaps, and the accumulator has already credited the elapsed time at
+      the manipulated price. A token's monthly inflation tier is set by
+      averaging historical snapshots plus a fresh spot read that fund()
+      takes. The attacker skews the pool for one block before fund() and
+      shifts the tier.
+    poc_recipe:
+      - Let the accumulator build normal history (vm.warp with small swaps).
+      - In the block where the consumer reads, perform a large swap or call the snapshot entry point first.
+      - Call the consumer (fund/settleFunding/exercise/getPrice) and compare its value with the correctly computed TWAP from recorded samples.
+      - Assert the deviation is large and translates into extra mint, funding or discount.
+    fix: >
+      Accumulate the previous price before writing new reserves, consume
+      only completed periods, weight every interval by its duration, never
+      fold a fresh spot sample into the average, and price options or
+      exercises per unit rather than from size-dependent amountOut values.
+    protocol_types: [dex, perps, oracle, token-launch, options]
+    examples:
+      - "code4rena:2024-03-abracadabra-money-findings:0:0:H-01"
+      - "x23:x23:2767:15:twap-calculation-can-be-manipulated-via-end-of-cycle-spot-price-skewing"
+      - "x23:x23:1807:10:off-by-one-cycle-reference-allows-bypassing-the-historical-twap-and-force-spot-price-inflation"
+      - "x23:x23:1314:12:funding-rate-update-calculations-drop-snapshots-and-do-not-compute-a-full-twap"
+      - "code4rena:2021-12-vader-findings:0:3:H-04"
+      - "x23:x23:1185:7:hourly-price-consists-of-a-single-trade"
+      - "sherlock:2023-04-hubble-exchange-judging:0:8:M-6"
+      - "sherlock:2024-06-velocimeter-judging:0:6:H-7"
+
+  - id: MEV-06
+    name: Protocol trade sized or bounded from same-block pool state (self-referential slippage)
+    severity: high
+    root_cause: >
+      When the protocol swaps or adds liquidity, it computes its minimum
+      output, price limit, or the amounts to deposit from the pool it is
+      about to trade against (get_dy, getAmountOut on current reserves,
+      slot0 sqrtPrice, balanceOf(pool)). An attacker who moves the pool
+      first also moves the bound. The "slippage check" then passes at the
+      manipulated price and the attacker back-runs for profit, or an
+      unbalanced position makes the computed amounts revert.
+    preconditions:
+      - The protocol trades its own or its users' funds against an AMM.
+      - minOut, sqrtPriceLimitX96, or liquidity/amount parameters are computed on-chain from that same pool's current state.
+    code_signals:
+      - "expected = pool.get_dy(i, j, amt); pool.exchange(i, j, amt, expected * slip / den)"
+      - "maxOut = router.getAmountOut(cost, r0, r1); minOut = maxOut * 95 / 100"
+      - "sqrtPriceLimitX96 derived from slot0() +/- a percentage"
+      - "addLiquidity(..., amountAMin = 1, amountBMin = 1) after computing the ratio from spot reserves"
+      - "liquidity = usdAmount * currentLiquidity / IERC20(usd).balanceOf(pool)"
+      - "hook beforeSwap that swaps accumulated fees at the current pool price"
+    questions:
+      - Where does minOut (or the price limit) come from, and is it computed from the same pool in the same transaction?
+      - If the pool is moved 20% before this call, does any check fail, or does the trade execute at the moved price?
+      - Does the protocol sell an internal inventory (fees, rewards) to swappers at the current pool price, letting a swapper move the price and buy the inventory cheaply?
+      - Can another LP add an unbalanced position that changes balanceOf(pool) or liquidity and makes the protocol's computed amounts revert?
+    invariant: >
+      The worst acceptable execution price for a protocol trade is fixed
+      independently of the pool's state at execution time.
+    false_positive_guards:
+      - minOut is supplied by the user or keeper from an off-chain quote, or derived from a robust oracle price minus a tolerance.
+      - The trade is executed through a private orderflow channel that the protocol enforces on-chain (rare; usually only a mitigation).
+    exploit_scenario: >
+      A vault's tradeCRVtoWETH computes expected = get_dy(crvBal) and
+      requires out >= expected * 99%. The attacker front-runs with a big
+      CRV sell, so get_dy already reflects the depressed price and the 1%
+      tolerance is applied to it. The vault sells, and the attacker
+      back-runs buying CRV cheaply. A Uniswap V4 hook sells its
+      collected-fee inventory at the current price, so the attacker pushes
+      the price down, swaps against the fee inventory at a discount, and
+      reverses.
+    poc_recipe:
+      - Fork and fund the protocol contract with the token it will swap.
+      - From the attacker, swap a large amount in the same direction as the protocol's pending trade.
+      - Trigger the protocol's swap/addLiquidity function; observe that it does not revert.
+      - Back-run with the reverse swap; assert attacker profit and the protocol's received amount is far below the fair-price amount.
+    fix: >
+      Take minOut as a parameter computed off-chain, or derive it from an
+      oracle/TWAP price. Compute liquidity amounts with the canonical
+      LiquidityAmounts library at an oracle price, and convert internal
+      inventory at a TWAP or immediately when it is received.
+    protocol_types: [yield, vault, dex, hooks, options]
+    examples:
+      - "pashov:solo/md/NFTCapsule-security-review.md:0:0:C-01"
+      - "pashov:team/md/Gacha-security-review_2025-01-27.md:0:1:H-01"
+      - "sherlock:2024-06-velocimeter-judging:0:4:H-5"
+      - "code4rena:2023-05-maia-findings:0:1:H-02"
+      - "shieldify:SteakHut-Security-Review.md:0:1:H-01"
+      - "sherlock:2024-08-flayer-judging:0:16:H-17"
+      - "sherlock:2024-10-axion-judging:0:3:H-4"
+
+  - id: MEV-07
+    name: Permissionless or predictable protocol swap that an attacker can trigger and sandwich
+    severity: high
+    root_cause: >
+      A function that swaps the protocol's or treasury's funds (compound,
+      harvest, sweep, sellProfits, veCRVlock, start/deposit-to-strategy,
+      claimEarnings) can be called by anyone, or at a publicly known time,
+      with weak or caller-chosen trade parameters. The attacker controls
+      timing, and sometimes fee tier or minOut, so they can wrap the
+      protocol's trade in a front-run and back-run whenever it pays.
+    preconditions:
+      - Anyone can call the function, or its execution time is predictable (fixed startTime, keeper schedule).
+      - It performs a sizeable swap or liquidity deposit with zero, caller-chosen, or spot-derived minOut.
+    code_signals:
+      - "external function without access control calling exactInputSingle / swapExactTokensForETH / exchange_underlying"
+      - "amountOutMinimum: 0 or min_dy 0 with the comment 'handled elsewhere'"
+      - "caller-supplied fee or amountOutMinimum forwarded into the router call"
+      - "sweep()/compound()/harvest() that pays a caller incentive"
+      - "start() callable by anyone at a pre-announced timestamp that deposits all pool funds into an external strategy"
+    questions:
+      - Who can call this function, and which of its swap parameters (fee tier, path, minOut, amount) does the caller control?
+      - If the function is permissionless, what stops an attacker from bundling front-run, call, and back-run in one transaction?
+      - Does a user-facing slippage check upstream really cover the internal swap, or is the internal swap reachable through a different entry point (reward claim, depositRewards, compound)?
+      - Is a large protocol deposit/swap executed at a time that anyone can predict and prepare the pool for?
+    invariant: >
+      A third party cannot choose when, or with what bounds, the protocol's
+      own funds are traded.
+    false_positive_guards:
+      - The function is keeper/owner-restricted and the keeper supplies an off-chain minOut, or the swap uses an oracle-derived bound.
+      - Amounts swapped are dust relative to pool depth, so a sandwich is unprofitable after fees.
+    exploit_scenario: >
+      A treasury has a public veCRVlock() that swaps its holdings for CRV
+      with no minimum. The attacker flash-borrows, buys CRV, calls
+      veCRVlock() so the treasury buys CRV at the inflated price, then
+      sells CRV back and repays. An auto-compounder's compound(fee,
+      amountOutMinimum) is public, so the attacker passes an illiquid fee
+      tier and minOut = 1.
+    poc_recipe:
+      - Fund the protocol contract with the token it swaps (deal()).
+      - From an attacker contract, swap to move the pool, call the permissionless function (with chosen fee/minOut if exposed), then swap back.
+      - Assert the attacker's profit and the protocol's loss relative to a fair execution computed at the pre-attack price.
+    fix: >
+      Restrict the trigger to trusted keepers, which pass minOut from an
+      off-chain quote or an oracle-based bound. Fix fee tier and path in
+      storage, and do not let callers choose them.
+    protocol_types: [yield, treasury, vault, bridge, lending]
+    examples:
+      - "code4rena:2022-11-redactedcartel-findings:0:8:M-03"
+      - "code4rena:2022-02-anchor-findings:0:6:M-04"
+      - "x23:x23:815:3:h-04-sandwich-attack-to-steal-all-erc-20-tokens-in-the-fees-contract"
+      - "x23:x23:1934:43:trades-are-vulnerable-to-sandwich-attacks"
+      - "code4rena:2021-10-mochi-findings:0:8:H-09"
+      - "code4rena:2023-09-asymmetry-findings:0:4:H-05"
+      - "code4rena:2022-03-sublime-findings:0:4:M-03"
+      - "x23:x23:1003:101:sandwich-claim-reward-swap"
+
+  - id: MEV-08
+    name: Discrete price, rate or distribution update can be traded around (instant mint/redeem at stale rate)
+    severity: high
+    root_cause: >
+      The protocol's rate (oracle push, NAV/unit price, LST exchange rate,
+      rebase factor, L1-to-L2 price relay, reward distribution root) changes
+      in discrete visible steps. Users can mint/deposit and redeem/request
+      withdrawal instantly, with no fee, at the current rate, or the
+      withdrawal amount is locked at request time. Anyone watching the
+      mempool or the beacon chain enters before an increase and exits after
+      it, or exits before a decrease, taking value from other holders.
+    preconditions:
+      - The rate changes in steps that can be seen in advance (pending tx, scheduled update, off-chain observable event).
+      - Entering and exiting cost little or nothing, and the exit amount is fixed at request time or paid immediately.
+    code_signals:
+      - "swap/mint/burn priced only by oracle.getLatestPrice() with zero fee"
+      - "requestWithdraw stores amountToRedeem computed at request time; claim pays that stored amount"
+      - "setUnitNav / updatePrice / rebaseMul / sendPrice called by an operator or bridge"
+      - "prefundedRedeem / instant redeem from a buffer at the cached rate"
+      - "createDistribution() that rolls unclaimed rewards into the next Merkle root while claim stays open"
+    questions:
+      - Can a user see the next rate before it applies (pending tx, off-chain trigger, cross-chain delay), and can they deposit and redeem around it in a short window?
+      - Is the redemption value fixed at request time, or recomputed at claim time and capped at the lower of the two?
+      - What fee, delay or cooldown separates entry from exit, and is it larger than a typical rate step?
+      - When rewards or roots are updated, can a user claim under the old state and again under the new state?
+    invariant: >
+      Holders entering or exiting around a rate update cannot capture more
+      than the update's fee-adjusted value; a known future rate change does
+      not create a risk-free trade.
+    false_positive_guards:
+      - Exits settle at the rate at claim time (or the minimum of the request and claim rates) after a delay longer than the update cadence.
+      - Mint/redeem fees or spreads exceed the maximum per-update rate move.
+      - Updates are applied while deposits and claims are paused.
+    exploit_scenario: >
+      A restaking protocol mints and redeems at TVL/oracle prices with no
+      fee, and locks the redeem amount when the withdrawal is requested. When
+      a collateral's Chainlink price is about to rise, a searcher deposits
+      before the update and requests withdrawal right after, securing the
+      increase from other holders. When an LST is about to be slashed,
+      holders deposit it and withdraw native ETH, leaving the loss behind.
+    poc_recipe:
+      - Read the current rate; deposit/mint as the attacker.
+      - Simulate the update (vm.prank(oracle/operator) and call the update) or mock the new oracle answer.
+      - Request withdrawal or redeem; warp past any delay and claim.
+      - Assert the attacker withdrew more value than deposited and the difference came from other holders.
+    fix: >
+      Price withdrawals at claim time, or take the minimum of the request
+      and claim rates. Add mint/redeem fees or a delay that exceeds the
+      maximum rate step, and pause entry/exit around updates. Use pull-based
+      or private submission for update transactions.
+    protocol_types: [stablecoin, liquid-staking, restaking, rwa, yield]
+    examples:
+      - "sherlock:2023-04-unitasprotocol-judging:0:0:H-1"
+      - "code4rena:2024-04-renzo-findings:0:3:H-04"
+      - "code4rena:2024-04-renzo-findings:0:17:M-10"
+      - "sherlock:2024-05-napier-update-judging:0:1:H-2"
+      - "x23:x23:1777:0:a-malicious-user-can-disrupt-the-intended-behavior-of-the-protocol-through-front-running"
+      - "pashov:team/md/Dinari-security-review_2024-12-07.md:0:5:M-05"
+      - "sherlock:2023-04-hubble-exchange-judging:0:6:M-4"
+      - "x23:x23:995:5:front-running-allows-claiming-rewards-twice"
+
+  - id: MEV-09
+    name: Absolute-value state update from an admin or keeper races with user flows
+    severity: high
+    root_cause: >
+      An off-chain operator computes a total (AUM, poolSize, bond/leverage
+      amounts, Merkle root of deposits) from a snapshot and sends a
+      transaction that overwrites the on-chain value. Users can still
+      deposit or withdraw between the snapshot and execution. Their changes
+      are silently erased, so the stored total no longer matches reality,
+      and the front-runner gains at other users' expense.
+    preconditions:
+      - A privileged setter writes an absolute value (not a delta) that summarises balances users can still change.
+      - User deposits/withdrawals stay open while the update is pending.
+    code_signals:
+      - "function updatePool(uint256 newPoolSize, ...) onlyRole { poolSize = newPoolSize; }"
+      - "setAUM(uint256 aum) / updateTotalAssets(uint256) by keeper"
+      - "setBondAndLeverageAmount callable while deposit/withdraw are still open"
+      - "updateFallbackRoot(bytes32) while fallback withdrawals are active"
+    questions:
+      - Does the setter overwrite a total with an absolute value computed off-chain, and which user actions change that total in the meantime?
+      - Are deposits/withdrawals paused, or the update expressed as a delta, or checked against an expected previous value?
+      - Could a user act before and after the update to extract the difference repeatedly?
+    invariant: >
+      After an operator update, the on-chain total equals the true total
+      including every user action executed before it in the same block.
+    false_positive_guards:
+      - The setter takes a delta, or requires the current value to equal an expected value (compare-and-swap) and reverts otherwise.
+      - User flows are paused while updates are pending, or the value is only settable after the deposit phase ends.
+    exploit_scenario: >
+      An off-chain bot computes AUM = $98K and submits setAUM(98K). An
+      attacker front-runs by withdrawing $4K; the overwrite restores 98K
+      although real AUM is 94K. Remaining shares are now overvalued, and the
+      attacker repeats this on every update and redeems at the inflated
+      price.
+    poc_recipe:
+      - Have two users deposit; compute the off-chain value the operator would submit.
+      - As the attacker, withdraw/deposit, then vm.prank(operator) and submit the precomputed absolute value.
+      - Redeem as the attacker and assert they received more than their fair share (or the stored total diverges from balances).
+    fix: >
+      Express updates as deltas or guard them with an expected-previous-value
+      check. Pause user flows, or allow updates only after the phase in
+      which users can still change the inputs.
+    protocol_types: [vault, rwa, yield, structured-products, bridge]
+    examples:
+      - "pashov:team/md/Fyde-security-review.md:0:0:C-01"
+      - "pashov:team/md/YuzuUSD-security-review_2025-08-28.md:0:1:H-02"
+      - "sherlock:2024-12-plaza-finance-judging:0:15:M-5"
+      - "x23:x23:23:2:TOB-Flexa-002"
+
+  - id: MEV-10
+    name: Multiple oracle prices usable within one transaction or block (pull oracles, deviation thresholds)
+    severity: high
+    root_cause: >
+      With pull oracles such as Pyth, the caller supplies the signed price
+      and any sufficiently fresh update is accepted, including an older
+      one, or the price can be skipped. A user can therefore act at price
+      P1 and then at P2 in the same transaction or block. Push oracles with
+      deviation thresholds create known jumps, and LP transfers get around
+      same-address block checks. With zero-fee deposit/withdraw or swaps,
+      this is risk-free arbitrage against LPs.
+    preconditions:
+      - The caller can choose which valid price update applies (or skip one) for operations within the same block.
+      - Deposit/withdraw or swap at the oracle price has no fee or spread larger than the price difference.
+    code_signals:
+      - "pyth.updatePriceFeeds{value: fee}(updateData) followed by getPriceNoOlderThan(maxAge)"
+      - "swapExactTokensForTokensWithoutPriceFeedUpdate"
+      - "updatePrice() and deposit()/withdraw() both callable by anyone in one tx"
+      - "checkLastBlockAction keyed by msg.sender while shares are transferable"
+    questions:
+      - Can the caller submit an older-but-valid price after a newer one, or omit the update, in the same transaction or block?
+      - Is the price used for a token pinned for the rest of the block once first used?
+      - What fees or spreads apply to a deposit-then-withdraw or swap round trip, and are they larger than the maximum allowed price gap (maxAge x volatility)?
+    invariant: >
+      Within a block, every operation on an asset uses the same price, and
+      no round trip at oracle prices is profitable after fees.
+    false_positive_guards:
+      - Only a trusted relayer/keeper can submit prices and execute LP deposits/withdrawals.
+      - The price is cached on first use per block, updates must be strictly newer, and round-trip fees exceed the maximum deviation.
+    exploit_scenario: >
+      An oracle-maker LP pool accepts Pyth updates with maxAge = 60s. The
+      attacker holds two signed prices 50s apart. In one transaction they
+      update to the lower price and deposit, update to the higher price and
+      withdraw, and repeat with flash-loaned size. LPs absorb the
+      difference.
+    poc_recipe:
+      - Mock the Pyth contract (or use MockPyth) to create two valid updates with publishTime t1 < t2 within maxAge.
+      - In one call, updatePriceFeeds(t1 data) then deposit; updatePriceFeeds(t2 data) then withdraw.
+      - Assert the attacker's ending balance exceeds the starting balance with no market risk.
+    fix: >
+      Require strictly newer updates and cache one price per asset per
+      block. Restrict LP flows to trusted relayers, or charge deposit/
+      withdraw fees above the maximum price gap.
+    protocol_types: [perps, dex, lending, oracle-amm]
+    examples:
+      - "sherlock:2024-02-perpetual-judging:0:0:H-1"
+      - "pashov:team/md/Nabla-security-review.md:0:10:M-10"
+      - "pashov:team/md/Radiant-security-review-June.md:0:7:M-04"
+
+  - id: MEV-11
+    name: Just-in-time liquidity or position captures fees, penalties or rewards meant for long-term participants
+    severity: medium
+    root_cause: >
+      Fees, penalties, liquidation rewards, unassigned earnings or flash-loan
+      fees go to whoever holds the position at the instant they are
+      distributed, pro rata to the current balance, with no minimum holding
+      time. An attacker adds liquidity or opens a position just before the
+      distribution (often with flash-loaned funds), takes most of it, and
+      leaves in the same block.
+    preconditions:
+      - Distribution is proportional to a balance at a single instant (active bin, current tick, current supply).
+      - Entering and exiting is possible in the same block or transaction without fee or lock.
+    code_signals:
+      - "fees credited only to the active bin / current tick liquidity at flashLoan or donate time"
+      - "deposit() and withdraw() with no lastDepositBlock / cooldown"
+      - "poolManager.donate() of penalties to in-range liquidity"
+      - "liquidation rewards redistributed to all active troves including ones opened this block"
+      - "unassigned earnings claimable by the next depositor at maturity"
+    questions:
+      - Is the distribution made at a moment the attacker can predict or trigger (flash loan, swap, liquidation, compounding)?
+      - Can an attacker add liquidity or open a position in the same block, receive a share, and exit without cost?
+      - Are new deposits excluded from the distribution happening in the same block (minimum age, checkpoint before deposit)?
+    invariant: >
+      A participant's share of any distribution is proportional to the
+      time-weighted capital they had at risk, not their balance at one
+      instant.
+    false_positive_guards:
+      - Rewards stream over time (rewardRate x duration) and are checkpointed before balance changes.
+      - Deposits are locked for at least one block/epoch, or a withdrawal fee exceeds the capturable amount.
+    exploit_scenario: >
+      An AMM pays the whole pair's flash-loan fee to the active bin's LPs.
+      A searcher sees a large flashLoan in the mempool, adds liquidity to
+      the active bin just before it, takes most of the fee, and withdraws
+      right after. An anti-sandwich hook donates penalties to in-range LPs,
+      so the sandwicher adds concentrated JIT liquidity at the final tick
+      and recovers the penalty.
+    poc_recipe:
+      - Set up existing LPs and record their expected fee share.
+      - As the attacker, deposit a large (flash-loaned) amount immediately before triggering or awaiting the distribution event.
+      - Trigger the event (flashLoan, liquidation, compound, donate) and withdraw in the same block.
+      - Assert the attacker received a disproportionate share relative to time-weighted capital.
+    fix: >
+      Checkpoint or stream distributions, exclude liquidity added in the
+      current block, enforce a minimum lock or a withdrawal fee, and
+      distribute flash-loan fees across all providers of the loaned
+      liquidity.
+    protocol_types: [dex, concentrated-liquidity, hooks, cdp, lending]
+    examples:
+      - "pashov:team/md/Nabla-security-review.md:0:9:M-09"
+      - "code4rena:2022-10-traderjoe-findings:0:7:M-03"
+      - "x23:x23:1799:15:sandwich-attack-possible-via-jit-attack-in-antisandwichhook"
+      - "sherlock:2025-04-burve-judging:0:4:H-5"
+      - "x23:x23:905:7:flashloans-can-siphon-liquidation-rewards-through-active-trove"
+      - "sherlock:2024-04-interest-rate-model-judging:0:1:H-2"
+
+  - id: MEV-12
+    name: Flash-loan or same-block guard that can be bypassed or griefed
+    severity: medium
+    root_cause: >
+      The protocol tries to block flash-loan attacks with a same-block or
+      same-origin check, but keys it on the wrong thing. tx.origin, an
+      uninitialised blockDelay, or msg.sender while shares are
+      transferable can all be bypassed with a second account, a bundle, or
+      a liquidation path that deposits on the user's behalf. Or anyone can
+      update the guard for any user (deposit to someone else's id), which
+      lets them block that user's withdrawals.
+    preconditions:
+      - A lastBlock/lastDeposit check protects deposit-withdraw or mint-redeem sequences.
+      - The guard key is not tied to the asset being moved, or can be set by third parties, or defaults to disabled.
+    code_signals:
+      - "require(lastBlock[tx.origin] + blockDelay <= block.number) with blockDelay unset"
+      - "lastTransactionBlock[msg.sender] while LP/share tokens are freely transferable"
+      - "idToBlockOfLastDeposit[id] = block.number in deposit(id) callable for any id"
+      - "liquidation/deposit-on-behalf paths that do not update the guard"
+    questions:
+      - What exactly is the guard keyed on, and can the attacker move the protected asset to a different key (transfer shares, use another EOA, use a liquidation path)?
+      - Is the guard's parameter (blockDelay) set to a non-zero value at deployment?
+      - Can a third party write the guard for a victim, for example by depositing a worthless token into the victim's position, and so block the victim's exit?
+      - Does the guard stop same-block multi-transaction bundles, or only a single transaction?
+    invariant: >
+      Value deposited in block N cannot be withdrawn, or used to move the
+      protected price, until block N+k, whichever address ends up holding
+      it. No outsider can extend another user's lock.
+    false_positive_guards:
+      - The guard is attached to the shares themselves (transfer hook enforces the same lock) or shares are non-transferable until unlock.
+      - The guard can only be updated by the position owner, or by deposits of licensed assets that cost real value.
+    exploit_scenario: >
+      An Omnipool blocks deposit and withdraw by the same address in one
+      block. The attacker deposits from contract A, transfers the LP token
+      to contract B, and withdraws from B in the same block, manipulating
+      the exchange rate. Elsewhere, an attacker front-runs a victim's
+      withdraw by depositing a fake-vault token into the victim's position
+      id, resetting the last-deposit block and making the withdraw revert
+      indefinitely at no cost.
+    poc_recipe:
+      - Deploy two attacker contracts; deposit from the first.
+      - Transfer the share/LP token to the second in the same transaction and withdraw (or route the deposit through liquidate/depositFor).
+      - Assert the withdraw succeeds within the same block, or for griefing assert that the victim's withdraw reverts after the attacker's deposit-for.
+    fix: >
+      Enforce the lock on the shares (transfer hooks or a non-transferable
+      lock period), initialise guard parameters, restrict who can write a
+      user's guard, and do not rely on tx.origin.
+    protocol_types: [cdp, stablecoin, dex, vault]
+    examples:
+      - "code4rena:2021-04-vader-findings:0:27:M-04"
+      - "code4rena:2021-04-vader-findings:0:1:H-02"
+      - "code4rena:2024-04-dyad-findings:0:9:H-10"
+      - "x23:x23:1003:26:deposit-withdraw-same-block-manipulates-exchange-rate"
+      - "code4rena:2024-04-dyad-findings:0:3:H-04"
+
+  - id: MEV-13
+    name: Flash-loan callback or flash action not bound to its initiator or owner
+    severity: high
+    root_cause: >
+      A flash-loan receiver (executeOperation, onFlashLoan, callFunction)
+      or a flash-action entry point assumes it is only called for flash
+      loans it started itself. Lenders such as Aave, or non-compliant
+      EIP-3156 lenders, let anyone start a loan naming any receiver. So an
+      attacker can make the receiver run its privileged logic with chosen
+      parameters, make it pay the fee, or act on positions or accounts that
+      are not theirs.
+    preconditions:
+      - The callback checks only msg.sender == lender (or nothing), not initiator == address(this) plus a stored params hash.
+      - The callback performs privileged operations (open/close positions, swaps with decoded params, repay debts) or the lender pulls fees from the receiver.
+    code_signals:
+      - "function executeOperation(..., address initiator, bytes calldata params) with initiator unused"
+      - "onFlashLoan(address, ...) where the first argument is ignored"
+      - "flashLoan(receiver, token, amount, data) where receiver is arbitrary and fee is burned from receiver"
+      - "flashRepayFromColl(loanId, ...) with no ownership check"
+      - "account can be transferred to itself, making transfers 'from owner' come from the account"
+    questions:
+      - In the callback, is initiator == address(this) checked, and is a stored hash of the expected params verified and cleared?
+      - Can anyone call the lender's flashLoan naming this contract as receiver, and what does the callback then do with attacker-chosen data?
+      - Who pays the flash fee, and can an attacker make an arbitrary receiver pay it repeatedly?
+      - Can flash-action entry points act on another user's loan or account, or on an account whose owner is the account itself?
+    invariant: >
+      Callback logic runs only for loans this contract itself started with
+      parameters it chose, and flash actions affect only the caller's own
+      positions.
+    false_positive_guards:
+      - The contract sets a transient flag or params hash right before requesting the loan and requires and clears it in the callback.
+      - The lender is EIP-3156 compliant and the callback requires initiator == address(this).
+    exploit_scenario: >
+      A margin contract's executeOperation decodes (action, swap data) and
+      checks only msg.sender == lendingPool. The attacker calls
+      lendingPool.flashLoan with receiverAddress = the margin contract and
+      crafted params that close the victim's position through a malicious
+      swap route, then keeps the proceeds. A stablecoin flashLoan lets the
+      caller name any receiver that approved the token and burns amount +
+      fee from it, so repeated calls drain the receiver.
+    poc_recipe:
+      - Deploy the receiver with an open position or token approvals as an honest user would.
+      - From an unrelated attacker EOA, call the lender's flashLoan naming the victim receiver and crafted calldata.
+      - Assert the callback executed privileged logic (position closed, fee charged, funds moved to the attacker).
+    fix: >
+      Require initiator == address(this), store keccak256(params) before
+      requesting the loan and check and clear it in the callback. Restrict
+      lender entry points so a receiver pays only for loans it initiated,
+      and enforce ownership on flash-repay or flash-action entry points.
+    protocol_types: [margin, lending, aggregator, stablecoin, account-abstraction]
+    examples:
+      - "x23:x23:461:3:flasherftm-unsolicited-invocation-of-the-callback-cream-auth-bypass"
+      - "sherlock:2023-05-dodo-judging:0:0:H-1"
+      - "code4rena:2023-07-tapioca-findings:0:14:H-15"
+      - "x23:x23:1468:0:anyone-can-call-the-flashrepayfromcoll-function-for-any-loan"
+      - "sherlock:2023-12-arcadia-judging:0:0:H-1"
+
+  - id: MEV-14
+    name: Reentrancy through flash-loan or flash-action callbacks breaks limits or accounting
+    severity: high
+    root_cause: >
+      A flash lender or flash-action executor hands control to arbitrary
+      code (the receiver, actionTarget, an ERC777 hook, a recipe step) while
+      its own state is half-updated or its limits are being checked. The
+      reentered call takes a second loan past the cap, injects tasks into a
+      proxy that temporarily trusts the wrapper, or changes collateral state
+      that the outer frame then trusts.
+    preconditions:
+      - The flash function or callback wrapper has no reentrancy guard spanning the entire callback.
+      - Limits (maxBorrow, total flash minted) or temporary permissions are enforced around, not across, the callback.
+    code_signals:
+      - "flashLoan() without nonReentrant that mints, calls receiver.onFlashLoan, then checks/burns"
+      - "proxy gives the flash wrapper execute permission for the whole recipe (DSProxy permit)"
+      - "flashAction(actionTarget, data) where actionTarget is arbitrary and the asset can be ERC777"
+      - "max flash amount checked against totalSupply that the nested call changes"
+    questions:
+      - During the callback, which invariants of the lender/executor are temporarily false, and which public functions can the callee reach?
+      - Is there a single mutex covering flashLoan and every callback handler (executeOperation, callFunction, executeAction)?
+      - Can a nested flash loan stack on top of the outer one so that the per-loan cap is checked against stale totals?
+      - Can token hooks (ERC777/721/1155 receive) during the flash action re-enter auction, liquidation, or withdraw paths?
+    invariant: >
+      While a flash loan or flash action is in progress, no other
+      state-changing entry point of the same system can be entered.
+    false_positive_guards:
+      - A nonReentrant modifier (shared lock) covers the lender function and all callback handlers, and no ERC777/hook tokens are supported.
+      - The cap is enforced on the global outstanding amount, which nested loans increase before their callbacks run.
+    exploit_scenario: >
+      A stablecoin's flashLoan mints amount to the receiver, calls
+      onFlashLoan, then burns. It checks amount <= maxFlashMint per call but
+      has no reentrancy guard. Inside onFlashLoan the attacker calls
+      flashLoan again and again, holding an unlimited amount at once to
+      manipulate markets that price off its supply. In a DeFi automation
+      proxy, a malicious recipe step re-enters the flash wrapper's
+      executeAction and drains the user's DSProxy.
+    poc_recipe:
+      - Write a receiver whose callback calls the lender's flashLoan (or the wrapper's execute) again before returning.
+      - Start the outer loan and record the maximum outstanding balance inside the nested callbacks.
+      - Assert the outstanding amount exceeds the cap or that injected actions ran with the user's proxy permissions.
+    fix: >
+      Add a shared nonReentrant lock spanning the lender function and every
+      callback handler. Enforce caps on global outstanding amounts and
+      follow checks-effects-interactions around the callback.
+    protocol_types: [stablecoin, lending, automation, account]
+    examples:
+      - "code4rena:2023-07-tapioca-findings:0:31:H-32"
+      - "x23:x23:1972:6:random-task-execution-reentrancy-in-flash-loan-callback"
+      - "x23:x23:136:5:random-task-execution"
+      - "sherlock:2023-12-arcadia-judging:0:1:H-2"
+
+  - id: MEV-15
+    name: Flash-loan fee or amount mishandled (repayment reverts, free flash loans, balance-based amounts)
+    severity: medium
+    root_cause: >
+      Integrations and lenders get the amount arithmetic of flash loans
+      wrong. A receiver ignores the provider fee and repays only the
+      principal, or spends the whole borrowed amount on debt and cannot
+      cover the fee, so the operation always reverts once fees are
+      non-zero. A lender records balanceBefore after transferring out, or
+      credits the contract's whole balance as the borrowed amount. Interest
+      that accrues only with elapsed time makes same-transaction borrowing
+      free, which gives attackers free flash liquidity.
+    preconditions:
+      - Code computes repayment or borrowed amounts in a flash-loan path.
+      - The fee is ignored, the order of balance snapshots is wrong, or the fee is zero by construction.
+    code_signals:
+      - "receiveFlashLoan(tokens, amounts, feeAmounts, data) where feeAmounts is unused"
+      - "modifyCollateralAndDebt(..., -toInt256(subDebt)) using the full borrowed amount while a fee is due"
+      - "uint256 balanceBefore = asset.balanceOf(this) recorded after asset.transfer(receiver, amount)"
+      - "flashBalance = token.balanceOf(address(this)) used as the borrowed amount"
+      - "interest = rate * (block.timestamp - lastSnapshot) so same-tx borrow/repay pays nothing"
+    questions:
+      - Does the callback repay amount + fee using the fee the provider passes, and is the fee covered by the funds it actually has?
+      - Are balance snapshots taken before funds leave and compared after they return, using deltas rather than total balances?
+      - Can a borrower take and repay within one transaction and pay zero interest or fee, and does that free liquidity enable other attacks?
+      - If the provider enables fees later, does every strategy-exit path still work?
+    invariant: >
+      For every flash loan, repaid == borrowed + fee computed from the
+      provider's values, and the borrowed amount is the balance delta, not
+      the total balance.
+    false_positive_guards:
+      - The provider's fee is permanently zero by immutable code and the integration documents and asserts it.
+      - Zero-fee borrowing is intended and no protocol logic depends on borrowing having a cost.
+    exploit_scenario: >
+      A leverage helper takes a credit flash loan with a fee, uses the whole
+      amount to repay the user's debt, then approves amount + fee to the
+      lender. It never has the fee, so decreaseLever always reverts and
+      positions cannot be deleveraged. A margin pool charges interest only
+      by elapsed time, so attackers borrow its entire liquidity and repay
+      in the same transaction for free.
+    poc_recipe:
+      - Configure the provider/mock with a non-zero fee (or use a lender whose fee is live).
+      - Execute the integration's flash path and assert it reverts, or that it over/under-pays relative to amount + fee.
+      - For free-flash variants, borrow and repay in one transaction and assert the debt paid equals principal.
+    fix: >
+      Use the provider-supplied fee, reserve funds to pay it, take balance
+      snapshots around the transfer and use the deltas, and charge a minimum
+      fee or one block of interest on borrows.
+    protocol_types: [leverage, yield, lending, vault]
+    examples:
+      - "code4rena:2024-10-loopfi-findings:0:2:M-01"
+      - "sherlock:2024-03-wagmileverage-v2-judging:0:1:M-2"
+      - "pashov:team/md/SharwaFinance-security-review.md:0:21:M-13"
+      - "x23:x23:2719:3:TOB-SANDCLOCK-1"
+      - "pashov:team/md/Astrolab-security-review.md:0:3:H-02"
+
+  - id: MEV-16
+    name: Protocol-seeded pool can be pre-created, pre-initialised or donated to before the protocol adds liquidity
+    severity: high
+    root_cause: >
+      A launchpad, bonding-curve graduation, migration or token constructor
+      creates an AMM pool, or expects one, and seeds it at a price it
+      chooses. But anyone can create or initialise the pool first, transfer
+      tokens to the pair and call sync(), or move it to a skewed price. The
+      protocol's unconditional createPool/initialize reverts, or its
+      strict addLiquidity minimums fail, or liquidity is added at the
+      attacker's price, and the attacker then arbitrages it.
+    preconditions:
+      - The protocol adds liquidity to a pool whose address is predictable (factory pair of tokenA/tokenB/fee).
+      - It assumes the pool does not exist, is uninitialised, or has zero reserves, and uses strict minimums or an unconditional initialize.
+    code_signals:
+      - "factory.createPool(...) followed by pool.initialize(sqrtPriceX96) with no existence check"
+      - "createAndInitializePoolIfNecessary used, then ticks/positions computed from the intended price, not slot0"
+      - "addLiquidityETH(token, X, X /*amountMin == desired*/, eth, ...)"
+      - "token constructor creates the pair but transfer hooks swap through it before liquidity exists"
+      - "graduate()/finalizeCurve()/migrate() callable once with no fallback path"
+    questions:
+      - Can anyone create, initialise, donate to, or sync the target pool before the protocol's call, and what does the protocol do if reserves or price are not what it expects?
+      - Does the protocol read slot0/reserves after creation and adapt (skim, rebalance, mint to the pool and sync), or does it revert permanently?
+      - Are liquidity minimums equal to the desired amounts so that any pre-existing reserve causes a revert?
+      - If the pool was initialised at a skewed price, can an attacker arbitrage the liquidity the protocol adds right after?
+    invariant: >
+      Protocol pool seeding succeeds and lands at the intended price whatever
+      state outsiders put the pool in beforehand.
+    false_positive_guards:
+      - The protocol handles pre-existing pools (checks slot0/reserves, corrects price via a swap or skim/sync, or reverts in a recoverable way that can be retried).
+      - The pool uses a protocol-controlled factory or hook that restricts who can initialise or add liquidity before graduation.
+    exploit_scenario: >
+      A meme launchpad graduates at 16 ETH by calling addLiquidityETH with
+      amountTokenMin == desired. Before graduation, an attacker sends 1 wei
+      of WETH to the predicted pair and calls sync(). The router's quote now
+      requires a different ratio, the add reverts, and all buyers' ETH is
+      stuck. Another protocol uses createAndInitializePoolIfNecessary.
+      The attacker pre-initialises the pool at a skewed sqrtPrice, the
+      protocol's floor/anchor positions land at the wrong ticks, and the
+      attacker arbitrages them.
+    poc_recipe:
+      - Compute the pool address with factory.getPair / computeAddress before the protocol creates it.
+      - As the attacker, create/initialise the pool at a chosen price, or transfer 1 wei to the pair and call sync().
+      - Trigger the protocol's graduation/seeding function.
+      - Assert it reverts permanently (funds locked) or that liquidity was added at the skewed price and an arbitrage swap profits.
+    fix: >
+      Check for an existing pool and initialised price, and correct the
+      price before seeding (swap, or mint to the pair and sync). Use
+      slot0-aware minimums with a bounded tolerance, skim donations, and
+      provide a recovery path rather than a one-shot function.
+    protocol_types: [launchpad, token-launch, dex, migration]
+    examples:
+      - "pashov:team/md/Stardusts-security-review_2024-12-19.md:0:0:C-01"
+      - "x23:x23:2898:16:uniswappoolcreator-createandinitializepool-createlpposition-dos-in-finalizecurve-when-uniswap-pool-already-exists"
+      - "x23:x23:2302:0:h-01-basepriceausd-initpoolandposition-pool-initialization-is-vulnerable-to-frontrunning"
+      - "x23:x23:2258:0:h-01-a-malicious-user-can-cease-all-transactions-between-users-by-forcibly-sending-tokens-directly-to-an-empty-liquidity-pool"
+
+  - id: MEV-17
+    name: Empty or near-empty AMM pool lets the first or sole LP set a manipulable ratio
+    severity: medium
+    root_cause: >
+      When a pool's supply or reserves are zero or dust, LP minting takes
+      the depositor's ratio or amount directly. There may be no
+      MINIMUM_LIQUIDITY burn (or a migrator path skips it), the stable-curve
+      invariant can round to zero, or "empty" is detected by a dust
+      threshold that the sole LP can reach. The first or sole LP can then
+      set a skewed price, inflate the value per LP unit, round later
+      deposits down to zero, divide by zero, or drain the pool through a
+      degenerate invariant.
+    preconditions:
+      - The pool can be in a zero or near-zero supply state that a user can reach (creation, full withdrawal, dust reserves).
+      - The mint formula in that state trusts the depositor's inputs, and no locked minimum liquidity exists for every curve type.
+    code_signals:
+      - "if (_totalSupply == 0) { if (msg.sender == migrator) liquidity = desiredLiquidity; ... } (no MINIMUM_LIQUIDITY burn)"
+      - "if (ts == 0) return mv; else return mv * ts / pv  // pv can round to 0"
+      - "stable k = x3y + y3x computed with /1e18 steps that round to 0 for small balances"
+      - "reserve <= DUST treated as empty pool and ratio reset to depositor input"
+      - "IndexPool/weighted pool initial mint using the same amountIn for every token"
+      - "withdraw_asset_amount path missing the total-issuance >= MinPoolLiquidity check"
+    questions:
+      - What happens in mint when totalSupply == 0 or reserves are dust, and is MINIMUM_LIQUIDITY locked on every path (including migrator/admin paths)?
+      - Can the sole LP remove liquidity down to dust or one wei of supply and then donate to inflate the per-LP value?
+      - Does the invariant (k) stay non-zero and monotonic for tiny balances on every curve type the pool supports?
+      - Are all withdrawal paths subject to the same minimum-liquidity check?
+    invariant: >
+      No LP can mint or burn so that later depositors receive fewer LP
+      units than their pro-rata contribution at the fair price, and the
+      invariant never falls to zero while liquidity exists.
+    false_positive_guards:
+      - A permanent MINIMUM_LIQUIDITY (and MINIMUM_K for stable curves) is burned on every first mint path and enforced on every withdraw path.
+      - Pool creation and first deposit are atomic and done by a trusted deployer at a fair price.
+    exploit_scenario: >
+      In a new stable pair, the attacker mints with tiny amounts so that
+      _k() rounds to zero, then swaps out most of the reserves because
+      _k(after) >= _k(before) == 0, and inflates total supply so later
+      deposits overflow. In another AMM, a sole LP reduces one reserve to
+      dust, so the next addLiquidity treats the pool as empty and adopts the
+      attacker's ratio. The attacker back-runs the victim's deposit with a
+      swap.
+    poc_recipe:
+      - Create a fresh pool; as the attacker, perform the minimal first mint (or remove liquidity down to dust).
+      - Donate or swap to set the skewed ratio/value per LP unit.
+      - Have a victim deposit a normal amount and record LP units minted (or the revert).
+      - Assert the victim got far fewer units than fair, or that the attacker extracted reserves through the degenerate invariant.
+    fix: >
+      Burn MINIMUM_LIQUIDITY on every initial-mint path, add a minimum-k
+      check for stable curves, use internal reserve accounting instead of
+      balanceOf, enforce minimum pool liquidity on all withdrawals, and let
+      the first LP choose per-token amounts.
+    protocol_types: [dex, stableswap, weighted-pool]
+    examples:
+      - "code4rena:2022-06-canto-findings:0:21:M-08"
+      - "sherlock:2024-08-velar-artha-judging:0:9:M-8"
+      - "code4rena:2022-01-elasticswap-findings:0:2:M-01"
+      - "sherlock:2024-06-velocimeter-judging:0:9:M-1"
+      - "code4rena:2021-09-sushitrident-findings:0:6:H-07"
+      - "x23:x23:902:6:TOB-SALTY-3"
+      - "x23:x23:1468:7:termmaxmarket-provideliquidity-is-vulnerable-to-donation-attacks"
+      - "code4rena:2024-02-hydradx-findings:0:2:M-02"
+
+  - id: MEV-18
+    name: Buy-sell or mint-redeem round trip is profitable because pricing paths are asymmetric
+    severity: critical
+    root_cause: >
+      The protocol's forward and reverse conversions are not inverses of
+      each other. Causes include an inverted fraction in one direction,
+      different units for stake and unstake, the fee taken on the wrong
+      side, rounding that favours the user in both directions, a fixed
+      conversion constant that drifts from reality (LP = 3 PT), or legacy
+      positions charged less spread. Buying and immediately selling
+      (or minting and redeeming) returns more than was put in, so the
+      attacker repeats it until reserves are drained.
+    preconditions:
+      - Two public functions convert A to B and B to A (buy/sell, stake/unstake, mint/redeem, open/increase).
+      - Their formulas are computed separately, so composing them is not guaranteed to be at most the identity minus fees.
+    code_signals:
+      - "reward = amount * liquid_amount / supply in one direction and the same order in the reverse"
+      - "quoteBuy and quoteSell with different denominators or the fee applied to input on one side and output on the other"
+      - "hard-coded conversion constant (N_COINS = 3) between a wrapper and its components"
+      - "version-dependent spread/impact (pre-v9.2 vs post) applied differently on increase vs open"
+      - "unstake decrements stored totals by the wrong unit"
+    questions:
+      - If a user converts X to Y and immediately back, with no price move, do they get at most X minus fees for all sizes including extremes?
+      - Do both directions use the same units, the same fraction orientation, and rounding that favours the protocol?
+      - Is any fixed conversion constant true only at deployment and wrong once the underlying pool rebalances?
+      - Can a user route through a legacy or alternative path (increase instead of open, old-version position) to avoid spread or impact?
+    invariant: >
+      For every amount, sell(buy(x)) <= x and redeem(mint(x)) <= x; pool
+      reserves never decrease from a round trip.
+    false_positive_guards:
+      - The round trip loses at least the fee for every size, which a fuzz test of sell(buy(x)) <= x over the full range confirms.
+      - The asymmetry favours the protocol, not the user, in every case.
+    exploit_scenario: >
+      A liquid staking program mints reward tokens as amount * liquid_amount
+      / supply, inverted from the correct supply / liquid_amount. The
+      attacker stakes, receives inflated reward tokens, unstakes through
+      liquid_unstake (which also decrements the wrong unit), and repeats
+      until the pool is empty. A PSM-energy market's quoteBuy/quoteSell
+      combine into a profitable buy-then-sell loop.
+    poc_recipe:
+      - Fuzz x over [1, reserves] and call buy(x) then sell(result) (or mint/redeem) in one transaction.
+      - Assert the returned amount is greater than x for some inputs.
+      - Loop the profitable size until reserves are drained to show impact.
+    fix: >
+      Derive both directions from one invariant or shared helper, round
+      against the user in both directions, take fees consistently, and
+      replace fixed conversion constants with live rates.
+    protocol_types: [liquid-staking, amm, perps, yield-tokenization]
+    examples:
+      - "x23:x23:1223:0:arbitrage-vulnerability-in-quotebuyportalenergy-and-quotesellportalenergy-functions"
+      - "x23:x23:1629:13:incorrect-reward-token-calculation-enables-pool-drain-via-arbitrage"
+      - "x23:x23:1629:16:incorrect-token-amount-calculation-in-liquid-unstaking-leads-to-asset-loss"
+      - "sherlock:2024-01-napier-judging:0:2:H-3"
+      - "pashov:team/md/GainsNetwork-security-July2.md:0:0:H-01"
+
+  - id: MEV-19
+    name: Terms of a pending user action can be changed under it by a counterparty or admin
+    severity: medium
+    root_cause: >
+      A user signs and broadcasts an action (fill an order, activate a
+      loan, instant-unstake, deposit into a lock) based on terms they read
+      (limit price, APY, fee, lock duration, key price). The order maker or
+      an admin can change those terms in a transaction ordered before it,
+      and the user's transaction does not carry or check the expected terms.
+      The user executes on worse terms, or the counterparty takes the
+      executor's assets.
+    preconditions:
+      - A mutable parameter that sets the user's payoff can be changed by another party at any time.
+      - The user-facing function does not take the expected value (max fee, min price, expected duration) as an argument and check it.
+    code_signals:
+      - "updateOrder(orderId, newLimitPrice) callable by the maker while fillOrder reads order.limitPrice"
+      - "setFee(uint256 _fee) onlyOwner with fee up to 100% and no timelock, read in instantUnstake"
+      - "newAPYOffer / updateLoanTerms allowed before activateLoan"
+      - "global lockDuration applied to all deposits at deposit time and changeable by admin"
+      - "refund uses current keyPrice instead of the price paid"
+    questions:
+      - Which values that determine the user's outcome can another party change, and is there a delay between the change and its effect?
+      - Does the user's call include the expected value (max fee, limit price, expected duration) and revert if the stored value differs?
+      - Does a refund, penalty or payout use the value at purchase/entry time or the current value?
+    invariant: >
+      A user's transaction executes only on the terms the user observed, or
+      reverts.
+    false_positive_guards:
+      - Parameter changes take effect only after a timelock longer than pending-transaction lifetimes, and are bounded by hard caps.
+      - Order edits cancel the order and create a new id, so fills referencing the old id revert.
+    exploit_scenario: >
+      A margin hook lets order creators update limitPrice. An executor sends
+      fillOrder, paying tokenOut computed from the limit price. The creator
+      front-runs with updateOrder to a far worse limit price, and the
+      executor transfers far more tokenOut than intended. An admin raises
+      the instant-unstake fee to 100% just before a user's unstake.
+    poc_recipe:
+      - Create the order/loan/position with initial terms; prepare the victim's call based on them.
+      - vm.prank(counterparty or admin) and change the terms first.
+      - Execute the victim's call and assert it succeeds with the worse terms (asset loss), with no revert.
+    fix: >
+      Pass the expected terms (or their hash) into user-facing calls and
+      check them. Timelock and cap parameter changes, make order edits
+      cancel-and-replace, and record per-position terms at entry.
+    protocol_types: [orderbook, lending, staking, margin, subscription]
+    examples:
+      - "code4rena:2024-01-init-capital-invitational-findings:0:2:H-03"
+      - "x23:x23:794:15:c11-frontrunning-loan-parameter-update"
+      - "code4rena:2022-06-yieldy-findings:0:29:M-26"
+      - "x23:x23:991:14:h03-front-running-and-indiscriminate-lock-up-extensions-in-staking"
+      - "code4rena:2021-11-unlock-findings:0:17:M-14"
+
+  - id: MEV-20
+    name: Parameter change reprices the system instantly without settling accrued state (sandwichable setter)
+    severity: medium
+    root_cause: >
+      An admin setter changes a parameter that feeds pricing or accrual
+      (curve parameters, liquidity scaling factor, locked-profit
+      degradation, pool fee) without first settling state under the old
+      parameter. The change either applies retroactively to the elapsed
+      period or makes the pool's virtual price jump. Anyone who sees the
+      setter in the mempool trades before it and unwinds after it.
+    preconditions:
+      - A setter changes a pricing/accrual parameter, and the new value applies immediately to existing reserves or to the elapsed period.
+      - Users can trade, deposit or withdraw freely around the setter call.
+    code_signals:
+      - "setLockedProfitDegradation(d) without lockedProfit = _calculateLockedProfit(); lastReport = now"
+      - "setPoolFee(...) without syncPool/accrue before writing"
+      - "setLsf / changeParameters updating virtual reserves or curve params without reconciling actual reserves"
+    questions:
+      - Before writing the new parameter, does the setter accrue or settle everything computed with the old one?
+      - Does the parameter change move the pool's marginal price or any share price discontinuously, and can someone trade before and after it?
+      - Is the setter timelocked, or applied only when the pool is paused?
+    invariant: >
+      Changing a parameter never changes balances owed for past periods, and
+      does not create an instantaneous price jump that can be arbitraged.
+    false_positive_guards:
+      - The setter calls the accrual/sync routine first, and price-affecting parameters ramp linearly over time (like Curve's A ramp).
+      - The parameter is immutable after deployment.
+    exploit_scenario: >
+      An AMM's owner lowers the liquidity scaling factor, which raises the
+      virtual reserves and lowers apparent slippage. A searcher buys before
+      setLsf executes and sells right after into the deeper virtual
+      liquidity, taking value from LPs. A vault changes locked-profit
+      degradation without updating lastReport, so a frontrunner deposits and
+      instantly unlocks profit retroactively.
+    poc_recipe:
+      - Set up the pool/vault with accrued state; as the attacker, trade or deposit just before the setter call.
+      - vm.prank(admin) and call the setter.
+      - Trade back or withdraw; assert profit equal to the retroactive or price-jump delta.
+    fix: >
+      Settle and accrue before updating parameters, ramp price-affecting
+      parameters over time, and timelock setters or pause the system while
+      they apply.
+    protocol_types: [dex, vault, lending]
+    examples:
+      - "code4rena:2023-02-ethos-findings:0:6:M-04"
+      - "x23:x23:1468:1:calling-termmaxmarket-setlsf-leaks-value-to-attackers-via-a-sandwich-attack"
+      - "x23:x23:693:1:attackers-can-sandwich-changeparameters-calls-to-steal-funds"
+      - "code4rena:2024-02-wise-lending-findings:0:14:M-10"
+
+  - id: MEV-21
+    name: First-come action not bound to its intended caller (init, registration, reward and mint front-running)
+    severity: high
+    root_cause: >
+      A permissionless action is meant for a specific actor but rewards or
+      locks in whoever executes it first. Examples: initialising a cloned
+      contract, creating a gauge for a pool, registering a task keyed only
+      by its content, taking ownership, starting a timelock, claiming a
+      reporter/validator reward, minting LP from tokens sent beforehand, or
+      completing a commit-reveal in the same block. A front-runner copies
+      or pre-empts the transaction and hijacks the role, takes the reward,
+      steals the deposit, or permanently blocks the legitimate call.
+    preconditions:
+      - The function can be called by anyone and its effect (role, reward, position, lock) goes to msg.sender or is first-write-wins.
+      - The key identifying the action does not include the intended actor, or the setup is split across separate transactions.
+    code_signals:
+      - "Clones.cloneDeterministic(...) without initialize in the same call"
+      - "createGauge(pool, ...) external with no onlyVoter, and pool.setGaugeAndPositionManager callable once"
+      - "mapping keyed by batchMerkleRoot (content) instead of keccak256(root, sender)"
+      - "public checkTimelock(identifier, time) used by validateSig"
+      - "mint(to) that credits balanceOf(this) - reserves to `to` (transfer-then-mint without router)"
+      - "commit timestamp checked with <= block.timestamp (same-block commit allowed)"
+      - "permissionless update()/report() that sends contract balance to msg.sender"
+    questions:
+      - If an attacker copies this transaction from the mempool with themselves as sender, or calls it first with chosen arguments, what do they gain or block?
+      - Is any one-time setup (initialize, set gauge, set owner) separate from deployment and callable by anyone in between?
+      - Is the uniqueness key for this action bound to the intended actor (sender, owner, signer)?
+      - For commit-reveal, must the commit be in a strictly earlier block, and is the reveal bound to the committer?
+      - For funds transferred before a separate mint/claim call, can another caller claim them?
+    invariant: >
+      Only the intended party can complete a role-granting, reward-earning
+      or value-claiming action, and no one can make that action
+      permanently fail by pre-empting it.
+    false_positive_guards:
+      - Deployment and initialisation are atomic (factory deploys and initialises in one call) or initialisers are access-controlled.
+      - The reward is intentionally open to any keeper and is sized close to gas cost, as the protocol documents.
+      - Transfer-then-mint is only reachable through a router that does both atomically.
+    exploit_scenario: >
+      A factory clones a sub-gauge and the admin initialises it in a later
+      transaction. A watcher front-runs initialize with their own governance
+      and staking token and takes control. A verification layer keys tasks
+      by batchMerkleRoot, so a front-runner submits the batcher's root with
+      a negligible deposit, becomes the task owner, and the real
+      submission reverts.
+    poc_recipe:
+      - Simulate the legitimate actor's two-step flow (deploy/transfer, then initialize/mint/submit).
+      - Between the steps (or with identical calldata first), vm.prank(attacker) and call the same function.
+      - Assert the attacker holds the role/reward/position and the legitimate call reverts or yields nothing.
+    fix: >
+      Make setup atomic, add access control to one-time setters, bind keys
+      and rewards to msg.sender or signed identities, require commits from
+      earlier blocks, and route transfer-then-mint flows through atomic
+      routers.
+    protocol_types: [any, factory, gauges, oracle-network, dex, account-abstraction]
+    examples:
+      - "x23:x23:1353:10:frontrunning-dos-on-createnewtask-enables-blocking-legitimate-merkle-root-submissions"
+      - "pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:7:H-06"
+      - "pashov:solo/md/veTenet-security-review.md:0:0:C-01"
+      - "pashov:solo/md/Ambire-second-security-review.md:0:2:C-03"
+      - "x23:x23:1490:2:commitment-scheme-does-not-prevent-frontrunning"
+      - "x23:x23:1457:0:front-running-can-lead-to-stolen-validator-rewards"
+      - "x23:x23:3224:48:various-deposit-state-transitions-can-be-front-run"
+      - "code4rena:2021-11-vader-findings:0:10:H-11"

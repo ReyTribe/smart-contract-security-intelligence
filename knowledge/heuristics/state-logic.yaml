@@ -1,0 +1,1091 @@
+family: state-logic
+version: 1
+summary: >
+  Generic business-logic and state-machine bugs that are not tied to one DeFi
+  primitive: an aggregate or index that one code path forgets to maintain, a
+  cached or stale value written back over fresher state, the wrong variable,
+  key, index or actor used in an otherwise correct formula, duplicates or
+  removals that corrupt arrays/sets/mappings, one-shot actions that can be
+  repeated, status transitions with missing guards, inverted or off-by-one
+  conditions, migrations that leave two inconsistent sources of truth, and
+  parameter changes that silently rewrite history.
+specialist_brief: >
+  Start by listing every piece of storage that has an invariant tied to other
+  storage: totals vs per-user balances (totalSupply, totalWeight, totalDebt,
+  totalStaked), arrays paired with index mappings (EnumerableSet, swap-and-pop
+  lists, id counters), status enums/flags, claimed/used markers, and
+  checkpointed accumulators. For each one, enumerate ALL writers (grep for the
+  variable name, including internal helpers, admin setters, initializers,
+  migration and emergency paths, mint/burn/transfer variants) and check that
+  every writer keeps the invariant. Then diff sibling functions against each
+  other (create vs update, deposit vs depositFor, claim vs claimAll, remove vs
+  replace, execute vs executeFromOutside, mint vs transferMint): the bug is
+  usually that one sibling misses a write, a check or a reset the other does.
+  Read assignments carefully: `=` vs `+=`, `memory` vs `storage`, `msg.sender`
+  vs a `from/user/receiver` parameter, `i` vs `i + 1`, `currentId` vs `id`, a
+  local cached before an accrual call and written back after it. Treat every
+  comparison operator and boundary as suspect and evaluate it at the exact
+  boundary value. Ignore pure hygiene (events, naming, missing pause/unpause
+  functions with no loss); hand price-feed scaling to oracle, rounding to
+  arithmetic-precision, reward-per-token math to rewards-staking and
+  reentrancy-driven state corruption to reentrancy.
+triggers:
+  - "totalSupply / totalWeight / totalStaked / totalDebt / totalAssets updated in some functions only"
+  - "array + mapping(address => uint256) index pair; .pop() after swapping last element"
+  - "EnumerableSet / AddressSet inside a struct or mapping, `delete` on a struct"
+  - "enum Status / State; status == / status = assignments"
+  - "claimed[ / used[ / executed[ / processed[ mappings"
+  - "Struct memory x = mapping[key]; followed by x.field = ..."
+  - "uint256 cached = storageVar; ... someAccrue(); ... storageVar = cached + delta"
+  - "msg.sender next to a from / user / owner / receiver parameter"
+  - "migrate / tryMigrate / upgrade / legacy / v1 / v2 paths"
+  - "setX admin setters for weights, fees, rates, boosts, conditions"
+  - "removeX / replaceX / deleteX / reInsert functions"
+  - "whenNotPaused / feature flags / whitelist modifiers on some but not all entry points"
+variants:
+  - id: LOG-01
+    name: Aggregate or paired state not updated on every mutation path
+    severity: high
+    root_cause: >
+      A global aggregate (totalSupply, totalWeight, supply, open interest,
+      reward checkpoint) is supposed to stay consistent with per-entity values,
+      but one of the code paths that changes the per-entity values (an
+      alternate mint/burn helper, initializer, admin remove, weight update,
+      transfer hook) does not update the aggregate. The aggregate drifts and
+      every computation that divides by or compares against it is wrong.
+    preconditions:
+      - Two or more storage values are linked by an invariant (sum of balances == total, total weight == sum of weights, etc.).
+      - At least one function writes one side of the invariant without the other.
+    code_signals:
+      - "_mint/_burn update _totalSupply but _transferMint/_transferBurn or an initializer writes balances directly"
+      - "removeOperator / removeGauge deletes an entry but never subtracts its weight from totalWeight"
+      - "updateWeights / setX changes balances or weights but does not call _updateSupply / _checkpoint"
+      - "custom ERC20 wrapper drops _beforeTokenTransfer checkpoint that the reference implementation has"
+      - "function computes next state for the side being modified and leaves the other side at 0 / default"
+    questions:
+      - For each aggregate variable, which functions write it, and which functions write the per-entity values it summarises; is there any writer of the latter that is not a writer of the former?
+      - Does every add/remove/enable/disable of an entry adjust the totals by exactly that entry's contribution?
+      - If the protocol forked a reference implementation, which hooks (e.g. _beforeTokenTransfer checkpoints) were removed, and what did they keep in sync?
+      - When a function computes "next" values for a multi-sided state (long/short, token0/token1), does it fill in every side, or default the untouched side to zero?
+    invariant: >
+      After any transaction, every aggregate equals the sum (or defined
+      function) of the per-entity values it represents.
+    false_positive_guards:
+      - The aggregate is recomputed from scratch (e.g. by iterating) wherever it is read, so the stale stored value is never used.
+      - The path that skips the update provably cannot change the per-entity value (e.g. it is only reachable when the delta is zero).
+      - The value is informational only and no on-chain computation or integration reads it (then report as low).
+    exploit_scenario: >
+      A staking wrapper removed the transfer checkpoint from its reference
+      implementation. An attacker deposits, checkpoints, transfers the wrapped
+      token to a second account and checkpoints again; both accounts are
+      credited the same deposited balance. Repeating across many accounts
+      multiplies the attacker's share of protocol rewards.
+    poc_recipe:
+      - Deploy the system and record the aggregate and the sum of per-entity values (iterate known accounts/entries in the test).
+      - Call the suspected path (alternate mint, remove, transfer, weight update) with a non-zero delta.
+      - Assert that aggregate != recomputed sum.
+      - Show the downstream impact, e.g. a later claim/redeem paying more or reverting because it divides by the stale aggregate.
+    fix: >
+      Route every mutation of the per-entity values through a single internal
+      function that also updates the aggregate (and checkpoints), or recompute
+      the aggregate on removal/update paths.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:717:0:c01-eip-standard-violation"
+      - "code4rena:2021-11-overlay-findings:0:5:M-04"
+      - "pashov:team/md/Lucidly-security-review.md:0:15:H-11"
+      - "code4rena:2022-05-vetoken-findings:0:8:M-08"
+      - "code4rena:2022-01-yield-findings:0:0:H-01"
+      - "sherlock:2023-02-gmx-judging:0:16:H-17"
+
+  - id: LOG-02
+    name: Cached local snapshot written back after a call that updated the same storage
+    severity: high
+    root_cause: >
+      A function reads a storage value into a local (`uint256 supply =
+      totalActiveDebt`), then calls a helper that itself updates that storage
+      value (interest accrual, fee settlement, rebase), and finally writes
+      `storage = cached + delta`. The helper's update is silently discarded,
+      erasing accrued interest, fees or other users' changes.
+    preconditions:
+      - A local copy of a storage variable is taken before an internal or external call.
+      - The call path writes the same storage variable.
+      - The function later assigns storage from the stale local rather than re-reading.
+    code_signals:
+      - "uint256 x = storageVar; ... _accrue(); ... storageVar = x + amount;"
+      - "struct cached in memory at function start, modified, and stored back after calling a function that also writes the struct"
+      - "totals passed by value into helpers that mutate the underlying balances"
+    questions:
+      - Between the read of each cached local and the write that uses it, does any call (including internal _accrue/_update/_settle helpers) write the same slot?
+      - If accrual is triggered inside the function, is the cached value read before or after it?
+      - When a memory struct is written back to storage at the end, could a nested call have changed other fields of that storage struct in the meantime?
+    invariant: >
+      A storage write derived from a previously read value must not overwrite
+      changes made to that slot after the read.
+    false_positive_guards:
+      - The value is re-read from storage after the accrual call (or the accrual returns the new value that is used).
+      - The helper writes a different slot (verify by reading it, not by its name).
+      - The accrual happens strictly before the cache is taken.
+    exploit_scenario: >
+      openTrove caches totalActiveDebt, then calls _accrueActiveInterests which
+      adds pending interest to totalActiveDebt, then sets totalActiveDebt =
+      cached + newDebt. Every opened trove wipes the interest accrued since the
+      last update; total debt falls below the sum of trove debts and the
+      protocol becomes under-accounted.
+    poc_recipe:
+      - Warp time so that accrual will add a non-zero amount.
+      - Record the storage value expected after accrual by calling the accrual-only path in a snapshot.
+      - Revert to snapshot, call the vulnerable function, and read the storage value.
+      - Assert the stored value equals cached + delta (missing the accrued amount) instead of accrued + delta.
+    fix: >
+      Perform accrual first and read the storage value afterwards, or use
+      `storageVar += delta` so concurrent updates are preserved.
+    protocol_types: [lending, cdp, any]
+    examples:
+      - "pashov:team/md/Roots-security-review_2025-02-09.md:0:2:H-02"
+      - "x23:x23:1472:27:interest-accrual-removed-from-totalactivedebt-on-open"
+      - "pashov:team/md/Cove-security-review_2024-12-30.md:0:0:H-01"
+
+  - id: LOG-03
+    name: Stored or stale rate/value used where the current one is required
+    severity: high
+    root_cause: >
+      The code converts amounts using a value that is only refreshed by a
+      separate transaction or that describes a different moment or scope:
+      `exchangeRateStored` instead of the accrued rate, a manually rebased
+      multiplier, a position's last price instead of the current price, cached
+      borrow totals that exclude pending interest, or cumulative totals instead
+      of batch-local ones. The resulting transfer or global update is wrong by
+      the drift since the last refresh.
+    preconditions:
+      - A conversion factor is cached in storage and refreshed by an independent call or keeper.
+      - The consuming function does not refresh it first and is not tolerant to drift.
+    code_signals:
+      - "exchangeRateStored() / totalBorrowAssets read without accrueInterest()"
+      - "inflationMultiplier / index / rate variable updated only by a rebase() or sync() function"
+      - "position.lastPrice used in a global update during liquidation or close"
+      - "batch rate computed from global cumulative totals (totalDeposit, totalSupply) rather than batch-local amounts"
+      - "amount sent = precomputed expected amount instead of the amount actually received from the callee"
+    questions:
+      - Which stored conversion factors does this function read, and is each one refreshed earlier in the same transaction?
+      - Does the function pay out an amount computed before an external call instead of the amount the call actually returned?
+      - When global state is updated (e.g. on liquidation), is it updated with the current market value or with a value stored at position open?
+      - For batch/epoch rates, are the numerator and denominator limited to that batch?
+    invariant: >
+      Every conversion between units uses the factor that is valid at the
+      moment of the transfer, for the same scope (batch, position, market)
+      that the transfer belongs to.
+    false_positive_guards:
+      - A modifier or the first line of the function refreshes the cached factor.
+      - The stale value is deliberately used and the difference is bounded and tracked (e.g. settled later by a reconciliation step).
+      - The cached and live values are provably identical (factor is immutable).
+    exploit_scenario: >
+      A router computes expectedUnderlying = shares * exchangeRateStored() and
+      transfers that to the user after calling redeem() on the market, which
+      accrues interest first. The router keeps the difference and over time
+      either strands user yield or, if the stored rate is higher than the live
+      one, pays out funds belonging to other users.
+    poc_recipe:
+      - Warp time or skip the refresh call so the stored factor diverges from the live value.
+      - Call the consuming function and record the amount transferred or the global value written.
+      - Compute the expected amount with the live factor and assert a mismatch.
+      - Repeat over many users to show accumulated loss or stuck funds.
+    fix: >
+      Refresh the factor (accrue/rebase) at the start of the function or read
+      the live value; pay out actual received amounts measured by balance
+      deltas; compute batch rates from batch-local numbers.
+    protocol_types: [lending, bridge, perps, liquid-staking, any]
+    examples:
+      - "sherlock:2023-05-ecoprotocol-judging:0:0:H-1"
+      - "sherlock:2025-05-lend-audit-contest-judging:0:6:H-7"
+      - "sherlock:2023-12-flatmoney-judging:0:4:H-5"
+      - "x23:x23:1739:25:users-partially-repaying-through-the-morpho-hook-will-have-their-ltv-significantly-increased"
+      - "x23:x23:1571:7:incorrect-finalexchangerate-calculation-leading-to-locked-tokens-in-contract"
+
+  - id: LOG-04
+    name: Assignment overwrites an existing record instead of accumulating
+    severity: high
+    root_cause: >
+      A counter, commitment, claimed amount or keyed record is written with
+      `=` where `+=` (or an existence check) is required. Previous values are
+      lost: a second commit replaces the first, a fulfilled counter is reset to
+      the latest batch size, a new registration or id silently overwrites
+      another user's entry.
+    preconditions:
+      - A storage slot can be written more than once for the same key.
+      - The intent is to accumulate, or to reject writes to an occupied key.
+    code_signals:
+      - "fulfilled = toFulfill; / claimed[user] = batch.length; inside a loop"
+      - "committed[to] = amount without reading the existing committed[to]"
+      - "records[id] = Record(...) where id is caller-supplied or derived from a counter that can collide"
+      - "toIDs[i] = ++currentID where currentID starts from an existing token instead of the type's max index"
+    questions:
+      - For every storage write keyed by user/id, can the slot already hold a value, and is the old value meant to be preserved, added to, or rejected?
+      - Is a counter assigned inside a loop where it should be incremented once after it?
+      - Can a caller choose an id/key (or predict a counter) that already belongs to someone else's record?
+      - Can a zero amount be written to delete someone else's accumulated value?
+    invariant: >
+      For accumulating fields, value_after == value_before + delta; for keyed
+      records, a write never replaces a live record owned by someone else.
+    false_positive_guards:
+      - The slot is provably zero before the write (e.g. require(record.owner == address(0)) or a monotonic fresh id).
+      - Replacement is the documented semantics and only the owner can trigger it.
+    exploit_scenario: >
+      In a withdrawal queue, _fulfill sets queue.fulfilled = toFulfill instead
+      of adding it. After the second fulfill, the queue believes far fewer
+      shares were fulfilled than actually were and re-fulfils earlier requests,
+      paying ETH twice and draining the pool.
+    poc_recipe:
+      - Perform the action twice with non-zero amounts for the same key (or two different users targeting the same id).
+      - Read the stored value after each call.
+      - Assert the stored value equals only the last delta (or the other user's record is gone).
+      - Demonstrate the financial impact (double payout, lost commitment, overwritten token value).
+    fix: >
+      Use `+=` for accumulators, hoist counter updates out of loops, and
+      require keys to be unused before creating a record.
+    protocol_types: [any]
+    examples:
+      - "shieldify:Geode-WM-Security-Review.md:0:1:C-02"
+      - "x23:x23:116:5:genesisgroup-commit-overwrites-previously-committed-values"
+      - "x23:x23:2625:3:h-01-launchpad-contracts-u2ubuybase-claimerc721-incorrect-value-is-assigned-to-the-amountclaimedsender"
+      - "pashov:solo/md/Hypercerts-security-review.md:0:1:H-01"
+      - "x23:x23:640:7:data-consistency-id-reuse-active-deal"
+      - "sherlock:2024-06-allora-judging:0:12:H-13"
+
+  - id: LOG-05
+    name: Wrong actor - msg.sender used where the on-behalf account was intended (or vice versa)
+    severity: high
+    root_cause: >
+      Functions that act on behalf of another account (transferFrom, relayer
+      or helper contracts, deposit-for, mint-to-receiver) mix up msg.sender
+      with the `from`, `user`, `owner` or `receiver` parameter. Balances are
+      debited from or credited to the wrong account, whitelist/cap checks are
+      evaluated on the wrong address, or tokens are pulled from the relayer.
+    preconditions:
+      - A function has both a caller (msg.sender) and an explicit account parameter.
+      - Some operations in it use one and some use the other.
+    code_signals:
+      - "transferFrom(from, to, v) that writes userStates[msg.sender] after debiting from"
+      - "_checkSender(data.user) followed by _extractTokens(msg.sender, ...)"
+      - "keccak256(abi.encode(msg.sender)) merkle leaf while caps are enforced on _receiver"
+      - "whitelist[msg.sender] check while credit goes to a _user parameter"
+      - "redeem(shares, receiver, owner) using msg.sender for allowance/rewards"
+      - "parameter `account` accepted but msg.sender used for minting"
+    questions:
+      - In each function with an account parameter, list every use of msg.sender and of the parameter; does each use refer to the intended party?
+      - Are eligibility checks (whitelist, merkle proof, per-user cap, KYC) applied to the same address that receives the benefit?
+      - When a whitelisted relayer calls on behalf of a user, from whose balance/allowance are tokens pulled?
+      - Is state that belongs to `from` ever written to `msg.sender` (or to `to`)?
+    invariant: >
+      Debits, credits, permissions and caps all apply to the same account the
+      function claims to act for.
+    false_positive_guards:
+      - The function requires msg.sender == from/user, making the two identical.
+      - The relayer is the intended payer by design and this is documented.
+    exploit_scenario: >
+      A token's transferFrom debits `from` but stores the debited state under
+      msg.sender. An attacker approves themself from a second address and
+      calls transferFrom(victimOfOwnSetup, ...), gaining a fresh balance state
+      for msg.sender while `from` keeps its own; repeated, this mints
+      unbacked yield claims that are redeemed against the treasury.
+    poc_recipe:
+      - Use two addresses where msg.sender != the account parameter (relayer/approved spender).
+      - Call the function and record balances/states of msg.sender, the account parameter and the recipient.
+      - Assert the debit/credit/check landed on the wrong address.
+      - Chain into a redemption or cap bypass to show loss.
+    fix: >
+      Use the explicit account parameter consistently for state, eligibility
+      and token pulls; use msg.sender only for authorization of the caller.
+    protocol_types: [any]
+    examples:
+      - "sherlock:2024-11-autonomint-judging:0:8:H-9"
+      - "pashov:team/md/TapiocaDAO-security-review.md:0:7:H-05"
+      - "code4rena:2024-02-tapioca-findings:0:16:M-05"
+      - "pashov:team/md/ForgottenPlayland-security-review.md:0:2:H-01"
+      - "code4rena:2021-06-realitycards-findings:0:12:M-09"
+      - "code4rena:2023-05-maia-findings:0:6:H-07"
+      - "pashov:solo/md/Hypercerts-security-review.md:0:2:M-01"
+
+  - id: LOG-06
+    name: Wrong index, key or variable used in an otherwise correct computation
+    severity: high
+    root_cause: >
+      The formula is right but one operand refers to the wrong thing: a
+      global `currentId` instead of the `id` argument, index `i` vs `i + 1`,
+      an index from one array applied to a parallel array, reserve0/reserve1
+      swapped, the return variable (still zero) instead of the input, a
+      constant index 0, or the pre-fee amount where the post-fee amount was
+      meant.
+    preconditions:
+      - Several similarly named variables, parallel arrays or 0/1-based indices coexist in the function.
+    code_signals:
+      - "mapping[user][currentId] inside a function that receives an id parameter"
+      - "loop over i reading storedTier[i + 1] but calling helper(i)"
+      - "voucherIndexes used to index vouchees (parallel arrays with independent ordering)"
+      - "agents(0) / list[0] hard-coded where a caller-specific index is needed"
+      - "reserve0 = tokenAmount; reserve1 = ethAmount when reserve0 is ETH elsewhere"
+      - "require(allowance >= returnVar) where returnVar is not yet assigned"
+      - "check against params.premint while the curve uses parameter p"
+    questions:
+      - For every indexed access, what is the index's base (0 or 1) and which collection was it derived from; does it match the collection being indexed?
+      - Is each function argument actually used where its name suggests, or does a global/storage variable with a similar name shadow it?
+      - In paired assignments (token0/token1, long/short, from/to), is the order consistent with every other place these fields are read?
+      - Is any check comparing against a named return variable or local that is still at its default value?
+    invariant: >
+      Every operand refers to the entity (id, tier, token side, amount stage)
+      that the surrounding logic and other call sites assume.
+    false_positive_guards:
+      - The offset is intentional and consistently applied at all read and write sites (verify the readers).
+      - The two variables are provably equal on every reachable path.
+    exploit_scenario: >
+      notifyAdditionalClaimable(user, id, amount) writes
+      hasClaimable[user][currentId] instead of [id]. Claims for older ids
+      revert while a user can claim the current id with balances credited for
+      another id, draining the claim pool.
+    poc_recipe:
+      - Create at least two entries so that the wrong index/key and the right one differ (e.g. id != currentId, i != i+1).
+      - Call the function for the non-latest entry.
+      - Assert storage changed for the wrong key and not for the intended one.
+      - Show the consequence (wrong redemption amount, blocked claim, wrong reserve price).
+    fix: >
+      Use the argument / matching index; centralise index conversions in one
+      helper; add tests with more than one entry and non-zero offsets.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:917:7:c06-data-consistency"
+      - "code4rena:2022-10-juicebox-findings:0:4:H-05"
+      - "sherlock:2023-02-union-judging:0:0:H-1"
+      - "x23:x23:794:1:c02-data-consistency"
+      - "pashov:team/md/Omo-security-review_2025-01-25.md:0:4:C-05"
+      - "code4rena:2022-06-illuminate-findings:0:3:H-04"
+      - "pashov:team/md/g8keep-security-review_2024-12-12.md:0:1:H-02"
+      - "sherlock:2024-12-numa-audit-judging:0:14:M-13"
+
+  - id: LOG-07
+    name: Swap-and-pop removal leaves the index mapping stale
+    severity: medium
+    root_cause: >
+      A list is maintained as an array plus a mapping from element to index.
+      On removal the last element is moved into the removed slot and the array
+      is popped, but the moved element's index entry is not updated (or the
+      removed element's index is not cleared, or 0-based and 1-based indices
+      are mixed). Later lookups hit the wrong element, membership checks
+      still return true for removed members, or removal reverts out of bounds.
+    preconditions:
+      - Custom array + index mapping (not OpenZeppelin EnumerableSet) or a custom set library.
+      - Removal of a non-last element is possible.
+    code_signals:
+      - "arr[i] = arr[arr.length - 1]; arr.pop(); with no indexOf[arr[i]] = i"
+      - "remove() that never deletes index[element]"
+      - "asset IDs 1-based on add but assigned `i` (0-based) on remove"
+      - "single index mapping shared across owners (_ownedTokensIndex not keyed by owner)"
+    questions:
+      - After removing an element from the middle, which mapping entries must change (moved element's index, removed element's index), and does the code write both?
+      - Are indices stored 0-based or 1-based, and is the same convention used on add, remove and lookup?
+      - Is the index mapping keyed per owner/collection when the same element can live in several lists?
+      - Does any membership check (hasRole, isActive) read the index mapping rather than the array?
+    invariant: >
+      For every element e in the array, array[index[e]] == e, and index[e] is
+      empty for every element not in the array.
+    false_positive_guards:
+      - OpenZeppelin EnumerableSet is used unmodified.
+      - Only the last element can ever be removed, or the list is append-only.
+    exploit_scenario: >
+      A role set removes accounts from the data array but leaves index[account]
+      non-zero. hasRole reads the index and keeps returning true, so a revoked
+      admin retains privileged access indefinitely.
+    poc_recipe:
+      - Add three elements A, B, C.
+      - Remove A (a non-last element).
+      - Assert array[index[C]] != C or index[A] != 0 or hasRole(A) is still true.
+      - Attempt to remove C (or use A's stale membership) and show revert or privilege retention.
+    fix: >
+      On swap-and-pop, set index[moved] = removedIndex and delete
+      index[removed]; keep one indexing convention; prefer EnumerableSet.
+    protocol_types: [any]
+    examples:
+      - "pashov:team/md/Astrolab-security-review.md:0:2:H-01"
+      - "code4rena:2022-11-paraspace-findings:0:0:H-01"
+      - "x23:x23:1718:34:not-updating-nodeindex-when-removing-scaler-nodes"
+      - "x23:x23:1703:11:swapandpop-in-uninstall-corrupts-indexes"
+      - "code4rena:2023-05-maia-findings:0:24:H-25"
+      - "code4rena:2023-01-timeswap-findings:0:8:M-06"
+
+  - id: LOG-08
+    name: Removal or reset leaves dangling state or clears incompletely
+    severity: medium
+    root_cause: >
+      An entity is removed, replaced or reset but related storage is not
+      cleaned: a secondary index still marks it present, `delete` on a struct
+      leaves its nested mapping/EnumerableSet intact, a storage pointer is
+      read after the slot was deleted, a forward loop removes while iterating
+      and skips elements, a remove-and-reinsert helper can remove without
+      reinserting, or per-entity counters (review votes) survive
+      re-registration.
+    preconditions:
+      - An entity's data is spread across several mappings or nested structures.
+      - The removal/replace/reset path is written separately from creation.
+    code_signals:
+      - "delete structWithMapping / delete mapping[id] where the value contains an EnumerableSet"
+      - "Struct storage s = map[id]; delete map[id]; use(s.field)"
+      - "for (i = 0; i < set.length(); i++) set.remove(set.at(i))"
+      - "replaceToken(old, new) that clears tokenInfo[old] but not tokenIndexMap[old]"
+      - "reInsert(id, newKey) that removes and only reinserts if newKey > 0"
+      - "re-register / re-apply path that resets status but not vote counters"
+    questions:
+      - For each delete/remove/replace function, list every mapping written at creation for that entity; which of them are not cleared?
+      - Is any storage pointer dereferenced after `delete` of the slot it points to?
+      - Does `delete` target a struct containing a mapping or EnumerableSet (which Solidity does not clear)?
+      - Does any loop mutate the collection it iterates over in a way that shifts unvisited elements?
+      - After removal, can the entity be re-added, and does the leftover state block or corrupt that?
+    invariant: >
+      After removal, the system behaves as if the entity had never been
+      added: no lookup finds it, it can be re-added, and no counter retains
+      its contribution.
+    false_positive_guards:
+      - Leftover data is unreachable because every reader first checks an authoritative existence flag that was cleared.
+      - Iteration removes from the end or from a fixed index 0.
+    exploit_scenario: >
+      deleteLoanConfig deletes loanConfigs[id] and then reads
+      config.principalAssetId from the now-zeroed storage pointer to remove
+      the id from the user's set; the removal silently targets asset 0, the
+      set never shrinks, and after ten configs the lender can never create a
+      new one.
+    poc_recipe:
+      - Create an entity and populate every related structure.
+      - Call the removal/replace path.
+      - Read each related mapping/set and assert at least one still references the entity.
+      - Show the consequence (cannot re-add, wrong membership, limit reached, later call reverts).
+    fix: >
+      Read needed fields before deleting, clear nested sets element by
+      element, iterate removals backwards, and centralise teardown in one
+      function mirroring creation.
+    protocol_types: [any]
+    examples:
+      - "sherlock:2023-12-dodo-judging:0:0:M-1"
+      - "pashov:solo/md/Lumin-security-review.md:0:2:M-01"
+      - "sherlock:2023-03-teller-judging:0:7:M-3"
+      - "x23:x23:1362:11:arrays-are-not-properly-cleared-due-to-iteration-during-removal"
+      - "x23:x23:103:11:TOB-LQT-013"
+      - "sherlock:2023-09-Gitcoin-judging:0:17:M-13"
+
+  - id: LOG-09
+    name: Duplicate entries accepted and counted more than once
+    severity: high
+    root_cause: >
+      A list supplied by an admin or user (tokens, positions, policies,
+      collateral types, forecast elements, splits, token ids) is not checked
+      for duplicates. Each duplicate is counted again in sums, value
+      calculations or solvency checks, or breaks logic that assumes
+      uniqueness (lookup by index, removal, locked-entry matching).
+    preconditions:
+      - A function iterates over a caller-supplied array or appends to a stored list.
+      - Uniqueness is assumed downstream but not enforced at insertion.
+    code_signals:
+      - "addToken / addPool / addCollateral with no existence check"
+      - "for (i...) total += value(list[i]) over caller-supplied ids"
+      - "isActive() of an external contract used as the 'already added' check"
+      - "positionIdList validated by hash/length but not uniqueness"
+      - "append to array inside a loop over unfiltered input"
+    questions:
+      - For every insertion into a stored list, what prevents inserting the same element twice?
+      - For every function that sums over a caller-provided array, what happens if the same id appears twice?
+      - Is the uniqueness check based on protocol-owned state, or on a value returned by an untrusted contract?
+      - Does matching logic (e.g. "all locked items must still be present") still work when two identical items exist?
+    invariant: >
+      Each distinct element contributes at most once to any total, and every
+      stored list contains no duplicates.
+    false_positive_guards:
+      - The input is required to be strictly sorted (ids[i] > ids[i-1]), which implies uniqueness.
+      - A mapping(element => bool) is set on insertion and checked before.
+      - Duplicates are harmless because the operation is idempotent per element.
+    exploit_scenario: >
+      A staking contract updates points for a caller-supplied list of token
+      ids without uniqueness checks. The attacker passes the same staked token
+      id 100 times and is credited 100x the points, then redeems them for
+      rewards belonging to other stakers.
+    poc_recipe:
+      - Build an input array containing the same element N times (or call add twice with the same element).
+      - Call the function and record the resulting total/points/collateral value.
+      - Assert it equals N times the single-element value.
+      - Use the inflated value (borrow, claim, pass solvency check) to show loss.
+    fix: >
+      Track membership in a mapping and reject duplicates on insertion;
+      require sorted strictly-increasing ids for array inputs.
+    protocol_types: [any]
+    examples:
+      - "code4rena:2021-09-yaxis-findings:0:2:H-03"
+      - "code4rena:2024-04-panoptic-findings:0:3:M-02"
+      - "code4rena:2022-08-olympus-findings:0:30:M-28"
+      - "code4rena:2022-07-juicebox-findings:0:2:M-01"
+      - "sherlock:2024-06-allora-judging:0:0:H-1"
+      - "x23:x23:2267:3:kingdomlystaking-updatestoredpoints-duplicate-tokenids-inflate-points"
+      - "x23:x23:814:9:double-counting-collateral-from-duplicate-token-registrations"
+      - "x23:x23:234:8:peaks-duplicated-miscount-total-system-assets"
+
+  - id: LOG-10
+    name: One-shot action not marked consumed on every path (repeatable claim, migration or execution)
+    severity: high
+    root_cause: >
+      An action that must happen at most once per user/id (claim, migrate
+      contribution, execute transaction, set allocations, pay a promo) has no
+      consumed marker, marks it only on one of several entry points, resets
+      the marker to an earlier value, or checks and sets it non-atomically, so
+      the action can be repeated.
+    preconditions:
+      - The action transfers value or grants rights based on stored entitlements.
+      - The entitlement is not zeroed/marked on every successful path.
+    code_signals:
+      - "migrateFractions / claim functions that read userContribution but never zero it"
+      - "executeTransactionFromOutside path that skips the nonce increment the main path performs"
+      - "lastClaimedSnapshot[user] = returnedId where returnedId can be 0"
+      - "setClaimableAmounts callable repeatedly after claims started"
+      - "off-chain worker: SELECT status then UPDATE without a conditional WHERE/row lock"
+    questions:
+      - After this action succeeds, which storage write makes a second identical call fail or pay zero, and is it present on every entry point that performs the action?
+      - Can the consumed marker be written with a value that re-enables earlier entitlements (0, an older snapshot)?
+      - Can an admin re-run the allocation/initialisation step after users have already acted on it?
+      - Is the check-then-mark sequence atomic (same transaction, conditional update) when processed by concurrent workers?
+    invariant: >
+      For every user/id, the value released by the one-shot action over all
+      calls is at most the entitlement.
+    false_positive_guards:
+      - The entitlement is zeroed before the transfer in every path.
+      - A second call recomputes entitlement from monotonic state and pays zero.
+    exploit_scenario: >
+      After a migration succeeds, migrateFractions(vault, proposalId) computes
+      the user's share of new tokens from userProposalEth and
+      userProposalFractions but never clears them; the user calls it
+      repeatedly and drains the new tokens owed to other contributors.
+    poc_recipe:
+      - Bring the system to the state where the action is allowed for a user.
+      - Call the action twice (or once via each sibling entry point).
+      - Assert the second call succeeds and the user's balance increased twice.
+      - Show other users can no longer receive their entitlement.
+    fix: >
+      Zero or mark the entitlement before transferring on every path, make
+      the marker monotonic, and make allocation setters one-time or
+      delta-validated.
+    protocol_types: [any]
+    examples:
+      - "code4rena:2022-07-fractional-findings:0:15:H-16"
+      - "pashov:team/md/Clave-security-review_2024-11-02.md:0:0:H-01"
+      - "sherlock:2023-02-carapace-judging:0:9:H-10"
+      - "x23:x23:776:2:F-2023-0945"
+      - "pashov:team/md/Polygun-security-review_2026-02-17.md:0:1:H-02"
+
+  - id: LOG-11
+    name: State change made on a memory copy and never persisted
+    severity: high
+    root_cause: >
+      A struct is loaded with `memory` (or a `view` function / pure helper
+      operates on a copy) and fields such as status, active flag or usage
+      counters are modified on that copy. Storage is never updated, so a
+      bounty stays active, an offer is never marked aborted, or a usage limit
+      never accumulates.
+    preconditions:
+      - A struct from a mapping/array is copied into memory.
+      - The function writes to fields of the copy intending to change state and never writes it back.
+    code_signals:
+      - "Bounty memory bounty = _bounties[id]; ... bounty.active = false;"
+      - "OfferInfo memory origin = offerInfoMap[o]; origin.abortOfferStatus = ...;"
+      - "usage counter incremented inside a view function or on a calldata/memory param"
+      - "batchUpdate*Statuses loops over memory copies"
+    questions:
+      - For every assignment to a struct field, is the struct a storage reference, and if it is memory, is it written back to storage afterwards?
+      - Are there state-tracking increments inside functions marked view/pure or on parameters passed by value?
+      - Which security checks depend on the field that is modified on a copy?
+    invariant: >
+      Every intended state transition is visible in storage after the
+      transaction.
+    false_positive_guards:
+      - The memory struct is explicitly assigned back (map[id] = copy) before returning.
+      - The memory modification is only used for a local computation and not intended as state.
+    exploit_scenario: >
+      withdrawBounty loads each bounty into memory, transfers its tokens and
+      sets bounty.active = false on the copy. The bounty remains active in
+      storage, so the same bounty id can be passed again in a later
+      settlement and paid out repeatedly.
+    poc_recipe:
+      - Create the struct in storage and call the function that should change its status/counter.
+      - Read the struct from storage via a getter and assert the field is unchanged.
+      - Call the guarded action again and show it succeeds (double payout, limit bypass).
+    fix: >
+      Use `storage` references for structs that must be modified, or write
+      the memory copy back; never mutate state in view helpers.
+    protocol_types: [any]
+    examples:
+      - "code4rena:2021-09-defiprotocol-findings:0:18:M-16"
+      - "x23:x23:1090:13:the-batchupdatedepositstatuses-function-does-not-updates-statuses"
+      - "x23:x23:1337:3:uni-action-policy-does-not-persist-usages"
+      - "shieldify:Etherspot-CredibleAccountModule-Security-Review.md:0:3:C-04"
+      - "x23:x23:1315:0:bypass-ask-abortion-validation-in-turbo-mode"
+
+  - id: LOG-12
+    name: Default zero value treated as a valid state or colliding with a sentinel
+    severity: high
+    root_cause: >
+      Mapping lookups return zero/false/empty structs for missing keys, and
+      the code treats that default as meaningful: a non-existent challenge
+      looks "not finished", index 0 or status 0 is a real entry, an
+      uninitialised timestamp makes elapsed time ~52 years, token id 0 is
+      minted but rejected downstream, or "no code" is detected with
+      codehash == 0 while funded addresses hash to keccak256("").
+    preconditions:
+      - Code reads a mapping/struct for a key that may never have been written.
+      - Zero is also a valid value for that field (id 0, index 0, status None == 0, timestamp 0).
+    code_signals:
+      - "if (!challenges[i].finished) on indices that may have no challenge"
+      - "recipientToStatusIndexes[id] = recipientsCounter where counter starts at 0"
+      - "lastEvent / lastUpdate used in block.timestamp - lastEvent before being initialised"
+      - "require(tokenId > 0) in some functions while minting allows tokenId 0"
+      - "addr.codehash != bytes32(0) used as 'already deployed'"
+    questions:
+      - For each mapping read, what does the code do if the key was never written, and is that indistinguishable from a legitimate zero?
+      - Do counters/ids start at 0 while 0 also means 'unset' elsewhere?
+      - Can a permissionless function run before an initialising function sets timestamps or indices?
+      - Do all functions agree on whether id/index 0 is valid?
+    invariant: >
+      Unset entries are distinguishable from real ones, and no computation
+      uses an uninitialised value as if it were real.
+    false_positive_guards:
+      - An explicit existence flag/check (exists[id], index != 0 with 1-based storage) precedes the read.
+      - The uninitialised path reverts (e.g. require(lastEvent != 0)).
+    exploit_scenario: >
+      An owner reverts a range of batches; for each batch the code refunds the
+      challenge deposit and sets inChallenge = false whenever
+      !challenges[i].finished, which is true for batches that were never
+      challenged. An ongoing challenge elsewhere is thereby cancelled and the
+      challenged batch can finalize.
+    poc_recipe:
+      - Leave a key unset (no challenge, no registration, no initialisation call).
+      - Call the function that reads it, or mint/register the 0 id.
+      - Assert the code took the 'exists' branch (or computed elapsed time from 0).
+      - Show the impact (state flag flipped, inflated emissions, DoS for id 0, overwritten registration).
+    fix: >
+      Use 1-based ids/indices or explicit existence flags, initialise
+      timestamps in the constructor, and compare codehash against both 0 and
+      keccak256("") (or use code.length).
+    protocol_types: [any]
+    examples:
+      - "sherlock:2024-08-morphl2-judging:0:13:M-11"
+      - "sherlock:2023-09-Gitcoin-judging:0:1:H-2"
+      - "code4rena:2022-05-backd-findings:0:0:H-01"
+      - "x23:x23:1188:38:unnecessary-token-id-validation"
+      - "code4rena:2023-10-wildcat-findings:0:1:H-02"
+
+  - id: LOG-13
+    name: Status transition missing guard, missing rollback or blocked by unrelated state
+    severity: medium
+    root_cause: >
+      The state machine allows a transition from the wrong state (claim
+      before closure, revert-to-pending after a successful payout), never
+      performs a needed transition (stuck in 'processing' after an error,
+      partial non-atomic update), or gates an exit path on the state of an
+      unrelated process so funds cannot leave (proposal funds locked while a
+      different buyout is active; refund assumes original amounts after the
+      external state changed).
+    preconditions:
+      - An entity moves through explicit states (enum, flags, off-chain status column).
+      - Transitions are performed in more than one function or worker.
+    code_signals:
+      - "claim/receive functions checking only timestamps, not status == Closed"
+      - "revertToPending(id) filtered only on status == processing after the payout already happened"
+      - "markProcessing(); ... catch { return; } without revert to pending"
+      - "two separate writes (user paused + follows inactive) without a transaction"
+      - "withdraw/leave require(otherModule.state == INACTIVE) regardless of who started it"
+      - "refund of original contribution after the pooled assets were converted"
+    questions:
+      - Draw the state diagram; for each transition function, which source states does it accept, and is any accepted state wrong?
+      - On every error path after entering an intermediate state, is the entity returned to a retryable state, and can that rollback happen after an irreversible effect already occurred?
+      - Can users always exit (withdraw/refund) from every non-terminal state, or does some unrelated global state block them indefinitely?
+      - Do refunds/claims compute amounts from the current state of the pooled assets rather than the original inputs?
+    invariant: >
+      Each transition is allowed only from its intended source states, every
+      intermediate state has a defined exit, and irreversible effects are
+      recorded before any rollback is possible.
+    false_positive_guards:
+      - A single modifier enforces the allowed source state for every transition function.
+      - The blocking state has a guaranteed bounded end after which exit is possible.
+    exploit_scenario: >
+      A raffle's receiveAssets checks only that the lot expired, not that it
+      closed with all tickets sold; the creator claims the buyers' payment for
+      an unfinished lot while buyers are also owed refunds, leaving the
+      contract insolvent.
+    poc_recipe:
+      - Drive the entity into each reachable state using test helpers.
+      - From each state, call each transition/exit function and record which succeed.
+      - Assert a forbidden transition succeeds or a required exit reverts permanently.
+      - Show the value impact (double payment, locked funds).
+    fix: >
+      Enforce explicit source-state requirements per transition, record
+      irreversible effects in an intermediate state before fallible steps,
+      perform multi-row updates atomically, and keep exit paths available
+      regardless of unrelated processes.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:930:4:c02-premature-asset-claim-in-receiveassets-due-to-missing-closure-check"
+      - "pashov:team/md/Polygun-security-review_2026-04-16.md:0:4:M-03"
+      - "pashov:team/md/Polygun-security-review_2026-04-16.md:0:3:M-02"
+      - "pashov:team/md/Polygun-security-review_2026-02-17.md:0:3:M-02"
+      - "code4rena:2022-07-fractional-findings:0:13:H-14"
+      - "code4rena:2022-07-fractional-findings:0:4:H-05"
+
+  - id: LOG-14
+    name: Inverted, off-by-one or wrong-boundary condition
+    severity: high
+    root_cause: >
+      A comparison or boundary is wrong: a missing `!`, `<=` where `>` was
+      meant, `>` vs `<` swapped between increase/decrease branches, strict
+      inequality excluding a reachable equality, a decrement that drops the
+      last eligible element, a range loop using old instead of new bounds, or
+      a guard that skips accounting when one of several non-zero components
+      is present.
+    preconditions:
+      - Conditions gate value transfers, state updates, eligibility or parameter validation.
+    code_signals:
+      - "if (x <= MAX) revert AboveMax();"
+      - "if (a <= P && b <= P) revert OutOfBounds(); (missing negation)"
+      - "if (oldTotal > newTotal) in the branch that handles an increase"
+      - "priceLower < current && current < priceUpper where lower bound should be inclusive"
+      - "latestEligibleIndex--; after an upperLookup"
+      - "loops from oldBoundary to newBoundary computed with the old tier counts"
+      - "if (amount > 0 || unsettled > 0) { value += amount + unsettled - loss + pnl }"
+    questions:
+      - For each condition, evaluate it at the exact boundary value and one unit either side; does the outcome match the spec/comment?
+      - Is the revert condition the negation of the valid condition, or the valid condition itself?
+      - Are the producer and consumer of a boundary (e.g. batch creation vs claim eligibility) using the same inclusive/exclusive convention?
+      - Does a guard that wraps an accounting expression exclude cases where other terms of the expression are non-zero?
+      - Can a range (fromBlock, toBlock) be empty or reversed?
+    invariant: >
+      For every input, the branch taken matches the documented rule,
+      including at boundaries, and producer/consumer boundaries agree.
+    false_positive_guards:
+      - The boundary case is unreachable (proved by an earlier check).
+      - The off-by-one only affects dust and is rounded in the protocol's favour.
+    exploit_scenario: >
+      A redeem queue creates batches with latestEligibleIndex-- (excluding the
+      last request before the report) while claim() allows every request with
+      timestamp <= report. A user whose request was excluded claims from a
+      batch that never included their shares, taking assets from other users.
+    poc_recipe:
+      - Construct inputs exactly at the boundary (equal timestamps, value == MAX, index == length).
+      - Call the function and record which branch executed.
+      - Assert the opposite of the intended outcome (revert on valid input, acceptance of invalid input, missed/extra element).
+      - Chain into the value impact.
+    fix: >
+      Correct the operator, write the condition positively and negate it once,
+      and share boundary helpers between producer and consumer.
+    protocol_types: [any]
+    examples:
+      - "pashov:team/md/Lucidly-security-review.md:0:6:H-02"
+      - "pashov:team/md/GainsNetwork-security-review-February.md:0:4:H-03"
+      - "code4rena:2023-05-maia-findings:0:2:H-03"
+      - "code4rena:2021-09-sushitrident-2-findings:0:7:H-08"
+      - "sherlock:2025-07-mellow-flexible-vaults-judging:0:1:H-2"
+      - "sherlock:2025-05-layeredge-judging:0:1:H-2"
+      - "sherlock:2024-05-elfi-protocol-judging:0:15:H-16"
+      - "x23:x23:692:20:TOB-ATL-5"
+
+  - id: LOG-15
+    name: Operations applied in the wrong order (check before deduction, subtract before add)
+    severity: medium
+    root_cause: >
+      Each step is correct in isolation but the order is wrong: a slippage
+      or minimum check is done before fees are deducted, a 'final claim'
+      check compares against the balance after it was already reduced, a
+      subtraction is evaluated before the addition that keeps it positive,
+      operator precedence scales only one term, or a filter result is computed
+      but the unfiltered data is what gets saved.
+    preconditions:
+      - A function mutates a value and also checks or derives something from it.
+    code_signals:
+      - "require(out >= minOut) followed by out -= fee"
+      - "balance -= claimable; if (claimable == balance) { rate = 0; }"
+      - "a - b + c where b can exceed a"
+      - "(x + y * 1e3) / z where (x + y) * 1e3 / z was intended"
+      - "filtered := ...; (filtered never assigned back before insert)"
+    questions:
+      - For each check in the function, is it evaluated on the value the user actually ends up with (post-fee, post-deduction)?
+      - For each comparison against a storage variable, has that variable already been modified earlier in the function?
+      - Does any expression rely on left-to-right evaluation that can underflow or mis-scale (precedence of * and +)?
+      - Is the result of a filtering or normalisation step the one that gets stored and used?
+    invariant: >
+      Checks are evaluated against final values, and derived values are
+      computed from fully updated inputs in the intended algebraic order.
+    false_positive_guards:
+      - The intermediate value equals the final value on all reachable paths (e.g. fee is always zero).
+      - Solidity 0.8 underflow would revert harmlessly and the inputs make it unreachable.
+    exploit_scenario: >
+      A bond vault subtracts the claimable amount from bondedLP and then
+      checks `claimable == bondedLP` to detect the final claim. When a user
+      claims exactly half of the remainder, the check fires early, the claim
+      rate is zeroed and the other half becomes permanently unclaimable.
+    poc_recipe:
+      - Choose inputs where the order matters (fee > 0, claim == half of remaining, b > a).
+      - Call the function and record the check outcome and stored values.
+      - Compute the expected result with the correct order and assert a mismatch.
+      - Show user loss or locked funds.
+    fix: >
+      Move checks after all deductions, compare against pre-mutation values
+      explicitly, reorder arithmetic (add before subtract), parenthesise, and
+      persist filtered results.
+    protocol_types: [any]
+    examples:
+      - "sherlock:2024-05-elfi-protocol-judging:0:54:M-22"
+      - "code4rena:2021-07-spartan-findings:0:24:M-12"
+      - "pashov:team/md/Nexus-security-review_2024-11-29.md:0:7:H-05"
+      - "pashov:team/md/GainsNetwork-security-review-May.md:0:2:H-02"
+      - "sherlock:2024-06-allora-judging:0:1:H-2"
+
+  - id: LOG-16
+    name: Validation enforced on one path or flag combination but not a sibling path
+    severity: high
+    root_cause: >
+      Invariants checked when an entity is created (allowed tokenOut, allowed
+      fields of an id, ownership of a position, agreed bid) are not rechecked
+      when it is updated, rolled, re-registered or processed via an alternate
+      flag combination. Attackers use the unchecked sibling path to reach a
+      state the primary path forbids, or a partial setter clobbers other
+      configured fields.
+    preconditions:
+      - The same entity can be created and later modified, or a multi-step function has optional steps controlled by flags.
+    code_signals:
+      - "createOrder validates tokenOut; updateOrder assigns tokenOut without validation"
+      - "roll/replace falls through when a validity check fails instead of reverting"
+      - "if (exit) { ownership check } ... if (unlock) { uses tokenId without the check }"
+      - "registration data mutable after manager selection, read at allocation time"
+      - "setter that rebuilds a config from the previous one but passes empty arrays for unrelated fields"
+    questions:
+      - For each validation in a create function, is the same validation applied in every update/replace/roll function for the same fields?
+      - For functions with boolean step flags, enumerate the flag combinations; does any combination skip a check a later step depends on?
+      - Can the user change data between the moment an admin approves it and the moment it is used?
+      - Do partial setters preserve the fields they do not intend to change?
+    invariant: >
+      Every reachable state of an entity satisfies the same constraints that
+      creation enforces, regardless of which path produced it.
+    false_positive_guards:
+      - Validation lives in a shared internal function called by all paths.
+      - The update path cannot change the validated field.
+    exploit_scenario: >
+      A margin-trading order may only pay out the position's base or quote
+      asset at creation, but updateOrder lets the creator set tokenOut to any
+      token. Just before an executor fills the order, the creator switches
+      tokenOut to a high-value token and receives it from the executor.
+    poc_recipe:
+      - Create the entity through the validated path.
+      - Use the sibling path (update/roll/alternate flags) to set a value the creation path would reject.
+      - Assert the forbidden state is stored.
+      - Trigger the consumer (fill, settle, distribute) and show the loss.
+    fix: >
+      Factor validation into a shared function called from create and every
+      update path; bind approvals to the data approved (include it in the
+      approval call); make partial setters copy existing fields.
+    protocol_types: [any]
+    examples:
+      - "code4rena:2024-01-init-capital-invitational-findings:0:1:H-02"
+      - "x23:x23:1264:21:roll-token-id-validation-fails"
+      - "pashov:team/md/TapiocaDAO-security-review.md:0:2:C-03"
+      - "sherlock:2023-09-Gitcoin-judging:0:4:H-5"
+      - "pashov:team/md/BOB-Staking-security-review_2025-10-18.md:0:5:M-02"
+      - "pashov:team/md/Catalyst-security-review-april.md:0:1:H-01"
+
+  - id: LOG-17
+    name: Parameter change applied retroactively without checkpointing existing positions
+    severity: medium
+    root_cause: >
+      An admin or user changes a rate, fee, weight or boost that feeds an
+      accumulating calculation, but the system does not settle (checkpoint)
+      existing positions at the old value first. The new value is applied to
+      past time or to positions opened under different terms, or is picked up
+      by positions merely by transferring them.
+    preconditions:
+      - Accrued amounts are computed lazily as (elapsed or delta) * currentParameter.
+      - The setter does not trigger a global or per-position checkpoint.
+    code_signals:
+      - "setFee / setWeight / setBoost / updateWeights without calling update()/checkpoint() for affected entities"
+      - "fee read from global storage at settlement time rather than stored per position"
+      - "NFT transfer hook that re-initialises position data with current global parameters"
+    questions:
+      - For each parameter that multiplies an accumulating quantity, does the setter first accrue all affected entities at the old value?
+      - Are per-position terms snapshotted at open, or read live at close?
+      - Can a user change their own multiplier (boost, lock) and have it apply to time already elapsed?
+      - Does transferring a position reset its stored parameters?
+    invariant: >
+      The amount accrued over any interval is computed with the parameter
+      value in force during that interval.
+    false_positive_guards:
+      - The setter calls a global checkpoint and per-user accruals use a global index.
+      - Retroactive application is the documented intent and only lowers user charges.
+    exploit_scenario: >
+      A user's reward share is computed from their current boost times the
+      time since last checkpoint. The user increases their boost immediately
+      before claiming and is paid as if they had the higher boost for the
+      entire period.
+    poc_recipe:
+      - Open a position and warp time.
+      - Change the parameter (as admin, or as user for boosts).
+      - Settle/claim and compare with the expected amount using the old value for the elapsed period.
+      - Assert the difference.
+    fix: >
+      Checkpoint all affected entities (or update a global index) before
+      changing parameters; snapshot terms per position.
+    protocol_types: [rewards, lending, amm, any]
+    examples:
+      - "x23:x23:1542:64:m-13-users-transferring-their-nft-position-will-retroactively-get-the-new-upliftfeebps"
+      - "x23:x23:1394:5:new-protocol-fee-applies-retroactively-on-debt-before-fee-change"
+      - "x23:x23:1719:0:boost-modifications-apply-retroactively-to-reward-shares-allowing-boosting-of-past-timespans"
+      - "code4rena:2022-05-backd-findings:0:5:M-04"
+
+  - id: LOG-18
+    name: Migration or upgrade leaves old and new state inconsistent
+    severity: medium
+    root_cause: >
+      During a migration, upgrade or deprecation period, two sources of truth
+      coexist (old and new contract, legacy and new storage variables, two
+      active controllers). State created before the migration is not carried
+      over, a legacy path stays usable, or new variables default to zero for
+      old users, enabling double actions, bypassed invariants or a first
+      post-migration operation that cannot complete.
+    preconditions:
+      - New storage variables or contracts replace old ones while legacy data or contracts remain live.
+    code_signals:
+      - "tryMigrate / migrate functions that write new mappings without checking existing new-format state"
+      - "isLegacy / eraFirstPostUpgradeBatch style cut-over by block or batch number"
+      - "two registrar/controller contracts both authorised during a transition window"
+      - "migrator contract that is called but never granted permissions over the assets"
+      - "finalization logic that expects state the previous version never wrote"
+    questions:
+      - For each variable introduced by the upgrade, what value do pre-existing users/entities have, and can they act before migration fills it?
+      - During the transition window, can the same withdrawal/claim be executed through both the old and the new path?
+      - Does the migration routine have the permissions and inputs to move everything it is supposed to move?
+      - Is the first operation after migration covered by tests that start from real pre-migration state?
+    invariant: >
+      Every entity has exactly one authoritative state before, during and
+      after migration, and no action can be performed once per version.
+    false_positive_guards:
+      - The legacy path is disabled atomically in the same transaction as the upgrade.
+      - Migration is performed for all entities in the upgrade transaction itself.
+    exploit_scenario: >
+      An L1 bridge is upgraded in stages; between deploying the new shared
+      bridge and upgrading the old one, a user finalises a withdrawal on the
+      old bridge and then again on the new bridge, because the new bridge only
+      checks the legacy-finalized flag for batches before the cut-over batch.
+    poc_recipe:
+      - Fork or deploy the pre-upgrade system and create state (positions, pending withdrawals, follows).
+      - Execute the upgrade steps in the documented order, pausing between steps.
+      - Perform the action through the legacy and the new path (or before and after migration).
+      - Assert duplicated value or inconsistent state.
+    fix: >
+      Make cut-over atomic, check both old and new markers during
+      transitions, migrate state eagerly or guard lazy migration with
+      existence checks, and test the first post-migration operations.
+    protocol_types: [bridge, rollup, any]
+    examples:
+      - "x23:x23:990:2:finalization-fails-for-first-batch-after-migration"
+      - "code4rena:2024-03-zksync-findings:0:4:M-04"
+      - "code4rena:2023-07-lens-findings:0:1:M-02"
+      - "code4rena:2022-11-ens-findings:0:1:H-02"
+      - "sherlock:2023-02-fair-funding-judging:0:2:M-1"
+
+  - id: LOG-19
+    name: Value flow does not match accounting (funds routed to wrong place or left stranded)
+    severity: high
+    root_cause: >
+      The function computes the right split of value but moves tokens
+      differently: part of msg.value is never forwarded, a fee is deducted
+      from the user but not sent to the intended buffer, tokens are pulled
+      from the user instead of sent to them, an asset is sent to the wrong
+      address, or the code assumes an asset was minted/held by itself when a
+      prior step delivered it elsewhere.
+    preconditions:
+      - A function both updates accounting and performs one or more transfers.
+    code_signals:
+      - "computed amounts (toTreasury, creatorShare, fee) where only some are transferred"
+      - "safeTransferFrom(msg.sender, address(this), bal) in an unstake/withdraw path"
+      - "withdrawPrincipal(amount, marketPlace) where address(this) was intended"
+      - "_returnCollateral() after a step that already minted to the user"
+      - "fee subtracted from payout but kept in the storage contract instead of the vault/buffer"
+    questions:
+      - For every amount the function computes, where do the corresponding tokens end up, and does that match the accounting entry?
+      - In withdraw/unstake paths, is the transfer direction (to the user) correct?
+      - Before transferring an asset, does the contract actually hold it at that point given the previous steps?
+      - Sum the token balance changes across all parties; does it equal the sum of accounting changes?
+    invariant: >
+      For each token, the net balance change of every party equals the change
+      in that party's accounted entitlement.
+    false_positive_guards:
+      - The retained amount is tracked in an accounting variable and withdrawable by its rightful owner.
+      - A later step in the same transaction forwards the leftover.
+    exploit_scenario: >
+      On each token purchase, the creators' ETH share that is used to buy
+      governance tokens is never sent to the treasury; it accumulates in the
+      emitter contract with no withdrawal path, leaking value from every
+      purchase.
+    poc_recipe:
+      - Record balances of user, contract, treasury/buffer and other parties.
+      - Execute the function with representative inputs.
+      - Assert the contract retains (or sends elsewhere) value that accounting assigns to another party.
+      - Show there is no path to recover it, or that an attacker can direct it.
+    fix: >
+      Transfer exactly the accounted amounts to the accounted recipients,
+      use balance deltas for received amounts, and add balance-conservation
+      tests.
+    protocol_types: [any]
+    examples:
+      - "code4rena:2023-12-revolutionprotocol-findings:0:0:H-01"
+      - "pashov:team/md/Ostium-security-review_2025-09-14.md:0:1:H-02"
+      - "shieldify:Possum-Security-Review.md:0:0:C-01"
+      - "code4rena:2022-06-illuminate-findings:0:4:H-05"
+      - "sherlock:2022-10-astaria-judging:0:4:H-5"
+      - "code4rena:2024-02-tapioca-findings:0:20:M-09"
+
+  - id: LOG-20
+    name: Global guard (pause, feature flag, whitelist) applied inconsistently across sibling entry points
+    severity: medium
+    root_cause: >
+      A pause or feature-disable flag is enforced on some functions but not
+      on siblings that reach the same state (removeFollower/burn vs unfollow,
+      authRedeem vs redeem, refund vs deposit, cancel-on-error vs cancel), or
+      it is applied to exit paths that must stay open (claim, onRevert,
+      withdraw). The result is state changes during an emergency stop, keeper
+      fees charged for disabled features, or user funds frozen.
+    preconditions:
+      - The protocol has a pause/feature flag and several functions that move funds or change the guarded state.
+    code_signals:
+      - "whenNotPaused on unfollow() but not on FollowNFT.burn()/removeFollower()"
+      - "unpaused(p) present on redeem but missing on authRedeem"
+      - "feature check in executeDeposit but not in cancelDeposit called from the catch block"
+      - "whenNotPaused on claim / withdraw / onRevert refunds"
+    questions:
+      - List every external function that changes the guarded state; which of them lack the guard?
+      - Do internal error-handling paths (catch blocks) perform actions that the disabled feature should block, and who pays fees for them?
+      - Are user exit paths (claim, withdraw, refund of failed cross-chain message) blocked by the pause, and is that intended?
+      - Is the guard checked on the hub contract only, while satellite contracts can mutate the same state directly?
+    invariant: >
+      While a guard is active, no entry point can perform the actions it is
+      meant to stop, and entry points meant to remain available still work.
+    false_positive_guards:
+      - The unguarded sibling only reads state or only allows users to exit, which is intended during pauses.
+      - The guard is enforced in a shared internal function called by all siblings.
+    exploit_scenario: >
+      Governance disables deposits for maintenance; a keeper executes a
+      pending deposit, it reverts on the feature check, and the catch block
+      cancels it via an unguarded internal path while charging the user's
+      execution fee to the keeper. Every pending order is cancelled at the
+      users' expense.
+    poc_recipe:
+      - Activate the pause/feature flag.
+      - Call each sibling entry point that reaches the guarded state and record which succeed.
+      - Assert a guarded effect happened (state change, fee charged) or a required exit reverted.
+    fix: >
+      Enforce the guard in the shared internal function that performs the
+      state change, and explicitly exempt exit paths that must stay open.
+    protocol_types: [any]
+    examples:
+      - "code4rena:2021-06-realitycards-findings:0:11:M-08"
+      - "code4rena:2022-07-swivel-findings:0:10:M-10"
+      - "code4rena:2023-07-lens-findings:0:3:M-04"
+      - "sherlock:2023-02-gmx-judging:0:50:M-30"
+      - "code4rena:2023-11-zetachain-findings:0:12:H-13"
+      - "pashov:team/md/Fyde-security-review.md:0:9:M-08"
