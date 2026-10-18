@@ -23,6 +23,9 @@ from src.knowledge.dedup import jaccard, normalize_title, trigrams, words
 
 
 SEVERITIES = ["critical", "high", "medium", "low", "info"]
+# Independent hunters (the finder plus merged duplicates) whose agreement a
+# single skeptic rejection cannot overrule without a failed PoC.
+CONSENSUS_HUNTERS = 3
 CONFIDENCE = {"high", "medium", "low"}
 VERDICTS = {"valid", "invalid", "needs-poc", "duplicate"}
 POC_STATUS = {"confirmed", "failed", "error", "not-attempted"}
@@ -61,7 +64,24 @@ class Hypothesis:
         return self.severity
 
     @property
+    def contested(self) -> bool:
+        """
+        Several independent hunters raised it (medium+) but one skeptic
+        rejected it as invalid. Opinion does not overrule consensus: it stays
+        reportable until a PoC settles it either way.
+        """
+        return (
+            bool(self.verdict)
+            and self.verdict.get("verdict") == "invalid"
+            and 1 + len(self.also_found_by) >= CONSENSUS_HUNTERS
+            and SEVERITIES.index(self.severity) <= SEVERITIES.index("medium")
+            and not (self.poc and self.poc.get("status") == "failed")
+        )
+
+    @property
     def tier(self) -> str:
+        if self.contested:
+            return "confirmed" if self.poc and self.poc.get("status") == "confirmed" else "likely"
         if self.verdict and self.verdict.get("verdict") in {"invalid", "duplicate"}:
             return "rejected"
         if self.poc and self.poc.get("status") == "confirmed":
@@ -257,7 +277,9 @@ def render_report(project: str, hypotheses: list[Hypothesis]) -> str:
         label = f"{h.final_severity[0].upper()}-{number[h.final_severity]:02d}"
         lines += [f"### [{label}] {h.title}", "",
                   f"- **Severity:** {h.final_severity}" + (f" (hunter said {h.severity})" if h.final_severity != h.severity else "")
-                  + (" (severity disputed: kept reportable)" if h.severity_disputed else ""),
+                  + (" (severity disputed: kept reportable)" if h.severity_disputed else "")
+                  + (f" (contested: skeptic rejected, {1 + len(h.also_found_by)} hunters agree; needs PoC)"
+                     if h.contested and not (h.poc and h.poc.get("status") == "confirmed") else ""),
                   f"- **Family / variant:** {h.family} / {h.variant}",
                   f"- **Locations:** {', '.join(h.locations)}"]
         if h.also_found_by:

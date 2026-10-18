@@ -157,6 +157,12 @@ together). For each batch launch a skeptic with:
 > overstated. Verdict: `valid` (you could not refute it), `needs-poc` (plausible
 > but only execution can settle it), `invalid` (refuted: say exactly which code
 > prevents it), `duplicate` (same root cause as another id: name it).
+> Judge each hypothesis on its WORST REALISTIC case, not on the mildest example
+> the hunter gave (e.g. a rounding bug that reaches zero for some realistic
+> token pair is a total loss, not a 0.1% nit). A trust assumption only refutes
+> it if the attack REQUIRES the trusted party to make a mistake or act
+> maliciously; ordinary configuration (listing normal tokens) is not a mistake.
+> If you cannot refute it with specific code, say `needs-poc`, not `invalid`.
 > Severity calibration (Sherlock/Code4rena norms): loss of user funds through a
 > missing protection (e.g. no min-out/slippage bound on deposit, withdraw or
 > swap) is Medium even when the integrated protocol behaves the same way;
@@ -169,7 +175,9 @@ together). For each batch launch a skeptic with:
 ## Phase 6: proof of concept (parallel subagents)
 
 For every hypothesis whose verdict is `valid` or `needs-poc` and whose
-corrected severity is medium or higher:
+corrected severity is medium or higher, and every **contested** one (rejected
+by the skeptic but raised by >= 3 hunters at medium+; `audit report` marks
+them), write a PoC: execution, not opinion, settles disagreements:
 
 1. Once, make a working copy: `rsync -a --exclude .scsi-audit "PROJECT/" "AUDIT/workspace/"`
    and check `forge build` passes there.

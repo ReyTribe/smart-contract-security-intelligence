@@ -141,3 +141,24 @@ def test_harmless_format_variations_are_normalized(tmp_path):
     assert errors == []
     assert (hypotheses[0].severity, hypotheses[0].confidence, hypotheses[0].attack_path) == \
         ("medium", "medium", ["single step"])
+
+
+def test_consensus_overrides_single_skeptic_rejection_until_poc(tmp_path):
+    base = {"id": "M1", "verdict": "invalid", "reason": "owner lists tokens"}
+    hunters = [("a", [_h("M1", "math", "Exchange rate truncates to zero", "src/A.sol:10")]),
+               ("b", [_h("O1", "oracle", "Exchange rate truncates to zero!", "src/A.sol:10")]),
+               ("c", [_h("S1", "swaps", "Exchange rate truncates to zero.", "src/A.sol:11")])]
+    audit = _audit_dir(tmp_path, hunters, verdicts=[("k", [base])])
+    _, _, merged = build_report(audit, "p")
+    assert merged[0].tier == "likely" and merged[0].contested
+
+    (tmp_path / "pocs" / "m1.json").write_text(json.dumps([{"id": "M1", "status": "failed"}]))
+    _, _, merged = build_report(audit, "p")
+    assert merged[0].tier == "rejected"            # execution settled it
+
+
+def test_single_hunter_rejection_stands(tmp_path):
+    audit = _audit_dir(tmp_path, [("a", [_h("X1", "x", "Lonely claim", "src/A.sol:1")])],
+                       verdicts=[("k", [{"id": "X1", "verdict": "invalid"}])])
+    _, _, merged = build_report(audit, "p")
+    assert merged[0].tier == "rejected"
