@@ -1,0 +1,980 @@
+family: liquid-staking-restaking
+version: 1
+summary: >
+  Bugs in protocols that pool stake behind validators or operators and issue a
+  liquid claim on it: LSTs (stETH, rETH, sfrxETH), LRTs built on EigenLayer,
+  Symbiotic or Karak, native staking pools, delegation/validator registries and
+  bonded-operator systems that can be slashed. The recurring failures are that
+  slashing can be dodged, mis-sized or made to revert; that the exchange rate or
+  TVL misses value that is in flight between the protocol, the beacon chain and
+  the restaking layer; that losses and rewards are realised at a moment an
+  attacker can sandwich; and that integrations break on the external protocol's
+  rules (withdrawal queues, min/max amounts, operator actions, proofs).
+specialist_brief: >
+  Start by drawing the value graph: every place stake can sit (deposit pool /
+  buffer, staked-but-unverified ETH, EigenPod or vault, delegated strategy
+  shares, queued withdrawals, withdrawal queue, rewards distributor) and the
+  function that moves it between buckets. For each bucket check it is counted
+  exactly once in totalAssets/TVL/getRate and that each transition updates both
+  sides. Then map the slashing lifecycle: who requests and executes a slash,
+  over which stake (current vs at infraction time, including queued
+  withdrawals), with which delay/veto window, and compare those windows with
+  the unstake/withdrawal/undelegation delays; look for any path that lets the
+  slashable party shrink its stake, revert the slash or exit first. Map reward
+  and loss realisation (rebase, oracle report, claimDelayedWithdrawals,
+  verifyBalanceUpdates, epoch settlement) and ask whether a user can deposit
+  just before a gain or withdraw just before a loss at the old rate. Finally
+  read every external integration call against the external protocol's actual
+  rules: EigenLayer DelegationManager/EigenPod, Lido WithdrawalQueue limits and
+  hints, Rocket Pool deposit pool capacity, Symbiotic delegator/slasher epochs,
+  Karak veto windows, beacon deposit contract withdrawal credentials. Generic
+  ERC4626 inflation and first-depositor issues belong to vault-share-accounting;
+  bridge validator sets and fault-proof games belong to cross-chain; vote
+  delegation belongs to governance.
+triggers:
+  - "slash( / slashAssets / slashOperatorShares / requestSlashing / finalizeSlashing / slashQueuedWithdrawal"
+  - "IDelegationManager / IStrategyManager / IEigenPod / IEigenPodManager / queueWithdrawals / completeQueuedWithdrawal"
+  - "undelegate( / delegateTo( / verifyWithdrawalCredentials / verifyBalanceUpdates / startCheckpoint / startSnapshot"
+  - "IVault / IBaseDelegator / IVetoSlasher / stakeAt( / Symbiotic middleware / DSS / NativeVault (Karak)"
+  - "ILido / submit( / IWithdrawalQueue / requestWithdrawals( / claimWithdrawals( / findCheckpointHints"
+  - "IRocketDepositPool / getExchangeRate / rETH / sfrxETH / wstETH / getPooledEthByShares"
+  - "depositContract.deposit( / withdrawal_credentials / pubkey / 32 ether"
+  - "validator / operator / delegator / unbond / jail / epoch / cooldown in a staking contract"
+  - "totalAssets / calculateTVL / getTotalAssetDeposits / rsETHPrice / exchangeRate in an LST/LRT"
+  - "rebase( with only an increase path; rewards distributor fed by withdrawals"
+variants:
+  - id: LST-01
+    name: Slash front-run by exiting, unstaking or undelegating before it lands
+    severity: high
+    root_cause: >
+      The staker, operator or delegator can move stake out of the slashable
+      set (withdraw, request withdrawal, start a cooldown, undelegate,
+      redelegate) at any time, and the slash only applies to what is still
+      there when the slashing transaction executes. Anyone who sees the
+      offence, the slash proposal or the pause in the mempool exits first, so
+      the penalty hits nothing or lands on honest stakers.
+    preconditions:
+      - Slashing is a separate later transaction (governance, DSS, keeper, oracle report) rather than atomic with the offence.
+      - Exit or withdrawal request immediately removes the amount from the balance the slash reads, or the exit delay is zero / shorter than the reporting lag.
+    code_signals:
+      - "requestWithdrawal / executeWithdrawBond / cooldown() that decrements the slashable balance at request time"
+      - "fullClaimAndExit / unstake with no check for pending slashes or paused state"
+      - "undelegate / redelegate signalled immediately after delegating, with cooldown measured from delegation"
+      - "slash() reading balances[user] or bonds[token] after a withdrawal request already reduced them"
+      - "queued withdrawals excluded from slashable-share tracking (e.g. a strategy special-cased out)"
+    questions:
+      - Between the offence and the slash executing, which user-callable functions reduce the amount the slash will read, and are any of them reachable during that window?
+      - Does a withdrawal request keep the requested amount slashable until it is finalised, or is it removed from the slashable balance at request time?
+      - Is unstaking/undelegation blocked while the contract is paused or while a slash or jail is pending for the affected operator?
+      - Are queued withdrawals for every strategy (including the native ETH strategy) included in the slashable amount?
+    invariant: >
+      For any offence at time T, the stake slashable for that offence is at
+      least the stake the offender had at T minus amounts that finished an
+      exit delay longer than the slashing window.
+    false_positive_guards:
+      - Withdrawal requests leave funds in the slashable pool until completion and the slash applies to pending requests too.
+      - The slash is computed against a checkpoint at the infraction time and enforced on queued withdrawals.
+      - The exit delay is strictly longer than the maximum time from offence to slash execution.
+    exploit_scenario: >
+      A relayer posts a bond and misbehaves. Before the challenger's slash()
+      is mined it calls executeWithdrawBond(), which immediately subtracts the
+      amount from bonds[token]; slash() then underflows and reverts, and after
+      the waiting period the relayer finalises the withdrawal and keeps the
+      whole bond.
+    poc_recipe:
+      - Stake as the attacker and perform the slashable action (or simply mark the attacker as offending via the admin/DSS path).
+      - Before calling the slash function, call the protocol's withdraw/requestWithdrawal/undelegate from the attacker.
+      - Call the slash function and assert it reverts or slashes less than the configured amount.
+      - Complete the attacker's exit and assert they received (nearly) their full stake.
+    fix: >
+      Keep requested withdrawals slashable until finalised, block exit while a
+      slash or jail is pending, compute slashes against stake at the infraction
+      timestamp, and make exit delays exceed the slashing/reporting window.
+    protocol_types: [staking, restaking, bridge, any]
+    examples:
+      - "sherlock:2022-11-telcoin-judging:0:4:M-5"
+      - "x23:x23:1354:7:delegators-can-immediately-undelegate-before-their-delegatee-is-jailed"
+      - "x23:x23:864:29:relayer-can-avoid-slash-via-bond-withdrawal-request"
+      - "pashov:team/md/Increment-security-review.md:0:8:M-03"
+      - "x23:x23:1661:0:beaconchainethstrategy-queued-withdrawals-excluded-from-slashable-shares"
+      - "x23:x23:1781:9:qa-penalty-can-be-avoided-by-early-unstake"
+
+  - id: LST-02
+    name: Exit or unregister delay shorter than the slashing/challenge window
+    severity: high
+    root_cause: >
+      Exits do have a delay, but it is not tied to the slashing pipeline: the
+      withdrawal lock is shorter than the proof/challenge window or oracle
+      reporting lag, operators can finish unstaking or unregistering while a
+      slash request is still in its veto window, or the slash amount for a
+      withdrawing staker is computed over the wrong window. The design invariant
+      that every misbehaviour remains slashable until it can be judged is broken
+      by a timing mismatch between two independently configured delays.
+    preconditions:
+      - Separate parameters govern exit delay (withdrawal lock, MIN_STAKE_UPDATE_DELAY, cooldown) and slashing timing (veto window, proof window, report delay).
+      - No check ties an exit or unregistration to the absence of pending slashing or unfinalised batches.
+    code_signals:
+      - "withdrawalLockBlocks vs proofWindow / finalizationPeriod set independently"
+      - "SLASHING_VETO_WINDOW, SLASHING_WINDOW, MIN_STAKE_UPDATE_DELAY constants"
+      - "finalizeUnstaking / unregisterOperatorFromDSS with no pendingSlashings check"
+      - "withdrawRPL / withdraw collateral gated only by time since last stake increase"
+    questions:
+      - What is the longest possible time between an offence and the slash being executable (reporting lag + challenge + veto), and is every exit path delayed at least that long?
+      - Can an operator finish unstaking or unregister from a service that has a slash request pending against it?
+      - If an admin changes the proof/challenge window, is the withdrawal delay validated against it?
+      - When a staker who has initiated a withdrawal is slashed during the veto window, which stake snapshot is used to size the slash?
+    invariant: >
+      exitDelay >= maxOffenceToSlashLatency for every exit path, and an entity
+      with a pending slash cannot leave the slashable set.
+    false_positive_guards:
+      - Exit requires the validator/operator to be in a terminal state (Withdrawable) that is only reached after all reports are processed.
+      - Unregistration and unstake finalisation explicitly revert while any slash request is pending.
+    exploit_scenario: >
+      A rollup staker commits an invalid batch and immediately calls withdraw();
+      the withdrawal lock is 7 days while the proof window can be set to 7 days
+      plus the challenge time. The staker claims their ETH before the challenge
+      resolves, so the successful challenger has nothing to slash.
+    poc_recipe:
+      - Configure the protocol with its default (or admin-allowed maximum) delays.
+      - Have the attacker misbehave, then immediately start the exit and have a challenger/DSS start the slash.
+      - Warp past the exit delay but not past the slash finalisation; complete the exit.
+      - Finalise the slash and assert it reverts or seizes less than the attacker's stake at the offence.
+    fix: >
+      Derive the exit delay from the slashing pipeline (or enforce exitDelay >
+      challenge + veto + reporting lag on every parameter change) and block
+      unstake/unregister while slashes or unfinalised commitments are pending.
+    protocol_types: [restaking, staking, rollup]
+    examples:
+      - "code4rena:2024-07-karak-findings:0:3:H-04"
+      - "sherlock:2024-08-morphl2-judging:0:4:M-2"
+      - "x23:x23:1167:14:insufficient-delay-for-rocketnodestaking-withdrawrpl"
+      - "code4rena:2024-07-karak-findings:0:6:M-03"
+      - "x23:x23:1391:25:insufficient-timing-buffer-in-mevcommitmiddleware-vetoslasher-configuration-can-lead-to-failed-slashes"
+
+  - id: LST-03
+    name: Slashability or voting power read at current time instead of infraction time
+    severity: high
+    root_cause: >
+      Middleware decides whether and how much to slash, or how much power an
+      operator has, from current stake (delegator.stake, current prices,
+      current slash amount configuration) instead of stake at the infraction or
+      capture timestamp. An operator who reduces stake, opts out, or benefits
+      from a parameter change between the offence and the slash becomes
+      unslashable, or keeps voting power after its stake has left.
+    preconditions:
+      - Stake is checkpointed (stakeAt, getOperatorPowerAt, epoch snapshots) but the slashing or power path calls the current-time getter or mixes historical stake with current prices.
+      - Operators control their stake or opt-in status independently of the network.
+    code_signals:
+      - "delegator.stake( ... ) instead of delegator.stakeAt( ..., infractionTimestamp, ...)"
+      - "getOperatorPowerAt(epoch) multiplying historical stake by a current oracle price"
+      - "slashAmount read from current config when slashing an older infraction"
+      - "commitValSetHeader public and separate from setSigVerifier (non-atomic validator-set commit)"
+    questions:
+      - When a slash is submitted for an infraction at time T, which getter computes the slashable stake, and does it take T as an argument?
+      - Can the operator lower its current stake, opt out of the vault/network or change keys between T and the slash so the slash reverts or slashes 0?
+      - For historical power, are all inputs (stake, price, vault list) taken at the same timestamp?
+      - Can a validator set committed for an epoch still include operators whose stake has already been withdrawn?
+    invariant: >
+      slashable(operator, T) and power(operator, T) are pure functions of state
+      checkpointed at T, independent of later operator actions.
+    false_positive_guards:
+      - Underlying vault enforces that stake at any timestamp within the slashing window cannot be withdrawn (Symbiotic epoch guarantees) and middleware only slashes within that window using stakeAt.
+      - Current-time stake is used only for registration flows, not for slashing or past-epoch power.
+    exploit_scenario: >
+      An operator misbehaves at T and then opts out of the network's vault.
+      The middleware's _getNumSlashableVals uses current stake (now 0), so
+      slashValidators reverts even though stakeAt(T) was large; the operator
+      escapes the penalty.
+    poc_recipe:
+      - Register an operator with stake in a vault and record infraction timestamp T.
+      - Reduce or remove the operator's current stake (opt out, undelegate, change price feed).
+      - Call the middleware slash for T and assert it reverts or slashes less than stakeAt(T) would allow.
+    fix: >
+      Pass the infraction/capture timestamp through every slashing and power
+      computation and use checkpointed getters (stakeAt, price at T); make
+      validator-set commitment atomic with its verification parameters.
+    protocol_types: [restaking]
+    examples:
+      - "x23:x23:1391:1:an-operator-can-evade-slashing"
+      - "sherlock:2025-06-symbiotic-relay-judging:0:6:M-7"
+      - "x23:x23:1391:41:slash-amount-updates-render-validators-unslashable"
+      - "pashov:team/md/Tanssi-security-review_2025-04-30.md:0:4:M-05"
+      - "x23:x23:1032:4:external-lst-compromission-leads-to-avs-compromission-due-to-lack-of-operator-stake-cooldown"
+      - "x23:x23:1710:14:stale-operator-registrations-allow-under-staked-operators-to-remain-in-servicemanager"
+
+  - id: LST-04
+    name: Slash execution can be made to revert (insufficient balance, zero amount, bad strategy, wrong caller)
+    severity: high
+    root_cause: >
+      The slash path assumes the slashable balance covers the requested
+      amount, that every strategy in a withdrawal is well-behaved, that the
+      amount is non-zero, or that a specific contract is allowed to execute it.
+      Underflow, a reverting token/strategy, a zero transfer into a handler, a
+      changed slashing handler or a mis-wired permission makes the whole slash
+      revert, so the offender (often by construction) becomes unslashable.
+    preconditions:
+      - Slashing subtracts a fixed amount without clamping, or loops over strategies/claims and reverts on any failure.
+      - The offender can influence the balance, the strategy list, the handler or the claim recipients.
+    code_signals:
+      - "balance -= slashAmount without min(balance, slashAmount)"
+      - "indicesToSkip loop where ++i is inside the else branch"
+      - "handleSlashing(amount) with require(amount != 0)"
+      - "slashingHandler stored per vault at creation and changed globally later"
+      - "only middleware can call executeSlash while the veto slasher is configured with a different caller"
+      - "slash loops that claim rewards for the user first, and the claim can revert"
+    questions:
+      - If the offender's balance is less than the slash amount (after prior slashes, withdrawals or a lowered minimum), does the slash clamp or revert?
+      - Can the offender add a malicious strategy, token, receiver hook or recipient that reverts inside the slash loop, and is there a working skip mechanism?
+      - Does a zero computed amount (vault already emptied) revert in a downstream handler and block other slashes in the same batch?
+      - Is the account that the slasher contract requires as caller actually able to call it in the deployed configuration?
+    invariant: >
+      A valid slash request against an existing offender always executes and
+      seizes min(requested, available) without reverting.
+    false_positive_guards:
+      - The slash path clamps to the available balance and wraps external calls in try/catch with a skip list that works.
+      - Elected/active operators are required to hold at least the slash amount, enforced on every election and after every slash.
+    exploit_scenario: >
+      A staker queues a withdrawal containing a strategy whose withdraw()
+      always reverts. Governance calls slashQueuedWithdrawal with indicesToSkip
+      pointing at it, but because ++i is only executed in the else branch the
+      loop never advances past the skipped index correctly and the call
+      reverts; the staker later completes the withdrawal unslashed.
+    poc_recipe:
+      - Make the offender's slashable balance smaller than the slash amount, or register a reverting strategy/handler/recipient for it.
+      - Trigger the slash through the real entry point (governance, DSS, middleware).
+      - Assert the call reverts and the offender's stake is unchanged.
+      - Show the offender can then withdraw.
+    fix: >
+      Clamp slashes to available stake, skip zero amounts, isolate external
+      calls with try/catch and a tested skip list, validate slashable-amount
+      invariants at election/registration, and test the deployed caller wiring.
+    protocol_types: [restaking, staking, bridge]
+    examples:
+      - "code4rena:2023-04-eigenlayer-findings:0:1:H-02"
+      - "code4rena:2024-07-karak-findings:0:8:M-05"
+      - "code4rena:2024-07-karak-findings:0:4:M-01"
+      - "x23:x23:2728:3:elected-tss-nodes-can-avoid-slashing-by-having-insufficient-deposits"
+      - "code4rena:2022-12-gogopool-findings:0:18:M-13"
+      - "sherlock:2023-02-telcoin-judging:0:2:M-2"
+      - "x23:x23:1391:42:slashing-not-executed-for-veto-slasher-because-only-middleware-can-execute-and-it-cannot"
+      - "code4rena:2024-07-karak-findings:0:1:H-02"
+
+  - id: LST-05
+    name: Slash amount mis-sized (relative percentage, rounding, over-slashing, uncounted debits)
+    severity: medium
+    root_cause: >
+      The amount slashed differs from what the offence warrants because it is
+      expressed as a percentage applied after balances changed, a slashing
+      factor rounds in the offender's favour, an over-commitment debit already
+      zeroed the shares being slashed, or the slash is applied to ETH that was
+      never part of the restaked balance. Deficits stay uncovered or innocent
+      stake is burned.
+    preconditions:
+      - Slash size is a ratio of the current balance, or slashing factors are composed with mulDiv rounding.
+      - Balances can be temporarily debited (over-commitment, pending deposits) outside the slashed accounting.
+    code_signals:
+      - "slashPercent derived off-chain from an absolute deficit and applied on-chain later"
+      - "_getSlashingFactor / maxMagnitude * beaconChainSlashingFactor with mulDiv rounding down"
+      - "withdrawable shares computed from deposit shares after both AVS and beacon chain slashing"
+      - "EigenPod checkpoint folding undeposited ETH into the balance before applying slashing factor"
+    questions:
+      - Is the slash specified in absolute units, and if it is a percentage, can deposits/redemptions between proposal and execution change the absolute result?
+      - In which direction does every slashing-factor multiplication and division round, and who benefits?
+      - Are shares temporarily removed from the staker (over-commitment, pending withdrawal, unverified deposits) included when computing what to slash?
+      - Can ETH that arrived after the slash (rewards, direct transfers) be retroactively hit by the slashing factor?
+    invariant: >
+      Slashed value equals the configured penalty on the stake that was at risk
+      at the infraction, rounded against the offender, with no penalty on value
+      that was not at risk.
+    false_positive_guards:
+      - Slash is an absolute amount clamped to the available balance and rounding is in favour of the protocol.
+      - Newly arrived ETH is credited at the pre-slash factor before the factor is applied.
+    exploit_scenario: >
+      Governance proposes slashing 10% of the staked token to cover a 1M
+      deficit. Stakers see the proposal and redeem first; when the slash
+      executes, 10% of the now smaller pool is far below 1M and the deficit
+      remains.
+    poc_recipe:
+      - Set up a pool with known stake and compute the intended absolute slash.
+      - Change the base between proposal and execution (redemptions, over-commitment proof, deposit of extra ETH).
+      - Execute the slash and assert the absolute amount removed differs from the intended amount (or that unrelated ETH was reduced).
+    fix: >
+      Slash absolute amounts clamped to availability, round slashing factors
+      against the slashed party, track temporarily debited shares and include
+      them in the slash, and credit post-slash inflows separately.
+    protocol_types: [restaking, staking]
+    examples:
+      - "pashov:team/md/Increment-security-review.md:0:10:M-05"
+      - "code4rena:2023-04-eigenlayer-findings:0:2:M-01"
+      - "x23:x23:1636:2:incorrect-rounding-in-delegationmanager_getslashingfactor-allows-up-to-50-slash-without-loss"
+      - "x23:x23:1661:14:over-slashing-of-withdrawable-beaconchainethstrategy-shares"
+      - "x23:x23:1661:9:incorrect-withdrawable-shares-reduction-after-avs-and-beacon-chain-slashing"
+      - "x23:x23:1636:0:any-undeposited-eth-in-eigen-pod-might-incur-any-slashing-before-they-are-deposited-into-the-eigen-pod-manager"
+      - "x23:x23:1934:39:slash-amount-is-significantly-lower-than-the-minimum-stake-amount"
+
+  - id: LST-06
+    name: Slash bookkeeping leaves dependent state inconsistent (double deduction, rewards, balances)
+    severity: high
+    root_cause: >
+      A slash updates one accounting variable but not the others that depend
+      on it: total assets are decremented twice, the slashed validator's
+      balance is not zeroed before ejection, pointsPerShare is not recomputed
+      after burning shares, a removed operator keeps its reward balance, or
+      unslashed remainder becomes unrecoverable. Users then withdraw too much,
+      too little, or funds are locked.
+    preconditions:
+      - Slashing touches several coupled variables (totalAssets, shares, per-validator balances, reward indices, unstaking queues).
+      - At least one of them is updated in a different function or not at all.
+    code_signals:
+      - "_decreaseBalance called both in slashing and again in withdraw for the same amount"
+      - "_consensusBurn / eject that unstakes without setting balance = 0"
+      - "pointsPerShare not recalculated when shares are burned"
+      - "deleteOperators leaving operatorRewards[op] intact"
+      - "unstaking queue storing initial_balance instead of slashed balance"
+    questions:
+      - For each variable the slash changes, list every other variable derived from it; which of those are updated in the same transaction?
+      - After a full slash, can the remaining (unslashed) shares or ETH still be withdrawn by their owners?
+      - Are pending rewards of a slashed or removed operator settled, redirected or still claimable?
+      - Do queued unbonding entries reflect the post-slash amount?
+    invariant: >
+      After any slash, sum of user claims == assets actually held, and no
+      slashed party can claim value the slash removed.
+    false_positive_guards:
+      - Slashing is implemented purely as a reduction of a single share price/exchange rate that every other value derives from.
+    exploit_scenario: >
+      A vault with 32 ETH is slashed 3 ETH; totalAssets becomes 29. When the
+      user withdraws, the slashed amount is subtracted again from totalAssets,
+      so withdrawableWei returns 26 and 3 ETH is permanently locked once all
+      shares are burned.
+    poc_recipe:
+      - Deposit, then execute a slash through the real path.
+      - Have all users withdraw everything.
+      - Assert leftover balance in the contract (locked) or a revert/overclaim for the last withdrawer.
+    fix: >
+      Model slashing as a single source-of-truth update (exchange rate or
+      slashing factor) and update every derived variable, settle rewards, and
+      zero balances in the same transaction.
+    protocol_types: [restaking, staking]
+    examples:
+      - "code4rena:2024-07-karak-findings:0:0:H-01"
+      - "x23:x23:1258:14:slashing-mechanism-may-allow-some-users-to-overclaim-rewards-and-cause-dos-for-other-users"
+      - "x23:x23:1722:22:slashing-penalties-circumvented-due-to-missing-balance-reset-in-consensusburn"
+      - "pashov:solo/md/Smoothly-security-review.md:0:1:C-02"
+      - "x23:x23:1636:4:operators-cannot-recover-unslashed-eth-after-full-slashing-in-beaconchainethstrategy"
+      - "sherlock:2024-05-andromeda-ado-judging:0:7:M-7"
+      - "code4rena:2024-07-karak-findings:0:5:M-02"
+
+  - id: LST-07
+    name: Share price or accounting cannot represent losses (monotonic rebase, fixed principal)
+    severity: high
+    root_cause: >
+      The LST/vault accounting assumes the underlying only grows: rebase can
+      only increase the share price, principal/start capacity is tracked in
+      nominal ETH, earnings are computed as balance minus a fixed amount, or a
+      Lido/validator slash is not propagated. After a slash or negative rebase
+      the protocol either reverts (underflow) or pays early withdrawers in full
+      and leaves the shortfall to the last ones.
+    preconditions:
+      - The underlying can be slashed, penalised or depeg (stETH, validators, bridged assets).
+      - Accounting stores nominal amounts or only supports positive deltas.
+    code_signals:
+      - "rebase() that requires newRate > oldRate or only adds rewards"
+      - "totalEarnings = balance - principal (underflows on loss)"
+      - "fixedSidestETHOnStartCapacity / principal decremented by a loss-adjusted amount"
+      - "no handling of a negative stETH share-rate change"
+    questions:
+      - What happens to every accounting formula if the underlying balance falls by 1% between two updates?
+      - Can the exchange rate/share price ever decrease, and who can trigger that update?
+      - After a loss, do earlier withdrawers receive their nominal amount while later ones absorb the whole shortfall?
+      - Does any subtraction of a stored principal from the live balance underflow after a slash?
+    invariant: >
+      A loss of x% of the underlying reduces every holder's claim by x% and
+      leaves the protocol solvent and operational.
+    false_positive_guards:
+      - The protocol documents and enforces a buffer/insurance that absorbs losses before users, and accounting reflects it.
+      - Share price is derived on-the-fly from the live underlying balance (e.g. getPooledEthByShares) with no stored principal.
+    exploit_scenario: >
+      A liquid-staking wrapper's rebase only increases the share price.
+      The underlying network slashes 5%; the price stays the same, so the first
+      users to redeem withdraw full value and the last 5% of holders cannot
+      redeem at all.
+    poc_recipe:
+      - Deposit from two users.
+      - Simulate a slash/negative rebase on the underlying (mock stETH balance decrease or deal lower balance).
+      - Withdraw user A fully, then user B; assert B receives disproportionately less or the call reverts.
+    fix: >
+      Support decreasing exchange rates, store claims in shares not nominal
+      amounts, use saturating math with explicit loss socialisation, and test
+      every formula with negative deltas.
+    protocol_types: [liquid-staking, structured-products, any]
+    examples:
+      - "pashov:team/md/Rivus-security-review.md:0:2:H-01"
+      - "sherlock:2024-08-saffron-finance-judging:0:2:M-1"
+      - "sherlock:2024-08-saffron-finance-judging:0:3:M-2"
+      - "pashov:team/md/Nexus-security-review_2024-11-29.md:0:11:M-03"
+      - "pashov:team/md/Rivus-security-review-October.md:0:0:H-01"
+      - "x23:x23:1109:1:careful-planning-is-needed-if-a-mass-slashing-event-occurs"
+
+  - id: LST-08
+    name: Losses realised in a discrete update can be front-run by instant exits
+    severity: medium
+    root_cause: >
+      Penalties, slashes or negative rebases reach the exchange rate only when
+      a permissionless proof, oracle report or settlement is processed. Until
+      then the protocol still redeems at the old rate, so a holder who sees the
+      loss coming (beacon chain slash, pending verifyBalanceUpdates, Lido
+      oracle report) exits or swaps out first; remaining holders, or the first
+      withdrawal cohort, pay the whole loss.
+    preconditions:
+      - Exits are instant or locked at request-time rate when liquidity is available in a buffer.
+      - The loss is publicly visible before it is reflected on-chain.
+    code_signals:
+      - "requestWithdrawal locking amountOut at current getRate when deposit pool has liquidity"
+      - "EigenPod verifyBalanceUpdates / verifyAndProcessWithdrawals changing TVL in one step"
+      - "deficit from completeQueuedWithdrawal charged to the epoch being settled"
+      - "redeem/withdraw with no fee or delay in an LST adapter"
+    questions:
+      - Between a loss becoming visible (beacon chain, oracle report in mempool) and it being reflected in the rate, can a user redeem at the old rate?
+      - Are withdrawal amounts fixed at request time, and are subsequent losses in the same epoch shared with those requests?
+      - If an EigenLayer deficit appears during queued withdrawals, which users bear it?
+    invariant: >
+      Users who exit after a loss occurred (in reality) receive the post-loss
+      rate; losses are spread pro rata across all holders at the time of loss.
+    false_positive_guards:
+      - Withdrawals settle at the rate at finalisation (min of request and settlement rate), and losses during the queue apply to queued requests.
+      - Exit fees or delays exceed the maximum possible loss per update.
+    exploit_scenario: >
+      A validator is slashed on the beacon chain. Before anyone calls
+      verifyBalanceUpdates, a large LRT holder requests a withdrawal that is
+      served from the deposit pool at the pre-slash rate; the TVL drop is then
+      applied only to remaining holders.
+    poc_recipe:
+      - Fork or mock the LRT with liquidity in the deposit pool.
+      - Request a withdrawal as the attacker, then apply the loss (mock pod balance decrease / oracle report).
+      - Settle and assert the attacker received the pre-loss amount while other holders' share value dropped more than pro rata.
+    fix: >
+      Settle withdrawals at the lower of request and settlement rates, apply
+      in-flight losses to queued requests, and make loss reporting atomic or
+      paired with an exit delay.
+    protocol_types: [liquid-staking, restaking]
+    examples:
+      - "sherlock:2024-02-rio-network-core-protocol-judging:0:14:M-7"
+      - "sherlock:2024-02-rio-network-core-protocol-judging:0:17:M-10"
+      - "sherlock:2024-05-napier-update-judging:0:1:H-2"
+      - "code4rena:2023-06-lybra-findings:0:9:M-02"
+      - "pashov:team/md/Ostium-security-review_2025-09-14.md:0:11:M-08"
+
+  - id: LST-09
+    name: Rewards captured by just-in-time deposits or delegations around distribution
+    severity: medium
+    root_cause: >
+      Staking rewards, delayed withdrawals or epoch rewards are credited in a
+      discrete step proportional to the stake at that moment, with no
+      requirement that the stake was at risk during the earning period. An
+      attacker delegates or deposits just before the distribution (or just
+      after a reward-producing call is visible) and exits right after,
+      siphoning rewards earned by long-term stakers.
+    preconditions:
+      - Rewards are distributed per current stake/supply at the time of a callable function (claimDelayedWithdrawals, rewardValidators, finaliseEpoch, repay).
+      - New stake is eligible immediately and can exit quickly.
+    code_signals:
+      - "delegateStake applied immediately when not in a pending-epoch mode"
+      - "rewards distributed proportional to current delegation at repayment"
+      - "claimDelayedWithdrawals / harvest callable by anyone and increasing totalAssets in one step"
+      - "rebase() frontrunnable with no deposit/withdraw delay"
+    questions:
+      - Does newly added stake start earning only from the next epoch, or immediately?
+      - Which call makes rewards visible in the share price, who can call it, and can a deposit precede it in the same block?
+      - Is there an exit delay or vesting that forces just-in-time stakers to bear risk?
+    invariant: >
+      Rewards for period P go only to stake that was active and slashable for P,
+      pro rata to time-weighted stake.
+    false_positive_guards:
+      - Deposits are queued to the next epoch and exits are delayed by at least one epoch.
+      - Rewards are streamed linearly over time rather than credited at once.
+    exploit_scenario: >
+      Seconds before finaliseEpoch, an attacker delegates a large stake;
+      rewards are computed from live delegatedStake, so the attacker receives a
+      share of the whole epoch's rewards, then undelegates in the next epoch.
+    poc_recipe:
+      - Let honest stakers accrue a full epoch.
+      - Deposit/delegate as the attacker immediately before the reward distribution call.
+      - Trigger distribution, then exit as soon as possible.
+      - Assert attacker profit > 0 and honest stakers received less than their share.
+    fix: >
+      Activate new stake at the next epoch boundary, stream rewards, and
+      exclude same-epoch stake from reward eligibility.
+    protocol_types: [staking, restaking, liquid-staking]
+    examples:
+      - "x23:x23:1854:22:last-minute-delegation-captures-epoch-rewards"
+      - "sherlock:2024-02-rio-network-core-protocol-judging:0:10:M-3"
+      - "sherlock:2023-11-covalent-judging:0:2:M-3"
+      - "x23:x23:1751:19:reward-distribution-enables-front-running-attacks-and-reward-siphoning"
+      - "pashov:team/md/Rivus-security-review-October.md:0:3:M-03"
+
+  - id: LST-10
+    name: TVL / exchange rate miscounts in-flight stake (unverified, queued, idle, capped)
+    severity: high
+    root_cause: >
+      The LRT/LST computes totalAssets from several buckets and a transition
+      between buckets is not mirrored: staked-but-unverified ETH is never
+      decremented, queued withdrawals are counted per wrong token or twice,
+      assets returned from a strategy are counted both in vault and strategy,
+      a strategy cap change does not update tracked shares, or idle balances
+      are ignored. The mint/redeem rate is then wrong and attackers mint cheap
+      or redeem rich.
+    preconditions:
+      - TVL is summed from protocol-maintained counters plus live balances.
+      - Multiple flows (stake 32 ETH, verify credentials, queue withdrawal, complete withdrawal, rebalance) move value between buckets.
+    code_signals:
+      - "stakedButUnverifiedNativeETH incremented in stake32Eth, not decremented on withdraw paths"
+      - "queuedShares[token] summed in calculateTVL"
+      - "getTotalAssetDeposits = deposit pool + node delegators + eigenlayer strategy"
+      - "setOperatorStrategyCap(0) queues exit without updating withdrawal queue totals"
+      - "assets back from strategy counted in both vault balance and strategy allocation"
+    questions:
+      - For each counter included in TVL, list every function that should change it; which of those do not?
+      - When value moves between two buckets in one transaction, is it removed from the source before it is added to the destination (and never in both)?
+      - Are amounts held directly on intermediary contracts (EigenPod, delegator, withdraw queue) counted exactly once?
+      - Do admin actions (cap to 0, operator removal) update the same counters as user flows?
+    invariant: >
+      totalAssets() equals the actual value of everything the protocol owns,
+      before and after every function, with no bucket counted twice.
+    false_positive_guards:
+      - TVL is computed only from live external balances/shares with no protocol-maintained counters.
+      - The double-counted bucket is subtracted elsewhere in the same formula.
+    exploit_scenario: >
+      An LRT withdraws native ETH from validators before restaking, but the
+      stakedButUnverifiedNativeETH counter is not decremented; the ETH is also
+      counted in the deposit pool. The rsETH price is overstated and the
+      attacker redeems at the inflated rate, draining other depositors.
+    poc_recipe:
+      - Record getRate()/totalAssets() and the real asset holdings.
+      - Execute the bucket transition (stake, withdraw before restaking, queue/complete withdrawal, change cap).
+      - Assert totalAssets() no longer equals real holdings and compute the mint/redeem profit.
+    fix: >
+      Model every bucket explicitly, update source and destination counters in
+      the same function, and add an invariant test that totalAssets equals the
+      sum of real balances after each flow.
+    protocol_types: [restaking, liquid-staking]
+    examples:
+      - "x23:x23:1336:22:variable-stakedbutunverifiednativeeth-is-never-decremented"
+      - "code4rena:2024-04-renzo-findings:0:1:H-02"
+      - "x23:x23:2027:4:incorrect-accounting-for-stakedbutunverifiednativeeth"
+      - "x23:x23:1265:3:incorrect-stakedbutnotverifiedeth-accounting-can-overinflate-tvl"
+      - "sherlock:2024-02-rio-network-core-protocol-judging:0:1:H-2"
+      - "pashov:team/md/Elytra-security-review_2025-07-10.md:0:3:H-01"
+      - "sherlock:2024-02-rio-network-core-protocol-judging:0:15:M-8"
+
+  - id: LST-11
+    name: Operator or external protocol action breaks LRT accounting (forced undelegation, removal)
+    severity: high
+    root_cause: >
+      The LRT assumes it is the only party that changes its positions in the
+      restaking layer, but operators (or middleware) can act unilaterally:
+      EigenLayer operators can undelegate their stakers, which queues
+      withdrawals the LRT's delegator contract cannot complete and drops
+      tracked shares; middleware can revoke slashing to block completions;
+      admin removal of validators can strand excess ETH. The exchange rate
+      drops or funds are stuck.
+    preconditions:
+      - LRT tracks operator shares internally rather than reading live state.
+      - The external protocol exposes functions the operator or another party can call on the LRT's position.
+    code_signals:
+      - "DelegationManager.undelegate callable by operator / delegationApprover"
+      - "operator delegator contract with no function to complete withdrawals queued by someone else"
+      - "Slasher.recordLastStakeUpdateAndRevokeSlashingAbility affecting canWithdraw"
+      - "scrape functions requiring active validators / MIN_EXCESS threshold"
+    questions:
+      - Which external parties (operators, approvers, middleware) can change the LRT's delegation or shares without the LRT calling them?
+      - If an operator undelegates the LRT, can the queued withdrawal be completed and is the TVL updated?
+      - After removing all validators/operators, can every remaining wei (excess ETH in pods) still be recovered?
+    invariant: >
+      No unilateral action by an operator or third party can reduce the LRT's
+      reported TVL below its actual recoverable assets or lock them permanently.
+    false_positive_guards:
+      - LRT only delegates to operators it controls, with the operator key held by the LRT governance.
+      - TVL reads live shares from the external protocol and an admin path exists to complete externally-queued withdrawals.
+    exploit_scenario: >
+      A malicious operator calls undelegate on the LRT's operator delegator.
+      Its strategy shares are queued for withdrawal to the delegator, which has
+      no code to complete them, while the LRT's TVL drops; the attacker buys
+      LRT cheaply and later sells after governance recovers the funds.
+    poc_recipe:
+      - Fork mainnet EigenLayer (or mock DelegationManager) with the LRT delegated to an attacker-controlled operator.
+      - From the operator, call undelegate on the LRT's staker contract.
+      - Assert the LRT's exchange rate drops and that no LRT function can complete the queued withdrawal.
+    fix: >
+      Track external positions from live state, implement completion paths
+      for externally queued withdrawals, and restrict operators to trusted or
+      bonded entities.
+    protocol_types: [restaking]
+    examples:
+      - "sherlock:2024-02-rio-network-core-protocol-judging:0:2:H-3"
+      - "x23:x23:1265:2:exchange-rate-manipulation-from-operator-initiated-undelegation"
+      - "x23:x23:1979:3:middleware-can-deny-withdrawls-by-revoking-slashing-prior-to-queueing-withdrawal"
+      - "sherlock:2024-02-rio-network-core-protocol-judging:0:9:M-2"
+
+  - id: LST-12
+    name: Validator deposit front-run with attacker withdrawal credentials
+    severity: high
+    root_cause: >
+      The beacon deposit contract binds withdrawal credentials on the first
+      deposit for a pubkey. If operator-supplied keys are used to stake pool
+      ETH without first proving the protocol's credentials are bound (or
+      pre-depositing), the operator front-runs with 1 ETH and its own
+      credentials, taking control of the 32 ETH validator. Re-using a pubkey or
+      allowing direct deposits has the same effect.
+    preconditions:
+      - Node operators submit pubkeys/signatures and the protocol deposits 32 ETH for them.
+      - No guardian/oracle check of the deposit root or pre-deposit with protocol credentials before the full deposit.
+    code_signals:
+      - "depositContract.deposit{value: 32 ether}(pubkey, withdrawalCredentials, signature, root)"
+      - "eigenPodManager.stake / stakeETH with operator-supplied keys"
+      - "no depositRoot check against the deposit contract's get_deposit_root()"
+      - "pubkey not marked used across operators"
+    questions:
+      - Between a key being registered and the protocol depositing 32 ETH, can the operator deposit to that pubkey with different credentials?
+      - Does the deposit transaction check the deposit contract root (or a guardian signature) against the root observed off-chain?
+      - Is each pubkey usable only once across all operators and pools?
+    invariant: >
+      Every validator funded with pool ETH has the protocol's withdrawal
+      credentials.
+    false_positive_guards:
+      - Operators pre-deposit 1 ETH with the protocol's credentials that is verified before the main deposit (Rocket Pool style).
+      - A guardian committee signs the deposit root and the deposit reverts if it changed.
+    exploit_scenario: >
+      An approved operator registers keys. When the protocol's stakeETH() is
+      in the mempool, the operator deposits 1 ETH to the same pubkey with its
+      own withdrawal credentials; the protocol's 32 ETH is added to a validator
+      whose exit funds go to the operator.
+    poc_recipe:
+      - Mock the beacon deposit contract to record the first credentials per pubkey.
+      - Register attacker keys as operator; front-run the protocol deposit with a 1 ETH deposit using attacker credentials.
+      - Assert the stored credentials are the attacker's after the protocol's 32 ETH deposit.
+    fix: >
+      Require a pre-deposit with protocol credentials, or a guardian-signed
+      deposit root checked on-chain, and enforce unique pubkeys.
+    protocol_types: [liquid-staking, restaking]
+    examples:
+      - "sherlock:2024-02-rio-network-core-protocol-judging:0:3:H-4"
+      - "code4rena:2022-09-frax-findings:0:1:H-02"
+      - "x23:x23:1265:6:malicious-validator-frontrunning-attack"
+      - "x23:x23:1177:1:direct-deposits-enable-theft-of-a-validators-funds"
+      - "x23:x23:1265:1:double-use-of-validator-public-key-can-re-introduce-security-issues"
+
+  - id: LST-13
+    name: Restaking withdrawal completion path reverts or loses funds
+    severity: high
+    root_cause: >
+      Completing a queued withdrawal from the restaking layer runs through
+      code that cannot succeed in some state: receive() shares a nonReentrant
+      lock with completeQueuedWithdrawal, excess is redeposited into a strategy
+      that can revert, the wrong token address is passed for the native ETH
+      strategy, buffer accounting reverts once full, epochs cannot advance
+      while requests keep arriving, or the requested shares can no longer be
+      unwound after share price appreciation. Withdrawals are blocked or funds
+      are lost.
+    preconditions:
+      - The protocol batches user withdrawals into restaking-layer withdrawals and completes them later.
+      - Completion performs extra steps (redeposit, buffer fill, accounting per token, epoch bookkeeping).
+    code_signals:
+      - "receive() external payable nonReentrant together with nonReentrant completeQueuedWithdrawal"
+      - "depositIntoStrategy for leftovers inside completion"
+      - "tokens[] passed by admin for beaconChainETHStrategy"
+      - "settleEpochFromEigenLayer that does not increment currentEpoch"
+      - "sharesOwed fixed at request time while strategy share price grows"
+    questions:
+      - Trace completeQueuedWithdrawal end to end for each strategy (including native ETH) - which external calls can revert, and does any revert block all users?
+      - Does the contract that receives ETH from the restaking layer have a receive() that can execute during completion?
+      - Can new withdrawal requests be added to an epoch that has already been queued for settlement?
+      - If shares owed are recorded at request time, can they still be fully unwound at settlement after price changes?
+    invariant: >
+      Every queued withdrawal can be completed and the assets delivered to the
+      withdrawal queue, regardless of strategy, buffer state or timing.
+    false_positive_guards:
+      - Redeposit and buffer steps are wrapped in try/catch with a fallback that keeps assets in TVL.
+      - Withdrawal root binds the token list so admin input cannot mismatch it.
+    exploit_scenario: >
+      An LRT's OperatorDelegator marks both receive() and
+      completeQueuedWithdrawal() nonReentrant. When EigenLayer sends native ETH
+      during completion, receive() reverts on the reentrancy guard, so every
+      native ETH withdrawal fails and the ETH is stuck in EigenLayer.
+    poc_recipe:
+      - Fork mainnet with the restaking layer, or deploy a mock that sends ETH/tokens back during completion.
+      - Queue a withdrawal through the protocol, warp past the delay.
+      - Call the completion function and assert it reverts (or that a token's queued counter underflows / funds go missing).
+    fix: >
+      Remove reentrancy guards from receive(), validate strategy/token pairs
+      via the withdrawal root, use try/catch around redeposits, roll epochs
+      when settlement is queued, and record withdrawals in assets with a
+      settlement-time conversion.
+    protocol_types: [restaking]
+    examples:
+      - "code4rena:2024-04-renzo-findings:0:2:H-03"
+      - "x23:x23:1265:14:re-entrancy-modifier-misuse-causes-lost-eth"
+      - "x23:x23:1265:4:lost-funds-due-to-specifying-wrong-eth-address-in-completequeuedwithdrawal"
+      - "code4rena:2024-04-renzo-findings:0:8:M-01"
+      - "code4rena:2024-04-renzo-findings:0:6:H-07"
+      - "sherlock:2024-02-rio-network-core-protocol-judging:0:0:H-1"
+      - "sherlock:2024-02-rio-network-core-protocol-judging:0:5:H-6"
+      - "x23:x23:2215:6:queued-withdrawals-can-become-uncompleteable-due-to-reverts-causing-funds-to-be-lost"
+
+  - id: LST-14
+    name: LST withdrawal queue constraints ignored (Lido min/max, hints, capacity, dust requests)
+    severity: medium
+    root_cause: >
+      The integration calls an LST's native withdrawal or deposit path without
+      honouring its rules: Lido requestWithdrawals requires each amount in
+      [100 wei, 1000 stETH], claims need correct checkpoint hints, Rocket Pool
+      burns depend on deposit pool liquidity, deposits respect stake limits.
+      Edge amounts, dust remainders or attacker-sent dust make the request
+      revert or force a long queued withdrawal, freezing user funds.
+    preconditions:
+      - The protocol unstakes via the LST's own queue/burn rather than swapping.
+      - Amounts passed are user-controlled or remainders of a split.
+    code_signals:
+      - "requestWithdrawals([amount]) with amount not split/clamped to MAX_STETH_WITHDRAWAL_AMOUNT"
+      - "last chunk of a split loop smaller than MIN_STETH_WITHDRAWAL_AMOUNT"
+      - "findCheckpointHints(ids, 1, ids.length + 1)"
+      - "rETH.burn assuming deposit pool has excess balance"
+      - "lidoCurrentStakeLimit <= amount (off-by-one)"
+      - "requestWithdrawal triggered whenever stETH balance > 0 (100 wei)"
+    questions:
+      - For every call into the LST's withdrawal queue, which min/max per-request constraints apply, and can any amount (including the final remainder) violate them?
+      - Can an attacker transfer dust LST to the protocol or a holder contract to force a request that reverts or locks funds in the queue?
+      - Are claim hints computed with the queue's getLastCheckpointIndex() and sorted ids?
+      - If the native redemption path is unavailable (paused, bunker mode, no liquidity), is there a fallback?
+    invariant: >
+      For any user balance, the protocol can always convert the LST position
+      back to the underlying within the documented time.
+    false_positive_guards:
+      - Amounts are split into chunks within [min, max] with the remainder merged into the previous chunk.
+      - Exits use a DEX swap path with slippage control instead of the native queue.
+    exploit_scenario: >
+      A vault ends and splits its stETH into 1000-stETH requests; the last
+      chunk is 50 wei, below Lido's 100-wei minimum, so
+      finalizeVaultEndedWithdrawals() always reverts and all depositors' funds
+      stay locked.
+    poc_recipe:
+      - Fork mainnet Lido.
+      - Make the protocol's stETH balance N*1000e18 + 50 (or send it 100 wei of stETH).
+      - Call the protocol's request/finalise function and assert revert (or a forced long queue).
+    fix: >
+      Validate and split amounts against the LST's current min/max, merge
+      dust remainders, compute hints correctly, ignore dust triggers, and
+      provide a swap fallback.
+    protocol_types: [liquid-staking, yield, lending]
+    examples:
+      - "pashov:team/md/Saffron-security-review.md:0:3:H-01"
+      - "sherlock:2024-06-leveraged-vaults-judging:0:1:H-2"
+      - "code4rena:2024-07-benddao-findings:0:13:M-06"
+      - "x23:x23:1439:24:lido-withdrawal-hints-not-fetched-properly-causing-reverts"
+      - "sherlock:2024-08-saffron-finance-judging:0:4:M-3"
+      - "sherlock:2024-06-leveraged-vaults-judging:0:12:H-13"
+      - "code4rena:2023-03-asymmetry-findings:0:6:H-07"
+      - "pashov:team/md/Resolv-security-review-August.md:0:1:M-02"
+
+  - id: LST-15
+    name: LST/LRT valued at market feed or 1:1 while minted/redeemed at protocol rate
+    severity: medium
+    root_cause: >
+      The protocol mints or redeems against one valuation of an LST (market
+      Chainlink feed, assumed 1:1 peg, stale L2 rate) while the asset can be
+      acquired or exited at another (native redemption rate, DEX). The gap,
+      or deviation-threshold lag, gives risk-free deposit-then-withdraw
+      arbitrage, overvalues pending withdrawals, or causes insolvency on L2.
+    preconditions:
+      - Deposits accept several LSTs or the LRT is minted on another chain from a pushed rate.
+      - The valuation source differs from the exit path or lags it.
+    code_signals:
+      - "stETH/ETH or rETH/ETH Chainlink feed used for mint, with redemption via protocol rate"
+      - "price = 1e18 for wstETH/rETH/cbETH"
+      - "xezETH minted on L2 from a rate updated by cross-chain message"
+      - "withdraw requests valued at current LST price instead of locked amount"
+    questions:
+      - For each accepted LST, what rate is used to mint, what rate to redeem, and can a user enter at one and exit at the other in a short time?
+      - Is the feed's deviation threshold larger than the deposit/withdraw fees?
+      - On L2, how stale can the LRT rate be and what bounds it?
+      - Are pending withdrawal requests valued at their locked amount or at the live LST price?
+    invariant: >
+      Depositing and immediately withdrawing (or across assets) never returns
+      more value than deposited after fees.
+    false_positive_guards:
+      - Withdrawals have a delay and settle at the rate at completion, and fees exceed the feed deviation.
+      - Only one asset is accepted and mint/redeem use the same internal rate.
+    exploit_scenario: >
+      An LRT prices stETH deposits at the Chainlink stETH/ETH feed (0.5%
+      deviation) and pays withdrawals in ETH at the internal rate. When the
+      market discount exceeds fees, an attacker buys discounted stETH,
+      deposits, and withdraws ETH, extracting the discount from LRT holders.
+    poc_recipe:
+      - Fork mainnet at a block where the feed and market rate diverge, or mock the feed.
+      - Deposit the cheaper asset, then immediately request/complete a withdrawal in the dearer one.
+      - Assert the attacker ends with more ETH-equivalent than they started with.
+    fix: >
+      Value LSTs at the lower of market and redemption rate for minting and
+      the higher for redemption, add fees above feed deviation, and bound L2
+      rate staleness.
+    protocol_types: [restaking, liquid-staking, lending]
+    examples:
+      - "code4rena:2023-11-kelp-findings:0:0:H-01"
+      - "code4rena:2024-04-renzo-findings:0:21:M-14"
+      - "x23:x23:1003:23:dangerous-1-to-1-price-assumption-for-eth-derivatives"
+      - "code4rena:2024-04-renzo-findings:0:3:H-04"
+      - "sherlock:2025-06-notional-exponent-judging:0:16:M-6"
+      - "x23:x23:1265:12:potentially-outdated-ezeth-eth-rate-on-l2-can-cause-insolvency"
+
+  - id: LST-16
+    name: Delegator funds or rewards controlled or misrouted by the validator/operator
+    severity: high
+    root_cause: >
+      In delegated staking the validator/operator can act on parameters or
+      paths that should belong to delegators: proceeds are routed to the
+      validator when it calls claim/unstake itself, commission or delegator
+      share can be changed retroactively or set to 100%, removed operators keep
+      claiming, or reward bookkeeping across removed delegatees skips entries.
+      Delegators lose principal or rewards.
+    preconditions:
+      - Validators/operators and delegators share a staking position or reward stream.
+      - Commission/rate and payout recipient are mutable or derived from msg.sender.
+    code_signals:
+      - "recipient = msg.sender == validator ? validator : delegation[validator]"
+      - "setValidatorDelegatedStakeRate / setCommission applied to the current epoch"
+      - "commission upper bound missing (can be 100%)"
+      - "claimAll iterating an EnumerableSet while removing from it"
+      - "unstake deletes pending commission/rewards before claiming"
+    questions:
+      - Who receives principal and rewards when the validator itself calls unstake/claim, and is it always the delegation's resolved recipient?
+      - Can a commission or delegator share change take effect for rewards already earned in the current epoch?
+      - Are there bounds on commission and a notice period for increases?
+      - When a delegator removes a delegatee or unstakes, are all pending rewards claimed first and are loops over mutable sets correct?
+    invariant: >
+      Delegator rewards for an epoch are determined by parameters fixed before
+      the epoch began and are paid only to the delegator.
+    false_positive_guards:
+      - Rate changes take effect from a future epoch and are capped.
+      - Payout recipient is resolved from storage independent of caller.
+    exploit_scenario: >
+      A validator sets the delegator reward share to 0% right before epoch
+      settlement; pending rate changes are applied before reward computation,
+      so the validator captures the entire epoch's delegator rewards.
+    poc_recipe:
+      - Delegate from a victim to an attacker validator and accrue an epoch.
+      - As the validator, change commission/rate or call unstake/claim directly.
+      - Settle and assert the victim's rewards/principal went to the validator.
+    fix: >
+      Resolve recipients from storage, schedule rate changes for future
+      epochs with caps and timelocks, and settle delegator rewards before any
+      delegation change.
+    protocol_types: [staking, liquid-staking]
+    examples:
+      - "x23:x23:1722:25:validator-can-bypass-delegator-for-staking-rewards"
+      - "x23:x23:1854:10:delegator-rug-retroactive-rate-change"
+      - "pashov:team/md/Starknet-security-review_2025-07-31.md:0:0:M-01"
+      - "code4rena:2022-11-stakehouse-findings:0:38:M-18"
+      - "sherlock:2024-08-morphl2-judging:0:9:M-7"
+      - "sherlock:2024-08-morphl2-judging:0:10:M-8"
+
+  - id: LST-17
+    name: Validator/operator lifecycle state machine allows invalid transitions
+    severity: high
+    root_cause: >
+      Registration, activation, exit, jailing and removal are multi-step
+      flows, and some transition is not guarded: a validator re-registers
+      without completing end-of-validation, deactivation does not pull funds
+      back, stake is delegated to inactive validators, jailing an already
+      jailed validator errors and aborts EndBlock, removed operators remain in
+      allocation heaps, or a new validator added in the snapshot block blocks
+      balance updates. Accounting diverges or the system halts.
+    preconditions:
+      - Validators/operators have an explicit status enum or lifecycle across several functions/blocks.
+      - Transitions are callable by the validator, operator or anyone.
+    code_signals:
+      - "status enum (Registered, Active, Exiting, Withdrawn, Jailed) checked in some but not all entry points"
+      - "deactivateValidator without withdraw/undelegate of its stake"
+      - "utilizationHeap / operator heap not updated on removal or out-of-order exit"
+      - "slashingKeeper.Jail without IsJailed check inside EndBlock"
+      - "lastBalanceUpdateTimestamp >= currentSnapshotTimestamp revert for validators added in same block"
+    questions:
+      - Draw the validator/operator state machine; for each function, which source states are allowed and which are actually checked?
+      - Can a validator end and re-register within one window to skip a required step (balance update, uptime processing)?
+      - After deactivation/removal, where does its stake go, and do allocation structures (heaps, arrays) still reference it?
+      - Can a permissionless action (adding a validator, proving) block a snapshot or epoch from finalising?
+    invariant: >
+      Each validator follows only the documented transitions, and each
+      transition moves its stake and accounting accordingly.
+    false_positive_guards:
+      - Every external entry point checks the status with a single modifier and removal clears all derived structures.
+    exploit_scenario: >
+      A user slashed on the beacon chain wants to avoid balance updates. In
+      one block they verify credentials for a new validator and start a
+      snapshot; the new validator's lastBalanceUpdateTimestamp equals the
+      snapshot timestamp, so it can never be proven and the snapshot (and all
+      future balance updates) never finalise.
+    poc_recipe:
+      - Enumerate statuses and write a test per illegal transition (re-register, stake to inactive, double jail, act on removed operator).
+      - Execute the transition through public functions.
+      - Assert it succeeds and leaves inconsistent accounting or blocks a required process.
+    fix: >
+      Centralise status checks, make every transition update stake and
+      derived structures atomically, and make block-level operations
+      idempotent.
+    protocol_types: [staking, liquid-staking, restaking]
+    examples:
+      - "x23:x23:1687:17:validators-can-skip-createendrequest-and-quickly-re-register"
+      - "sherlock:2024-12-seda-protocol-judging:0:8:H-9"
+      - "pashov:team/md/Kinetiq-security-review_2025-02-26.md:0:0:H-02"
+      - "pashov:team/md/Kinetiq-security-review_2025-02-26.md:0:10:M-04"
+      - "sherlock:2024-02-rio-network-core-protocol-judging:0:6:H-7"
+      - "sherlock:2024-02-rio-network-core-protocol-judging:0:7:H-8"
+      - "pashov:team/md/Karak-security-review-June.md:0:10:M-04"
+      - "code4rena:2022-09-frax-findings:0:8:M-07"
+
+  - id: LST-18
+    name: Restaked coverage counted for borrowers exceeds what is actually slashable
+    severity: high
+    root_cause: >
+      Protocols that let restaked collateral back borrowers or services
+      (coverage, agent credit, AVS security) compute health/coverage from one
+      set of stake and slash from another: deposits after the epoch boundary
+      improve health but are not slashable, vaults registered twice are
+      double-counted, removed strategies are still counted, or the invariant
+      slashable <= locked is not enforced. Losses at liquidation exceed what
+      can be recovered.
+    preconditions:
+      - Coverage/health and slashable amount are computed by different functions or at different times.
+      - Vault/strategy lists are mutable by operators or admins.
+    code_signals:
+      - "coverage() summing over an agent's vault list without dedup"
+      - "health uses current collateral while slashableCollateral uses stakeAt(lastBorrow or epoch start)"
+      - "registerVault push without contains check"
+      - "totalSlashableAmount and lockedAmountInBond tracked separately"
+    questions:
+      - Is every unit of collateral that improves health or coverage also slashable at the moment a liquidation would happen?
+      - Can a vault, strategy or delegation be counted more than once in coverage?
+      - When a strategy is removed or stake is scheduled to leave, is it removed from coverage immediately?
+    invariant: >
+      coverage(agent) <= slashable(agent) at every timestamp a liquidation can
+      execute.
+    false_positive_guards:
+      - Health and slashing use the same checkpointed function with the same timestamp.
+      - Vault registry is a set with explicit duplicate rejection.
+    exploit_scenario: >
+      An agent nears liquidation and deposits fresh restaked collateral in the
+      current epoch. Health improves, but the slashable amount still reads the
+      previous epoch; the agent borrows more and when liquidated only the old
+      collateral can be slashed, leaving bad debt.
+    poc_recipe:
+      - Register an agent with restaked collateral and borrow near the limit.
+      - Add collateral (or register a vault twice) and borrow more.
+      - Trigger liquidation/slash and assert recovered value < debt while health showed it as safe.
+    fix: >
+      Compute health and coverage from the slashable amount only, deduplicate
+      vault registrations, and enforce slashable >= covered on every borrow.
+    protocol_types: [restaking, lending, insurance]
+    examples:
+      - "x23:x23:1751:2:discrepancy-between-health-calculation-and-slashable-collateral-computation"
+      - "x23:x23:1751:26:vaults-can-be-added-multiple-times-leading-to-double-counted-delegations"
+      - "x23:x23:864:18:invariant-total-slashable-amount-not-enforced"
+      - "pashov:team/md/Tanssi-security-review_2025-04-30.md:0:5:M-06"

@@ -1,0 +1,799 @@
+family: centralization-admin
+version: 1
+summary: >
+  Bugs in what privileged roles (owner, admin, governor, market coordinator,
+  keeper, manager, minter) can do, and in how those roles are handed over,
+  revoked and scoped. Contests usually treat admins as trusted, so the valid
+  findings are not "the admin can rug" but: honest admin actions that break
+  users who did nothing wrong (retroactive parameter changes, pauses that
+  block exits while penalties accrue, removals that strand funds), documented
+  limits on admin power that the code does not enforce, roles that are
+  broader, unrevocable or reachable by less-trusted parties than the docs
+  say, and ownership-handover flaws.
+specialist_brief: >
+  Start from the trust model: read the README / contest page / docs for the
+  answer to "is the admin TRUSTED or RESTRICTED", every listed role and its
+  stated powers, and every invariant phrased as "admin cannot ..." or "X is
+  capped at ...". Then build a privilege map: every function with onlyOwner /
+  onlyRole / onlyAdmin / custom auth, which role can call it, and what user
+  state it touches. For each setter ask three things: (1) is the new value
+  applied to positions, loans, requests or epochs that already exist (instead
+  of only new ones)? (2) can it land between a user's signed/submitted action
+  and its execution with no user-supplied bound? (3) is it bounded as the
+  docs say, and can it reach a value (0, 100%, max) that bricks core math?
+  For each pause/remove/replace function, list every user exit (withdraw,
+  repay, redeem, claim, close, add-collateral) and check that it still works
+  and that nothing time-based (interest, funding, liquidation eligibility,
+  vesting deadlines) keeps running against the user while the exit is
+  blocked. For role management, check grant/revoke/renounce/transferOwnership
+  paths for evasion, irrevocability and handover mistakes. Report "a trusted
+  admin could steal or set a malicious value" only when the docs say the role
+  is restricted from that exact action; otherwise it is out of scope (at most
+  QA). Pure "use Ownable2Step / multisig / timelock" advice is low/QA unless a
+  concrete path bricks the protocol. Missing access control on a setter
+  (anyone can call it) belongs to the access-control specialist.
+triggers:
+  - "onlyOwner / onlyRole( / onlyAdmin / onlyGovernance / onlyManager / onlyKeeper"
+  - "set*Fee( / setRate( / setParam / updateConfig / setRiskParameter"
+  - "pause() / whenNotPaused / isPaused / toggle*"
+  - "removeAsset / removeCollateral / delist / removeMarket / removeStrategy"
+  - "setController / setPool / setVault / setOracle / setRouter / setStrategy"
+  - "rescueTokens / sweep / recoverERC20 / emergencyWithdraw / adminWithdraw"
+  - "grantRole / revokeRole / renounceRole / renounceOwnership / transferOwnership / acceptOwnership"
+  - "mint( guarded by MINTER_ROLE / onlyOwner with a documented MAX_SUPPLY"
+  - "README states admin is RESTRICTED or lists role powers"
+variants:
+  - id: CEN-01
+    name: Rescue/sweep/admin-withdraw not limited to surplus, reaches user principal
+    severity: medium
+    root_cause: >
+      A function intended for recovering stray or surplus tokens (rescue,
+      sweep, recoverERC20, adminRewardWithdraw, emergencyWithdraw) does not
+      exclude the tokens the contract owes to users. Typically the reward
+      token equals the staking token, the "rescue" accepts the underlying
+      asset, or the amount is not capped at balance minus liabilities, so the
+      function can take locked stakes, escrowed deposits or vesting balances
+      and leave accounting insolvent.
+    preconditions:
+      - The contract custodies user funds in some token T and tracks the liability (totalStaked, supply, escrowed, totalVested).
+      - A privileged withdraw/rescue function accepts T (or any token) and an amount not bounded by balanceOf(this) - liability.
+      - The docs present this as a recovery or reward-management function, or state the admin cannot touch user funds.
+    code_signals:
+      - "rescueTokens(address token, uint256 amount) with no require(token != stakingToken / asset)"
+      - "recoverERC20 / sweep / withdrawToken in a vault, staking, vesting or escrow contract"
+      - "rewardToken == stakingToken (same address set in constructor) plus adminRewardWithdraw"
+      - "emergencyWithdraw / adminWithdraw transferring the full balance"
+      - "approve(spender, amount) callable by admin on an escrow"
+    questions:
+      - Which tokens does the contract owe to users, and does every admin withdrawal path exclude them or cap the amount at balance minus total liabilities?
+      - Can the reward token be configured equal to the staking/deposit token, and if so does the reward-withdraw function distinguish rewards from stakes?
+      - After the admin function runs with its maximum amount, can every user still withdraw their recorded balance?
+      - Do the docs describe this function as only for accidental transfers or surplus, contradicting what it can actually move?
+    invariant: >
+      After any privileged recovery call, balanceOf(this) for every user-owed
+      token is still >= the sum of user liabilities in that token.
+    false_positive_guards:
+      - The function reverts for the underlying/staking token or caps at balanceOf(this) - totalLiabilities.
+      - The admin is documented as fully trusted with custody (e.g. a treasury contract) and the finding is only "admin could rug" - out of scope.
+      - The contract never holds user funds between transactions (router/aggregator that only holds dust).
+    exploit_scenario: >
+      A staking contract pays rewards in the same token users stake. The owner
+      calls adminRewardWithdraw(balanceOf(this)) intending to reclaim unused
+      rewards; it transfers the users' staked principal too. Later unstake()
+      calls revert for lack of balance and the last users to exit lose their
+      stake.
+    poc_recipe:
+      - Deploy with rewardToken == stakingToken (or pass the underlying to rescueTokens).
+      - Have two users stake/deposit; fund some rewards.
+      - Call the admin recovery function with the full balance as the admin.
+      - Assert a user's withdraw/unstake now reverts or returns less than their recorded balance.
+    fix: >
+      Track liabilities and only allow withdrawing balanceOf(this) minus
+      liabilities, or block the underlying/staking/escrowed tokens entirely
+      in rescue functions.
+    protocol_types: [staking, vault, vesting, escrow, bridge, any]
+    examples:
+      - "x23:x23:2846:1:f-2023-1165-highly-permissive-role-access"
+      - "x23:x23:858:1:c02-highly-permissive-owner-access"
+      - "x23:x23:1390:1:TOB-TETH-2"
+      - "x23:x23:1090:1:f-2024-1695"
+      - "x23:x23:2826:3:lack-of-token-restrictions-allows-privileged-users-to-withdraw-staking-and-reward-tokens"
+      - "x23:x23:881:1:highly-permissive-role-access-in-adminwithdraw-and-emergencywithdraw"
+      - "code4rena:2022-01-livepeer-findings:0:6:M-06"
+
+  - id: CEN-02
+    name: Parameter change applied retroactively to existing positions or pending requests
+    severity: medium
+    root_cause: >
+      A fee, rate, lock duration, expiry threshold, stake amount or allocation
+      percentage is read from global storage at settlement/claim time instead
+      of being snapshotted when the position, loan, request or epoch was
+      created. An honest admin update therefore rewrites the terms of
+      agreements already in force: past yield is charged the new fee, active
+      loans pay the new treasury rate, existing locks get longer, earned
+      rewards expire, and a pending withdrawal is refunded a different stake
+      than it paid.
+    preconditions:
+      - A user agreement spans time (loan, lock, vesting, epoch, queued request).
+      - Its economic terms are read from a mutable global at the end, not stored per position at the start.
+      - An admin setter can change that global while agreements are open.
+    code_signals:
+      - "setYieldFee / setTreasuryRate / setProtocolFee used in a claim or accrual that covers past periods"
+      - "setLockDuration applied as depositTime + lockDuration (global) in withdraw"
+      - "updateRewardsExpiryThreshold checked against old epochs"
+      - "WITHDRAWAL_STAKE refunded from current storage rather than the per-request value"
+      - "setPercentage / setAllocation without recomputing totals"
+    questions:
+      - For each mutable global used in settlement, is its value stored per position/request at creation, or read live at settlement?
+      - If the admin changes it now, which already-open positions are affected, and over which past time interval is the new value applied?
+      - Is accrued state (fees, rewards, interest) checkpointed with the old value before the setter writes the new one?
+      - Do the docs promise that existing positions keep their terms?
+    invariant: >
+      Changing a parameter at time t only affects value accrued after t and
+      positions created after t; amounts settled for earlier periods equal
+      what the old parameter implied.
+    false_positive_guards:
+      - The setter first accrues/checkpoints all state with the old value (e.g. calls updateIndex() before writing).
+      - Each position stores its own copy of the parameter at creation.
+      - The protocol explicitly documents that parameters apply to all open positions and the change is timelocked so users can exit.
+    exploit_scenario: >
+      Lenders earn interest on an NFT loan with a 5% treasury cut. The owner
+      raises the treasury rate to 30% for future loans. A lender claiming
+      interest accrued over the previous month now pays 30% on all of it,
+      losing value under terms they never accepted.
+    poc_recipe:
+      - Open a position/loan/request under parameter value A and advance time so value accrues.
+      - As admin, change the parameter to B.
+      - Settle/claim the position.
+      - Assert the settled amount equals the B-based figure for the whole period instead of A for the pre-change interval.
+    fix: >
+      Snapshot terms per position, or checkpoint global accumulators with the
+      old value inside the setter before applying the new one.
+    protocol_types: [lending, staking, liquid-staking, vesting, any]
+    examples:
+      - "code4rena:2023-05-particle-findings:0:8:M-03"
+      - "x23:x23:1394:5:new-protocol-fee-applies-retroactively-on-debt-before-fee-change"
+      - "x23:x23:2419:5:liquidstakedv2-setyieldfee-retroactive-application-of-new-rate"
+      - "x23:x23:2530:7:m-03-stakedpdt-updaterewardsexpirythreshold-retroactively-expires-older-epochs"
+      - "x23:x23:2895:3:depositvault-setlockduration-owner-can-change-global-lock"
+      - "pashov:team/md/Nume-security-review.md:0:11:M-06"
+      - "shieldify:HoneypotFinance-NFTStaking-Security-Review.md:0:1:M-01"
+      - "x23:x23:609:6:highly-permissive-owner-access-vesting"
+
+  - id: CEN-03
+    name: Admin parameter change can race in-flight user transactions (no user-supplied bound)
+    severity: medium
+    root_cause: >
+      A user action (accepting a bid, swapping, settling an auction, buying)
+      reads a fee or rate that a privileged role can change instantly, and the
+      user has no way to bound it (no maxFee / minOut tied to that parameter).
+      A change landing between submission and execution, whether malicious
+      front-running or ordinary bad timing, charges the user terms they did
+      not see. This is valid when docs say market owners/admins must not be
+      able to race users, or when the role is less trusted (market owner,
+      coordinator).
+    preconditions:
+      - A fee/rate/multiplier setter takes effect immediately.
+      - A user-facing function reads it and does not accept a user bound on it.
+      - The setter's caller is not fully trusted per docs, or docs promise users cannot be raced.
+    code_signals:
+      - "lenderAcceptBid / acceptOffer reading marketFeePercent / protocolFee at execution"
+      - "swap functions using a mutable feeRate without a minOut that covers the fee"
+      - "settleAuction using factory.auctionMultiplier() read at settle time"
+      - "fee setters with no timelock and no upper bound"
+    questions:
+      - Which parameters does this user function read that a role can change in the same block?
+      - Does the user supply any argument (maxFee, minOut, expected terms hash) that would make the call revert if the parameter changed?
+      - Who can call the setter, and do the docs treat that role as able to race users?
+      - Is the value snapshotted at submission (bid creation) and enforced at acceptance?
+    invariant: >
+      A user transaction never executes with a fee or rate worse than the
+      one the user observed or bounded at submission.
+    false_positive_guards:
+      - The user passes a max fee / min output that bounds the effect.
+      - Setter changes are timelocked longer than any pending action's lifetime.
+      - The setter is held by a fully trusted admin and the only harm is a malicious-admin scenario not excluded by docs.
+    exploit_scenario: >
+      A market owner watches the mempool for lenderAcceptBid and front-runs
+      it with setMarketFeePercent(100%). The lender's principal is routed
+      almost entirely to the market owner as fee.
+    poc_recipe:
+      - Create the user action (bid/order) under fee F1.
+      - As the parameter role, set the fee to F2 (e.g. maximum) in the same block before the user call.
+      - Execute the user call.
+      - Assert the user paid F2 and the call did not revert.
+    fix: >
+      Snapshot the parameter at submission and enforce it at execution, let
+      users pass a max-fee/min-out bound, and timelock and cap setters.
+    protocol_types: [lending, dex, nft-marketplace, auction, any]
+    examples:
+      - "sherlock:2023-03-teller-judging:0:19:M-15"
+      - "sherlock:2023-03-teller-judging:0:11:M-7"
+      - "sherlock:2024-04-teller-finance-judging:0:21:M-10"
+      - "x23:x23:1459:24:owner-can-frontrun-swap-calls-to-capture-value-via-fee-rate-changes"
+      - "code4rena:2021-09-defiprotocol-findings:0:5:M-03"
+      - "x23:x23:2351:1:h-02-fees-can-be-updated-to-100-without-grace"
+
+  - id: CEN-04
+    name: Pause blocks exits or repayment while interest, penalties or liquidation keep running
+    severity: medium
+    root_cause: >
+      The pause switch (or a wrong flag inside it) disables user exits such as
+      repay, add-collateral, withdraw or claim, but time-based effects are not
+      paused: interest compounds, funding accrues, deadlines pass, and
+      liquidation remains enabled or becomes possible the moment the protocol
+      unpauses. Users who did nothing wrong lose collateral or yield purely
+      because of an admin safety action. Variants include a deposit-pause
+      modifier that checks the withdrawal flag and pause states desynchronised
+      across contracts.
+    preconditions:
+      - A pause / freeze / toggle affects at least one user exit path.
+      - Some time-based or third-party action against the user is not paused, or resumes instantly on unpause.
+    code_signals:
+      - "whenNotPaused on repay() / addCollateral() but not on liquidate()"
+      - "interest index computed from block.timestamp - lastUpdate with no pause offset"
+      - "modifier DepositNotPaused checking isWithdrawalPaused"
+      - "separate pause flags in bridge/portal/vault contracts"
+      - "repayAllowed() false while liquidationAllowed() true"
+    questions:
+      - For every pausable function, which user exits does it block, and which actions against the user (liquidate, accrue, expire, slash) remain enabled?
+      - Does interest/funding accrue over the paused interval, and is there a grace period after unpause before liquidation?
+      - Does each pause modifier read the flag matching its name?
+      - If two contracts are paused independently, can a message or request be accepted on one side and stuck on the other?
+    invariant: >
+      While a user's exit or repayment is disabled by protocol action, no
+      penalty, interest or liquidation can be applied to that user for the
+      disabled interval.
+    false_positive_guards:
+      - Liquidation is paused together with repay and a grace period applies after unpause.
+      - Interest accrual skips paused intervals.
+      - The pause only blocks entry (deposit/borrow), never exits.
+    exploit_scenario: >
+      The admin pauses a lending pool during an incident. Borrowers cannot
+      repay or top up, but interest keeps compounding. On unpause many
+      positions are underwater and a bot liquidates them in the same block,
+      seizing collateral that owners would have protected.
+    poc_recipe:
+      - Open a borrow position near but above the liquidation threshold.
+      - Pause as admin; assert repay/addCollateral revert.
+      - Warp time and/or move the price; unpause (or call liquidate while paused if it is not gated).
+      - Assert the position is liquidated without the borrower having had an opportunity to act.
+    fix: >
+      Pause liquidations together with repayments, stop accrual during pause,
+      add a post-unpause grace period, and keep exit paths callable during a
+      deposit-only pause.
+    protocol_types: [lending, perps, vault, bridge]
+    examples:
+      - "code4rena:2023-11-betafinance-findings:0:1:M-02"
+      - "code4rena:2024-07-benddao-findings:0:9:M-02"
+      - "sherlock:2022-11-isomorph-judging:0:11:M-3"
+      - "x23:x23:1745:19:pausing-mechanism-exposes-users-to-instant-liquidations-on-unpause"
+      - "sherlock:2023-02-blueberry-judging:0:11:M-2"
+      - "sherlock:2024-08-cork-protocol-judging:0:12:M-2"
+      - "sherlock:2024-01-napier-judging:0:10:M-7"
+      - "x23:x23:1874:1:OMNB-02"
+
+  - id: CEN-05
+    name: Removing or delisting an asset, market or strategy strands existing positions
+    severity: medium
+    root_cause: >
+      An admin removal function (removeAsset, removeCollateralToken,
+      removeStrategy, delistPool, whitelist removal) deletes configuration
+      that open positions, pending withdrawals or reward accounting still need.
+      Afterwards lookups return zero addresses or skip the asset, so users
+      cannot withdraw, repay, claim or be valued correctly; or the removal
+      itself reverts whenever deposits exist, so it can never be done safely.
+    preconditions:
+      - User state references the removed item by id/address.
+      - Exit, repay or valuation paths read the deleted config (asset struct, price feed, strategy address, whitelist flag).
+    code_signals:
+      - "delete assetInfo[x] / delete markets[x] / array swap-and-pop of collateral tokens"
+      - "removeCollateralToken while WithdrawQueue still holds requests in that token"
+      - "TVL / balance loops over the current token list only"
+      - "require(isWhitelisted[user]) on withdraw/transfer of vault shares"
+      - "removeStrategy requiring zero balance, with no way to drain it"
+    questions:
+      - After removal, does every user who holds the removed asset/position still have a working withdraw, repay and claim path?
+      - Are pending requests (withdrawal queue, unclaimed rewards, fees in a handler) denominated in the removed item, and how are they paid?
+      - Does TVL or collateral valuation still count balances of the removed token?
+      - Can removal be completed at all while deposits exist, and if not, is there a drain path?
+    invariant: >
+      Removing a listing never reduces any existing user's ability to exit
+      with the value recorded for them.
+    false_positive_guards:
+      - Removal only disables new deposits/borrows and keeps config readable for exits (soft delist).
+      - Removal requires zero outstanding exposure and a working path exists to reach zero.
+    exploit_scenario: >
+      An admin removes an asset from the lending adapter. Borrowers of that
+      asset now have borrowedAssets entries pointing to an empty struct; their
+      repay and withdraw calls revert on a zero address and their collateral
+      is frozen indefinitely.
+    poc_recipe:
+      - Have a user deposit/borrow/queue a withdrawal in asset A.
+      - Call the admin removal for A.
+      - Attempt withdraw, repay, claim and the pending-request completion for that user.
+      - Assert at least one reverts or pays less than the recorded amount, or TVL drops by the A balance.
+    fix: >
+      Use a soft-delist state that blocks new exposure but preserves exit
+      paths and valuation, and refuse removal while liabilities in the item
+      remain.
+    protocol_types: [lending, liquid-staking, vault, staking, any]
+    examples:
+      - "code4rena:2024-04-renzo-findings:0:20:M-13"
+      - "x23:x23:2081:51:m-06-sio2adapterassetmanager-removeasset-outstanding-debt-frozen"
+      - "x23:x23:1941:34:m-06-removeasset-breaks-rewards-debt-and-dos"
+      - "code4rena:2022-05-backd-findings:0:19:M-18"
+      - "x23:x23:1745:3:collateral-cannot-be-properly-retired-by-setting-sharesregistry-inactive"
+      - "x23:x23:1158:10:strategy-removal-always-fails-when-deposits-exist"
+      - "shieldify:ColbFinance-Vault-Extended-Security-Review.md:0:0:M-01"
+      - "x23:x23:2380:0:airdrop-deallocatelocktoken-airdrop-lock-token-de-allocation-may-break-pending-claims"
+
+  - id: CEN-06
+    name: Replacing a dependency address without migrating funds or accounting
+    severity: medium
+    root_cause: >
+      A setter replaces a contract that holds or tracks user funds (liquidity
+      pool, controller, gauge, reward token, module that holds approvals,
+      owner of a staking position) but the old contract still holds the
+      tokens or the accounting is keyed to the old address. Users' withdraw
+      and claim paths now point at the new dependency, which has nothing for
+      them, or approvals given to the old module break liquidation.
+    preconditions:
+      - User funds or approvals live in, or are accounted against, a dependency address stored in a mutable variable.
+      - The setter does not migrate balances/state or check that nothing is outstanding.
+    code_signals:
+      - "setLiquidityPool / setController / setGauge / setRewardToken / setModule with a plain assignment"
+      - "tokens transferred to dependency on deposit, then withdraw calls the current dependency"
+      - "approve(moduleAddress) at deposit time, module address updatable later"
+      - "rewardToken changed while rewardPerToken accumulators are in old-token units"
+    questions:
+      - Where do user funds physically sit after deposit, and does withdraw still reach them after the dependency is replaced?
+      - Does the setter migrate balances, approvals and accumulators, or require that none are outstanding?
+      - If the reward token changes, are earned-but-unclaimed rewards in the old token still claimable?
+      - Is any approval granted to the old address at deposit time and needed later by the new address?
+    invariant: >
+      After a dependency swap, every user can withdraw/claim exactly what they
+      could before it.
+    false_positive_guards:
+      - The setter is one-shot (only when the current value is zero) or performs a full migration.
+      - Funds stay in the calling contract and the dependency is stateless.
+    exploit_scenario: >
+      Users add liquidity; tokens are forwarded to LiquidityPool v1. The
+      owner points LiquidityProviders at pool v2. removeLiquidity now asks
+      v2 for funds it never received and reverts, freezing all prior
+      liquidity until a manual migration that the code does not support.
+    poc_recipe:
+      - Deposit through the entry contract so funds move to dependency D1.
+      - As admin, set the dependency to a fresh D2.
+      - Call withdraw/claim for the original depositor.
+      - Assert it reverts or returns less than deposited while D1 still holds the funds.
+    fix: >
+      Make the dependency immutable or one-shot, or implement an explicit
+      migration that moves balances, approvals and accounting atomically.
+    protocol_types: [dex, staking, vault, any]
+    examples:
+      - "code4rena:2022-03-biconomy-findings:0:15:M-11"
+      - "x23:x23:1203:12:loss-of-access-to-user-funds-due-to-pool-address-updates"
+      - "x23:x23:1591:3:improper-handling-of-staked-tokens-when-updating-gauge"
+      - "x23:x23:2263:9:fxistaking-sol-reward-token-change-might-break-accounting"
+      - "sherlock:2023-12-truflation-judging:0:3:M-2"
+      - "pashov:team/md/SharwaFinance-security-review.md:0:18:M-10"
+
+  - id: CEN-07
+    name: Documented restriction on a role is not enforced by code
+    severity: medium
+    root_cause: >
+      The README or docs declare a role RESTRICTED ("cannot steal user
+      collateral", "cannot prevent withdrawals", "cannot stop a winner from
+      claiming", "coordinator parameters are bounded by protocol limits"), but
+      some combination of the role's ordinary powers achieves the forbidden
+      effect: swapping an oracle without delay, zeroing an interest rate so
+      lenders cannot withdraw, whitelisting itself as a message source,
+      setting unbounded margin ratios to liquidate everyone, or exploiting
+      truncation to exceed the protocol cap.
+    preconditions:
+      - The docs state a concrete limit on a role.
+      - The role can call at least one function whose effect, alone or combined with others, violates that limit.
+    code_signals:
+      - "README: 'Is the admin TRUSTED or RESTRICTED? RESTRICTED'"
+      - "updateWrapper / setOracle / setPriceFeed callable by the restricted role"
+      - "risk parameter setters validated against protocolParameter limits (check rounding when stored)"
+      - "role can whitelist message senders / bridges that authorise payouts"
+      - "rebalancer / buffer percentage setters controlling withdrawal liquidity"
+    questions:
+      - What exactly do the docs say each role cannot do, and which of its callable functions touch that asset or flow?
+      - Can two individually-allowed actions (e.g. set rebalancer + set buffer to minimum) combine into the forbidden outcome?
+      - Are the protocol-level bounds checked against the value as stored (after packing/truncation), not as passed?
+      - Does any bounded parameter have no upper limit on the side that harms users (margin ratio, interest rate floor of zero)?
+    invariant: >
+      No sequence of calls by the restricted role achieves an outcome the docs
+      say that role cannot cause.
+    false_positive_guards:
+      - The docs say the role is trusted for this power, or list the behaviour as a known/accepted risk.
+      - A timelock long enough for users to exit gates the action and the docs consider that sufficient.
+    exploit_scenario: >
+      Docs say the multisig is trusted with everything but user collateral.
+      It can call updateWrapper() to point a collateral's price at a contract
+      it controls, report the collateral as worthless, and liquidate every
+      position, seizing the collateral it was supposedly unable to touch.
+    poc_recipe:
+      - Quote the docs restriction in a comment in the test.
+      - As the restricted role, perform only calls it is authorised to make.
+      - Show the forbidden outcome (user collateral moved, withdrawal impossible, prize unclaimable).
+      - Assert the victim's balance/claim decreased or reverts.
+    fix: >
+      Enforce the documented limit on-chain: bounds checked on stored values,
+      timelocks on oracle/whitelist changes, and permissionless fallbacks for
+      exits.
+    protocol_types: [lending, perps, raffle, vault, any]
+    examples:
+      - "sherlock:2023-03-taurus-judging:0:5:M-4"
+      - "sherlock:2023-10-aloe-judging:0:4:M-1"
+      - "sherlock:2024-08-winnables-raffles-judging:0:6:M-4"
+      - "sherlock:2024-01-napier-judging:0:11:M-8"
+      - "sherlock:2024-08-perennial-v2-update-3-judging:0:1:H-2"
+      - "sherlock:2024-08-perennial-v2-update-3-judging:0:13:M-7"
+
+  - id: CEN-08
+    name: Documented supply cap or fixed constant not enforced on privileged mint/setter
+    severity: medium
+    root_cause: >
+      Tokenomics or specs promise a maximum supply, a per-proposal limit or a
+      fixed percentage, but the privileged mint/setter does not check it, or
+      checks it per call instead of cumulatively, or a supposedly constant
+      value has a setter. The privileged role can therefore exceed the
+      published bound, diluting holders contrary to the spec.
+    preconditions:
+      - A documented numeric bound on supply or a constant.
+      - The privileged mint or setter lacks a cumulative check against it, or the value is mutable.
+    code_signals:
+      - "mint(to, amount) onlyOwner / MINTER_ROLE with no totalSupply() + amount <= MAX_SUPPLY"
+      - "require(amount < LIMIT) per call with no cumulative counter"
+      - "ERC20PresetMinterPauser with a whitepaper max supply"
+      - "setFundDistributionPercentage for values the docs call constants"
+    questions:
+      - What maximum supply or fixed constant do the docs state, and which code path enforces it?
+      - Is the limit cumulative across calls and across all mint entry points (bridge mint, admin mint, phase mint)?
+      - Is any value described as constant actually mutable through a setter?
+    invariant: >
+      totalSupply() never exceeds the documented cap, and documented
+      constants never change.
+    false_positive_guards:
+      - The docs describe minting as uncapped/inflationary by design.
+      - The minter is a contract whose own logic enforces the cap (e.g. emissions schedule) and cannot be replaced.
+    exploit_scenario: >
+      A token claims a 400M hard cap but mint() only checks onlyOwner. The
+      owner mints repeatedly beyond the cap; holders are diluted below what
+      the published tokenomics guaranteed.
+    poc_recipe:
+      - Mint up to the documented cap through the privileged function.
+      - Call mint again (or split into several sub-limit calls).
+      - Assert totalSupply() exceeds the documented cap.
+    fix: >
+      Enforce a cumulative cap in every mint path and make documented
+      constants immutable.
+    protocol_types: [token, governance, nft]
+    examples:
+      - "x23:x23:3215:18:mint-is-not-limited"
+      - "x23:x23:858:0:c01-token-supply-manipulation"
+      - "x23:x23:458:4:owners-can-mint-tokens"
+      - "x23:x23:3214:4:requirements-violation-mint-bypass"
+      - "x23:x23:3151:9:h04-requirement-violation-fund-percentages"
+      - "x23:x23:930:47:m02-ese-token-supply-cap-inconsistency-with-tokenomics"
+
+  - id: CEN-09
+    name: Unbounded setter accepts values that brick core math or user exits
+    severity: medium
+    root_cause: >
+      A setter has no sanity bounds, so an honest typo or edge value (fee >=
+      100%, zero duration, zero limit, max uint overhead) makes core functions
+      divide by zero, underflow, or reject every user, freezing withdrawals
+      or repayments. Some cases are unrecoverable because the fix transaction
+      itself is blocked. This is distinct from "admin can set a malicious
+      fee": the harm comes from values the code should reject outright.
+    preconditions:
+      - A numeric parameter used in a denominator, subtraction or loop bound is settable without range checks.
+      - At least one value in its type's range causes a revert or wipes user value in an exit path.
+    code_signals:
+      - "fee setters with no require(fee < 1e18 / BPS)"
+      - "duration / interval / period setters allowing 0 (later used as divisor)"
+      - "deposit/withdraw limit setters allowing 0"
+      - "unchecked { protocolFee + brokerFee } with a configurable MAX_FEE"
+    questions:
+      - For each setter, what values make the consuming arithmetic revert or produce zero for the user?
+      - Are those values rejected at set time and at initialization?
+      - If set, can the admin still recover, or does the broken value block the corrective call too?
+    invariant: >
+      For every value a setter accepts, all user exit and repay paths remain
+      executable.
+    false_positive_guards:
+      - The setter validates against explicit min/max bounds that exclude the harmful values.
+      - The finding only shows a trusted admin choosing a high-but-valid value (QA at most).
+    exploit_scenario: >
+      A vault initializer accepts withdrawal fee = 1e18. withdraw computes
+      assets * (1e18 - fee) / ... and divides by zero; every user's
+      withdrawal reverts until a governance fix, if one is possible.
+    poc_recipe:
+      - Set the parameter to the edge value (0, 1e18, type(uint256).max) through the privileged path.
+      - Call the user exit/repay function.
+      - Assert it reverts or returns zero.
+    fix: >
+      Enforce explicit min/max bounds in every setter and initializer, and
+      keep admin recovery paths independent of the parameter.
+    protocol_types: [vault, lending, dex, l2, any]
+    examples:
+      - "code4rena:2023-01-popcorn-findings:0:33:M-22"
+      - "x23:x23:2141:21:h-04-authoritymanager-updatemanagementfee-unrestricted-bps-allows-total-capture-or-dos"
+      - "code4rena:2022-03-biconomy-findings:0:13:M-09"
+      - "x23:x23:680:14:max-fee-too-high-allows-underflow-of-deposit-and-fund-theft"
+      - "x23:x23:598:0:TOB-OPTEST-1"
+      - "x23:x23:173:19:owners-and-governance-can-set-fees-and-other-parameters-to-any-value"
+      - "x23:x23:739:53:zero-duration-will-fail-all-repayment-attempt"
+      - "pashov:team/md/Nume-security-review.md:0:8:M-03"
+
+  - id: CEN-10
+    name: Role holds broader power than its documented scope
+    severity: medium
+    root_cause: >
+      A narrowly-scoped role (vault admin, role manager, manager, platform
+      operator) is wired to a modifier or inherited function that grants more
+      than the docs list: pausing, upgrading, granting roles to itself or
+      peers, bypassing a voting flow via inherited grantRole, or reconfiguring
+      a user-owned account's registry. A less-trusted party thus reaches
+      privileged actions intended for the top admin or for the user only.
+    preconditions:
+      - Docs or code comments define the role's allowed actions.
+      - A shared modifier, inherited AccessControl function, or combined check lets the role do something outside that list.
+    code_signals:
+      - "onlySuperAdminOrRoleManager on _authorizeUpgrade"
+      - "pause() guarded by a role the README does not list as pauser"
+      - "inherited AccessControl.grantRole not overridden when a custom voting/approval flow exists"
+      - "manager can add_manager / set operator who can mint"
+      - "platform owner can change a per-user account's function registry / module"
+      - "proposals can call Timelock.setPendingAdmin"
+    questions:
+      - For each role, list every function it can reach (including inherited AccessControl/Ownable functions); does each appear in the documented scope?
+      - Can a role grant itself or others the same or a higher role, bypassing the intended approval flow?
+      - Can a platform-level role modify configuration that the docs say belongs to an individual user/account owner?
+      - Which role authorises upgrades, and is it the most trusted one?
+    invariant: >
+      The set of functions each role can execute equals the documented
+      scope for that role.
+    false_positive_guards:
+      - The extra power is documented for that role.
+      - The inherited function is overridden to revert or routed through the intended flow.
+    exploit_scenario: >
+      A deposit-vault admin, documented only to manage payment tokens and
+      minimums, can call pause() on the vault because pauseAdminRole()
+      resolves to its role. It halts user deposits and redemptions, an action
+      the docs reserve for a different role.
+    poc_recipe:
+      - Grant only the narrow role to an address.
+      - From that address call the out-of-scope function (pause, upgradeTo, grantRole, setRegistry).
+      - Assert the call succeeds and the effect is visible.
+    fix: >
+      Give each sensitive action its own role, override inherited role
+      management that bypasses custom flows, and restrict upgrades to the top
+      admin.
+    protocol_types: [any]
+    examples:
+      - "sherlock:2024-05-midas-judging:0:2:M-2"
+      - "pashov:team/md/RipIt-security-review_2025-04-25.md:0:20:M-14"
+      - "code4rena:2024-08-chakra-findings:0:14:M-01"
+      - "x23:x23:1389:31:voting-bypass-due-to-lack-of-grant-role-override"
+      - "x23:x23:875:14:sockowner-role-can-hijack-sockaccount"
+      - "x23:x23:91:11:proposals-could-allow-timelock-admin-takeover"
+      - "x23:x23:844:11:the-deployer-of-governancetimelock-gets-privileged-access-to-the-system"
+
+  - id: CEN-11
+    name: Privileged or registered contract can move tokens from any approving user
+    severity: high
+    root_cause: >
+      A shared vault/token lets any address holding a role or registry listing
+      (market, handler, gateway, controller, admin burner) pull tokens from an
+      arbitrary `from` using allowances users granted to the shared contract,
+      or burn/transfer balances of any account. Compromise or misconfiguration
+      of any one listed contract, or a listing path that is less guarded than
+      the vault, exposes every user's allowance.
+    preconditions:
+      - Users approve a central contract (vault, token handler) once.
+      - A function callable by a role/registry member takes a `from` parameter or account and moves/burns that account's tokens.
+    code_signals:
+      - "addValue(amount, from, beneficiary) onlyMarket with safeTransferFrom(from, ...)"
+      - "handler / gateway role calling transferFrom on arbitrary accounts"
+      - "burn(account, amount) onlyAdmin on a user-facing token"
+      - "isListed(msg.sender) registry check gating fund movements"
+    questions:
+      - Which callers can supply an arbitrary `from` or account to a function that spends allowances or balances?
+      - How does an address become such a caller (registry listing, factory creation, role grant), and is that path as strongly protected as the vault itself?
+      - Are users told that approving this contract exposes them to every listed caller?
+    invariant: >
+      Tokens leave a user's wallet only in transactions initiated or signed by
+      that user.
+    false_positive_guards:
+      - The `from` is forced to be tx initiator / msg.sender passed through a trusted router that itself authenticates the user.
+      - The listing path is a timelocked governance action and docs accept the risk.
+    exploit_scenario: >
+      Users approve the Vault for max. A registry admin lists a malicious
+      market; it calls Vault.addValue(amount, victim, attacker), pulling the
+      victim's tokens and crediting attributions to the attacker, who
+      withdraws them.
+    poc_recipe:
+      - Have a victim approve the central contract.
+      - Obtain the role/listing for an attacker contract via the normal path.
+      - Call the pull function with from = victim and beneficiary = attacker.
+      - Assert the victim's balance decreased and the attacker can withdraw.
+    fix: >
+      Only allow pulling from the user who initiated the action (pass and
+      verify msg.sender through the call chain), or require per-caller user
+      approvals.
+    protocol_types: [vault, insurance, token, any]
+    examples:
+      - "code4rena:2022-01-insure-findings:0:6:H-07"
+      - "x23:x23:917:5:c04-highly-permissive-role-access"
+      - "x23:x23:487:3:highly-permissive-admin-access"
+      - "x23:x23:1844:4:issuer-admin-can-transfer-user-funds-from-stablecoindelegate-approvals"
+      - "x23:x23:407:1:notice-lossless-controller-withdrawal-privilege"
+
+  - id: CEN-12
+    name: Role revocation ineffective, evadable or impossible
+    severity: medium
+    root_cause: >
+      The system relies on being able to remove a privileged party, but the
+      code does not let it: roles are granted with _setupRole and no revoke
+      path exists, old owners keep AccessControl roles after transferOwnership,
+      multisig owner lists are never cleared, a role holder can front-run
+      revocation by granting the same role to another address, a "freeze"
+      can be bypassed by a hasRole override, or a hasRole override makes
+      revoke silently no-op. The holder can also make revocation revert by
+      creating pending state.
+    preconditions:
+      - A privileged role that the docs or design expect to be revocable/removable.
+      - A code path where revocation is missing, bypassable or blockable.
+    code_signals:
+      - "_setupRole / _grantRole in addMinter with no removeMinter"
+      - "transferOwnership override that does not revoke DEFAULT_ADMIN_ROLE/ADMIN_ROLE from the old owner"
+      - "setOwners() adding new isOwner entries without clearing old ones"
+      - "role manager can assign its own role to others"
+      - "hasRole override (ADMIN_ROLE bypass, validRoles flag) affecting _revokeRole"
+      - "deauthorize reverts if account has pending requests"
+    questions:
+      - For each role, which function removes it, who can call it, and does it actually clear the storage that hasRole reads?
+      - Can a role holder, seeing a revoke in the mempool, grant the role (or an equivalent) to another address first?
+      - After ownership transfer, does the old owner retain any role or mapping entry that still passes checks?
+      - Can the target of revocation create state (pending tx, open request) that makes revocation revert?
+    invariant: >
+      After an authorised revocation completes, the revoked party and any
+      address it controls through that role can no longer pass the role check.
+    false_positive_guards:
+      - Only a higher role can grant the role, so a revoked holder cannot have pre-delegated it.
+      - Revocation clears all mappings read by the check, and there is no pending-state precondition.
+    exploit_scenario: >
+      A compromised MINTER is detected. The owner tries to remove it, but the
+      contract only has addMinter (via _setupRole) and no revoke path; the
+      DEFAULT_ADMIN_ROLE was never set. The minter keeps inflating supply.
+    poc_recipe:
+      - Grant the role to an attacker address.
+      - Attempt revocation via every available path (or front-run it with a self-propagating grant).
+      - Assert the attacker (or its delegate) still passes the role check afterwards.
+    fix: >
+      Provide explicit revoke paths controlled by a higher role, revoke all
+      roles on ownership transfer, forbid same-level grants, and avoid
+      hasRole overrides that interfere with revoke.
+    protocol_types: [any]
+    examples:
+      - "code4rena:2024-02-ai-arena-findings:0:9:M-02"
+      - "x23:x23:2858:7:the-old-owner-keeps-admin-roles"
+      - "x23:x23:92:0:owners-can-never-be-removed"
+      - "pashov:team/md/RipIt-security-review_2025-04-25.md:0:15:M-09"
+      - "pashov:team/md/ReyaNetwork-security-review-June2.md:0:1:M-01"
+      - "sherlock:2022-10-nftport-judging:0:5:M-6"
+      - "code4rena:2023-02-malt-findings:0:21:M-16"
+      - "x23:x23:758:11:shareholders-can-stop-admin-from-deauthorizing-them"
+
+  - id: CEN-13
+    name: Ownership handover or renounce flaw bricks or hijacks admin control
+    severity: medium
+    root_cause: >
+      The ownership/admin handover is implemented incorrectly: claimOwnership
+      clears the pending owner before assigning it (owner becomes zero), a
+      two-step transfer can be completed inside the first step via a
+      callback, transfer revokes roles from an address that never held them
+      and always reverts, a renounced owner can regain control, or a
+      single-step transfer/renounce disables onlyOwner functions the protocol
+      needs to operate (fee distribution, unpause). Plain "use Ownable2Step"
+      without a concrete brick path is QA.
+    preconditions:
+      - Custom ownership/admin transfer code, or standard renounce/transfer on a contract whose core flows require an owner.
+    code_signals:
+      - "_grantedOwner = address(0); _transferOwnership(_grantedOwner);"
+      - "transferOwnership notifying pendingOwner via callback (LSP1/hooks) before returning"
+      - "_revokeRole(ADMIN_ROLE, configOwner) inside _transferOwnership"
+      - "renounceOwnership not overridden while distributeFee/unpause are onlyOwner"
+      - "pendingOwner not cleared after renounce"
+    questions:
+      - "Trace the handover step by step: which storage writes happen in which order, and what is owner() at the end?"
+      - Can the pending owner be called back during step one and complete step two in the same transaction?
+      - Which core user flows (fee distribution, unpause, settlement) require the owner, and what happens to them after renounce or a mistaken transfer?
+      - After renounce, can any leftover pending-owner state restore ownership?
+    invariant: >
+      Ownership ends at exactly the address that accepted it; renounce is
+      final; core user flows never depend on an owner that can disappear.
+    false_positive_guards:
+      - Standard OZ Ownable2Step/AccessControlDefaultAdminRules used without overrides.
+      - No user-facing flow depends on onlyOwner functions after deployment.
+      - The report is only generic Ownable2Step advice (QA/low).
+    exploit_scenario: >
+      A crowdloan contract's claimOwnership resets _grantedOwner to zero and
+      then transfers ownership to _grantedOwner. The new owner calls it and
+      ownership goes to address(0), permanently disabling admin functions
+      needed to process user withdrawals.
+    poc_recipe:
+      - Run the full handover (or renounce) sequence in a test.
+      - Assert owner() and role membership afterwards.
+      - Call a core owner-gated function needed by users and assert it is now unreachable (or reachable by an unintended address).
+    fix: >
+      Use audited two-step implementations, assign the new owner before
+      clearing pending state, guard against reentrant acceptance, and disable
+      renounce where the owner is operationally required.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:1940:5:h-04-liquidcrowdloan-claimownership-sets-owner-to-zero-address"
+      - "code4rena:2023-06-lukso-findings:0:1:M-02"
+      - "code4rena:2023-06-lukso-findings:0:0:M-01"
+      - "x23:x23:572:16:high-4-dos-transferownership-role-revoke"
+      - "x23:x23:2298:3:m-02-helder-renounceownership-admin-role-revocation-can-permanently-lock-contract-functionality"
+      - "code4rena:2021-06-realitycards-findings:0:5:M-02"
+      - "sherlock:2025-04-burve-judging:0:10:M-2"
+
+  - id: CEN-14
+    name: User exits depend on a privileged keeper/operator action with no fallback
+    severity: medium
+    root_cause: >
+      Withdrawals, redemptions or liquidations can only complete after a
+      privileged actor calls a function (start/end auction, initRedeem,
+      rebalance, process queue, toggle withdrawals). There is no expiry,
+      permissionless fallback or user-side escape, so an unavailable,
+      key-lost or restricted-but-misbehaving operator freezes user funds
+      indefinitely, or processes queues in an order that starves early users.
+    preconditions:
+      - A user exit requires a state transition only a privileged role can trigger.
+      - No timeout after which users can exit on their own.
+    code_signals:
+      - "require(!auctionLive) in withdraw, with toggleAuctionLive onlyOwner"
+      - "isTrusted[msg.sender] required to initRedeemStable before users can withdraw"
+      - "only keepers can liquidate / execute orders"
+      - "relayer-processed deposit/withdraw queue (FILO pop) with no user cancel"
+      - "toggleWithdrawals onlyOwner"
+    questions:
+      - For each exit, list every privileged call that must happen first; what happens if it never happens?
+      - Is there a deadline after which users can exit permissionlessly or cancel their queued request?
+      - Can the operator choose ordering in a way that indefinitely skips specific users?
+      - Do the docs say the role cannot prevent withdrawals?
+    invariant: >
+      Every user can eventually exit with their funds without any privileged
+      action.
+    false_positive_guards:
+      - A timeout or permissionless path exists (anyone can call the processing function after N blocks).
+      - Docs explicitly accept operator liveness as a trust assumption and the role is trusted.
+    exploit_scenario: >
+      A vault only allows withdrawals when the owner is not running an
+      auction. The owner toggles the auction on and loses its key; no
+      function ever re-enables withdrawals and all deposits are frozen.
+    poc_recipe:
+      - Deposit as a user.
+      - Put the system in the state that needs the privileged transition (auction live, request queued) and never call it.
+      - Warp far into the future.
+      - Assert every user exit path still reverts.
+    fix: >
+      Add expiries and permissionless fallbacks for exits, allow users to
+      cancel queued requests, and make keeper functions callable by anyone
+      under on-chain conditions.
+    protocol_types: [vault, perps, liquid-staking, any]
+    examples:
+      - "sherlock:2022-11-opyn-judging:0:6:M-3"
+      - "code4rena:2022-01-sandclock-findings:0:7:M-03"
+      - "x23:x23:914:19:keepers-are-a-single-point-of-failure"
+      - "sherlock:2023-03-Y2K-judging:0:10:M-6"
+      - "x23:x23:2931:5:liquiditypoolbase-togglewithdrawals-allows-owner-to-block-post-liquidation-withdrawals"
+      - "x23:x23:655:29:QSP-5"

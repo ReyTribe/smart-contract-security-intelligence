@@ -304,7 +304,7 @@ def _build_with_inferred_remappings(root: Path, target: Target, attempts: int = 
 def install_js_dependencies(root: Path, target: Target) -> None:
     """Install without running package scripts (the code is untrusted)."""
     if (root / "yarn.lock").exists() and shutil.which("yarn"):
-        command = ["yarn", "install", "--ignore-scripts", "--frozen-lockfile"]
+        command = ["yarn", "install", "--ignore-scripts", "--frozen-lockfile", "--ignore-engines"]
     elif shutil.which("npm"):
         command = ["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"]
     else:
