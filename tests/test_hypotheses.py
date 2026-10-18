@@ -131,3 +131,13 @@ def test_valid_medium_downgraded_by_skeptic_stays_reportable(tmp_path):
     tiers = {h.id: h.tier for h in merged}
     assert errors == [] and tiers == {"S1": "likely", "S2": "informational"}
     assert "severity disputed" in text
+
+
+def test_harmless_format_variations_are_normalized(tmp_path):
+    item = {**_h("G1", "gap", "Title", "src/A.sol:1"), "severity": "Medium", "confidence": 0.6,
+            "attack_path": "single step"}
+    audit = _audit_dir(tmp_path, [("gap", [item])])
+    hypotheses, errors = load_hypotheses(audit)
+    assert errors == []
+    assert (hypotheses[0].severity, hypotheses[0].confidence, hypotheses[0].attack_path) == \
+        ("medium", "medium", ["single step"])

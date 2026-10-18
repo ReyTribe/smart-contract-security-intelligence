@@ -85,6 +85,25 @@ class Hypothesis:
         )
 
 
+def _normalize(item: dict) -> dict:
+    """
+    Accept harmless variations agents produce ("Medium", "Informational",
+    confidence 0.6) instead of discarding real findings over formatting.
+    """
+    item = dict(item)
+    severity = str(item.get("severity", "")).strip().lower()
+    item["severity"] = {"informational": "info", "crit": "critical"}.get(severity, severity)
+    confidence = item.get("confidence")
+    if isinstance(confidence, (int, float)) and not isinstance(confidence, bool):
+        item["confidence"] = "high" if confidence >= 0.7 else "medium" if confidence >= 0.4 else "low"
+    elif isinstance(confidence, str):
+        item["confidence"] = confidence.strip().lower()
+    for name in ("attack_path", "preconditions", "related_findings", "locations"):
+        if isinstance(item.get(name), str):
+            item[name] = [item[name]]
+    return item
+
+
 def _validate(item: dict, where: str) -> list[str]:
     errors = []
     for name, kind in HYPOTHESIS_FIELDS.items():
@@ -121,6 +140,7 @@ def load_hypotheses(audit_dir: Path) -> tuple[list[Hypothesis], list[str]]:
             if not isinstance(item, dict):
                 errors.append(f"{where}: must be an object")
                 continue
+            item = _normalize(item)
             problems = _validate(item, where)
             if item.get("id") in ids:
                 problems.append(f"{where}: duplicate id {item.get('id')}")
