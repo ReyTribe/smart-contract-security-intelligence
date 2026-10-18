@@ -79,3 +79,25 @@ def test_infer_remapping_finds_nested_dependency(tmp_path):
     assert ingest.infer_remapping(tmp_path, "@openzeppelin/contracts/token/ERC20.sol") == \
         "@openzeppelin/contracts/=node_modules/@openzeppelin/contracts/"
     assert ingest.infer_remapping(tmp_path, "missing-lib/x.sol") is None
+
+
+def test_repair_empty_submodules_reclones(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "lib" / "dep").mkdir(parents=True)
+    (repo / "lib" / "dep" / ".git").write_text("gitdir: ../.git/modules/dep")
+    (repo / "lib" / "full").mkdir()
+    (repo / "lib" / "full" / "x.sol").write_text("")
+    (repo / ".gitmodules").write_text(
+        '[submodule "lib/dep"]\n\tpath = lib/dep\n\turl = https://github.com/a/dep\n'
+        '[submodule "lib/full"]\n\tpath = lib/full\n\turl = https://github.com/a/full\n'
+        '[submodule "evil"]\n\tpath = ../../outside\n\turl = https://github.com/a/evil\n')
+    cloned = []
+
+    def fake_run(command, cwd=None, timeout=900):
+        cloned.append(command[-1])
+        import subprocess
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(ingest, "_run", fake_run)
+    assert ingest.repair_empty_submodules(repo) == ["lib/dep"]
+    assert cloned == [str((repo / "lib" / "dep").resolve())]

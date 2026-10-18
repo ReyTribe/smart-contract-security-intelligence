@@ -118,12 +118,42 @@ def from_github(url: str, ref: str | None = None, target_id: str | None = None) 
             raise TargetError(f"git checkout {ref} failed: {checkout.stderr[-500:]}")
         _run(["git", "submodule", "update", "--init", "--recursive"], cwd=src, timeout=1800)
     commit = _run(["git", "rev-parse", "HEAD"], cwd=src).stdout.strip() or None
+    repaired = repair_empty_submodules(src)
 
     root = find_project_root(src)
     target = Target(id=base.name, kind="github", origin=url, root=str(root), created_at=_now(),
                     ref=ref, commit=commit)
+    if repaired:
+        target.notes.append(f"re-cloned empty submodules: {', '.join(repaired)}")
     prepare(target)
     return target
+
+
+SUBMODULE_RE = re.compile(r'\[submodule "[^"]*"\]\s*path\s*=\s*(\S+)\s*url\s*=\s*(\S+)', re.MULTILINE)
+
+
+def repair_empty_submodules(repo: Path) -> list[str]:
+    """
+    Submodules sometimes check out as a bare `.git` pointer with no files
+    (seen in the Cap contest repo). Clone those directly from their URL.
+    """
+    gitmodules = repo / ".gitmodules"
+    if not gitmodules.exists():
+        return []
+    repaired = []
+    for path, url in SUBMODULE_RE.findall(gitmodules.read_text(errors="replace")):
+        folder = (repo / path).resolve()
+        if repo.resolve() not in folder.parents or not GITHUB_RE.match(url.removesuffix(".git") + ".git"):
+            continue
+        contents = [p.name for p in folder.iterdir()] if folder.exists() else []
+        if contents and contents != [".git"]:
+            continue
+        if folder.exists():
+            shutil.rmtree(folder)
+        result = _run(["git", "clone", "--depth", "1", "--", url, str(folder)], timeout=1800)
+        if result.returncode == 0:
+            repaired.append(path)
+    return repaired
 
 
 # On-chain ---------------------------------------------------------------
