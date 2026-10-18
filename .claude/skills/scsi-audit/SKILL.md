@@ -111,7 +111,12 @@ prompt (fill the placeholders):
 >    of trusted roles (unless docs promise limits), best-practice/gas items,
 >    issues requiring a trusted admin to act maliciously, or anything you
 >    could not tie to specific lines.
-> 6. Write `{AUDIT}/hypotheses/{FAMILY}.json`: a JSON list (possibly empty) of objects
+> 6. One root cause per hypothesis. If while analysing one bug you notice a
+>    second, distinct problem (a missing slippage bound, a timestamp that lets
+>    the user act first, ...), file it as its own hypothesis even if it seems
+>    minor; never leave it as a side remark, because it is lost if the main
+>    claim is rejected.
+> 7. Write `{AUDIT}/hypotheses/{FAMILY}.json`: a JSON list (possibly empty) of objects
 >    with exactly these fields:
 >    `id` ("{PREFIX}-H1", "{PREFIX}-H2", ...), `family` ("{FAMILY}"), `variant` (card id
 >    like "VLT-03", or "novel"), `title`, `severity` (critical|high|medium|low|info),
@@ -119,9 +124,9 @@ prompt (fill the placeholders):
 >    using paths relative to the target root), `description`, `attack_path`
 >    (ordered list of steps), `preconditions` (list), `impact`, `poc_plan`
 >    (how a Foundry test would prove it), `related_findings` (list of uids, may be empty).
-> 7. Write `{AUDIT}/coverage/{FAMILY}.json`: a JSON list of "path:function" for
+> 8. Write `{AUDIT}/coverage/{FAMILY}.json`: a JSON list of "path:function" for
 >    every in-scope function you actually examined.
-> 8. Do not modify the target codebase. Reply with one line per hypothesis
+> 9. Do not modify the target codebase. Reply with one line per hypothesis
 >    (id, severity, title) and anything that blocked you.
 
 Use family prefixes from `src/knowledge/heuristics.py` (`PREFIX`); gap hunters
@@ -168,9 +173,18 @@ together). For each batch launch a skeptic with:
 > swap) is Medium even when the integrated protocol behaves the same way;
 > do not downgrade to Low just because the behaviour is "inherited". Grade on
 > reachability, attacker control, likelihood and impact, and state each.
+> If a hypothesis you reject (or grade down) contains a SECONDARY claim with a
+> different root cause that you could not refute, do not let it die with the
+> main claim: add it to `{AUDIT}/hypotheses/skeptic-{N}.json` as a new
+> hypothesis (id "SKP{N}-H1", ..., same schema as the hunters, family
+> "skeptic-split") so it gets merged and reviewed on its own.
 > Write `{AUDIT}/verdicts/batch-{N}.json`: a list of
 > `{"id", "verdict", "severity", "reason"}` (severity = your corrected severity).
 > Do not modify the target codebase.
+
+If any skeptic wrote `hypotheses/skeptic-*.json`, rerun `SCSI audit merge "AUDIT"`
+and send one more skeptic for just those new ids (a different agent from the
+one that split them).
 
 ## Phase 6: proof of concept (parallel subagents)
 
