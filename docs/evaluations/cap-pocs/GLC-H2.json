@@ -1,0 +1,6 @@
+{
+ "id": "GLC-H2",
+ "status": "confirmed",
+ "test": "test/scsi/GLC-H2.t.sol",
+ "notes": "2/2 tests pass (forge test --match-path test/scsi/GLC-H2.t.sol -vvv). Uses the TestDeployer mock backing network (useMockBackingNetwork=true) because the harness's Sepolia RPC (blastapi) returns 403. Agent borrows 3000 USDC, 1h passes (restakerRate>0 so accrued restaker interest>0), vault_config_admin calls cUSD.pauseAsset(USDC). Lender.repay (by agent and by a third party) reverts with exactly VaultLogic.AssetPaused(USDC) (0x26e4b25d...): BorrowLogic.repay -> realizeRestakerInterest -> IVault.borrow (BorrowLogic.sol:217) -> VaultLogic.borrow whenNotPaused($, asset) (VaultLogic.sol:186-188). In the same paused state, a direct Vault.repay pranked as the Lender succeeds and lowers totalBorrows, because VaultLogic.repay (:202-205) has no per-asset pause, so the designed asymmetry is lost only through the Lender path. After 30 more days the debt has grown and repay still reverts. Liquidation: coverage is cut to $3500 (health<1), openLiquidation succeeds, then after grace Lender.liquidate reverts with AssetPaused(USDC), the debt is unchanged and no funds are taken. Controls: after unpauseAsset, a full repay clears the debt to 0 and liquidate reduces the debt. Impact asserted: repayments and liquidations of the paused asset are frozen while interest keeps accruing."
+}

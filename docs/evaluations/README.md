@@ -81,3 +81,43 @@ Grego-inspired gap hunters (consistency pairs, lifecycle) -> 59 hypotheses
 Caveat: the contested rule was added after seeing that this finding was
 rejected; like the Allbridge disputed-severity rule it needs confirmation on
 the next held-out contest (Cap, 10 Mediums) before it counts.
+
+## 2026-10-19: Sherlock 2025-07 Cap (10 Mediums)
+
+Lending pool + cUSD/stcUSD vaults + Symbiotic restaking delegation + rate
+oracles. 15 hunter files -> 59 hypotheses -> 37 after merge, plus 3 from the
+coverage hunter -> 5 skeptic batches -> 10 PoCs (all confirmed) -> independent
+judge (`cap-pocs/judge-notes.md`). This is the first held-out run after the
+disputed/contested rules were added; nothing was tuned on Cap.
+
+| Metric | Result |
+|---|---|
+| Official Mediums found (any tier) | 8 / 10 |
+| Official Mediums in reported tiers (confirmed + likely) | 7 / 10 |
+| Reported hypotheses | 14 (10 confirmed by PoC, 4 likely) |
+| Precision of reported tiers (vs. the official list) | 7 / 14 |
+
+- Confirmed and matched: M-2 (VaultAdapter multiplier floor, MTH-H2), M-3
+  (zero-amount restaker reward reverts repay/liquidate, GLC-H1), M-4 (asset pause
+  blocks repay/liquidate, GLC-H2), M-6 (multiplier starts at 0, GLC-H5), M-8
+  (stranded restaker interest swept to another agent, LST-H2).
+- Disputed-severity rule, first unbiased test: the skeptic downgraded 4 valid
+  hypotheses to low; the rule kept them reported. 2 are official Mediums (M-1
+  via LIQ-H1, M-10 via GCP-H5), 2 the judge calls invalid (GEC-H1, GLC-H4).
+  Without the rule, reported recall would be 5/10. The contested rule never
+  fired (no >= 3-hunter medium vs. skeptic rejection), so it is still unvalidated.
+- M-7 (fee split evasion) was found as FEE-H2 but graded low/informational.
+- Missed: M-5 (agent borrows ahead of slashTimestamp to evade the slash) and M-9
+  (no slippage parameter on liquidate). Both appear only as a passing sentence
+  inside LIQ-H3, a different bug the skeptic rejected. Lesson: a hypothesis
+  that bundles side observations loses them when its main claim falls.
+- Unmatched but reported: MTH-H1 (fractional-reserve divest underflow with
+  unrealized yield) and ORC-H2 (spot Aave rate stored in DebtToken, mocked Aave)
+  look like real unlisted bugs to the judge; LOG-H1 (pause burns the grace
+  period) and LST-H3 (just-in-time Symbiotic deposit) are PoC-confirmed but
+  judged out of scope (trusted pause / Symbiotic design); FEE-H1 overlaps a
+  known Trail of Bits issue.
+- Harness note: Cap's test deployer hard-codes a dead Sepolia RPC. PoCs use
+  the project's mock backing network, or the same deploy with a public Tenderly
+  RPC for real Symbiotic behavior (GLC-H1, LST-H3). The MTH-H2/GLC-H5 numbers use
+  test-chosen VaultAdapter parameters (the deploy scripts wire the Aave adapter).

@@ -1,0 +1,6 @@
+{
+ "id": "MTH-H1",
+ "status": "confirmed",
+ "test": "test/scsi/MTH-H1.t.sol",
+ "notes": "3/3 tests pass (mock backing network; the default sepolia fork RPC is dead, so the test overrides useMockBackingNetwork). Setup: user mints 100k USDT-cUSD, reserve=20,000e6, investAll -> loaned=92,000e6, a 0-rate MockERC4626 receives a 1% donation (920e6) and realizeInterest is not called. (1) Withdraw branch: a burn needing 92,460e6 (> loaned+balance-reserve=92,000e6; availableBalance=112,000e6; position value 92,919.999999e6) reverts with panic 0x11 from `loaned -= divestAmount` (FractionalReserveLogic.sol:103). Control: FractionalReserve.realizeInterest first (permissionless) -> the same burn succeeds and pays 92,460e6. With this 1:1 mock the residual after realize was 0, so the 1-wei residual case was not reproduced. (2) Redeem-all branch: a full-balance burn needing 99,500e6 with 100e6 yield redeems all shares (92,099.999999e6 > loaned) and reverts with panic 0x11. (3) An agent borrow of loaned+5,000e6 reverts with panic 0x11, and succeeds after realizeInterest. Impact: temporary DoS of burns, redeems and agent borrows once demand goes past principal+liquid-reserve, whenever the FR vault has any unrealized yield. No funds are lost. Workarounds: realizeInterest in the same tx/block, or admin divestAll."
+}

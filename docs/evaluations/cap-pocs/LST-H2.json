@@ -1,0 +1,6 @@
+{
+ "id": "LST-H2",
+ "status": "confirmed",
+ "test": "test/scsi/LST-H2.t.sol:LST_H2_Test::test_LST_H2_stranded_restaker_interest_swept_to_other_agent",
+ "notes": "PASS. TestDeployer runs in mock-backing-network mode because its hard-coded Sepolia fork RPC (blastapi) no longer responds. A small test-local RoutingNetworkMiddleware copies the real SymbioticNetworkMiddleware.distributeRewards routing (it forwards its balance to the stakerRewarder of the agent's vault) and lets the test set coverage. Agents A and B (restakerRate 5%) borrow 2000 and 1000 USDC. A's coverage is set to 0 (restakers withdrew) while A still has debt. After 30 days an arbitrary caller runs Lender.realizeRestakerInterest(A, USDC): 8.389812 USDC leaves the cUSD vault and A's debt is increased by the same amount, but Delegation.distributeRewards returns early because coverage(A)==0, so the 8.389812 USDC stays in Delegation and A's rewarder receives 0. Then an attacker calls Delegation.distributeRewards(B, USDC) and the whole 8.389812 USDC goes to B's rewarder. Delegation ends with a balance of 0 and A's restakers never receive anything. Production contracts were not modified."
+}

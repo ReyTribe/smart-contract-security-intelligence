@@ -1,0 +1,6 @@
+{
+ "id": "GLC-H5",
+ "status": "confirmed",
+ "test": "test/scsi/GLC-H5.t.sol",
+ "notes": "Real VaultAdapter (behind an ERC1967 proxy) wired as USDC's utilization oracle in the TestDeployer env (mock backing network). Settings: kink 80%, slope0 10%, slope1 100%, min multiplier 1x, max 10x, rate 1/day. The first rate() call is the DebtToken.mint in the agent's first borrow. That borrow takes 90% of USDC supply (10,800 USDC), so utilization is 90% when the call runs. The multiplier stays 0 and the adapter returns 0, both 30 and 60 days later, while utilization stays at 90%. The agent pays only max(market 10%, benchmark 15%): 133.97 USDC interest over 30 days. Control: the same scenario after a single rate() poke at 0% utilization. The multiplier is clamped to 1x and the stored rate is 15% + 20% premium, giving 315.20 USDC. That is 181.22 USDC (57%) of interest lost by cUSD/stcUSD holders per 30 days. The rate recovers (0.057e27) only after repaying half drops utilization below the kink. Constraint: anyone calling rate() while utilization is below the kink avoids the issue, and the deploy scripts don't wire VaultAdapter, so the test does."
+}
