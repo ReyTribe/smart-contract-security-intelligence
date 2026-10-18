@@ -43,6 +43,20 @@ Rebuilding the distilled layer: `kb dedup`, `kb cluster`, `kb dossier <family>`,
 then cards are written per family (see knowledge/heuristics/README.md) and checked
 with `kb heuristics validate`.
 
+## Web app
+
+```bash
+uvicorn src.web.api:app --port 8000          # API (knowledge bank, targets, jobs)
+cd frontend && npm install && npm run dev    # UI at http://localhost:3000
+```
+
+New audit accepts a GitHub URL (+ branch/commit), a deployed address + chain
+(verified source via Sourcify, or Etherscan v2 with ETHERSCAN_API_KEY; EIP-1967
+proxies are followed), or a zip. Targets are made forge-buildable automatically.
+Audits run headless Claude Code (`claude -p "/scsi-audit ..."`) with a restricted
+tool allow-list, so the machine must have Claude Code installed and logged in.
+CLI equivalent: `python -m src.cli.main audit fetch <url|0x…|file.zip> [--chain …]`.
+
 ## Auditing
 
 In Claude Code: `/scsi-audit <path to project>`. The deterministic steps are also
