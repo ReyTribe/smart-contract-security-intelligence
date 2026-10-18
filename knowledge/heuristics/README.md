@@ -7,7 +7,7 @@ reading code, how to tell a real bug from a false alarm, and how to prove it.
 
 Cards are distilled from the family dossier (`python -m src.cli.main kb dossier <family>`),
 which holds the representative real findings of every cluster mapped to the
-family. Every variant must cite real findings (`examples`, by uid).
+family. Every variant must cite real findings or real exploits (`examples`, by uid).
 
 Check a file with `python -m src.cli.main kb heuristics validate <family>`.
 
@@ -65,7 +65,7 @@ variants:
       - ...
     fix: >
     protocol_types: [any]            # or e.g. [lending, dex, bridge, account-abstraction]
-    examples:                        # >= 2 finding uids from the dossier
+    examples:                        # >= 2 finding or exploit uids (defihacklabs:...)
       - "code4rena:2023-01-biconomy-findings:0:3:H-04"
 ```
 

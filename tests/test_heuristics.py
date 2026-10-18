@@ -42,6 +42,15 @@ def test_valid_file_passes(tmp_path, monkeypatch):
     assert report.errors == [] and report.variants == 1
 
 
+def test_exploit_uids_count_as_examples(tmp_path, monkeypatch):
+    _write(tmp_path, monkeypatch, _family(examples=["u1", "defihacklabs:20250101:Demo"]))
+    conn = _conn_with("u1")
+    doc = conn.execute("SELECT id FROM documents").fetchone()[0]
+    conn.execute("INSERT INTO exploits (uid, document_id, name, body) VALUES ('defihacklabs:20250101:Demo', ?, 'Demo', 'b')",
+                 (doc,))
+    assert heuristics.validate("signatures-and-proofs", conn).errors == []
+
+
 def test_validator_catches_schema_and_evidence_problems(tmp_path, monkeypatch):
     _write(tmp_path, monkeypatch, _family(id="X-1", severity="severe", questions=["Check it", "a?", "b?"],
                                           examples=["u1", "missing"], fix=""))

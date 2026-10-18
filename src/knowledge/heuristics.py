@@ -123,13 +123,14 @@ def validate(family: str, conn: sqlite3.Connection | None = None) -> Report:
     report.variants = len(ids)
 
     if conn is not None and uids:
+        marks = ",".join("?" * len(uids))
+        params = [uid for _, uid in uids]
         known = {
             row[0]: row[1]
-            for row in conn.execute(
-                f"SELECT uid, duplicate_of FROM findings WHERE uid IN ({','.join('?' * len(uids))})",
-                [uid for _, uid in uids],
-            )
+            for row in conn.execute(f"SELECT uid, duplicate_of FROM findings WHERE uid IN ({marks})", params)
         }
+        # Real-world exploits are valid examples too (never duplicates).
+        known.update((row[0], None) for row in conn.execute(f"SELECT uid FROM exploits WHERE uid IN ({marks})", params))
         for where, uid in uids:
             if uid not in known:
                 report.errors.append(f"{where}: example uid not in knowledge bank: {uid}")
