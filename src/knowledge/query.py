@@ -104,10 +104,10 @@ def _hydrate(conn: sqlite3.Connection, row: sqlite3.Row) -> Hit | None:
                    tags=_load(f["tags"]), url=f["url"])
 
     if kind == "exploit":
-        e = conn.execute("SELECT incident_date, poc_url, tags FROM exploits WHERE id = ?", (ref_id,)).fetchone()
+        e = conn.execute("SELECT uid, incident_date, poc_url, tags FROM exploits WHERE id = ?", (ref_id,)).fetchone()
         if e is None:
             return None
-        return Hit(**base, report_date=e["incident_date"], url=e["poc_url"], tags=_load(e["tags"]))  # noqa: E501
+        return Hit(**base, uid=e["uid"], report_date=e["incident_date"], url=e["poc_url"], tags=_load(e["tags"]))
 
     c = conn.execute("SELECT uid, category_path FROM checklist WHERE id = ?", (ref_id,)).fetchone()
     if c is None:
@@ -164,6 +164,14 @@ def stats(conn: sqlite3.Connection) -> dict:
         "categories": [dict(row) for row in categories],
         "tags": [dict(row) for row in tags],
     }
+
+
+def show_exploit(conn: sqlite3.Connection, uid: str) -> dict | None:
+    row = conn.execute(
+        "SELECT uid, name, incident_date, loss, root_cause, poc_url, body, poc_code FROM exploits WHERE uid = ?",
+        (uid,),
+    ).fetchone()
+    return dict(row) if row else None
 
 
 def show(conn: sqlite3.Connection, uid: str, include_holdout: bool = False) -> dict | None:

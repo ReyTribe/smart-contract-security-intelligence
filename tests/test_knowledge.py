@@ -343,3 +343,34 @@ def test_search_and_show_exclude_holdout_contests(tmp_path, monkeypatch):
     assert hits and hits[0].uid.startswith("pashov:team/md/Vaulty")
     assert query.show(conn, hits[0].uid) is None
     assert query.show(conn, hits[0].uid, include_holdout=True)["title"] == hits[0].title
+
+
+def test_pdf_text_becomes_parseable_findings():
+    from src.knowledge.sources.markdown_repos import pdf_text_to_markdown
+    text = """3 . About Vaulty
+Vaulty is a vault.
+6 . Findings Summary
+[M-01] Paused pool blocks
+withdrawals Medium Fixed
+7 . Findings
+[M-01] Paused pool blocks
+withdrawals from other pools
+Severity
+Medium Risk
+Description
+The loop reverts on a paused pool.
+5
+Recommendation
+Skip paused pools.
+[L-01] Missing check
+Severity
+Low Risk
+Description
+No check.
+"""
+    md = pdf_text_to_markdown(text)
+    findings = parse_bracket_findings(md)
+    assert [(f.local_id, f.title) for f in findings] == [
+        ("M-01", "Paused pool blocks withdrawals from other pools"), ("L-01", "Missing check")]
+    assert findings[0].description == "The loop reverts on a paused pool." and findings[0].recommendation == "Skip paused pools."
+    assert parse_report_meta(md).protocol == "Vaulty"

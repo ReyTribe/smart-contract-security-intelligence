@@ -152,3 +152,96 @@ class ShieldifySource(MarkdownReportRepo):
     branch = "main"
     firm = "Shieldify"
     prefixes = ("",)
+
+
+# PDF reports ---------------------------------------------------------------
+
+PDF_SECTION_LINES = {
+    "severity", "description", "impact", "likelihood", "recommendation", "recommendations",
+    "team response", "proof of concept", "location of affected code", "location of the code",
+    "reported by", "root cause", "attack path", "fix", "status",
+}
+PDF_FINDING_RE = re.compile(r"^\[([CHMLIG])-(\d+)\]\s*(.*)$")
+PDF_ABOUT_RE = re.compile(r"^\d+\s*\.\s*(About .+)$")
+PDF_FINDINGS_HEADING_RE = re.compile(r"^\d+\s*\.\s*Findings\s*$", re.IGNORECASE)
+
+
+def pdf_text_to_markdown(text: str) -> str:
+    """
+    Turn extracted audit-PDF text into the markdown shape the bracket
+    parser understands: findings after the "N. Findings" heading become
+    `# [M-01] Title` (wrapped title lines joined) and known section labels
+    become `## Label`. The summary table before that heading is dropped.
+    """
+    lines = [line.rstrip() for line in text.splitlines()]
+    findings_at = next((i for i, line in enumerate(lines) if PDF_FINDINGS_HEADING_RE.match(line.strip())), None)
+    head = lines[:findings_at] if findings_at is not None else []
+    body = lines[findings_at + 1:] if findings_at is not None else lines
+
+    out = []
+    for line in head:
+        about = PDF_ABOUT_RE.match(line.strip())
+        out.append(f"# {about.group(1)}" if about else line)
+
+    title_parts: list[str] | None = None
+    for line in body:
+        stripped = line.strip()
+        if stripped.isdigit():
+            continue  # page numbers
+        finding = PDF_FINDING_RE.match(stripped)
+        if finding:
+            title_parts = [f"[{finding.group(1)}-{finding.group(2)}]", finding.group(3)]
+            continue
+        if title_parts is not None:
+            if stripped.lower() in PDF_SECTION_LINES:
+                out.append("# " + " ".join(p for p in title_parts if p).strip())
+                title_parts = None
+                out.append(f"## {stripped}")
+            else:
+                title_parts.append(stripped)
+            continue
+        out.append(f"## {stripped}" if stripped.lower() in PDF_SECTION_LINES else line)
+    return "\n".join(out)
+
+
+class ShieldifyPdfSource(MarkdownReportRepo):
+    """Shieldify reports published only as PDF (not in audits-portfolio-md)."""
+
+    name = "shieldify-pdf"
+    repo = "shieldify-security/audits-portfolio"
+    branch = "main"
+    firm = "Shieldify"
+    prefixes = ("reports/",)
+    version = "1"
+    markdown_repo = "shieldify-security/audits-portfolio-md"
+
+    def discover(self, http: Http):
+        markdown = {_norm(PurePosixPath(i["path"]).stem) for i in http.github_tree(self.markdown_repo, "main")}
+        for item in http.github_tree(self.repo, self.branch):
+            path = item["path"]
+            if not (path.startswith(self.prefixes) and path.endswith(".pdf")):
+                continue
+            stem = PurePosixPath(path).stem
+            if _norm(stem) in markdown:
+                continue
+            yield DocRef(external_id=path, fetch_url=raw_url(self.repo, self.branch, path),
+                         url=blob_url(self.repo, self.branch, path), title=stem, version=item.get("sha"))
+
+    def fetch(self, http: Http, ref: DocRef) -> str | None:
+        import io
+        from pypdf import PdfReader
+
+        if not find_date(ref.title):
+            commits = http.github(f"repos/{self.repo}/commits", {"path": ref.external_id, "per_page": 100})
+            if commits:
+                ref.extra["first_commit_date"] = commits[-1]["commit"]["committer"]["date"][:10]
+        response = http.request("GET", ref.fetch_url)
+        if response is None:
+            return None
+        reader = PdfReader(io.BytesIO(response.content))
+        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        return pdf_text_to_markdown(text)
+
+
+def _norm(stem: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", stem.lower().replace("security-review", ""))

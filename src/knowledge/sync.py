@@ -277,7 +277,8 @@ def rebuild_search_index(conn) -> int:
     conn.execute(
         """
         INSERT INTO knowledge_fts (kind, ref_id, title, body, tags)
-        SELECT 'exploit', id, name || ' ' || coalesce(root_cause, ''), body, coalesce(tags, '') FROM exploits
+        SELECT 'exploit', id, name || ' ' || coalesce(root_cause, ''),
+               body || ' ' || substr(coalesce(poc_code, ''), 1, 20000), coalesce(tags, '') FROM exploits
         """
     )
     conn.execute(
@@ -316,3 +317,41 @@ def sync(conn, names: list[str] | None = None, limit: int | None = None, reparse
     print(f"dedup: {dedup['duplicates']} duplicates in {dedup['clusters']} clusters")
     rebuild_search_index(conn)
     return results
+
+
+def fetch_exploit_code(conn, http: Http, limit: int | None = None, workers: int = 8) -> dict[str, int]:
+    """
+    Download the runnable Foundry PoC for every exploit that lacks it, so
+    hunters and PoC writers can study how real attacks were built.
+    Only rows still missing code are fetched, so re-runs are incremental.
+    """
+    from src.knowledge.http import RAW
+
+    rows = conn.execute(
+        "SELECT id, poc_path FROM exploits WHERE poc_path IS NOT NULL AND poc_code IS NULL ORDER BY incident_date DESC"
+    ).fetchall()
+    if limit:
+        rows = rows[:limit]
+    raw_dir = kb_raw_root() / "defihacklabs-poc"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+
+    def fetch(row):
+        try:
+            return row, http.text(f"{RAW}/SunWeb3Sec/DeFiHackLabs/main/{row['poc_path']}")
+        except Exception:  # a missing or renamed PoC must not stop the batch
+            return row, None
+
+    stored = missing = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for row, code in pool.map(fetch, rows):
+            if not code:
+                missing += 1
+                continue
+            (raw_dir / Path(row["poc_path"]).name).write_text(code, encoding="utf-8")
+            conn.execute("UPDATE exploits SET poc_code = ? WHERE id = ?", (code, row["id"]))
+            stored += 1
+            if stored % 50 == 0:
+                conn.commit()
+    conn.commit()
+    rebuild_search_index(conn)
+    return {"requested": len(rows), "stored": stored, "missing": missing}

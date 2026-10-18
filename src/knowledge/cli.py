@@ -50,7 +50,9 @@ def add_commands(sub) -> None:
     search_cmd.add_argument("--include-holdout", action="store_true",
                             help="Also return findings from evaluation hold-out contests")
 
-    show_cmd = kb_sub.add_parser("show", help="Print one finding by uid")
+    kb_sub.add_parser("exploits", help="Download runnable PoC code for exploits that lack it")
+
+    show_cmd = kb_sub.add_parser("show", help="Print one finding or exploit (with PoC code) by uid")
     show_cmd.add_argument("uid")
     show_cmd.add_argument("--include-holdout", action="store_true")
 
@@ -76,6 +78,26 @@ def run(args) -> int:
                 if len(r.failed) > 10:
                     print(f"    ! ... {len(r.failed) - 10} more failures")
             return 1 if any(r.failed for r in results) else 0
+
+        if args.kb_cmd == "exploits":
+            from src.knowledge.http import Http
+            from src.knowledge.sync import fetch_exploit_code
+            http = Http()
+            try:
+                print(fetch_exploit_code(conn, http))
+            finally:
+                http.close()
+            return 0
+
+        if args.kb_cmd == "show" and args.uid.startswith("defihacklabs:"):
+            exploit = query.show_exploit(conn, args.uid)
+            if exploit is None:
+                print("Not found.")
+                return 1
+            print(f"[exploit {exploit['incident_date']}] {exploit['name']}  lost: {exploit['loss']}")
+            print(f"{exploit['poc_url']}\n\n{exploit['body']}\n")
+            print(exploit["poc_code"] or "(PoC code not downloaded yet: run kb exploits)")
+            return 0
 
         if args.kb_cmd == "show":
             finding = query.show(conn, args.uid, args.include_holdout)

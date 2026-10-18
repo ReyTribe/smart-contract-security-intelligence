@@ -138,6 +138,7 @@ def connect(path: str | Path | None = None) -> sqlite3.Connection:
 ADDED_COLUMNS = [
     ("findings", "duplicate_of", "INTEGER"),
     ("findings", "dedup_reason", "TEXT"),
+    ("exploits", "poc_code", "TEXT"),
 ]
 
 
