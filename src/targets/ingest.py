@@ -253,9 +253,9 @@ def prepare(target: Target, install: bool = True) -> Target:
     if target.framework != "foundry":
         write_foundry_config(root)
         target.notes.append(f"{target.framework} project: generated foundry.toml")
-        if install and (root / "package.json").exists() and shutil.which("npm"):
-            npm = _run(["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=root, timeout=1800)
-            target.notes.append("npm install ok" if npm.returncode == 0 else f"npm install failed: {npm.stderr[-300:]}")
+    # Foundry projects import from node_modules too (e.g. OpenZeppelin via npm).
+    if install and (root / "package.json").exists() and not (root / "node_modules").exists():
+        install_js_dependencies(root, target)
     build = _build_with_inferred_remappings(root, target)
     target.build_ok = build.returncode == 0
     target.build_log = (build.stdout + build.stderr)[-3000:]
@@ -299,6 +299,23 @@ def _build_with_inferred_remappings(root: Path, target: Target, attempts: int = 
         target.notes.append(f"inferred remappings: {', '.join(added)}")
         build = _run(["forge", "build"], cwd=root, timeout=1800)
     return build
+
+
+def install_js_dependencies(root: Path, target: Target) -> None:
+    """Install without running package scripts (the code is untrusted)."""
+    if (root / "yarn.lock").exists() and shutil.which("yarn"):
+        command = ["yarn", "install", "--ignore-scripts", "--frozen-lockfile"]
+    elif shutil.which("npm"):
+        command = ["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"]
+    else:
+        target.notes.append("package.json present but neither yarn nor npm is installed")
+        return
+    result = _run(command, cwd=root, timeout=1800)
+    if result.returncode != 0 and command[0] == "yarn":
+        command = ["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"]
+        result = _run(command, cwd=root, timeout=1800)
+    target.notes.append(f"{command[0]} install ok" if result.returncode == 0
+                        else f"{command[0]} install failed: {result.stderr[-300:]}")
 
 
 def load(target_id: str) -> Target:
