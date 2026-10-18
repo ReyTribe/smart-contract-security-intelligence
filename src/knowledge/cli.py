@@ -47,6 +47,12 @@ def add_commands(sub) -> None:
     search_cmd.add_argument("--category", help="Protocol category, e.g. lending, dex, vault-yield")
     search_cmd.add_argument("--before", help="Only reports dated before YYYY-MM-DD")
     search_cmd.add_argument("-n", "--limit", type=int, default=10)
+    search_cmd.add_argument("--include-holdout", action="store_true",
+                            help="Also return findings from evaluation hold-out contests")
+
+    show_cmd = kb_sub.add_parser("show", help="Print one finding by uid")
+    show_cmd.add_argument("uid")
+    show_cmd.add_argument("--include-holdout", action="store_true")
 
 
 def run(args) -> int:
@@ -70,6 +76,17 @@ def run(args) -> int:
                 if len(r.failed) > 10:
                     print(f"    ! ... {len(r.failed) - 10} more failures")
             return 1 if any(r.failed for r in results) else 0
+
+        if args.kb_cmd == "show":
+            finding = query.show(conn, args.uid, args.include_holdout)
+            if finding is None:
+                print("Not found (or held out for evaluation).")
+                return 1
+            print(f"[{finding['severity']}] {finding['title']}")
+            print(f"{finding['firm']} / {finding['protocol']} / {finding['report_date']}  {finding['url']}")
+            print()
+            print(finding["body"])
+            return 0
 
         if args.kb_cmd == "dedup":
             result = deduplicate(conn)
@@ -124,11 +141,14 @@ def run(args) -> int:
         if args.kb_cmd == "search":
             hits = query.search(conn, args.text, kinds=tuple(args.kind or ("finding", "exploit", "checklist")),
                                 severities=tuple(args.severity) if args.severity else None,
-                                category=args.category, before=args.before, limit=args.limit)
+                                category=args.category, before=args.before, limit=args.limit,
+                                include_holdout=args.include_holdout)
             for hit in hits:
                 where = " / ".join(filter(None, [hit.firm, hit.protocol, hit.report_date]))
                 sev = f"[{hit.severity}] " if hit.severity else ""
                 print(f"{hit.kind:9} {sev}{hit.title}")
+                if hit.uid:
+                    print(f"          uid: {hit.uid}")
                 print(f"          {where}  tags={','.join(hit.tags or [])}")
                 if hit.url:
                     print(f"          {hit.url}")

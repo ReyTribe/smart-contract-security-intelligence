@@ -91,7 +91,7 @@ prompt (fill the placeholders):
 > You are the **{FAMILY}** specialist in an automated smart-contract audit.
 > Repo root (for commands): `{SCSI_ROOT}`; run `.venv/bin/python -m src.cli.main ...` from there.
 > Target codebase: `{PROJECT}`. Audit directory: `{AUDIT}`.
-> {EVAL_NOTE: "Evaluation mode: every kb search must include --before {BEFORE}." or nothing}
+> {EVAL_NOTE: "Evaluation mode: every kb search must include --before {BEFORE}. Never run sqlite3 or open data/knowledge.db directly; use kb search (it prints uids) and kb show <uid>." or nothing}
 >
 > 1. Read `{AUDIT}/context.md` and `{AUDIT}/audit-map.md`.
 > 2. Read your knowledge: `knowledge/heuristics/{FAMILY}.yaml` (variants, each with
@@ -104,7 +104,8 @@ prompt (fill the placeholders):
 >    every question against the code with file:line evidence; apply each
 >    false-positive guard. Search for analogous past bugs when useful:
 >    `.venv/bin/python -m src.cli.main kb search "<terms>" --kind finding -n 8`
->    and cite matching uids in related_findings.
+>    and cite matching uids in related_findings (`kb search` prints them;
+>    `kb show <uid>` prints a finding's full text).
 > 5. Report a hypothesis only with a concrete attack path an attacker could
 >    execute under realistic assumptions. Do not report: centralization risks
 >    of trusted roles (unless docs promise limits), best-practice/gas items,

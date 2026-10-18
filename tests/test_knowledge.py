@@ -325,3 +325,21 @@ The fee splitter does not update balances.
     finding = parse_c4_findings(report)[0]
     assert finding.finders == ["alice", "bob", "carol", "dave"]
     assert finding.description == "The fee splitter does not update balances."
+
+
+def test_search_and_show_exclude_holdout_contests(tmp_path, monkeypatch):
+    from src.knowledge import dossier
+    holdout = tmp_path / "holdout.json"
+    holdout.write_text(json.dumps({"documents": [{"source": "pashov", "external_id": "team/md/Vaulty-security-review.md"}]}))
+    monkeypatch.setattr(dossier, "HOLDOUT", holdout)
+
+    conn = connect()
+    _cached_document(conn, "pashov", "team/md/Vaulty-security-review.md", BRACKET_REPORT, tmp_path)
+    parse_source(conn, PashovSource(), SyncStats("pashov"), reparse=False)
+    rebuild_search_index(conn)
+
+    assert query.search(conn, "share price", kinds=("finding",)) == []
+    hits = query.search(conn, "share price", kinds=("finding",), include_holdout=True)
+    assert hits and hits[0].uid.startswith("pashov:team/md/Vaulty")
+    assert query.show(conn, hits[0].uid) is None
+    assert query.show(conn, hits[0].uid, include_holdout=True)["title"] == hits[0].title

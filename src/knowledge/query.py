@@ -3,6 +3,8 @@
 import json
 import re
 import sqlite3
+
+from src.knowledge.dossier import holdout_documents
 from dataclasses import dataclass
 
 
@@ -12,6 +14,8 @@ class Hit:
     ref_id: int
     title: str
     score: float
+    uid: str | None = None
+    document: str | None = None
     severity: str | None = None
     firm: str | None = None
     protocol: str | None = None
@@ -37,6 +41,7 @@ def search(
     category: str | None = None,
     before: str | None = None,
     limit: int = 10,
+    include_holdout: bool = False,
 ) -> list[Hit]:
     """
     `before` (YYYY-MM-DD) excludes findings from reports dated on or after
@@ -55,10 +60,14 @@ def search(
         (_fts_query(text), *kinds, limit * 20),
     ).fetchall()
 
+    held_out = set() if include_holdout else set(holdout_documents())
     hits: list[Hit] = []
     for row in rows:
         hit = _hydrate(conn, row)
         if hit is None:
+            continue
+        # Evaluation contests never leak into retrieval.
+        if hit.document in held_out:
             continue
         if severities and hit.kind == "finding" and hit.severity not in severities:
             continue
@@ -80,14 +89,17 @@ def _hydrate(conn: sqlite3.Connection, row: sqlite3.Row) -> Hit | None:
     if kind == "finding":
         f = conn.execute(
             """
-            SELECT f.severity, f.tags, f.url, r.firm, r.protocol, r.categories, r.report_date
-            FROM findings f JOIN reports r ON r.id = f.report_id WHERE f.id = ?
+            SELECT f.uid, f.severity, f.tags, f.url, r.firm, r.protocol, r.categories, r.report_date,
+                   d.source || ':' || d.external_id AS document
+            FROM findings f JOIN reports r ON r.id = f.report_id JOIN documents d ON d.id = r.document_id
+            WHERE f.id = ?
             """,
             (ref_id,),
         ).fetchone()
         if f is None:
             return None
-        return Hit(**base, severity=f["severity"], firm=f["firm"], protocol=f["protocol"],
+        return Hit(**base, uid=f["uid"], document=f["document"], severity=f["severity"], firm=f["firm"],
+                   protocol=f["protocol"],
                    categories=_load(f["categories"]), report_date=f["report_date"],
                    tags=_load(f["tags"]), url=f["url"])
 
@@ -95,7 +107,7 @@ def _hydrate(conn: sqlite3.Connection, row: sqlite3.Row) -> Hit | None:
         e = conn.execute("SELECT incident_date, poc_url, tags FROM exploits WHERE id = ?", (ref_id,)).fetchone()
         if e is None:
             return None
-        return Hit(**base, report_date=e["incident_date"], url=e["poc_url"], tags=_load(e["tags"]))
+        return Hit(**base, report_date=e["incident_date"], url=e["poc_url"], tags=_load(e["tags"]))  # noqa: E501
 
     c = conn.execute("SELECT uid, category_path FROM checklist WHERE id = ?", (ref_id,)).fetchone()
     if c is None:
@@ -152,3 +164,18 @@ def stats(conn: sqlite3.Connection) -> dict:
         "categories": [dict(row) for row in categories],
         "tags": [dict(row) for row in tags],
     }
+
+
+def show(conn: sqlite3.Connection, uid: str, include_holdout: bool = False) -> dict | None:
+    row = conn.execute(
+        """
+        SELECT f.uid, f.title, f.severity, f.body, f.url, r.firm, r.protocol, r.report_date,
+               d.source || ':' || d.external_id AS document
+        FROM findings f JOIN reports r ON r.id = f.report_id JOIN documents d ON d.id = r.document_id
+        WHERE f.uid = ?
+        """,
+        (uid,),
+    ).fetchone()
+    if row is None or (not include_holdout and row["document"] in set(holdout_documents())):
+        return None
+    return dict(row)
