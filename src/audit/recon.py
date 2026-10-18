@@ -18,7 +18,6 @@ from pathlib import Path
 
 import yaml
 
-from src.analysis.callgraph import modifier_names
 from src.compilation.foundry_build import BuildError, build_project
 from src.compilation.project_index import ContractInfo, ProjectIndex, walk
 from src.config import PROJECT_ROOT
@@ -154,6 +153,10 @@ def application_sources(project: Path) -> list[Path]:
 def _code_lines(text: str) -> int:
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
     return sum(1 for line in text.splitlines() if line.strip() and not line.strip().startswith("//"))
+
+
+def modifier_names(function: dict) -> list[str]:
+    return [m.get("modifierName", {}).get("name", "") for m in function.get("modifiers", [])]
 
 
 def _external_calls(function_node: dict) -> list[str]:
