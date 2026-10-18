@@ -21,3 +21,4 @@ tests/fixtures/*/cache/
 data/ml/kb_embeddings.npz
 data/dossiers/
 data/eval/
+data/targets/

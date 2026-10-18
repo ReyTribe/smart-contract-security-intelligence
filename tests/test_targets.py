@@ -1,0 +1,81 @@
+import io
+import json
+import shutil
+import zipfile
+
+import pytest
+
+from src.targets import ingest
+
+
+@pytest.fixture(autouse=True)
+def targets_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest, "TARGETS_ROOT", tmp_path / "targets")
+
+
+def _zip(tmp_path, files: dict[str, str], name="project.zip"):
+    path = tmp_path / name
+    with zipfile.ZipFile(path, "w") as archive:
+        for member, content in files.items():
+            archive.writestr(member, content)
+    return path
+
+
+def test_upload_rejects_path_traversal(tmp_path):
+    bad = _zip(tmp_path, {"../evil.sol": "contract Evil {}"})
+    with pytest.raises(ingest.TargetError, match="unsafe path"):
+        ingest.from_upload(bad)
+
+
+def test_hardhat_project_gets_foundry_config(tmp_path):
+    root = tmp_path / "hh"
+    (root / "contracts").mkdir(parents=True)
+    (root / "hardhat.config.ts").write_text(
+        'export default { solidity: { version: "0.8.24", settings: { viaIR: true } } };')
+    ingest.write_foundry_config(root)
+    config = (root / "foundry.toml").read_text()
+    assert 'src = "contracts"' in config and 'solc_version = "0.8.24"' in config and "via_ir = true" in config
+
+
+def test_project_root_is_the_shallowest_marker(tmp_path):
+    (tmp_path / "repo" / "pkg" / "lib" / "dep").mkdir(parents=True)
+    (tmp_path / "repo" / "pkg" / "foundry.toml").write_text("")
+    (tmp_path / "repo" / "pkg" / "lib" / "dep" / "foundry.toml").write_text("")
+    assert ingest.find_project_root(tmp_path / "repo") == tmp_path / "repo" / "pkg"
+
+
+def test_input_validation():
+    with pytest.raises(ingest.TargetError, match="0x-prefixed"):
+        ingest.from_chain("0x123", "mainnet")
+    with pytest.raises(ingest.TargetError, match="github.com"):
+        ingest.from_github("https://evil.example/repo")
+    with pytest.raises(ingest.TargetError, match="invalid ref"):
+        ingest.from_github("https://github.com/a/b", ref="main; rm -rf /")
+
+
+@pytest.mark.forge
+def test_upload_builds_and_records_target(tmp_path):
+    project = _zip(tmp_path, {
+        "proj/foundry.toml": '[profile.default]\nsrc = "src"\n',
+        "proj/src/Counter.sol": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\ncontract Counter { uint256 public n; function inc() external { n++; } }\n",
+    })
+    target = ingest.from_upload(project, name="counter")
+    assert target.framework == "foundry" and target.build_ok, target.build_log
+    saved = json.loads((ingest.TARGETS_ROOT / target.id / "target.json").read_text())
+    assert saved["root"].endswith("/src/proj") and saved["kind"] == "upload"
+    assert [t.id for t in ingest.list_targets()] == [target.id]
+
+
+def test_infer_remapping_finds_nested_dependency(tmp_path):
+    lib = tmp_path / "src" / "lib" / "aave" / "lib" / "openzeppelin-contracts" / "contracts" / "utils"
+    lib.mkdir(parents=True)
+    (lib / "SafeCast.sol").write_text("library SafeCast {}")
+    scoped = tmp_path / "node_modules" / "@openzeppelin" / "contracts" / "token"
+    scoped.mkdir(parents=True)
+    (scoped / "ERC20.sol").write_text("contract ERC20 {}")
+
+    assert ingest.infer_remapping(tmp_path, "openzeppelin-contracts/contracts/utils/SafeCast.sol") == \
+        "openzeppelin-contracts/=src/lib/aave/lib/openzeppelin-contracts/"
+    assert ingest.infer_remapping(tmp_path, "@openzeppelin/contracts/token/ERC20.sol") == \
+        "@openzeppelin/contracts/=node_modules/@openzeppelin/contracts/"
+    assert ingest.infer_remapping(tmp_path, "missing-lib/x.sol") is None

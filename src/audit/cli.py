@@ -11,6 +11,12 @@ def add_commands(sub) -> None:
     audit = sub.add_parser("audit", help="Automated audit stages")
     audit_sub = audit.add_subparsers(dest="audit_cmd", required=True)
 
+    fetch_cmd = audit_sub.add_parser("fetch", help="Bring a target into data/targets/: repo, address or zip")
+    fetch_cmd.add_argument("source", help="GitHub URL, 0x address, or path to a .zip")
+    fetch_cmd.add_argument("--ref", help="Branch, tag or commit (GitHub)")
+    fetch_cmd.add_argument("--chain", default="mainnet", help="Chain for addresses (forge chain name)")
+    fetch_cmd.add_argument("--no-proxy", action="store_true", help="Do not follow EIP-1967 proxies")
+
     recon_cmd = audit_sub.add_parser("recon", help="Map a codebase and choose specialist families")
     recon_cmd.add_argument("project", help="Path to the project (Foundry layout preferred)")
     recon_cmd.add_argument("--out", help="Directory for audit-map.md/json (default: <project>/.scsi-audit)")
@@ -39,6 +45,24 @@ def add_commands(sub) -> None:
 
 
 def run(args) -> int:
+    if args.audit_cmd == "fetch":
+        from src.targets import ingest
+        try:
+            if args.source.startswith("0x"):
+                target = ingest.from_chain(args.source, args.chain, follow_proxy=not args.no_proxy)
+            elif args.source.endswith(".zip"):
+                target = ingest.from_upload(args.source, Path(args.source).stem)
+            else:
+                target = ingest.from_github(args.source, args.ref)
+        except ingest.TargetError as exc:
+            print(f"fetch failed: {exc}")
+            return 1
+        print(f"target {target.id}: {target.kind} {target.origin} -> {target.root}")
+        print(f"framework {target.framework}, build {'ok' if target.build_ok else 'FAILED'}")
+        for note in target.notes:
+            print(f"  - {note}")
+        return 0 if target.build_ok else 1
+
     if args.audit_cmd == "recon":
         audit_map = recon(args.project, compile_project=not args.no_compile)
         out = Path(args.out) if args.out else Path(args.project) / ".scsi-audit"
