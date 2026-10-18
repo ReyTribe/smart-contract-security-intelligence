@@ -12,27 +12,48 @@ from collections import defaultdict
 from pathlib import Path
 
 
-def entry_points(audit_dir: Path, scope_prefixes: tuple[str, ...] = ()) -> list[str]:
+def _stem(path: str) -> str:
+    return path.rsplit("/", 1)[-1].removesuffix(".sol")
+
+
+def entry_points(audit_dir: Path, scope_prefixes: tuple[str, ...] = ()) -> dict[str, set[str]]:
+    """Entry point -> names of the contracts whose code can implement it."""
     data = json.loads((audit_dir / "audit-map.json").read_text())
-    points = []
+    points: dict[str, set[str]] = {}
     for contract in data["contracts"]:
         if contract["kind"] == "interface" or contract["abstract"]:
             continue
         if scope_prefixes and not contract["path"].startswith(scope_prefixes):
             continue
+        implementers = {contract["name"], _stem(contract["path"]), *contract.get("bases", [])}
         for name in contract.get("entry_points", []):
             function = name.split(" (from ")[0]
-            points.append(f"{contract['path']}:{function}")
-    return sorted(set(points))
+            points[f"{contract['path']}:{function}"] = implementers
+    return points
 
 
 def ledger(audit_dir: Path, scope_prefixes: tuple[str, ...] = ()) -> dict[str, list[str]]:
-    examined: dict[str, list[str]] = defaultdict(list)
+    """
+    A hunter covers an entry point if it examined that function in the
+    contract or in any contract/library it inherits or delegates to by name
+    (CapToken.mint is implemented in Vault/MinterLogic).
+    """
+    examined: dict[tuple[str, str], set[str]] = defaultdict(set)
     for path in sorted((audit_dir / "coverage").glob("*.json")):
         for item in json.loads(path.read_text()):
             file, _, function = str(item).rpartition(":")
-            examined[f"{file}:{function.split('(')[0].strip()}"].append(path.stem)
-    return {point: examined.get(point, []) for point in entry_points(audit_dir, scope_prefixes)}
+            name = function.split("(")[0].strip()
+            examined[(_stem(file), name)].add(path.stem)
+            # Libraries named <Contract>Logic implement the contract's functions.
+            examined[(_stem(file).removesuffix("Logic"), name)].add(path.stem)
+    table = {}
+    for point, implementers in entry_points(audit_dir, scope_prefixes).items():
+        function = point.rsplit(":", 1)[1]
+        hunters: set[str] = set()
+        for contract in implementers:
+            hunters |= examined.get((contract, function), set())
+        table[point] = sorted(hunters)
+    return table
 
 
 def render(table: dict[str, list[str]], minimum: int) -> str:

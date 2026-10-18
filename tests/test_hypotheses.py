@@ -162,3 +162,10 @@ def test_single_hunter_rejection_stands(tmp_path):
                        verdicts=[("k", [{"id": "X1", "verdict": "invalid"}])])
     _, _, merged = build_report(audit, "p")
     assert merged[0].tier == "rejected"
+
+
+def test_location_annotations_are_stripped(tmp_path):
+    item = {**_h("L1", "lst", "Zero reward reverts", "src/A.sol:10"),
+            "locations": ["src/A.sol:201-220 (realizeRestakerInterest)", "lib/x/Rewards.sol (no line)"]}
+    hypotheses, errors = load_hypotheses(_audit_dir(tmp_path, [("lst", [item])]))
+    assert errors == [] and hypotheses[0].locations == ["src/A.sol:201-220"]

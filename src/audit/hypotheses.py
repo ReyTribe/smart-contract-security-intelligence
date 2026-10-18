@@ -30,6 +30,7 @@ CONFIDENCE = {"high", "medium", "low"}
 VERDICTS = {"valid", "invalid", "needs-poc", "duplicate"}
 POC_STATUS = {"confirmed", "failed", "error", "not-attempted"}
 LOCATION_RE = re.compile(r"^[^:\s]+\.(sol|vy|rs|move|cairo|go|ts|js):\d+(-\d+)?$")
+LOCATION_PREFIX_RE = re.compile(r"^[^:\s]+\.(sol|vy|rs|move|cairo|go|ts|js):\d+(-\d+)?")
 
 HYPOTHESIS_FIELDS = {
     "id": str, "family": str, "variant": str, "title": str, "severity": str, "confidence": str,
@@ -121,6 +122,13 @@ def _normalize(item: dict) -> dict:
     for name in ("attack_path", "preconditions", "related_findings", "locations"):
         if isinstance(item.get(name), str):
             item[name] = [item[name]]
+    if isinstance(item.get("locations"), list):
+        # "src/A.sol:12 (in foo)" -> "src/A.sol:12"; drop entries with no line
+        # number as long as at least one usable location remains.
+        cleaned = [m.group(0) for loc in item["locations"] if isinstance(loc, str)
+                   for m in [LOCATION_PREFIX_RE.match(loc.strip())] if m]
+        if cleaned:
+            item["locations"] = list(dict.fromkeys(cleaned))
     return item
 
 
