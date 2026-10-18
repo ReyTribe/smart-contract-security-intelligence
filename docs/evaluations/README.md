@@ -43,3 +43,41 @@ Caveats:
   generic attack ideas, but 7 specialists found M-1 from their cards alone.
 - The contest predates the model's training cutoff, so model-level leakage
   cannot be ruled out.
+
+## 2026-10-18: Sherlock 2025-07 Oku custom order types (1 Medium)
+
+5 in-scope contracts (3,238 LOC in the repo). 14 hunters, including the two new
+Grego-inspired gap hunters (consistency pairs, lifecycle) -> 59 hypotheses
+(28 valid after format normalization) -> 16 after merge -> 2 skeptics -> PoCs.
+
+| Metric | As run | After the contested rule + its PoC |
+|---|---|---|
+| Official finding found (any tier) | 1 / 1 | 1 / 1 |
+| Official finding in reported tiers | 0 / 1 | 1 / 1 |
+| Precision of reported tiers | 0 / 1 | 1 / 2 |
+
+- M-1 (exchange rate truncated in 1e8 units -> min-out 0 for cheap/expensive
+  pairs, filler takes the output): raised independently by 4 hunters
+  (arithmetic, oracle, slippage, gap-consistency). The skeptic rejected it,
+  judging the mildest example (~0.1%) and calling token listing a trusted
+  choice. Under the new rule (>= 3 hunters at medium+ vs one skeptic =
+  contested -> PoC) a PoC was written: PEPE-like token at $0.00001 vs WBTC at
+  $100k, honest oracles, rate = 0, min-out = 0, user loses 100% of a $1,000
+  order; control pair USDC/WETH reverts correctly (`oku-pocs/MTH-H1.t.sol`).
+- Reported but unlisted: DOS-H1 (150-order cap filled by refundable spam blocks
+  all new orders and StopLimit hand-offs), PoC-confirmed (`oku-pocs/DOS-H1.t.sol`);
+  the judge rates it `unclear` because the README names this area and the
+  previous Oku contest already had it.
+- New gap hunters: gap-consistency independently found M-1 and the order-cap
+  DoS; gap-lifecycle found an issue nobody else did (StopLimit direction flip
+  on modify), which the skeptic rejected as intended design per the README.
+- Process fixes from this run: hypothesis format normalization (31 entries
+  were being discarded over capitalization/numeric confidence), evaluation
+  leak closed (a raw sqlite query surfaced the held-out title; kb search/show
+  now exclude holdouts and eval prompts forbid direct DB access), contested
+  findings rule and skeptic guidance (worst realistic case; trust only refutes
+  when the attack needs the trusted party to err).
+
+Caveat: the contested rule was added after seeing that this finding was
+rejected; like the Allbridge disputed-severity rule it needs confirmation on
+the next held-out contest (Cap, 10 Mediums) before it counts.
