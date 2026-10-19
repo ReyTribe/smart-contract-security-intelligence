@@ -1455,3 +1455,93 @@ variants:
     note: >-
       Cream valued yUSD collateral from yUSD's pricePerShare; the attacker shrank yUSD supply and donated
       underlying, doubling pricePerShare, then borrowed ~$130M against the inflated collateral.
+- id: ORC-21
+  name: Optimistic or staked-reporter oracle value consumed before its dispute window has passed
+  severity: high
+  root_cause: >
+    The protocol reads a permissionless-report oracle (Tellor/TellorFlex, UMA-style optimistic feeds,
+    custom staked reporters) with getCurrentValue() or the latest report, so a value submitted moments
+    ago is used immediately. Security depends on disputes, but nothing waits for the dispute window. When
+    the reporter's stake is smaller than the value the protocol will lend or liquidate on the reported
+    price, anyone can stake, report an arbitrary price and act on it in the next transaction. The opposite
+    misuse also occurs: callers choose old values via getDataBefore without a freshness bound.
+  preconditions:
+  - >-
+    Oracle accepts reports from anyone who posts a stake (or bond) and relies on later disputes to remove
+    bad values.
+  - >-
+    Protocol consumes the newest value with no minimum age, or with an age bound shorter than the dispute
+    period.
+  - >-
+    Value that can be borrowed, minted or liquidated on that price exceeds the reporter stake that would
+    be slashed.
+  code_signals:
+  - >-
+    ITellor(oracle).getCurrentValue(queryId) / retrieveData(queryId, latestTimestamp) inside price() or
+    fetchPrice()
+  - >-
+    TellorFlex queryId for a long-tail asset (wALBT) whose reporter stake requirement is a flat few hundred
+    TRB
+  - >-
+    getDataBefore(queryId, block.timestamp) with no subtraction of a dispute buffer (e.g. 15-20 minutes)
+    and no maxAge check
+  - >-
+    price cached on read (updatePrice) and used by both borrow and liquidate paths in the same block as
+    the report
+  questions:
+  - >-
+    Does the protocol read the latest report or a value at least one dispute period old (getDataBefore(now
+    - buffer))?
+  - >-
+    What stake does a reporter need for this queryId, and how does it compare to the borrow capacity a
+    manipulated price unlocks?
+  - Is there a maximum age as well as a minimum age, so callers cannot replay an old favourable value?
+  - >-
+    Is the permissionless oracle cross-checked against another source (Chainlink, TWAP) with a deviation
+    bound before use?
+  invariant: >
+    A price used to value collateral or debt has survived its dispute window, is not older than the allowed
+    staleness, and the cost of corrupting it (slashable stake) exceeds the value it can move.
+  false_positive_guards:
+  - >-
+    The value is read with getDataBefore(queryId, block.timestamp - disputeBuffer) and checked against
+    a max-age bound.
+  - >-
+    The oracle is only a fallback, used when the primary feed fails and bounded by the primary's last
+    good price.
+  exploit_scenario: >
+    An attacker stakes the minimum TRB, submits an extremely high wALBT price and in the next transaction
+    deposits a little wALBT into a Bonq trove to mint ~100M BEUR. A second report with a near-zero price
+    then lets them liquidate other users' wALBT troves.
+  poc_recipe:
+  - >-
+    Fork the chain; fund an account with the reporter stake and call the oracle's submitValue for the
+    collateral queryId with an inflated price.
+  - >-
+    In the same block (or next), open a position using a small amount of the collateral and borrow the
+    maximum.
+  - >-
+    Assert borrowed value exceeds collateral market value by orders of magnitude and exceeds the slashable
+    stake.
+  - Repeat with a deflated price and assert healthy positions become liquidatable.
+  fix: >
+    Read values only after the dispute window (getDataBefore(now - buffer)) and reject values older than
+    a max age. Require the reporter stake per feed to exceed what a bad price could extract (or cap borrowing
+    per collateral accordingly), and cross-check against an independent feed with a deviation circuit
+    breaker.
+  protocol_types:
+  - cdp-stablecoin
+  - lending
+  - liquid-stablecoin
+  examples:
+  - defihacklabs:20230202:- BonqDAO
+  - code4rena:2023-02-ethos-findings:0:3:M-01
+  - x23:x23:748:133:tellor-caller-may-use-older-values
+  - sherlock:2023-06-tokemak-judging:0:25:M-10
+  - sherlock:2023-06-tokemak-judging:0:16:M-1
+  incidents:
+  - uid: defihacklabs:20230202:- BonqDAO
+    note: >-
+      BonqDAO priced wALBT from the newest TellorFlex report with no dispute-window delay, while a reporter
+      stake was far smaller than the borrowing it unlocked; read values only after the dispute buffer
+      and bound borrowing by the slashable stake (~$88M).

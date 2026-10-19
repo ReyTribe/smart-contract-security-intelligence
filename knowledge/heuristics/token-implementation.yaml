@@ -1356,6 +1356,9 @@ variants:
     fee counter incremented on transfers out of the pair (including skim(pair) self-transfers) and later
     burned from the pair by a public distributeFee()
   - _transfer burning a share of the pair's balance on every call, including zero-value transfers
+  - >-
+    _reflectFee(rFee, tFee) charged on self-transfers (from == to) or excluded-account transfers, so looping
+    transfer(self, balance) keeps lowering currentRate and growing balanceOf(pair) above its reserve
   questions:
   - >-
     Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
@@ -1451,6 +1454,9 @@ variants:
     pairs repeatedly re-credits them?
   - >-
     Can a fee accrual that is later debited from the pair be inflated by transfers the pair makes to itself?
+  - >-
+    Do excludeFromReward/includeInReward or transfers touching excluded accounts shift rSupply/tSupply
+    so that non-excluded balances, including the pair's, jump without a transfer to them?
   invariant: >
     Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
     its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
@@ -1572,6 +1578,12 @@ variants:
   - defihacklabs:20221207:- AES (Deflationary token)
   - defihacklabs:20221020:HEALTH
   - defihacklabs:20221018:PLTD
+  - defihacklabs:20230621:BUNN
+  - defihacklabs:20230509:MCC
+  - defihacklabs:20230509:HODL
+  - defihacklabs:20230419:OLIFE
+  - x23:x23:511:5:critical-4-significant-impact-on-market-price
+  - x23:x23:511:3:critical-2-excluding-from-rewards-logic-is-corrupted
   incidents:
   - uid: defihacklabs:20260930:SKYDAO
     note: >-
@@ -1809,3 +1821,103 @@ variants:
     note: >-
       PLTD's transfer path into the pair debited the pair's own balance; a transfer sized from the pair
       balance followed by skim left the pair nearly empty of PLTD so a sell drained its USDT.
+  - uid: defihacklabs:20230621:BUNN
+    note: >-
+      BUNN's reflection pair was not excluded from rewards, so a holder-driven reflection-rate drop raised
+      balanceOf(pair) above its reserve and the surplus was taken through skim/swap (~52 BNB).
+  - uid: defihacklabs:20230509:MCC
+    note: >-
+      MultiChainCapital's reflection token let a flash-funded holder call deliver() to lower the rate,
+      inflating the non-excluded pair's balance over its reserve for a profitable swap (~10 ETH).
+  - uid: defihacklabs:20230509:HODL
+    note: >-
+      HODLCapital repeated the MCC pattern: public deliver() on a reflection token whose pair received
+      reflections created a skimmable pair surplus (~2.3 ETH).
+  - uid: defihacklabs:20230419:OLIFE
+    note: >-
+      OLIFE charged the reflection fee on repeated self-transfers and exposed deliver(), and its pair
+      was not excluded, so the rate drop inflated balanceOf(pair) beyond reserve and the surplus was swapped
+      out (~32 WBNB).
+- id: TKN-18
+  name: >-
+    Rebasing token's rebasing/non-rebasing mode switch (lazy code-detected migration, opt-out, supply
+    change) misconverts balances or supply totals
+  severity: high
+  root_cause: >
+    OUSD-derived rebasing tokens (USDs, OUSD forks) store balances as credits and treat EOAs as rebasing
+    and contracts as non-rebasing by default. Instead of an explicit opt-out, the switch happens lazily
+    in _isNonRebasingAccount / _ensureRebasingMigration on the next transfer when address.code.length
+    > 0. An address that held credits as a codeless account (counterfactual Safe, CREATE2 address funded
+    before deployment) and later gains code is migrated without converting its credits at the current
+    creditsPerToken. Its balance is re-read at a non-rebasing rate of 1 (or a stale per-account rate),
+    inflating it, and nonRebasingSupply/rebasingCredits are adjusted inconsistently.
+  preconditions:
+  - Token keeps credits and a global rebasingCreditsPerToken that differs from 1 after rebases.
+  - >-
+    Non-rebasing status is inferred from code size at transfer time rather than set by an explicit opt-in
+    or opt-out call.
+  - An attacker can fund an address before deploying code to it (CREATE2, counterfactual wallet).
+  code_signals:
+  - >-
+    _isNonRebasingAccount(account) { if (Address.isContract(account) && rebaseState[account] == NotSet)
+    _ensureRebasingMigration(account); }
+  - >-
+    nonRebasingCreditsPerToken[account] == 0 treated as 'not migrated', then set to 1 while _creditBalances[account]
+    keeps rebasing credits
+  - >-
+    balanceOf(account) = creditBalances[account] * 1e18 / _creditsPerToken(account) with a per-account
+    rate written lazily
+  - >-
+    migration path updates nonRebasingSupply by the new balanceOf instead of converting credits at the
+    current rate
+  questions:
+  - >-
+    Can an account change rebasing mode without an explicit call, for example because code was deployed
+    at its address?
+  - >-
+    Does migration convert existing credits at the current rebasingCreditsPerToken before switching the
+    per-account rate?
+  - >-
+    Is balanceOf(account) the same immediately before and after the migration step, and is that tested
+    for counterfactual addresses?
+  - >-
+    When totalSupply changes through a rebase, are opted-out (fixed-rate) balances and nonRebasingSupply
+    kept consistent, so no balance can exceed totalSupply?
+  invariant: >
+    Changing an account's rebasing mode never changes balanceOf(account), and the sum of balances stays
+    equal to totalSupply.
+  false_positive_guards:
+  - >-
+    Rebasing mode changes only through explicit rebaseOptIn/rebaseOptOut, which convert credits at the
+    current rate.
+  - >-
+    Migration asserts balanceOf is unchanged and adjusts nonRebasingSupply and rebasingCredits symmetrically.
+  exploit_scenario: >
+    An attacker sends 11 USDs to a predicted Gnosis Safe address while it has no code and then deploys
+    the Safe. Its first transfer triggers the non-rebasing migration, which reinterprets the stored credits
+    at rate 1 and inflates the Safe's balance by roughly the accumulated rebase factor. The attacker then
+    sells the inflated USDs (~309K minted from nothing).
+  poc_recipe:
+  - Fork after several rebases so rebasingCreditsPerToken != 1e18.
+  - Transfer tokens to a CREATE2-predicted address and record balanceOf.
+  - >-
+    Deploy code at the address (vm.etch in tests) and make it transfer 1 wei; assert balanceOf after equals
+    before minus 1.
+  - Assert totalSupply equals the sum of balances across the migrated and normal accounts.
+  fix: >
+    Migrate explicitly via rebaseOptOut/rebaseOptIn, or convert credits to the non-rebasing representation
+    at the current rate during lazy migration (credits * 1e18 / rebasingCreditsPerToken), updating supply
+    totals symmetrically. Add a balance-preservation assertion to every mode switch.
+  protocol_types:
+  - stablecoin
+  - rebasing-token
+  - yield-token
+  examples:
+  - defihacklabs:20230203:- Spherax USDs
+  - x23:x23:91:9:ousd-total-supply-can-be-arbitrary-even-smaller-than-user-balances
+  incidents:
+  - uid: defihacklabs:20230203:- Spherax USDs
+    note: >-
+      Spherax USDs migrated a codeless-then-deployed address to non-rebasing mode lazily without converting
+      its credits at the current rate, so the account's balance was re-read inflated (~309k USDs); check
+      that every rebasing-mode switch preserves balanceOf.

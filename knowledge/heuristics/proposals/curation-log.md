@@ -59,3 +59,15 @@ liquid-staking-restaking LST-15 -> VLT-19.
   safety check while being written and the partial file was deleted; it was not
   retried in another form. Its incidents remain in the knowledge bank (searchable,
   with PoC code) but are not linked from any card.
+
+### New candidates from batches 13, 14 and 16
+
+Every cited uid was checked with `kb show`. Validation: `kb heuristics validate` gives 0 errors and
+0 warnings for every family. `curated: true` added to exploits-10, -12 ... -17.
+
+| # | Batch | Family | Candidate | Decision |
+|---|-------|--------|-----------|----------|
+| 1 | 13 | token-implementation | Reflection-token rate change inflates the AMM pair's balance above its reserve | **Sharpen of TKN-17**. TKN-17 already covers a mutable balance-scaling factor, deliver() with a non-excluded pair and tax credits to the pair outside swap(); the root cause (token-side logic moves balanceOf(pair) away from the reserve without a pair trade) is the same. Added BUNN, MCC, HODL, OLIFE and the two FidoMeta findings as examples, 4 incident notes, +1 signal (reflection fee on self/excluded transfers), +1 question (exclude/include reward shifts) |
+| 2 | 14 | oracle | Optimistic / staked-reporter oracle value consumed before its dispute window | **New ORC-21**. No oracle variant covers dispute windows or reporter-stake economics (ORC-04/05 are freshness only, ORC-15 is a caller-chosen oracle). Examples: BonqDAO, Ethos M-01, Threshold (x23) TellorCaller, Tokemak M-10 and M-1 |
+| 3 | 14 | token-implementation | Rebasing token's lazy mode migration misconverts a balance | **New TKN-18**, name broadened to rebasing/non-rebasing mode switches (lazy migration, opt-out, supply change) so the OUSD opted-out-balance finding fits as the second example; +1 question on opted-out balances during a rebase. LOG-18 (migrations between contracts) and TKI-08 (integrators of rebasing tokens) are different root causes |
+| 4 | 16 | slippage-swaps | Same-asset swap (tokenIn == tokenOut) accepted | **New SWP-21**. TKN-05 is a token-level self-transfer and LOG-02/LOG-09 are generic. Examples: MonoX, Aqualis M-03 (fee-charging no-op stable swap), Kekotron L-05. Hacken Dirol info finding (wrong error type) not cited |
