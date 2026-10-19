@@ -14,6 +14,7 @@ get a PoC-backed report. Status as of 2026-10-19.
 - [x] Exploit distillation: 302 incidents (2025-26) sharpened 225 variants and added 9 new ones
 
 **Auditor**
+- [x] Deterministic static analysis (Aderyn + Slither) as per-family evidence (2026-10-20)
 - [x] Recon (forge build + AST, entry points, structural signals, specialist plan)
 - [x] Family hunters + gap hunters (business logic, economic, consistency, lifecycle) + coverage ledger
 - [x] Merge, skeptics (worst-case grading, disputed/contested rules, secondary-claim split), PoCs, tiered report
@@ -47,7 +48,11 @@ get a PoC-backed report. Status as of 2026-10-19.
 6. **Beyond Solidity**: the node-client-offchain card covers Go/Rust chain
    code; recon and PoC phases need non-Foundry equivalents (go test, cargo
    test, simapp/ABCI harnesses) before such targets can be audited end to end.
-7. **Knowledge refresh**: scheduled `scsi kb sync` + exploit download, with
+7. **Verification depth**: Halmos symbolic checks for arithmetic and invariant
+   properties next to the Foundry fuzzer; Echidna as a second fuzzer.
+8. **Benchmark accounting**: record time, agent count and token usage per run
+   next to recall/precision, so changes can be judged on cost as well as quality.
+9. **Knowledge refresh**: scheduled `scsi kb sync` + exploit download, with
    new incidents queued for distillation automatically.
 
 ## Principles

@@ -42,7 +42,11 @@ specialists). Read `audit-map.md`. If the build failed, recon is text-only:
 fix the build (missing `forge install`, remappings) and rerun.
 Then make the fuzz/PoC workspace once:
 `rsync -a --exclude .scsi-audit "PROJECT/" "AUDIT/workspace/"` and check
-`forge build` passes there.
+`forge build` passes there. Then run the deterministic analyzers on that copy:
+`SCSI audit analyze "AUDIT" --scope <in-scope prefixes> --src <source folder>`
+(Aderyn and Slither, whichever are installed). It writes `AUDIT/static-signals.md`:
+detector hits grouped by the family that should check them. They are evidence
+for the hunters, never findings by themselves.
 
 ## Phase 2: system map (parallel mappers)
 
@@ -129,26 +133,30 @@ Hunter prompt (fill the placeholders):
 > 1. Read `{AUDIT}/context.md`, `{AUDIT}/invariants.json` and `{AUDIT}/system-map.md`
 >    (what every function does, who can call it, what it assumes). The map
 >    orients you; it is not evidence: read the code before claiming anything.
-> 2. Read your knowledge: `knowledge/heuristics/{FAMILY}.yaml` (variants with
+> 2. Read the section for your family in `{AUDIT}/static-signals.md` (if it exists):
+>    deterministic detector hits. Check every high/medium one against the code; a
+>    detector hit becomes a hypothesis only with a concrete attack path, and most are
+>    noise or intended behaviour. Mention the ones you dismissed and why in your reply.
+> 3. Read your knowledge: `knowledge/heuristics/{FAMILY}.yaml` (variants with
 >    code signals, questions, false-positive guards, PoC recipe and real
 >    `incidents`). Gap hunters: no file; use the invariants.
-> 3. Read every in-scope function relevant to your family (start with the
+> 4. Read every in-scope function relevant to your family (start with the
 >    trigger hits, the hot spots and functions whose notes touch your family's
 >    concerns, then follow calls).
-> 4. For each variant: decide whether its preconditions exist; if so, answer
+> 5. For each variant: decide whether its preconditions exist; if so, answer
 >    every question against the code with file:line evidence; apply each
 >    false-positive guard. For each assumption in the map that touches your
 >    family, ask whether an attacker can make it false. Search for analogous
 >    past bugs when useful: `.venv/bin/scsi kb search "<terms>" -n 8` (findings
 >    and exploits) and cite matching uids in related_findings.
-> 5. Report a hypothesis only with a concrete attack path an attacker could
+> 6. Report a hypothesis only with a concrete attack path an attacker could
 >    execute under realistic assumptions. Do not report: centralization risks
 >    of trusted roles (unless docs promise limits), best-practice/gas items,
 >    issues requiring a trusted admin to act maliciously, or anything you
 >    could not tie to specific lines.
-> 6. One root cause per hypothesis. A second, distinct problem you notice is
+> 7. One root cause per hypothesis. A second, distinct problem you notice is
 >    its own hypothesis, never a side remark (side remarks die with the main claim).
-> 7. Write `{AUDIT}/hypotheses/{FAMILY}.json`: a JSON list (possibly empty) of objects
+> 8. Write `{AUDIT}/hypotheses/{FAMILY}.json`: a JSON list (possibly empty) of objects
 >    with exactly these fields: `id` ("{PREFIX}-H1", ...), `family` ("{FAMILY}"),
 >    `variant` (card id like "VLT-03", or "novel"), `title`, `severity`
 >    (critical|high|medium|low|info), `confidence` (high|medium|low), `locations`
@@ -156,9 +164,9 @@ Hunter prompt (fill the placeholders):
 >    `attack_path` (ordered steps), `preconditions` (list), `impact`, `poc_plan`
 >    (how a Foundry test would prove it), `related_findings` (uids, may be empty),
 >    and `recommendation` (the concrete fix, one or two sentences).
-> 8. Write `{AUDIT}/coverage/{FAMILY}.json`: a JSON list of "path:function" for
+> 9. Write `{AUDIT}/coverage/{FAMILY}.json`: a JSON list of "path:function" for
 >    every in-scope function you actually examined.
-> 9. Do not modify the target codebase. Reply with one line per hypothesis
+> 10. Do not modify the target codebase. Reply with one line per hypothesis
 >    (id, severity, title) and anything that blocked you.
 
 Family prefixes are in `src/scsi/knowledge/heuristics.py` (`PREFIX`); gap
@@ -237,7 +245,9 @@ For each batch launch a skeptic with:
 > Do not modify the target codebase.
 
 Every hypothesis rated high or critical by any hunter also gets a SECOND,
-independent skeptic (another agent, same prompt, its own batch file). One
+independent skeptic (another agent, same prompt, its own batch file), run on a
+different model when one is available (Agent `model` parameter), so the two
+reviews do not share the same blind spots. One
 reviewer must not kill the most important findings alone: `audit report`
 keeps a finding alive unless every review refutes it.
 

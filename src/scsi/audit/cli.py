@@ -39,6 +39,12 @@ def add_commands(sub) -> None:
     cov_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
     cov_cmd.add_argument("--min", type=int, default=2, help="Minimum hunters per entry point")
 
+    analyze_cmd = audit_sub.add_parser("analyze", help="Run Aderyn/Slither on AUDIT/workspace -> static-signals.md")
+    analyze_cmd.add_argument("audit_dir")
+    analyze_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
+    analyze_cmd.add_argument("--src", default=None, help="Source folder for Aderyn (e.g. contracts)")
+    analyze_cmd.add_argument("--tools", nargs="*", default=["aderyn", "slither"])
+
     map_cmd = audit_sub.add_parser("map", help="Validate mapper notes + invariant ledger, write system-map.md")
     map_cmd.add_argument("audit_dir")
     map_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
@@ -118,6 +124,16 @@ def run(args) -> int:
         from scsi.audit.coverage import ledger, render
         table = ledger(Path(args.audit_dir), tuple(args.scope))
         print(render(table, args.min))
+        return 0
+
+    if args.audit_cmd == "analyze":
+        from scsi.audit import static
+        audit_dir = Path(args.audit_dir)
+        signals, notes = static.analyze(audit_dir, tuple(args.scope), args.src, tuple(args.tools))
+        (audit_dir / "static-signals.md").write_text(static.render(signals, notes), encoding="utf-8")
+        for note in notes:
+            print(note)
+        print(f"wrote {audit_dir / 'static-signals.md'} ({len(signals)} signals)")
         return 0
 
     if args.audit_cmd == "map":

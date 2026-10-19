@@ -22,6 +22,7 @@ scsi = "scsi.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+analysis = ["slither-analyzer>=0.11"]  # plus Aderyn (cargo/brew) on PATH
 ml = [
   "numpy>=1.26",
   "torch>=2.2",

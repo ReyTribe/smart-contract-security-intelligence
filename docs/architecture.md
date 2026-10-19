@@ -103,3 +103,37 @@ this, and the validator rejects any card that cites them.
 Held-out Sherlock contests are audited in evaluation mode (no retrieval of
 anything published on or after the contest) and scored against the official
 findings by an independent judge agent. Results: `docs/evaluations/`.
+
+## Mapping to a reference multi-agent auditor design
+
+A common reference design for AI auditors ("ingestion -> recon -> system map ->
+skill router -> specialist agents -> correlator -> red team -> Foundry /
+Echidna / Halmos -> verification -> report", with skills, knowledge and tools
+kept separate) maps onto SCSI like this:
+
+| Reference component | SCSI implementation |
+|---|---|
+| Ingestion (GitHub, zip, address) | `src/scsi/targets/ingest.py` (clone + submodule repair, Sourcify/Etherscan + proxy following, safe zip), build preparation for Foundry/Hardhat |
+| Recon engine, system map | `scsi audit recon` (forge AST: contracts, entry points, modifiers, structural signals) + mapper agents (`map/*.json` -> `system-map.md`, every entry point explained) |
+| Deterministic static analysis | `scsi audit analyze`: Aderyn and Slither on the workspace copy -> `static-signals.md`, routed per family as evidence (never reported directly) |
+| Skill router | recon's specialist plan (card triggers + structural signals + protocol category) adjusted by the orchestrator from context |
+| Skills (how to investigate) | `knowledge/heuristics/<family>.yaml`: specialist brief, variants with code signals, questions, false-positive guards, PoC recipe (31 families, 572 variants); orchestration in `.claude/skills/scsi-audit/SKILL.md` |
+| Knowledge (what is known) | `scsi kb`: SQLite bank of ~42k audit findings, ~900 exploits with PoC code, checklists; cards cite it by uid |
+| Tools (what can be measured) | forge (build, AST, invariant fuzzing, PoCs), Aderyn, Slither |
+| Specialist agents | one hunter per family + gap hunters (business logic, economic, consistency, lifecycle, coverage) |
+| Finding correlator | `scsi audit merge` (dedup, consensus) + chainer agent |
+| Red team / attack | economic gap hunter, chainer, PoC writers |
+| Verification | skeptics (two, on different models, for high/critical), invariant fuzzer, Foundry PoCs; tiers in `scsi audit report` |
+| Report engine | `scsi audit report` (Markdown, JSON, PDF) |
+| Benchmarks | held-out contests in `docs/evaluations` with discovery / reported recall and precision |
+| Dashboard | Next.js workbench (`frontend/`), API in `src/scsi/web` |
+
+Deliberate differences: the repository uses one Python package (`src/scsi`)
+plus `frontend/` instead of an `apps/` + `engine/` split (same separation of
+concerns, less churn); SQLite and files instead of Postgres/Redis because the
+system is local-first; no fine-tuning, matching the advice to prove the
+architecture with skills + retrieval + evaluation first.
+
+Not yet built: symbolic execution (Halmos) for arithmetic and invariant
+properties; per-run cost/time/token accounting in the benchmarks; Echidna as a
+second fuzzer; non-EVM verification; live (on-chain) monitoring.
