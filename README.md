@@ -41,7 +41,17 @@ python -m src.cli.main kb heuristics show VLT-01
 
 Rebuilding the distilled layer: `kb dedup`, `kb cluster`, `kb dossier <family>`,
 then cards are written per family (see knowledge/heuristics/README.md) and checked
-with `kb heuristics validate`.
+with `kb heuristics validate` (examples must exist in the bank and must not come
+from a held-out contest).
+
+Real exploits feed the cards too: `kb sync` loads DeFiHackLabs incidents and
+`kb exploits` downloads each one's Foundry PoC (`kb show defihacklabs:<date>:<name>`
+prints both). Distiller agents turn batches of incidents into defensive proposals
+(`knowledge/heuristics/proposals/exploits-NN.yaml`: sharpen an existing variant, or
+propose a new one), `kb heuristics apply-proposals` merges the sharpen entries (the
+incident becomes an example plus an `incidents` note), and a curator turns new
+candidates into variants (`proposals/curation-log.md`). Current state: 31 families,
+569 variants; 302 incidents from 2025-26 distilled.
 
 ## Web app
 
