@@ -24,6 +24,18 @@
    "external_id": "2025-11-megapot",
    "repo": "code-423n4/2025-11-megapot",
    "before": "2025-11-03"
+  },
+  {
+   "source": "code4rena",
+   "external_id": "2025-11-merkl",
+   "repo": "code-423n4/2025-11-merkl",
+   "before": "2025-11-25"
+  },
+  {
+   "source": "code4rena",
+   "external_id": "2025-10-covenant",
+   "repo": "code-423n4/2025-10-covenant",
+   "before": "2025-10-01"
   }
  ]
 }
