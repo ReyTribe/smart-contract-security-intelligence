@@ -1,0 +1,6 @@
+{
+ "id": "FZ-H3",
+ "status": "confirmed",
+ "test": "test/scsi/FZ-H3.t.sol",
+ "notes": "PASS. Found by JackpotCalcSwapInvariants (INV-04 tier info missing, INV-13 past payouts changed). Owner swap to an identically configured calculator: a settled 53,040 USDC jackpot pays 0 (ticket burned), and the in-flight drawing settles with all tier payouts 0. Run: forge test --match-path test/scsi/FZ-H3.t.sol (from .scsi-audit/workspace)."
+}

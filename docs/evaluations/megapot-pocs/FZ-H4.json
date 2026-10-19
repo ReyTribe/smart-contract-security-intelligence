@@ -1,0 +1,6 @@
+{
+ "id": "FZ-H4",
+ "status": "confirmed",
+ "test": "test/scsi/FZ-H4.t.sol",
+ "notes": "PASS. Shrunk from JackpotAdminNoRefFeeInvariants::invariant_INV01_solvency (buy, runJackpot, enableEmergencyMode, emergencyRefund, settle). LP claim value 170,198.02 USDC vs balance 169,998.02 USDC; the third LP's emergencyWithdrawLP reverts. Run: forge test --match-path test/scsi/FZ-H4.t.sol (from .scsi-audit/workspace)."
+}

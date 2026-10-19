@@ -1,0 +1,6 @@
+{
+ "id": "FZ-H1",
+ "status": "confirmed",
+ "test": "test/scsi/FZ-H1.t.sol",
+ "notes": "PASS. Shrunk from JackpotCapInvariants::invariant_INV08 (buyTickets, lpDeposit fill-to-cap, runJackpot, settle). Real Jackpot/LPManager/NFT/GuaranteedMinimumPayoutCalculator with ScaledEntropyProviderMock (test-suite params: N=30, $1 tickets, edge 30%, reserve 20%, governancePoolCap 100M). Asserts bonusballMax 226, the bonusball-226 purchase panics 0x11, and the settlement callback with bonusball 226 panics while 225 settles. Same root cause as MTH-H1. Run: forge test --match-path test/scsi/FZ-H1.t.sol (from .scsi-audit/workspace)."
+}

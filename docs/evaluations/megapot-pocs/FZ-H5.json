@@ -1,0 +1,6 @@
+{
+ "id": "FZ-H5",
+ "status": "confirmed",
+ "test": "test/scsi/FZ-H5.t.sol",
+ "notes": "PASS. Shrunk from BridgeAdminInvariants::invariant_INV17_bridge_retains_nothing (setTicketPrice, bridge buy). 5 USDC stranded and a 5 USDC allowance left on a 5-ticket buy after the price goes 1 -> 2; bridge buys revert after the price goes to 0.5. Run: forge test --match-path test/scsi/FZ-H5.t.sol (from .scsi-audit/workspace)."
+}

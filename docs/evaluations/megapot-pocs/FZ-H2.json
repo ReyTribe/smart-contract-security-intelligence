@@ -1,0 +1,6 @@
+{
+ "id": "FZ-H2",
+ "status": "confirmed",
+ "test": "test/scsi/FZ-H2.t.sol",
+ "notes": "PASS. Shrunk from JackpotAdminInvariants::invariant_INV01_solvency (buy referred tickets, enableEmergencyMode, setReferralFee, refund). The PoC shows the last LP's emergencyWithdrawLP reverting after referralFee 6.5% -> 0. Run: forge test --match-path test/scsi/FZ-H2.t.sol (from .scsi-audit/workspace)."
+}
