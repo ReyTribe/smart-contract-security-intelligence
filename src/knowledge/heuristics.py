@@ -7,6 +7,7 @@ they are written by reading family dossiers and are reviewed like code.
 `validate` enforces the schema and checks every cited finding exists.
 """
 
+import json
 import re
 import sqlite3
 from dataclasses import dataclass, field
@@ -126,6 +127,11 @@ def validate(family: str, conn: sqlite3.Connection | None = None) -> Report:
                     if isinstance(item, dict) and isinstance(item.get("uid"), str))
     report.variants = len(ids)
 
+    holdout = _holdout_prefixes()
+    for where, uid in uids:
+        if uid.startswith(holdout):
+            report.errors.append(f"{where}: example comes from a held-out evaluation contest: {uid}")
+
     if conn is not None and uids:
         marks = ",".join("?" * len(uids))
         params = [uid for _, uid in uids]
@@ -141,6 +147,15 @@ def validate(family: str, conn: sqlite3.Connection | None = None) -> Report:
             elif known[uid] is not None:
                 report.warnings.append(f"{where}: example is a duplicate finding: {uid}")
     return report
+
+
+def _holdout_prefixes() -> tuple[str, ...]:
+    """uid prefixes of contests reserved for evaluation (knowledge/families/holdout.json)."""
+    path = FAMILIES_FILE.parent / "holdout.json"
+    if not path.exists():
+        return ()
+    documents = json.loads(path.read_text(encoding="utf-8")).get("documents", [])
+    return tuple(f"{doc['source']}:{doc['external_id']}:" for doc in documents)
 
 
 def iter_variants(families: list[str] | None = None):

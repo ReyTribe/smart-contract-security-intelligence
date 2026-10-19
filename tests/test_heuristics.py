@@ -72,6 +72,13 @@ def test_apply_proposals_sharpens_variant_idempotently(tmp_path, monkeypatch):
     assert proposals.apply([proposal]).already == 1
 
 
+def test_holdout_examples_are_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(heuristics, "_holdout_prefixes", lambda: ("sherlock:2025-07-cap-judging:",))
+    _write(tmp_path, monkeypatch, _family(examples=["u1", "sherlock:2025-07-cap-judging:0:1:M-1"]))
+    errors = heuristics.validate("signatures-and-proofs").errors
+    assert any("held-out" in e for e in errors)
+
+
 def test_validator_catches_schema_and_evidence_problems(tmp_path, monkeypatch):
     _write(tmp_path, monkeypatch, _family(id="X-1", severity="severe", questions=["Check it", "a?", "b?"],
                                           examples=["u1", "missing"], fix=""))
