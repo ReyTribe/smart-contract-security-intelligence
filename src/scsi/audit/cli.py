@@ -46,6 +46,7 @@ def add_commands(sub) -> None:
     report_cmd = audit_sub.add_parser("report", help="Apply verdicts and PoC results, write report.md")
     report_cmd.add_argument("audit_dir")
     report_cmd.add_argument("--project-name", default=None)
+    report_cmd.add_argument("--pdf", action="store_true", help="Also write report.pdf (needs headless Chrome)")
 
 
 def run(args) -> int:
@@ -143,5 +144,12 @@ def run(args) -> int:
         for h in merged:
             tiers[h.tier] = tiers.get(h.tier, 0) + 1
         print(f"report: {tiers}. Wrote {audit_dir / 'report.md'}")
+        if args.pdf:
+            from scsi.audit import pdf
+            try:
+                (audit_dir / "report.pdf").write_bytes(pdf.to_pdf(pdf.to_html(text, name)))
+                print(f"wrote {audit_dir / 'report.pdf'}")
+            except pdf.PdfUnavailable as exc:
+                print(f"! PDF not written: {exc}")
         return 1 if errors else 0
     return 1

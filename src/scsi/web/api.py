@@ -20,7 +20,7 @@ from pathlib import Path
 
 import yaml
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -396,6 +396,23 @@ def run_report_markdown(run_id: str) -> str:
         raise HTTPException(404, "no findings yet")
     report, _, _ = build_report(run.audit_dir, run.label)
     return report
+
+
+@app.get("/api/runs/{run_id}/report.pdf")
+def run_report_pdf(run_id: str) -> Response:
+    from scsi.audit import pdf
+
+    run = _run_or_404(run_id)
+    if not (run.audit_dir / "hypotheses").exists():
+        raise HTTPException(404, "no findings yet")
+    report, _, _ = build_report(run.audit_dir, run.label)
+    html = pdf.to_html(report, run.label, f"SCSI security review, run {run.id}")
+    try:
+        data = pdf.to_pdf(html)
+    except pdf.PdfUnavailable as exc:
+        raise HTTPException(501, f"PDF export unavailable: {exc}") from None
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{run.id}-report.pdf"'})
 
 
 @app.get("/api/runs/{run_id}/report.json")
