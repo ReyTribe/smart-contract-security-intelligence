@@ -420,6 +420,9 @@ variants:
   - two allowance sources where the first insufficient one reverts instead of falling back
   - _allowed[msg.sender][to] = _allowed[msg.sender][to].sub(value) after _transfer(from, to, value)
   - 'transferFrom: if (msg.sender == taxWallet) skip _spendAllowance'
+  - >-
+    burnFrom(account, amount) { uint256 a = allowance(msg.sender, account) - amount; _approve(account,
+    msg.sender, a); } (owner/spender arguments swapped)
   questions:
   - >-
     On every path that moves tokens of `from` on behalf of msg.sender, which storage write reduces msg.sender's
@@ -433,6 +436,9 @@ variants:
   - >-
     Does any address (tax wallet, marketing, router) get an allowance bypass in transferFrom, and can
     it reach the AMM pair's balance?
+  - >-
+    In burnFrom / transferFrom, is the allowance read and written as allowance[owner=account][spender=msg.sender],
+    with the arguments in the same order on both sides?
   invariant: >
     The total amount a spender can move from an owner never exceeds the sum of allowances the owner granted,
     in the units the owner approved.
@@ -440,6 +446,7 @@ variants:
   - >-
     The allowance is type(uint256).max and the token documents infinite-approval semantics (OZ v5 behaviour).
   - The path is restricted to a trusted contract that cannot be directed by the spender.
+  - Uses OZ _spendAllowance(account, _msgSender(), amount).
   exploit_scenario: >
     A token's transferFrom checks allowance >= amount but never subtracts it. A DEX router holding a 1-token
     approval from Alice (or an attacker Alice approved for 1 token) calls transferFrom repeatedly and
@@ -462,6 +469,7 @@ variants:
   - code4rena:2021-08-notional-findings:0:12:M-03
   - defihacklabs:20250428:tcdp
   - defihacklabs:20250128:MCAI
+  - defihacklabs:20230505:DEI
   incidents:
   - uid: defihacklabs:20250428:tcdp
     note: >-
@@ -472,6 +480,11 @@ variants:
       MCAI let the tax wallet call transferFrom without allowance, so it pulled 99.99% of MCAI from the
       pair, synced, and sold for 12 WETH. An allowance bypass for a privileged address is a backdoor even
       when not used by insiders.
+  - uid: defihacklabs:20230505:DEI
+    note: >-
+      DEI's burnFrom read allowance(msg.sender, account) but wrote _approve(account, msg.sender, ...),
+      so burnFrom(pair, 0) granted the caller the pair's allowance; the attacker took the pair's DEI and
+      drained ~5.4M USDC.
 - id: TKN-07
   name: Transfer logic acts on msg.sender instead of the `from` argument
   severity: high
@@ -824,6 +837,14 @@ variants:
   - >-
     BuyOrSell()/swapEthForTokens() invoked inside transfer to spend the contract's accumulated BNB on
     buybacks when transfers hit certain conditions (transfer to the token contract, then 1-wei transfer)
+  - >-
+    swapAndLiquify triggered when contractTokenBalance >= numTokensSellToAddToLiquidity, calling router.swapExactTokensForETHSupportingFeeOnTransferTokens(...,
+    0, ...) and addLiquidityETH(..., 0, 0, ...)
+  - >-
+    fee-exempt router or whitelisted pair through which an attacker can trade without triggering the swap-back
+  - >-
+    zap contract buyTokensAndDepositOnBehalf(IFarm farm, ...) that approves the caller-supplied farm for
+    the bought tokens and then calls farm.depositOnBehalf
   questions:
   - Can the denominator of any distribution division be zero (fees set to 0, counters reset)?
   - If the internal swap reverts, does the user's transfer revert too?
@@ -838,12 +859,22 @@ variants:
   - >-
     Can a user trigger the token's buyback (spending contract-held ETH) at will, after first pumping the
     price?
+  - >-
+    Can a user decide the block and pool state in which the token's tax swap-back runs (by a transfer
+    that crosses the threshold), and does the swap-back use any minimum output?
+  - >-
+    Does a zap that approves a caller-supplied farm/vault address leave an allowance an attacker contract
+    can spend, including tokens held by the zap from other flows?
   invariant: >
     A user transfer or sell never reverts due to the token's internal fee processing, and the fee swap
     receives a fair price.
   false_positive_guards:
   - The swap is wrapped in try/catch and division guards exist.
   - Swap size is capped to a small threshold making sandwich profit negligible (still note).
+  - >-
+    Swap-back is keeper-only with a TWAP-derived minimum, or the threshold amount is tiny relative to
+    pool depth.
+  - Farm address is checked against a registry and the approval is reset to zero after the deposit.
   exploit_scenario: >
     The owner sets buy and sell fees to 0. tokensForDev + tokensForMarketing becomes 0 while the contract
     still holds tokens above the threshold; every sell triggers swapBack(), which divides by zero, freezing
@@ -867,6 +898,8 @@ variants:
   - defihacklabs:20240920:DOGGO
   - defihacklabs:20240923:PestoToken
   - defihacklabs:20241218:SlurpyCoin
+  - defihacklabs:20230621:BabyDogeCoin02
+  - defihacklabs:20230529:BabyDogeCoin
   incidents:
   - uid: defihacklabs:20240905:HANAToken
     note: >-
@@ -884,6 +917,16 @@ variants:
     note: >-
       Transfers to the token contract followed by a 1-wei transfer triggered a buyback with contract BNB;
       the attacker repeatedly forced buybacks after buying, then sold into the inflated price.
+  - uid: defihacklabs:20230621:BabyDogeCoin02
+    note: >-
+      BabyDoge's in-transfer tax liquidation sold the contract's accumulated tokens with zero minimum
+      output; the attacker skewed the pool with Venus-borrowed funds, triggered the swap-back and unwound
+      for ~441 BNB.
+  - uid: defihacklabs:20230529:BabyDogeCoin
+    note: >-
+      FarmZAP approved an attacker-supplied 'farm' for its BABYDOGE; the attacker pulled the zap's tokens,
+      used them to trigger BabyDoge's zero-slippage swapAndLiquify inside a sandwich and took ~$135k.
+      Also relevant to EXT-01.
 - id: TKN-14
   name: totalSupply desynchronised from balances on mint/burn/fee paths
   severity: medium
@@ -1153,6 +1196,22 @@ variants:
   - >-
     airdrop/dust logic inside _transfer computes recipient addresses from keccak(from, to, nonce) and
     writes _balances[addr] = tAmount (assignment)
+  - >-
+    _transfer branch for to == pair that burns or taxes from the pair's balance, combined with the pair's
+    public skim() returning the excess to the sender
+  - >-
+    token _transfer with special handling when from == pair or to == pair (reward/fee/burn) that also
+    fires when pair.skim() sends tokens out
+  - >-
+    transfer-to-pair branch burning a percentage of the transfer from the pair (or not crediting the pair)
+    while skim() can return the sender's tokens
+  - >-
+    transferFrom(user, pair, x) with fee/burn logic charged from the pair's balance and no exemption for
+    amounts later skimmed
+  - >-
+    global storage variable sellAmount set on a sell and read later by _transfer to size a burn from the
+    pair (burnAmount = sellAmount * rate)
+  - tiny self-transfers (transfer(address(this), 2)) that trigger the deferred burn
   questions:
   - >-
     Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
@@ -1208,6 +1267,21 @@ variants:
   - >-
     Can an attacker choose from/to so that a pseudo-randomly derived airdrop address equals the pair,
     and does the write overwrite the pair's balance?
+  - >-
+    If a user transfers tokens into the pair and immediately skim()s them back, does any token-side logic
+    (burn, fee, redistribution) still debit the pair, making each iteration free for the caller?
+  - >-
+    Does a skim() transfer out of the pair get treated as a buy by the token's tax/reward logic, and can
+    a transfer-in plus skim-out loop change balances other than the caller's?
+  - >-
+    Run transfer(pair, x); pair.skim(me) in a loop: does pair.balanceOf or the stored reserve move against
+    LPs on each iteration?
+  - >-
+    Does every transfer into the pair (not just router swaps) charge fees that reduce the pair's balance
+    below its stored reserve?
+  - >-
+    Is a burn or fee sized from a global variable written during an earlier, unrelated transfer, and can
+    a trivial transfer replay it?
   invariant: >
     Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
     its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
@@ -1226,6 +1300,15 @@ variants:
   - The deferred burn is keeper/owner-only and capped to a small fraction of the pair reserve per call.
   - amount == 0 returns early before any fee or burn logic.
   - The pair is excluded from reflections and holds a tOwned balance unaffected by rate changes.
+  - >-
+    Pair-side burns are computed only from amounts actually swapped (inside swap via sell tax on the user),
+    never triggered by a plain transfer that can be skimmed back.
+  - >-
+    Pair-keyed logic is applied only on net swap amounts; transfer-and-skim round trips leave all third-party
+    balances unchanged in a fork test.
+  - >-
+    Deferred amounts are reset to zero immediately after use and cannot be triggered by self or zero-value
+    transfers.
   exploit_scenario: >
     An attacker flash-borrows the quote asset and buys most of the token reserve. It then triggers the
     pair-debit path: a small sell whose hook burns the pair's remaining tokens and syncs (CrowdRingCircle,
@@ -1296,6 +1379,11 @@ variants:
   - defihacklabs:20230909:BFCToken
   - defihacklabs:20230907:HCT
   - defihacklabs:20230720:Utopia
+  - defihacklabs:20230704:BambooIA
+  - defihacklabs:20230615:CFC
+  - defihacklabs:20230606:UN
+  - defihacklabs:20230525:GPT Token
+  - defihacklabs:20230524:CS Token
   incidents:
   - uid: defihacklabs:20260930:SKYDAO
     note: >-
@@ -1451,3 +1539,23 @@ variants:
       Utopia's per-transfer airdrop derived recipient addresses from caller-controlled from/to and assigned
       a tiny balance; brute-forcing inputs so the derived address was the pair set the pair balance to
       1, then sync() and swap drained it. Same pattern as FFIST (LOG-04).
+  - uid: defihacklabs:20230704:BambooIA
+    note: >-
+      Bamboo's transfer hook kept shrinking the pair's BAMBOO balance on every transfer to the pair; 10,000
+      transfer+skim round trips cost the attacker nothing and drained ~200 BNB once the reserve collapsed.
+  - uid: defihacklabs:20230615:CFC
+    note: >-
+      CFC's pair-aware transfer logic misaccounted repeated transfer-to-pair + skim cycles, letting the
+      attacker grow their CFC and shrink the pair's effective reserve, then extract SAFE (~$16k).
+  - uid: defihacklabs:20230606:UN
+    note: >-
+      UN's transfer logic, keyed on the pair address, let three transfer+skim cycles cut the pair's UN
+      balance, after which the attacker sold into the distorted reserve (~$26k).
+  - uid: defihacklabs:20230525:GPT Token
+    note: >-
+      GPT's fee mechanism fired on raw transfers to the pair; 50 transfer+skim cycles drained GPT from
+      the pair at no cost and the attacker sold into the depleted reserve (~$42k).
+  - uid: defihacklabs:20230524:CS Token
+    note: >-
+      CS sized its pair burn from an outdated global sellAmount, so each 2-wei self transfer re-applied
+      a large burn to the pair and the attacker sold into the shrinking reserve (~$714k).

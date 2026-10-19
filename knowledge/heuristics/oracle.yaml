@@ -989,6 +989,9 @@ variants:
   - >-
     router.getAmountsIn(fixedOut, path) where path is a caller argument, then tokenA.transferFrom(msg.sender,
     ...) of that quote
+  - >-
+    StakingRewards.addLiquidity(address token, ...) public that appends token to listToken, later valued
+    via factory.getPair(token, SellQILP)
   questions:
   - Is any oracle address or price value supplied by the caller rather than read from protocol storage?
   - If both parties agree on loan terms, is the oracle part of the agreed, immutable terms?
@@ -1004,6 +1007,7 @@ variants:
     Is the payment token and pricing path supplied by the caller, so that a fake token with a fresh pair
     can quote any price?
   - Is the amount actually received measured by balance delta of an allowlisted token?
+  - Can a user register the token (and thus the pricing pool) used to value their stake or rewards?
   invariant: >
     No party can influence the price used to settle their own position beyond what the counterparty or
     protocol agreed to.
@@ -1036,6 +1040,7 @@ variants:
   - x23:x23:794:8:c08-requirements-violation
   - defihacklabs:20260907:CozyFinance
   - defihacklabs:20250615:FixedTokenBSwap
+  - defihacklabs:20230511:SellToken01
   incidents:
   - uid: defihacklabs:20260907:CozyFinance
     note: >-
@@ -1047,6 +1052,10 @@ variants:
       Fixed-output swap priced the input via getAmountsIn over a caller-chosen path; a fake token with
       a no-op transferFrom and self-made pair 'paid' for 10 RTV per call, and fresh senders bypassed the
       one-swap-per-day gate.
+  - uid: defihacklabs:20230511:SellToken01
+    note: >-
+      SellToken's StakingRewards allowed anyone to list a token and priced it through a pair the attacker
+      created with a self-minted token and a tiny amount of the reward LP (~$95k).
 - id: ORC-16
   name: Feed configuration errors (wrong address or token mapping, unsafe replacement or removal)
   severity: high
@@ -1336,6 +1345,9 @@ variants:
   - >-
     vault that accepts permissionless reward/stake deposits on its behalf (DOLA_SAVINGS.stake(amount,
     recipient = sDOLA)) which instantly raise share price
+  - >-
+    VGHSTOracle price = vGHST.convertVGHST(1e18) * GHST price, where convertVGHST uses the vault's live
+    GHST balance (donation-sensitive)
   questions:
   - >-
     Which supply and asset figures feed the share price, and are escrowed/pending shares and their assets
@@ -1354,6 +1366,9 @@ variants:
   - >-
     If the price can be pushed DOWN (redeem most supply, then manipulate) can an attacker mass-liquidate
     every borrower in the same tx?
+  - >-
+    Does the collateral oracle for a vault/receipt token read an exchange rate computed from balanceOf
+    that can be inflated by a direct transfer within the same transaction?
   invariant: >
     The share price used as collateral equals the assets redeemable per share, cannot be raised by donation
     without cost to the donor, and is the same for every entry path.
@@ -1363,6 +1378,7 @@ variants:
   - >-
     wrapper tracks assets internally (donations ignored) or the oracle caps exchange-rate growth per block
   - Oracle uses a rate-limited / EMA share price with max change per block.
+  - Receipt token rate uses internally tracked assets, rate-limited updates, or a capped rate.
   exploit_scenario: >
     A yield strategy used as Morpho collateral decreases effectiveSupply when shares are escrowed for
     withdrawal but keeps them as collateral. An attacker initiates a withdrawal, donates yield tokens
@@ -1388,6 +1404,7 @@ variants:
   - code4rena:2023-09-asymmetry-findings:0:3:H-04
   - defihacklabs:20260701:edel-xstock
   - defihacklabs:20260302:Curve LlamaLend
+  - defihacklabs:20230428:0vix
   incidents:
   - uid: defihacklabs:20260701:edel-xstock
     note: >-
@@ -1398,3 +1415,7 @@ variants:
       Collateral was an ERC4626 savings token priced by share price that anyone could move within one
       transaction (stake-on-behalf / supply changes), enabling mass liquidation of borrowers at a distorted
       price (~$240k).
+  - uid: defihacklabs:20230428:0vix
+    note: >-
+      0vix priced vGHST collateral from a balance-based conversion rate; donating GHST to the vault inflated
+      the rate and allowed borrowing ~$2M against it.

@@ -575,6 +575,9 @@ variants:
   - >-
     epoch commit triggered by receive() when ETH is sent, so a flash-loaned ETH transfer starts a fresh
     claimable epoch
+  - >-
+    claimMultiple(uint256[] epochs, address to) iterating epochs without checking for duplicates or marking
+    claimed per element before the loop continues
   questions:
   - For every insertion into a stored list, what prevents inserting the same element twice?
   - >-
@@ -588,6 +591,9 @@ variants:
     For array-of-id claims, is the per-id cursor/claimed flag written inside the loop before the next
     iteration, or is uniqueness enforced (sorted strictly increasing ids)?
   - Can a caller trigger the epoch/reward distribution itself (receive(), poke) right before claiming?
+  - >-
+    Does a batch claim reject duplicate ids, or mark each id claimed inside the loop before the next iteration
+    reads it?
   invariant: >
     Each distinct element contributes at most once to any total, and every stored list contains no duplicates.
   false_positive_guards:
@@ -597,6 +603,7 @@ variants:
   - >-
     ids are required to be strictly increasing, or the claimed marker is updated per-iteration so duplicates
     yield zero.
+  - Array is required to be strictly increasing, or the claimed flag is set per element before payout.
   exploit_scenario: >
     A staking contract updates points for a caller-supplied list of token ids without uniqueness checks.
     The attacker passes the same staked token id 100 times and is credited 100x the points, then redeems
@@ -621,12 +628,17 @@ variants:
   - x23:x23:814:9:double-counting-collateral-from-duplicate-token-registrations
   - x23:x23:234:8:peaks-duplicated-miscount-total-system-assets
   - defihacklabs:20260415:XLootStaking
+  - defihacklabs:20230502:Level
   incidents:
   - uid: defihacklabs:20260415:XLootStaking
     note: >-
       A batch redeem summed rewards per supplied id after only an ownership check and advanced the per-id
       cursor after the loop, so duplicate ids in the array claimed the same epoch reward many times (6.2
       ETH).
+  - uid: defihacklabs:20230502:Level
+    note: >-
+      Level's referral controller let claimMultiple be called with the same epoch repeated; after wash-trading
+      to accrue referral rewards the attacker claimed the same epoch many times (~$1M).
 - id: LOG-10
   name: One-shot action not marked consumed on every path (repeatable claim, migration or execution)
   severity: high

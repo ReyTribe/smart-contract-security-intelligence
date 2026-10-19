@@ -92,6 +92,12 @@ variants:
   - >-
     stake(): staked += stakeAmount; earned += _userEarned(user) (earned computed after the balance increase);
     start = block.timestamp
+  - >-
+    transferable staking receipt (vLFI) whose _transfer does not call _updateRewards(from) and _updateRewards(to);
+    new holders start with userIndex = 0
+  - >-
+    referral reward = (rewardPerToken() - parentPaid) * sum(childrenBalance) where a child's stake is
+    added to the parent's children balance without checkpointing the parent
   questions:
   - >-
     For every function that changes balanceOf/stake/totalSupply (including token transfers, mint to a
@@ -129,6 +135,12 @@ variants:
     When the staking receipt token is transferred, are rewards settled and rewardDebt moved for both sender
     and receiver?
   - On top-up, is accrued reward computed from the old balance before staked is increased?
+  - >-
+    When the staking receipt token is transferred, are both sender's and receiver's reward indexes checkpointed,
+    so the receiver cannot claim rewards accrued before receiving?
+  - >-
+    When a referred child stakes or binds, is the parent's reward settled before its referral-weighted
+    balance increases?
   invariant: >
     The sum of all users' earned rewards for any interval equals the rewards emitted in that interval,
     and each user's share uses the balance they held during that interval.
@@ -146,6 +158,7 @@ variants:
     Share transfers are disabled, or the ERC20 transfer hook calls the reward checkpoint for both parties.
   - Reward debt is updated in _update/_beforeTokenTransfer for both from and to.
   - The receipt token overrides _update/_transfer to checkpoint both parties, or is non-transferable.
+  - Receipt is non-transferable, or the ERC20 _update hook settles both parties.
   exploit_scenario: >
     A staking vault calls the gauge's userCheckpoint() in every function except transfer(), where it runs
     after balances are updated. Alice stakes once, waits, then transfers her vault tokens to a fresh address
@@ -184,6 +197,8 @@ variants:
   - defihacklabs:20250201:GoldReserve
   - defihacklabs:20240902:Pythia
   - defihacklabs:20230821:EHIVE
+  - defihacklabs:20230523:LFI Token
+  - defihacklabs:20230510:SNK
   incidents:
   - uid: defihacklabs:20260609:NovaBox
     note: >-
@@ -212,6 +227,14 @@ variants:
     note: >-
       EHIVE updated staked before computing earned, so a top-up after a long-idle stake paid the whole
       elapsed period's yield on the new, larger balance; the attacker staked large, unstaked and sold.
+  - uid: defihacklabs:20230523:LFI Token
+    note: >-
+      vLFI was transferable without settling rewards; the attacker passed the same vLFI through 200 fresh
+      contracts that each called claimRewards and collected the full historic accrual every time (~$36k).
+  - uid: defihacklabs:20230510:SNK
+    note: >-
+      SNK paid parents rewardPerToken accrued since their last checkpoint times all current children balances,
+      so freshly bound children with flash-loaned stake earned 20 days of rewards instantly (~$197k).
 - id: RWD-02
   name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
   severity: medium
@@ -1433,6 +1456,9 @@ variants:
   - incentivize(token) allowed in a reward contract whose payout path assumes a single token
   - tokenAmountsRequested assigned in full to frontendRecipient
   - external addReward() without access control
+  - >-
+    claim(address token) converting rewards via a pair looked up as factory.getPair(QIQI, token) with
+    token supplied by the caller
   questions:
   - >-
     For every function that takes a token address and a pool key/id, is token == key.rewardToken enforced?
@@ -1441,6 +1467,9 @@ variants:
     Can a reward contract that pays only one token receive incentives in other tokens, and where do they
     go?
   - Can anyone call the function that adds rewards or sets reward amounts?
+  - >-
+    Is the token used to value or pay a claim restricted to an allowlist, or can the claimant pass a token
+    whose pool they created and control?
   invariant: >
     Reward accounting for token T only increases when T itself is transferred in, and is only paid out
     in T.
@@ -1475,6 +1504,12 @@ variants:
   - x23:x23:1173:5:missing-input-validation-allows-subscribing-to-non-existent-incentives
   - x23:x23:1346:56:vulnerability-in-filllporder-allows-draining-of-reward-tokens
   - x23:x23:2751:4:regulator-addreward-externally-accessible-not-restricted
+  - defihacklabs:20230514:SellToken03
+  incidents:
+  - uid: defihacklabs:20230514:SellToken03
+    note: >-
+      The SellToken staking claim accepted any token address and priced the payout through a QIQI/token
+      pair the attacker had just created with a self-minted token.
 - id: RWD-19
   name: Cooldown, unstake window or lock period mis-enforced (bypass or permanent lock)
   severity: high

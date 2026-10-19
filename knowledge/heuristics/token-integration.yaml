@@ -1014,6 +1014,10 @@ variants:
   - >-
     buyTokens(linkParams, purchaseParams) uses purchaseParams.paymentToken for transferFrom without checking
     it is an accepted token; buySignature checks skipped when empty
+  - >-
+    function(address tokenIn, address tokenOut, uint256 amount) doing IERC20(tokenIn).transferFrom(msg.sender,
+    this, amount) then IERC20(tokenOut).transfer(msg.sender, amount) with tokenIn caller-supplied and
+    unvalidated
   questions:
   - For each token address argument, which stored record should it match, and is that equality checked?
   - >-
@@ -1022,12 +1026,16 @@ variants:
   - >-
     Is the payment token validated against an allowlist, and is the signature mandatory for every purchase
     path?
+  - >-
+    Is the token the contract pulls payment in bound to an allowlist, and does it verify its balance increased
+    rather than trusting transferFrom's return value?
   invariant: >
     Tokens moved for a record are always the token stored in that record or an explicitly whitelisted
     token.
   false_positive_guards:
   - The token is derived from storage, not from input.
   - The argument is validated against a whitelist or the record's stored token.
+  - tokenIn is fixed/allowlisted and received amount is measured via balance delta.
   exploit_scenario: >
     A recurring incentive pool lets users claim with a list of pool keys and a single incentiveToken argument.
     The attacker accrues rewards in a pool paying a cheap token, then claims them with incentiveToken
@@ -1052,8 +1060,13 @@ variants:
   - x23:x23:252:12:qsp-20-zeroextradewallet-accepts-external-token-addresses-and-triggers-untrusted-code
   - shieldify:DaosLive-Security-Review.md:0:0:C-01
   - defihacklabs:20230723:MintoFinance
+  - defihacklabs:20230627:STRAC
   incidents:
   - uid: defihacklabs:20230723:MintoFinance
     note: >-
       Minto's crowdsale accepted any paymentToken; the attacker passed a contract whose transferFrom returned
       true and received BTCMT for nothing (~$9K).
+  - uid: defihacklabs:20230627:STRAC
+    note: >-
+      STRAC's unverified swap contract took a caller-supplied payment token; the attacker passed a contract
+      whose transferFrom returned true and received the contract's entire STRAC balance.

@@ -371,6 +371,9 @@ variants:
   - >-
     issue costs floor(unitShares) per naturalUnit, redeem after actualizeFee pays ceil(unitShares) per
     naturalUnit
+  - >-
+    Compound-fork redeemUnderlying: redeemTokens = redeemAmount * 1e18 / exchangeRate rounded down, in
+    a market whose totalSupply was reduced to ~1000 wei and exchangeRate inflated by donation
   questions:
   - >-
     For each of deposit, mint, withdraw, redeem, which rounding direction is used and does it match ERC4626
@@ -384,6 +387,12 @@ variants:
     Does a public re-derivation (fee actualization, index refresh) round a stored per-share value in a
     different direction than the path that set it?
   - Can issue-then-trigger-then-redeem capture the 1-unit rounding gap, scaled by flash-loaned size?
+  - >-
+    In cToken redeemUnderlying, does the number of cTokens burned round up so a borrower cannot withdraw
+    collateral while burning almost no shares?
+  - >-
+    Can a newly listed or empty market be left with tiny totalSupply and a donated exchange rate while
+    borrowing is enabled?
   invariant: >
     sharesBurned(withdraw(a)) >= a * totalSupply / totalAssets and assetsPulled(mint(s)) >= s * totalAssets
     / totalSupply; the sum of redeemable assets never exceeds the vault balance.
@@ -391,6 +400,7 @@ variants:
   - The vault uses solmate/OZ ERC4626 unmodified, which already rounds correctly.
   - Share price is constant 1:1 by construction (no yield), so no remainder exists.
   - Max extractable per call is 1 wei and gas cost dwarfs it, with no insolvency effect (low).
+  - Markets are seeded with burnt shares at listing and redeem rounding is up.
   exploit_scenario: >
     An auto-compounding vault's previewWithdraw rounds down. With price per share 1.9 (in share units
     of 1), an attacker calls withdraw(1.89), which converts to 0.99 shares and rounds down to 0 burned,
@@ -418,12 +428,18 @@ variants:
   - sherlock:2023-11-covalent-judging:0:1:M-2
   - pashov:team/md/Regnum Aurum-security-review_2025-11-27.md:0:2:M-03
   - defihacklabs:20261006:SetProtocol
+  - defihacklabs:20230617:MidasCapitalXYZ
   incidents:
   - uid: defihacklabs:20261006:SetProtocol
     note: >-
       Flash-borrow ~25k ETH via v4 flash accounting, issue the base and rebalancing sets at floor unitShares,
       call the public zero-fee actualizeFee() to re-ceil unitShares up by one, redeem at the inflated
       unitShares for more base set than paid, unwind to WETH and settle the flash debt.
+  - uid: defihacklabs:20230617:MidasCapitalXYZ
+    note: >-
+      Midas listed a market with near-zero supply; the attacker inflated the exchange rate by donation,
+      borrowed against it, then used rounding-down redeemUnderlying to pull collateral back while burning
+      a fraction of a share (~$600k), the Hundred Finance pattern.
 - id: VLT-05
   name: Pending withdrawals or escrowed shares still counted in share price
   severity: high

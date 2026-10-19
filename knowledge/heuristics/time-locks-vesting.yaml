@@ -411,6 +411,9 @@ variants:
   - transferLock copying amount but not startedAt
   - restake / compound minting voting power without extending lock end
   - forceUndelegate leaving the delegator with an earlier end
+  - >-
+    Lock_Token(plan, amount) that adds amount to an existing lock but keeps the original lock start/end
+    time
   questions:
   - >-
     For each path that mints, transfers, bridges or unlocks the locked asset, which line enforces the
@@ -420,6 +423,9 @@ variants:
   - >-
     Are amounts that left the vesting/lock contract (staked, delegated) still counted when deciding what
     is claimable?
+  - >-
+    When more tokens are added to an existing lock, is the unlock time recomputed (or a separate lock
+    created), or do new tokens inherit an already-matured lock?
   invariant: >
     No sequence of calls lets an owner withdraw, transfer or use locked value before its unlock time,
     and new deposits are locked for the full duration.
@@ -427,6 +433,7 @@ variants:
   - The unlock time is max(existing, new) on every update.
   - Transfers of locked positions are disabled or carry the original unlock time.
   - The alternate path calls the same lock-setting hook.
+  - Top-ups reset the end time or create a separate tranche with its own end time.
   exploit_scenario: >
     A prize pool locks withdrawals for lockDuration. A user calls withdrawWithTimelock(all), then withdrawWithTimelock(0);
     the zero call sets unlockTimestamp = now and sweeps the full balance immediately, letting the user
@@ -454,6 +461,12 @@ variants:
   - sherlock:2024-05-andromeda-ado-judging:0:14:M-14
   - x23:x23:2463:0:legacy-0001-c23baab44942
   - code4rena:2022-08-fiatdao-findings:0:1:H-02
+  - defihacklabs:20230513:Bitpaidio
+  incidents:
+  - uid: defihacklabs:20230513:Bitpaidio
+    note: >-
+      Bitpaidio let a matured 6-month lock be topped up with flash-loaned BTP and withdrawn immediately
+      with lock rewards computed on the full amount (~$30k).
 - id: TIM-07
   name: Lock extension or modification re-prices rewards and multipliers incorrectly
   severity: high

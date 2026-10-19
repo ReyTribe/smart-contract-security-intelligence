@@ -65,6 +65,12 @@ variants:
   - >-
     claimPrincipal(…, sig) / claimYield(…, sig) verifying an admin signature with no nonce or used-digest
     write
+  - >-
+    require(!signatureClaimed[_signature]) present but signatureClaimed[_signature] = true never written
+    (or written to a different key)
+  - >-
+    claim(contracts[], amounts[], tokenIds[], claimAmount, endTime, signature) with no per-tokenId claimed
+    flag
   questions:
   - >-
     After this signature is accepted, which exact storage write makes the same signature fail on a second
@@ -83,6 +89,10 @@ variants:
     EntryPoint nonce) or only over data extracted from callData?
   - >-
     After claimPrincipal/claimYield succeeds, which storage write makes the same signature fail next time?
+  - >-
+    Is the used-signature or used-tokenId mapping actually written in claim(), and is the same key read
+    in the check?
+  - Can the same NFT tokenId back several claims if the signature check is bypassed?
   invariant: >
     For any signed payload P, the state change authorised by P is applied at most once, and revoking that
     state cannot be undone by resubmitting P.
@@ -95,6 +105,7 @@ variants:
     contract pays only the delta).
   - >-
     The signature is over an ERC-4337 userOpHash, whose EntryPoint nonce already provides replay protection.
+  - A per-claimant nonce or per-tokenId claimed bit is set before the transfer and checked on entry.
   exploit_scenario: >
     A timelock token pool lets anyone call withdraw(to, sig) where sig is the user's signature over "Withdraw
     unlocked token to: <to>". The user signs once to withdraw what is unlocked today. Every time more
@@ -130,11 +141,16 @@ variants:
   - x23:x23:1237:2:signature-replay-attack
   - pashov:team/md/HYTOPIAWallet-security-review.md:0:4:M-02
   - defihacklabs:20260530:AROS
+  - defihacklabs:20230703:AzukiDAO
   incidents:
   - uid: defihacklabs:20260530:AROS
     note: >-
       AROS principal and yield claims accepted the same admin signatures repeatedly, letting the attacker
       replay them to drain ~$295K.
+  - uid: defihacklabs:20230703:AzukiDAO
+    note: >-
+      Bean's claim() checked a signatureClaimed mapping that was never set, so one valid airdrop signature
+      was replayed 200 times by the same account, minting ~$69k of Bean.
 - id: SIG-02
   name: Signature not bound to the caller or beneficiary (front-run and redirect)
   severity: high

@@ -344,6 +344,9 @@ variants:
   - '`rate = borrowRatePerBlock()` read once and multiplied by blocks elapsed'
   - utilization check `newUtil <= surgeThreshold` computed from current balance
   - EMA/average assets that is 0 when `block.timestamp == lastAverageUpdate`
+  - >-
+    utilization = totalBorrowed / totalDeposits computed from tracked deposits while borrow is allowed
+    against tokens donated directly to the silo (balanceOf), so utilization can exceed 100%
   questions:
   - >-
     Write the utilization formula out; is the denominator total supplied (borrowed + idle) and does borrowed
@@ -357,6 +360,9 @@ variants:
     Can a user deposit (or flash-borrow and deposit), act, and withdraw in one transaction to move utilization
     past a cap or to the lowest rate?
   - What does the rate model return when total assets or the averaged assets are zero?
+  - >-
+    Can borrows exceed tracked deposits (for example via donated liquidity), and does the interest model
+    clamp utilization or blow up when it does?
   invariant: >
     Interest charged equals the integral of the specified rate curve over time, and borrow caps hold even
     after same-transaction balance changes.
@@ -365,6 +371,7 @@ variants:
     The formula matches the documented spec and the difference is intentional and symmetric for pool and
     positions.
   - Deposits are locked for at least one block/epoch, preventing same-transaction utilization games.
+  - Borrowable liquidity is the tracked deposit total, not balanceOf, and utilization is capped at 100%.
   exploit_scenario: >
     A Fraxlend-style pair computes utilization as borrowed / idle. A lender repeatedly calls addInterest
     when the miscomputed rate crosses the update threshold, inflating borrowers' interest by more than
@@ -395,6 +402,13 @@ variants:
   - code4rena:2023-04-rubicon-findings:0:6:H-07
   - sherlock:2024-04-interest-rate-model-judging:0:14:M-13
   - sherlock:2023-02-surge-judging:0:3:M-2
+  - defihacklabs:20230427:Silo finance
+  incidents:
+  - uid: defihacklabs:20230427:Silo finance
+    note: >-
+      Silo's bug-fix review showed that in an empty market a depositor could donate, borrow beyond tracked
+      deposits, push utilization far above 100% so interest inflated their collateral shares, and then
+      borrow other assets (no loss, fixed before exploitation).
 - id: LND-06
   name: Rounding lets debt, interest or required collateral round to zero
   severity: medium

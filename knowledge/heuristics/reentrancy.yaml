@@ -790,6 +790,9 @@ variants:
   - >-
     Curve read-only reentrancy guard executed only when a per-pool isETH flag is set, and the flag was
     misconfigured for an ETH pool (rETH/cbETH)
+  - >-
+    lending oracle for B-stETH-STABLE / steCRV LP calls pool.getRate() or get_virtual_price() without
+    first touching a reentrancy-locked function of the Balancer Vault / Curve pool
   questions:
   - >-
     Which external pool views feed this price, and can that pool make an external call while its storage
@@ -805,6 +808,9 @@ variants:
   - >-
     Is the reentrancy check applied to every Curve pool that can send native ETH, independent of a manually
     set config flag?
+  - >-
+    When a Balancer or Curve LP price is read, does the oracle call a vault/pool function that reverts
+    if the pool is mid-exit (e.g. ensureNotInVaultContext / remove_liquidity(0) check)?
   invariant: >
     Prices consumed by state-changing functions equal the prices observed outside any callback of the
     source pool.
@@ -813,6 +819,9 @@ variants:
     The pool has no native-ETH leg and no hook token, or the protocol calls a working lock probe for that
     exact pool type before reading.
   - The value is only used in views not consumed on-chain.
+  - >-
+    Oracle invokes VaultReentrancyLib.ensureNotInVaultContext(vault) or Curve's claim_admin_fees/withdraw_admin_fees
+    lock check before pricing.
   exploit_scenario: >
     A protocol prices Curve ETH/stETH LP as total underlying value / LP supply. The attacker removes liquidity;
     the pool burns LP and sends ETH first, so in receive() the supply is reduced but stETH balance is
@@ -842,6 +851,7 @@ variants:
   - sherlock:2022-11-bond-judging:0:3:M-3
   - defihacklabs:20230926:XSDWETHpool
   - defihacklabs:20230721:Conic Finance
+  - defihacklabs:20230612:Sturdy Finance
   incidents:
   - uid: defihacklabs:20230926:XSDWETHpool
     note: >-
@@ -851,6 +861,11 @@ variants:
     note: >-
       Conic's ETH omnipool skipped its Curve reentrancy check for pools mis-flagged as non-ETH; during
       remove_liquidity callbacks it priced LP from mid-update state (~$3.25M).
+  - uid: defihacklabs:20230612:Sturdy Finance
+    note: >-
+      Sturdy priced Balancer stETH LP collateral from getRate() during the ETH-callback window of exitPool,
+      when the BPT supply was already burned but balances not yet updated, inflating collateral and allowing
+      ~$800k of excess borrowing.
 - id: REE-11
   name: Reentrancy guard that does not actually protect
   severity: high

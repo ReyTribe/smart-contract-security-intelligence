@@ -68,6 +68,12 @@ variants:
     } with router caller-supplied
   - >-
     public tokenAllowAll(address token, address spender) that approves type(uint256).max from the contract
+  - >-
+    sniper/trading bot function taking a router address argument, doing token.approve(router, amount)
+    then router.Sell(...) / router.swap(...)
+  - >-
+    sell/withdraw path pays the user with usdt.approve(msg.sender, amount) (pull payout) in addition to,
+    or without debiting, an internal balance
   questions:
   - >-
     Which address receives each approve/increaseAllowance call, and can a caller influence it directly
@@ -89,6 +95,12 @@ variants:
     Is every router/spender address that receives approval of contract-held LP or tokens a hardcoded trusted
     address?
   - Can anyone make the contract approve an arbitrary spender for its token balance?
+  - >-
+    Can the router or target that receives an approval be supplied by an untrusted caller, and is the
+    approval reset after the call?
+  - >-
+    If the contract pays out by approving the recipient rather than transferring, is the allowance the
+    only payout, is it overwritten rather than accumulated, and is it zeroed when the entitlement is consumed?
   invariant: >
     After any external interaction completes, no address other than the protocol's trusted contracts holds
     a non-zero allowance over tokens owned by this contract.
@@ -104,6 +116,8 @@ variants:
     The executor rejects calls whose target is a token with selector transferFrom / permit, or it is only
     callable by the router inside the user's own transaction.
   - Router is immutable or checked against an allowlist.
+  - Router is an immutable or allowlisted address and the function is owner-only.
+  - Payout is a direct transfer; approvals are only granted to fixed protocol contracts.
   exploit_scenario: >
     A DEX aggregator approves `swapData.addr` for the input amount before calling it. An attacker passes
     their own contract as `swapData.addr`, which does nothing during the call; afterwards it calls transferFrom(router,
@@ -134,6 +148,8 @@ variants:
   - defihacklabs:20260407:SquidMulticallAllowanceDrain
   - defihacklabs:20250108:HORS
   - defihacklabs:20230715:USDTStakingContract28
+  - defihacklabs:20230619:Contract_0x7657
+  - defihacklabs:20230602:NST Simple Swap
   incidents:
   - uid: defihacklabs:20260407:SquidMulticallAllowanceDrain
     note: >-
@@ -147,6 +163,14 @@ variants:
     note: >-
       The staking contract let anyone call tokenAllowAll to grant themselves an unlimited USDT allowance,
       then transferFrom drained ~$21K.
+  - uid: defihacklabs:20230619:Contract_0x7657
+    note: >-
+      An unverified trading contract approved a caller-supplied 'router' for its USDT and then called
+      it; the fake router used the allowance to transferFrom the contract's balance.
+  - uid: defihacklabs:20230602:NST Simple Swap
+    note: >-
+      NST's unverified swap contract granted the seller a USDT allowance on top of the swap flow, so after
+      a buy/sell round trip the attacker also transferFrom'd ~$31.5k of USDT from the swapper.
 - id: EXT-02
   name: Swap or execution calldata not bound to the parameters the protocol validated
   severity: high
@@ -178,6 +202,11 @@ variants:
     settle(order, signature, interactions, hooks, balanceRecipient) where the signature check is skipped
     when order.taker == msg.sender
   - interaction blocklist that only forbids the balance-manager address, not token contracts
+  - >-
+    ZeroXStargateLPSwapper.swap(..., bytes swapData) doing zeroXExchangeProxy.call(swapData) where swapData
+    encodes its own recipient and sellAmount
+  - >-
+    swapper holds intermediate tokens between steps and never checks the swap output landed in the swapper/BentoBox
   questions:
   - >-
     Which values in the opaque payload (amountIn, minOut, recipient, tokenIn/out, path) duplicate the
@@ -201,6 +230,9 @@ variants:
   - >-
     Do any users have direct approvals to the settlement contract (rather than to the balance manager),
     and can interactions spend them?
+  - >-
+    After executing aggregator calldata, does the contract verify its own balance of the output token
+    increased by at least the expected amount, and that the recipient field equals itself?
   invariant: >
     The externally executed payload can only produce the exact transfer the protocol validated: input
     spent <= validated amount, output >= validated minimum, and output delivered to the validated recipient.
@@ -218,6 +250,8 @@ variants:
   - >-
     Interactions cannot target any address that holds or is approved user funds, and settlement verifies
     balance deltas match the order.
+  - >-
+    Aggregator calldata is constructed on-chain or decoded and its recipient/token/amount fields validated.
   exploit_scenario: >
     A liquidation helper takes `dexTxnData` and only checks its PAR balance grew. The liquidator passes
     data for swapExactTokensForETH with a tiny amount and their contract as ETH recipient; during the
@@ -251,6 +285,7 @@ variants:
   - x23:x23:2497:5:silverdca-executeorder-arbitrary-external-call-execution
   - defihacklabs:20250815:SizeFlashLoanLooping
   - defihacklabs:20250812:Bebop
+  - defihacklabs:20230620:MIMSpell
   incidents:
   - uid: defihacklabs:20250815:SizeFlashLoanLooping
     note: >-
@@ -261,6 +296,10 @@ variants:
       Bebop's JAM settlement accepted a self-taken order with empty token lists and arbitrary interactions,
       so interactions called USDC.transferFrom on users who had approved the settlement contract directly
       (~$21k).
+  - uid: defihacklabs:20230620:MIMSpell
+    note: >-
+      Abracadabra's 0x swapper forwarded caller-built 0x calldata; the attacker encoded sellToLiquidityProvider
+      with themselves as recipient and swapped the USDT sitting in the swapper into MIM for themselves.
 - id: EXT-03
   name: Low-level call or delegatecall to an address with no code treated as success
   severity: medium

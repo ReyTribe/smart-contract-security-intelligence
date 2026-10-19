@@ -1,2 +1,72 @@
 unresolved_sharpen: []
-new: []
+new:
+- family: token-implementation
+  uids:
+  - defihacklabs:20230621:BUNN
+  - defihacklabs:20230509:MCC
+  - defihacklabs:20230509:HODL
+  - defihacklabs:20230419:OLIFE
+  - x23:x23:511:5:critical-4-significant-impact-on-market-price
+  - x23:x23:511:3:critical-2-excluding-from-rewards-logic-is-corrupted
+  name: Reflection-token rate change (deliver, self-transfer, excluded-account transfer) inflates the AMM pair's
+    balance above its reserve
+  severity: high
+  root_cause: 'In RFI-style reflection tokens balanceOf(account) = rOwned[account] / currentRate, where currentRate
+    = rSupply / tSupply over non-excluded accounts. Any public action that lowers currentRate (deliver(), transfer
+    fees reflected to holders, self-transfers that apply the reflection fee repeatedly, transfers to/from excluded
+    accounts that shift rSupply/tSupply) raises every holder''s balance at once, including the AMM pair''s, while
+    the pair''s stored reserve stays unchanged. The surplus balance - reserve can be taken by skim() or counted
+    as free input by swap(). If the pair is not excluded from reflections, a flash-loan-funded holder can call deliver()
+    or loop fee-bearing self-transfers to manufacture that surplus and drain the quote reserve.
+
+    '
+  preconditions:
+  - Token uses rOwned/tOwned reflection accounting and the liquidity pair is NOT excluded from rewards.
+  - A public function (deliver/reflect) or a fee-bearing transfer path (including from == to) lowers currentRate.
+  - Pair is a standard UniswapV2 pair whose swap() computes amountIn from balanceOf - reserve and exposes skim().
+  code_signals:
+  - 'function deliver(uint256 tAmount) public: rOwned[sender] -= rAmount; _rTotal -= rAmount;'
+  - balanceOf returns tokenFromReflection(_rOwned[account]) for the pair address
+  - _isExcluded[uniswapV2Pair] never set; excludeFromReward not called for the pair in constructor
+  - _reflectFee(rFee, tFee) applied on transfers where sender == recipient or to excluded addresses
+  - _getCurrentSupply loop over _excluded that subtracts excluded balances from rSupply/tSupply
+  invariant: 'No unprivileged action other than a transfer to the pair may increase balanceOf(pair) above its stored
+    reserve; equivalently, within one transaction an attacker cannot raise balanceOf(pair) - reserve by changing
+    the reflection rate.
+
+    '
+  questions:
+  - Is the AMM pair (and every router/pool holding the token) excluded from reflection rewards, so a rate change
+    does not grow its balance?
+  - Who can call deliver()/reflect(), and does the amount delivered change currentRate enough to create a skimmable
+    surplus in the pair?
+  - Do self-transfers (from == to) or transfers involving excluded accounts charge the reflection fee, letting a
+    loop lower currentRate repeatedly?
+  - After deliver() of X tokens by a holder, what is balanceOf(pair) - reserve, and is it worth more than X at the
+    pool price?
+  false_positive_guards:
+  - The pair and all pools are excluded from rewards (balance tracked via tOwned, unaffected by rate).
+  - deliver() is removed or restricted, and self-transfers are fee-free no-ops.
+  - Reflection fee is small enough that the reflected share to the pair cannot exceed the attacker's cost; demonstrate
+    with a fork test before reporting.
+  exploit_scenario: 'OLIFE did not exclude its PancakeSwap pair from reflections; the attacker bought OLIFE with
+    flash-loaned WBNB, self-transferred the balance 19 times and called deliver(), lowering currentRate so the pair''s
+    balanceOf exceeded its reserve, then called swap() treating the surplus as input to take ~32 WBNB. BUNN, MCC
+    and HODL were drained the same way.
+
+    '
+  poc_recipe:
+  - Fork at a block where the token's pair holds quote liquidity; record pair.getReserves() and token.balanceOf(pair).
+  - Acquire tokens via a swap, then call deliver() (or loop transfer(self, balance)) and re-read balanceOf(pair).
+  - Assert balanceOf(pair) - reserve > 0 and that swapping that surplus through pair.swap() returns more quote asset
+    than the tokens bought cost.
+  fix: 'Exclude every AMM pair and pool from reflections at deployment (and forbid including them back), remove
+    or restrict deliver(), make self-transfers and transfers to excluded accounts fee-free, and add a test that
+    no public call increases balanceOf(pair) without a transfer to it.
+
+    '
+  protocol_types:
+  - meme-token
+  - reflection-token
+  - dex
+  batch: exploits-13

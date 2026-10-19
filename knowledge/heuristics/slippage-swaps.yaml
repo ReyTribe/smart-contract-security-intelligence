@@ -794,6 +794,12 @@ variants:
   - >-
     route(path, amounts, addresses, plugins, data) where path tokens and plugin swap pair are caller-supplied
     and the router's residual balance is spendable
+  - >-
+    V3Migrator.migrate(MigrateParams{pair, liquidityToMigrate, token0, token1, fee, ...}) that burns params.pair
+    LP but mints the V3 position with params.token0/token1 without checking they equal pair.token0()/token1()
+  - >-
+    migrator refunds 'unused' amount0/amount1 of the real tokens to msg.sender after minting with other
+    tokens
   questions:
   - >-
     For each opaque swap payload, which fields (tokenIn, tokenOut, amount, recipient, payer) are validated
@@ -810,6 +816,10 @@ variants:
     check while the route executes arbitrary calldata?
   - >-
     Can the route spend tokens already sitting in the router rather than only those pulled from the caller?
+  - >-
+    Does the migrator assert that the tokens of the destination position equal the tokens released by
+    burning the source LP, and that the LP was pulled from msg.sender?
+  - Where do the real tokens from the burned LP go when the new position consumes different tokens?
   invariant: >
     A swap executed on behalf of a user can only consume that user's input token and amount and can only
     deliver the expected output token to the expected recipient.
@@ -818,6 +828,9 @@ variants:
   - >-
     The contract holds no balances between transactions and measures input/output by balance deltas of
     the declared tokens, reverting on any other change.
+  - >-
+    token0/token1 are read from the source pair, not supplied by the caller, and LP is transferred from
+    msg.sender only.
   exploit_scenario: >
     A cross-chain gateway swaps with params.fromToken taken from the message but approves using the deposited
     amount. The attacker deposits a cheap token and sets fromToken to a valuable token the gateway holds;
@@ -851,6 +864,7 @@ variants:
   - sherlock:2023-03-taurus-judging:0:2:M-1
   - defihacklabs:20250815:SizeCredit
   - defihacklabs:20231005:DePayRouter
+  - defihacklabs:20230630:Biswap
   incidents:
   - uid: defihacklabs:20250815:SizeCredit
     note: >-
@@ -860,6 +874,11 @@ variants:
     note: >-
       DePay's router ran the Uniswap plugin on a caller-chosen path through an attacker-made pair, so
       tokens the router held were swapped into that pair and recovered by the attacker.
+  - uid: defihacklabs:20230630:Biswap
+    note: >-
+      Biswap's V3Migrator trusted caller-supplied token0/token1 for the new position, so the attacker
+      burned LP of users who had approved the migrator, minted a V3 position in fake tokens, and received
+      the real underlying tokens as the 'refund' (~$72k).
 - id: SWP-13
   name: Swap or mint callback, pair or payer not authenticated
   severity: critical
@@ -1421,6 +1440,9 @@ variants:
     Uniswap V4 custom-curve hook (beforeSwap returning BeforeSwapDelta) that prices with amountSpecified
     net of fee but updates internal reserve0/reserve1 with the gross amountSpecified
   - separate exact-in and exact-out code paths in the hook with different rounding/fee treatment
+  - >-
+    UniswapV2 fork swap() where balanceAdjusted uses a different scale (e.g. *10000 and fee *10) than
+    the right-hand side reserve0*reserve1*(1000**2)
   questions:
   - >-
     Does the swap formula match the reference implementation (Uniswap V2 getAmountOut, the forked pool's
@@ -1434,6 +1456,8 @@ variants:
   - >-
     Does an exact-in swap followed by an exact-out swap of the received amount leave the caller with positive
     deltas in both currencies (fuzz: round trip must never be profitable)?
+  - >-
+    In a forked constant-product swap, do both sides of the K check use the same fee denominator scaling?
   invariant: >
     For any input, the computed output equals the reference invariant's output (within rounding in the
     pool's favour) and is monotonic in input.
@@ -1470,8 +1494,13 @@ variants:
   - sherlock:2022-11-dodo-judging:0:1:M-2
   - sherlock:2024-01-napier-judging:0:12:M-9
   - defihacklabs:20260328:VTSwapHook
+  - defihacklabs:20230416:Swapos V2
   incidents:
   - uid: defihacklabs:20260328:VTSwapHook
     note: >-
       A custom-curve Uniswap V4 hook priced swaps on fee-adjusted amounts but updated its reserves with
       gross amounts, so an exact-in/exact-out round trip left positive deltas in both currencies.
+  - uid: defihacklabs:20230416:Swapos V2
+    note: >-
+      Swapos changed the fee denominator in balanceAdjusted but not in the K comparison, so the K check
+      passed for nearly free output; 10 wei of WETH bought ~$468k of reserves.

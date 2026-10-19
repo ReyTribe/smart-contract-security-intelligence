@@ -716,6 +716,9 @@ variants:
   - >-
     payOut(totalSendAmount, recipients[], amounts[]): checks allowance/balance against totalSendAmount,
     then loops transfer(recipients[i], amounts[i])
+  - >-
+    unstake(amount) { require(balanceOf(address(this)) >= amount); _transfer(address(this), msg.sender,
+    amount); } with no per-user staked balance check or debit
   questions:
   - >-
     Which payouts are computed from the contract's balance, and can that balance include funds that are
@@ -728,6 +731,9 @@ variants:
   - >-
     Is sum(amounts[]) enforced to equal the declared total that was pulled from the caller, or can the
     loop pay out of the contract's pre-existing balance?
+  - >-
+    Does unstake/withdraw check and decrement the caller's own staked amount, or only that the contract
+    holds enough tokens?
   invariant: >
     A caller can receive at most the value they deposited in the same call (or their recorded entitlement),
     independent of other balances held by the contract.
@@ -736,6 +742,8 @@ variants:
     The contract is a stateless router that by design never holds balances between transactions and every
     operation is atomic.
   - Payout is balance-after minus balance-before for this operation only.
+  - >-
+    staked[msg.sender] >= amount is required and staked[msg.sender] -= amount happens before the transfer.
   exploit_scenario: >
     A periphery accumulates dust from failed bridge deposits. An attacker triggers the fallback path with
     tokenAmount equal to the periphery's balance and a tiny bridgeAmount; the failure handler bridges
@@ -758,6 +766,7 @@ variants:
   - code4rena:2024-06-thorchain-findings:0:2:M-01
   - defihacklabs:20250808:ArbitrumBaseSwapper
   - defihacklabs:20250516:Bitallx
+  - defihacklabs:20230529:FAPEN
   incidents:
   - uid: defihacklabs:20250808:ArbitrumBaseSwapper
     note: >-
@@ -767,6 +776,10 @@ variants:
     note: >-
       Batch payout validated only totalSendAmount (set to 0) and never bounded sum(amount[]), so the loop
       paid the contract's whole USDT balance to the attacker.
+  - uid: defihacklabs:20230529:FAPEN
+    note: >-
+      FAPEN's unstake compared the requested amount with the contract's total token balance instead of
+      the caller's stake, so anyone could unstake the whole contract balance.
 - id: WDR-12
   name: Admin rescue, sweep, fee or emergency withdrawal can take user-owed funds
   severity: high
