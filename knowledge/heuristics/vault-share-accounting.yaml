@@ -678,6 +678,8 @@ variants:
   - sharePrice storage variable updated only in updateRewards()
   - >-
     underlyingBalance() = balanceOf(this) + outstandingAmount where filled orders drop value until rebalance
+  - >-
+    Beefy-style strategy harvest() callable by anyone that compounds rewards into the vault's share price
   questions:
   - Which transactions change totalAssets by a lump sum, and can anyone see or trigger them?
   - Can a user deposit and redeem around that transaction in one block with no fee, lock or delay?
@@ -685,6 +687,9 @@ variants:
   - >-
     If an off-chain actor writes an absolute value, can a front-running withdrawal make that value wrong
     afterwards?
+  - >-
+    Can a depositor enter immediately before a permissionless harvest (whose size they can inflate by
+    donating to the reward source) and exit right after?
   invariant: >
     A deposit immediately followed by a withdrawal cannot return more than was deposited, regardless of
     interleaved harvest/rebalance/AUM updates.
@@ -693,6 +698,9 @@ variants:
   - >-
     Deposits are queued to the next epoch or there is a withdrawal cooldown longer than the update interval.
   - Entry/exit fees exceed the maximum single-step price change.
+  - >-
+    Harvest is gated to a keeper and deposits/withdrawals charge a fee or delay larger than one harvest's
+    yield.
   exploit_scenario: >
     A leveraged strategy vault holds 1000 BPT; a pending reinvestReward will add 1000 BPT. The attacker
     flash-loans WETH, enters the vault (no borrow, so no fee), calls reinvestReward, exits with roughly
@@ -720,6 +728,12 @@ variants:
   - pashov:team/md/Fyde-security-review.md:0:0:C-01
   - pashov:team/md/Nexus-security-review_2024-11-29.md:0:6:H-04
   - sherlock:2023-02-olympus-judging:0:1:H-2
+  - defihacklabs:20221107:MooCAKECTX
+  incidents:
+  - uid: defihacklabs:20221107:MooCAKECTX
+    note: >-
+      The mooCAKE-CTX vault compounded via a public harvest(); the attacker donated CTK to the SmartChef,
+      deposited flash-borrowed CAKE, called harvest and withdrew, capturing the compounded rewards.
 - id: VLT-08
   name: Tracked totals not updated on every path (internal accounting desync)
   severity: high

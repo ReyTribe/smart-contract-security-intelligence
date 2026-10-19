@@ -958,6 +958,9 @@ variants:
     router stores lastCalledPool = pool where pool is decoded from the user-supplied route bytes, and
     uniswapV3SwapCallback only checks msg.sender == lastCalledPool before transferFrom(payer, ...) with
     a payer decoded from callback data
+  - >-
+    bot pancakeCall(sender, amount0, amount1, data) that reads token0()/token1() from msg.sender and transfers
+    amount0 of that token to an address decoded from data
   questions:
   - >-
     In each callback, how is msg.sender authenticated as a legitimate pool (factory + init code hash +
@@ -1051,6 +1054,7 @@ variants:
   - defihacklabs:20241107:CoW
   - defihacklabs:20230708:Civfund
   - defihacklabs:20230409:SushiSwap
+  - defihacklabs:20220913:MevBot private tx
   incidents:
   - uid: defihacklabs:20260907:RouterDrain
     note: >-
@@ -1096,6 +1100,10 @@ variants:
       RouteProcessor2.processRoute accepted a user-chosen 'UniV3 pool'. The attacker's contract became
       lastCalledPool and invoked uniswapV3SwapCallback with a victim as payer, draining everyone who had
       approved the router (>$3.3M).
+  - uid: defihacklabs:20220913:MevBot private tx
+    note: >-
+      A MEV bot's pancakeCall accepted calls from any contract; a fake 'pair' reporting token0 = USDT/WBNB/BUSD/USDC
+      made the bot pay out its balances to an address in data (~$140k).
 - id: SWP-14
   name: Token order or swap direction mixed up (reserves, paths, positional arguments)
   severity: high

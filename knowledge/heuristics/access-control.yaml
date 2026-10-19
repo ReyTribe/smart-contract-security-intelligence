@@ -121,6 +121,15 @@ variants:
     setAdmin(address) on an unverified holder contract with no modifier, followed by remaining(to, token)
     admin sweep
   - SimplePriceOracle.setOracleData(rToken, oracle) public with no onlyAdmin
+  - >-
+    node-reward contract exposing changeNodePrice(uint256) and changeRewardPerNode(uint256) as plain external
+    functions with no onlyOwner
+  - >-
+    staking contract with public setToken(address) that swaps the staked/reward token used by stake()
+    and withdraw()
+  - >-
+    reflection token whose transferOwnership(address) lacks onlyOwner, guarding setTaxFeePercent / excludeFromReward
+    / includeInReward
   questions:
   - >-
     For every function that writes an address, role, or boolean flag used elsewhere as a trust anchor,
@@ -189,6 +198,15 @@ variants:
     Does any helper/escrow contract grant an allowance over its own balance to msg.sender or a caller-supplied
     spender without an owner check?
   - Can anyone replace the price feed address used by the lending comptroller for a market?
+  - >-
+    Can any caller change the per-node price or per-day reward rate that claimNodeReward() later multiplies
+    by elapsed time?
+  - >-
+    If the staking token address can be changed, are existing stake balances denominated in the old token
+    still redeemable in the new one?
+  - >-
+    Is transferOwnership itself protected, and what can a new owner do with fee, exclusion and reflection-ledger
+    setters in a single transaction?
   invariant: >
     Only the designated admin role can change trusted configuration; for any non-admin caller every setter
     and admin action reverts.
@@ -252,6 +270,9 @@ variants:
   - defihacklabs:20230412:MetaPoint
   - defihacklabs:20221214:- FPR
   - defihacklabs:20220415:Rikkei Finance
+  - defihacklabs:20221122:- AUR
+  - defihacklabs:20221018:HPAY
+  - defihacklabs:20220908:Ragnarok Online Invasion
   incidents:
   - uid: defihacklabs:20260926:DAOstack
     note: >-
@@ -334,6 +355,19 @@ variants:
     note: >-
       Rikkei's setOracleData was unprotected, so the attacker pointed a market at their own oracle, valued
       their collateral hugely and borrowed out the pools (~$1.1M).
+  - uid: defihacklabs:20221122:- AUR
+    note: >-
+      AurumNodePool's price and reward-rate setters had no access control; anyone set a near-zero node
+      price and an enormous reward rate, created a node and claimed the inflated reward (~$13k).
+  - uid: defihacklabs:20221018:HPAY
+    note: >-
+      The HPAY bonus staking contract let anyone call setToken(): the attacker staked a self-minted worthless
+      token, switched the token back to HPAY and withdrew real HPAY against the fake stake (~115 BNB).
+  - uid: defihacklabs:20220908:Ragnarok Online Invasion
+    note: >-
+      ROI's transferOwnership was callable by anyone; the attacker took ownership, zeroed and reset fees
+      and toggled reward exclusion to desynchronise the reflection ledger, then sold an unbacked balance
+      (~158 BNB).
 - id: ACL-02
   name: Unrestricted mint, or burn/transfer from an arbitrary holder
   severity: critical
@@ -378,6 +412,15 @@ variants:
     LAND _burn(address from, address owner, uint256 id) declared public with no msg.sender == owner/operator
     check
   - burnFrom(from, amount) that checks or decrements the allowance with swapped owner/spender indices
+  - parameterless mint() external with no role check that credits msg.sender
+  - >-
+    burn(address account, uint256 amount) public on a token with a V2 pair, callable with account == pair
+  - >-
+    fee-handler hook handleDeductFee(actionType, feeAmount, from, user) external with no caller check,
+    debiting `from`
+  - >-
+    wrapper withdraw(address from, address to, uint256 amount) with no msg.sender == from and no allowance
+    check
   questions:
   - >-
     For each mint/burn/debit entry point, what restricts the caller, and is the holder address compared
@@ -413,6 +456,15 @@ variants:
   - Can anyone call a burn function that takes the owner as an argument?
   - >-
     Does burnFrom require and spend allowance[from][msg.sender], so nobody can burn the AMM pair's balance?
+  - >-
+    Can an unprivileged caller burn from the AMM pair's balance, and is sync() permissionless so the burn
+    becomes the new reserve?
+  - >-
+    Is the fee-deduction hook restricted to the token's own transfer path, or can anyone call it with
+    from = pair?
+  - >-
+    Does a withdraw(from, to, amount) helper require that the caller is `from` or holds an allowance from
+    it?
   invariant: >
     A holder's balance only decreases when the holder or an address they approved (with allowance consumed)
     initiates it, and supply only increases through the authorised minter.
@@ -463,6 +515,10 @@ variants:
   - defihacklabs:20230328:SafeMoon Hack
   - defihacklabs:20220208:Sandbox LAND
   - defihacklabs:20220204:TecraSpace
+  - defihacklabs:20221017:Uerii Token
+  - defihacklabs:20220902:ShadowFi
+  - defihacklabs:20220828:DDC
+  - defihacklabs:20220923:RADT-DAO
   incidents:
   - uid: defihacklabs:20250713:UPENG
     note: >-
@@ -500,6 +556,23 @@ variants:
     note: >-
       TCR's burnFrom did not correctly require the holder's allowance, so the attacker burned nearly all
       TCR in the Uniswap pair, synced and sold TCR for ~$639k USDT.
+  - uid: defihacklabs:20221017:Uerii Token
+    note: >-
+      UERII's mint() had no access control; the attacker minted tokens and sold them into the Uniswap
+      pool (~2.5k USDC).
+  - uid: defihacklabs:20220902:ShadowFi
+    note: >-
+      ShadowFi's burn(address,uint256) had no access control; the attacker burned almost all SDF held
+      by the pair, synced, and sold a tiny SDF amount for the pair's BNB (1,078 BNB).
+  - uid: defihacklabs:20220828:DDC
+    note: >-
+      DDC exposed handleDeductFee publicly; calling it with from = the pair moved nearly the whole pair
+      balance, sync() locked the reserve and a small sell drained the counter-asset.
+  - uid: defihacklabs:20220923:RADT-DAO
+    note: >-
+      RADT-DAO's wrapper withdraw(from, to, amount) moved tokens on behalf of an arbitrary holder; combined
+      with the token's pair-side transfer logic it collapsed the RADT reserve, letting the attacker sell
+      for ~94k USDT.
 - id: ACL-03
   name: Flow-internal function or helper exposed externally
   severity: high
@@ -713,6 +786,9 @@ variants:
   - >-
     BancorNetwork safeTransferFrom(IERC20Token _token, address _from, address _to, uint256 _value) declared
     public instead of internal
+  - >-
+    buyMiner(address user, uint256 usdt) public that pulls USDT from `user` (via allowances users granted
+    the token) and buys the token at the current pool price
   questions:
   - >-
     For every transferFrom/safeTransferFrom/permit2.transferFrom, where does the `from` address come from,
@@ -754,6 +830,9 @@ variants:
     force that payer to buy at a manipulated price?
   - >-
     Is any helper that moves tokens with transferFrom(from, ...) externally callable where from is a parameter?
+  - >-
+    Can a third party force a victim's standing approval to be spent on a market buy whose price the third
+    party controls?
   invariant: >
     Tokens leave address A only in transactions where A is msg.sender or A explicitly authorised msg.sender
     for that amount.
@@ -804,6 +883,7 @@ variants:
   - defihacklabs:20230630:MyAi
   - defihacklabs:20230618:ARA
   - defihacklabs:20200618:Bancor Protocol
+  - defihacklabs:20221025:ULME
   incidents:
   - uid: defihacklabs:20260915:BonfireSwap
     note: >-
@@ -843,6 +923,10 @@ variants:
     note: >-
       A newly deployed BancorNetwork exposed safeTransferFrom publicly, so anyone could transfer tokens
       from users who had approved the contract; whitehats front-ran attackers to rescue funds.
+  - uid: defihacklabs:20221025:ULME
+    note: >-
+      ULME's buyMiner(user, amount) spent any approver's USDT without checking msg.sender == user; the
+      attacker pumped ULME, forced ~100 approvers to buy at the inflated price, then sold (~$50k profit).
 - id: ACL-05
   name: Missing owner/approval check on a user-owned object (tokenId, position, loan, request)
   severity: high
@@ -1107,6 +1191,12 @@ variants:
   - >-
     external function that takes a pool address argument and calls pool.mint(...) on it, so a fake pool
     can re-enter the callback
+  - >-
+    liquidator bot's pancakeCall/uniswapV2Call that decodes (cToken, collateral, borrower) from data and
+    approves/liquidates without checking msg.sender is a factory pair
+  - >-
+    dYdX callFunction(sender, Account.Info accountInfo, data) that checks msg.sender == SoloMargin but
+    not sender/accountInfo.owner == address(this)
   questions:
   - >-
     For each callback, what proves msg.sender is the expected pool/vault/lender (CallbackValidation.verifyCallback,
@@ -1141,6 +1231,12 @@ variants:
   - >-
     Can a caller supply the pool address the contract mints into, and is the payer in the callback data
     restricted to the original msg.sender?
+  - >-
+    Does the flash-swap callback verify msg.sender == factory.getPair(token0, token1) before trusting
+    addresses decoded from data and granting approvals to them?
+  - >-
+    When the lending pool forwards a Call action, does the callback verify the account owner that initiated
+    the operate() is this contract?
   invariant: >
     Callbacks only execute when this contract initiated the corresponding operation with the genuine counterparty,
     and pay exactly the amount owed for that operation.
@@ -1190,6 +1286,8 @@ variants:
   - defihacklabs:20250820:0x8d2e
   - defihacklabs:20250528:Corkprotocol
   - defihacklabs:20230708:CIVNFT
+  - defihacklabs:20221119:- AnnexFinance
+  - defihacklabs:20220928:MEVBOT
   incidents:
   - uid: defihacklabs:20260505:Ekubo
     note: >-
@@ -1210,6 +1308,14 @@ variants:
       CIVNFT exposed an unverified function that minted into a caller-supplied 'pool' and an unauthenticated
       uniswapV3MintCallback that pulled CIV from any payer encoded in calldata; users who had approved
       the contract lost ~$180k.
+  - uid: defihacklabs:20221119:- AnnexFinance
+    note: >-
+      Annex's liquidator accepted a flash-swap callback from any pair; the attacker's pair invoked it
+      with attacker-chosen 'cToken' addresses, leaving WBNB approvals the attacker then pulled.
+  - uid: defihacklabs:20220928:MEVBOT
+    note: >-
+      A MEV bot trusted any callFunction relayed by dYdX Solo; anyone could submit an operate() Call action
+      targeting the bot with crafted data that made it approve and lose its WETH.
 - id: ACL-09
   name: Delegatecall or callcode to a caller-supplied target
   severity: critical
@@ -1399,6 +1505,15 @@ variants:
   - >-
     swapAndStartBridgeTokensVia*(..., SwapData[] swapData) doing swapData[i].callTo.call(swapData[i].callData)
     with no DEX allowlist
+  - >-
+    zap swapAndDeposit(user, token, depositToken, swapTarget, vault, amount, swapData) that executes swapTarget.call(swapData)
+    and treats `user` as the funds owner
+  - >-
+    zapIn(ZapData{requiredToken, allowanceTarget, swapTarget, callData}) where swapTarget and callData
+    are unrestricted
+  - >-
+    multicallWithoutCheck(Call[] calls) public on a contract that holds tokens, executing target.call{value}(callData)
+    for each entry
   questions:
   - >-
     Which addresses have approved this contract or granted it a role, and can any user-reachable function
@@ -1511,6 +1626,12 @@ variants:
   - >-
     Are the swap targets and selectors in a bridge-and-swap entry point restricted to approved DEXes,
     given that users hold infinite approvals to the diamond?
+  - >-
+    Can swapTarget be a token users approved to the zap, and swapData be transferFrom(user, attacker,
+    x)?
+  - >-
+    Does a contract that custodies funds expose an unauthenticated multicall whose targets include the
+    tokens it holds?
   invariant: >
     Calls made by the deputy can only exercise authority belonging to the user who triggered them, never
     the deputy's own approvals or roles.
@@ -1546,6 +1667,9 @@ variants:
   - >-
     The executing contract never holds standing user allowances (funds pulled via Permit2 with signature
     bound to the action), so arbitrary calls can only touch transient balances.
+  - >-
+    Multicall that only delegatecalls into address(this) and preserves msg.sender checks in each inner
+    function.
   exploit_scenario: >
     A swap helper holds max approvals from users and executes `zrxTo.call(zrxData)` for the 0x quote.
     The attacker sets zrxTo to USDC and zrxData to transferFrom(victim, attacker, balance); the helper
@@ -1603,6 +1727,9 @@ variants:
   - defihacklabs:20221225:- Rubic
   - defihacklabs:20220326:Auctus
   - defihacklabs:20220320:Li.Fi
+  - defihacklabs:20221118:- Polynomial
+  - defihacklabs:20221109:BrahTOPG
+  - defihacklabs:20221024:MulticallWithoutCheck
   incidents:
   - uid: defihacklabs:20261006:MakerDAOFlipKeeper
     note: >-
@@ -1722,6 +1849,18 @@ variants:
     note: >-
       Li.Fi's swap step called arbitrary callTo/callData, so the attacker made the diamond call transferFrom
       on tokens users had approved to it (~$570k); the fix added a DEX allowlist.
+  - uid: defihacklabs:20221118:- Polynomial
+    note: >-
+      Polynomial's zap executed caller-chosen swapTarget/swapData with its own identity; pointing it at
+      USDC with transferFrom(victim, attacker, allowance) drained users who had approved the zap.
+  - uid: defihacklabs:20221109:BrahTOPG
+    note: >-
+      Brahma's TOPG zapper performed swapTarget.call(callData) for any ZapData; with swapTarget = USDC
+      and a transferFrom payload it pulled funds from users who had approved the zapper.
+  - uid: defihacklabs:20221024:MulticallWithoutCheck
+    note: >-
+      A Polygon contract exposed a public multicall executing arbitrary calls; one call to USDT.transfer(attacker,
+      balance) emptied it.
 - id: ACL-11
   name: Authorization derived from caller-controlled data
   severity: critical
@@ -2414,6 +2553,16 @@ variants:
     marketplace listItem(amount, inviter) with 'Only one order can be placed within hours' enforced per
     msg.sender
   - sellItem pays sellers via BUSDT.approve(seller, x) for later transferFrom
+  - >-
+    anti-dump sell-time limit keyed on the buyer address (lastBuyTime[to]) enforced only when that same
+    address sells
+  - >-
+    bindInvitor(invitor) open to any address plus claimTeamReward() paying levelReward = teamAmount tier
+    * rate once per account per level
+  - a downline stake added to teamAmount of every ancestor in the invite chain
+  - >-
+    reward function sized from the caller's current token balance with no holding period, keyed only by
+    msg.sender
   questions:
   - >-
     If an attacker contract deploys N helper contracts in one transaction, each calling this function
@@ -2430,6 +2579,15 @@ variants:
   - >-
     Is the per-address order rate limit the only control on how much value one actor can extract, and
     can fresh contracts (CREATE2 helpers) each place an order?
+  - >-
+    Can a buyer route purchase output to a fresh helper address and transfer it back, resetting a per-address
+    sell cooldown?
+  - >-
+    Can one stake be counted toward the team volume of many self-created ancestors, each claiming a level
+    reward paid out of pooled funds?
+  - >-
+    Can the same tokens be moved through many fresh contracts in one transaction, each claiming a balance-based
+    reward?
   invariant: >
     The total value one actor can extract from a per-address-limited function is bounded by something
     the actor cannot mint for free: N fresh addresses funded with the same capital must not yield N times
@@ -2488,6 +2646,9 @@ variants:
   - pashov:team/md/ForgottenPlayland-security-review.md:0:10:L-05
   - x23:x23:1088:4:possible-sybil-attack-circumventing-purchase-whitelist
   - defihacklabs:20230601:DDCoin
+  - defihacklabs:20221205:- BBOX
+  - defihacklabs:20221117:- UEarnPool
+  - defihacklabs:20220908:NewFreeDAO
   incidents:
   - uid: defihacklabs:20250528:Unverified_91a1
     note: >-
@@ -2518,6 +2679,19 @@ variants:
       DDCoin's marketplace limited orders per address per hours and priced DD from the pool; the attacker
       used helper contracts to place orders, then looped sellItem with pool-pumped DD and collected payouts
       via allowances (~$300k).
+  - uid: defihacklabs:20221205:- BBOX
+    note: >-
+      BBOX restricted selling for a period after buying per address; the attacker bought into a helper
+      contract, transferred the tokens back and sold in the same transaction, bypassing the limit to complete
+      a flash-loan price manipulation (~$12k).
+  - uid: defihacklabs:20221117:- UEarnPool
+    note: >-
+      UEarn paid one-off team-level rewards based on downline volume; a 22-contract self-referral chain
+      let one flash-loaned stake qualify every ancestor for the top tier, draining the pool.
+  - uid: defihacklabs:20220908:NewFreeDAO
+    note: >-
+      NewFreeDAO's reward function paid based on the caller's current NFD balance; the attacker cycled
+      flash-loaned NFD through 50 fresh contracts, each claiming, and sold (~$1M+).
 - id: ACL-20
   name: >-
     Callback authentication reads a transient (or scratch) slot that another code path overwrites or leaves

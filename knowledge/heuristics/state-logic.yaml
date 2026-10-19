@@ -209,6 +209,9 @@ variants:
   - >-
     Blacksmith.deposit: Pool memory pool = pools[_lpToken]; updatePool(_lpToken); ... miner.rewardWriteoff
     = miner.amount * pool.accRewardsPerToken / CAL_MULTIPLIER (uses the pre-update memory copy)
+  - >-
+    borrow() solvency check using a stored exchangeRate that only updateExchangeRate() refreshes, while
+    liquidate() refreshes the rate first
   questions:
   - >-
     Which stored conversion factors does this function read, and is each one refreshed earlier in the
@@ -226,6 +229,9 @@ variants:
   - >-
     Is a struct cached in memory before updatePool and then used to compute the user's reward debt, so
     the debt is based on a stale lower accumulator?
+  - >-
+    Do borrow and liquidate read the same, freshly updated collateral price, or can a user borrow on a
+    stale rate and then self-liquidate on the updated one?
   invariant: >
     Every conversion between units uses the factor that is valid at the moment of the transfer, for the
     same scope (batch, position, market) that the transfer belongs to.
@@ -263,6 +269,7 @@ variants:
   - x23:x23:1571:7:incorrect-finalexchangerate-calculation-leading-to-locked-tokens-in-contract
   - defihacklabs:20230911:0x0DEX
   - defihacklabs:20201229:Cover Protocol
+  - defihacklabs:20221108:Kashi
   incidents:
   - uid: defihacklabs:20230911:0x0DEX
     note: >-
@@ -272,6 +279,10 @@ variants:
     note: >-
       Cover's Blacksmith cached the pool struct in memory before updating rewards, setting depositors'
       rewardWriteoff from a stale accumulator; claimRewards then minted an enormous amount of COVER.
+  - uid: defihacklabs:20221108:Kashi
+    note: >-
+      Kashi's Cauldron checked borrow solvency with the cached xSUSHI rate; the attacker borrowed against
+      stale over-valued collateral, refreshed the rate and liquidated their own position at a profit (~$110k).
 - id: LOG-04
   name: Assignment overwrites an existing record instead of accumulating
   severity: high
@@ -680,6 +691,7 @@ variants:
   - >-
     withdrawWithoutHedge(trancheID) checks ownerOf and lock period but not tranche.state == Open, and
     pays tranche.share * totalBalance / totalShare without zeroing share
+  - register(neighbor) that grants a sign-up gem bonus each time with no registered[msg.sender] check
   questions:
   - >-
     After this action succeeds, which storage write makes a second identical call fail or pay zero, and
@@ -700,6 +712,7 @@ variants:
   - >-
     After a tranche or position is withdrawn, is its state flipped to Closed (and share zeroed) so the
     same id cannot be withdrawn again?
+  - Can the onboarding/referral bonus function be called more than once by the same address?
   invariant: >
     For every user/id, the value released by the one-shot action over all calls is at most the entitlement.
   false_positive_guards:
@@ -729,6 +742,7 @@ variants:
   - defihacklabs:20260921:DoinGud
   - defihacklabs:20260905:DHC
   - defihacklabs:20250223:HegicOptions
+  - defihacklabs:20221116:- SheepFarm
   incidents:
   - uid: defihacklabs:20260921:DoinGud
     note: >-
@@ -744,6 +758,10 @@ variants:
     note: >-
       Hegic's WBTC ATM puts pool let withdrawWithoutHedge be called repeatedly on the same 0.0025 WBTC
       tranche; 431 repeated calls across two txs drained the pool's WBTC from LPs (reported ~104k).
+  - uid: defihacklabs:20221116:- SheepFarm
+    note: >-
+      SheepFarm's register() could be repeated; 200 registrations credited bonus gems that were upgraded,
+      sold and withdrawn for ETH.
 - id: LOG-11
   name: State change made on a memory copy and never persisted
   severity: high

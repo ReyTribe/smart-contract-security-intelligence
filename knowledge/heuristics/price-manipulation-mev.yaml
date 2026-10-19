@@ -159,6 +159,19 @@ variants:
     bZx/Fulcrum-style LoanToken.borrow(..., collateralTokenSent, collateralTokenAddress, ...) whose collateral
     value comes from a price feed contract that reads a DEX pair's reserves (protocol's own Twindex pair)
     for a thin governance/protocol token
+  - >-
+    proxy swap(tokenA, tokenB, amount) between the project token and its stable (MUSD) priced from the
+    token/USDT pair's spot reserves
+  - reward claim sized via a getPrice() on the token contract that reads pair reserves
+  - >-
+    claim(user) / withdrawReturnAmountBy*() paying token amounts converted from a USD value at the pair's
+    current price
+  - >-
+    token's buy()/sell() priced from a pair whose quote asset is a project-issued 'fake USDT' with a public
+    batchToken() mint
+  - >-
+    staking claimAllReward() converting a USDT-denominated reward into EGD using the EGD/USDT pair's balance
+    ratio
   questions:
   - >-
     For each price used in borrow, mint, redeem, liquidate or rebalance, which contract and function does
@@ -271,6 +284,8 @@ variants:
     For each accepted collateral token, is its price read from a pool whose depth is small enough that
     one flash-loaned swap can multiply its value, and does the same transaction allow borrowing against
     it?
+  - >-
+    Is the quote asset of the pricing pair itself mintable or transferable by an unprivileged batch function?
   invariant: >
     No value the protocol releases or credits can be changed by trades the caller makes earlier in the
     same transaction.
@@ -358,6 +373,11 @@ variants:
   - defihacklabs:20220428:DEUS DAO
   - defihacklabs:20220412:ElephantMoney
   - defihacklabs:20211123:Ploutoz
+  - defihacklabs:20221201:- APC
+  - defihacklabs:20221012:ATK
+  - defihacklabs:20220908:YYDS
+  - defihacklabs:20220905:ZoomproFinance
+  - defihacklabs:20220807:EGD Finance
   incidents:
   - uid: defihacklabs:20261015:KolanHook
     note: >-
@@ -493,6 +513,26 @@ variants:
       Ploutoz accepted its DOP token as collateral priced from the DOP pairs' spot reserves; the attacker
       pumped DOP with flash-loaned BUSD and borrowed CAKE, WETH, BTCB, USDT and BUSD against a small amount
       of overvalued DOP (~$365k).
+  - uid: defihacklabs:20221201:- APC
+    note: >-
+      APC's internal swap valued APC at the PancakeSwap spot price; the attacker pumped APC, swapped APC
+      to MUSD at the inflated rate, dumped, and swapped back at the normal rate (~$6k).
+  - uid: defihacklabs:20221012:ATK
+    note: >-
+      ATK's claim contract converted rewards using the token's getPrice() spot read; the attacker flash-swapped
+      USDT out of the pair to move the price and claimed ~127k USDT.
+  - uid: defihacklabs:20220908:YYDS
+    note: >-
+      YYDS's claim and withdraw functions converted USD-denominated entitlements at the spot pair price;
+      inside a flash swap that drained the USDT side, the conversion paid out far more YYDS (~742k BUSD).
+  - uid: defihacklabs:20220905:ZoomproFinance
+    note: >-
+      Zoompro priced ZOOM from a fakeUSDT/ZOOM pair; batchToken() let anyone credit fake USDT to that
+      pair, and after sync() the attacker sold ZOOM at the inflated price (~61k USDT).
+  - uid: defihacklabs:20220807:EGD Finance
+    note: >-
+      EGD Finance computed reward token amounts from the EGD/USDT pair spot price; flash-borrowing USDT
+      out of the pair made EGD look cheap and claimAllReward paid out ~36k USDT worth.
 - id: MEV-02
   name: LP token or liquidity position valued from manipulable reserves or composition
   severity: high
@@ -552,6 +592,10 @@ variants:
   - >-
     BunnyMinter.mintForV2 values the harvested performance fee (WBNB-USDT LP) via PriceCalculator using
     pair reserves/spot balances and mints BUNNY proportional to that USD value
+  - >-
+    buyBond(lpAmount, bondId) valuing LP via the pair's current token balances (balanceOf) rather than
+    synced reserves, so an unsynced donation counts
+  - Cauldron collateral oracle for a Trader Joe WAVAX/USDC LP computed from current pair reserves
   questions:
   - >-
     Does the LP or position valuation use current reserves or spot-derived amounts, or a fair-reserves
@@ -602,6 +646,8 @@ variants:
   - >-
     Is the reward mint amount derived from an LP or token valuation that a flash swap in the same transaction
     can inflate?
+  - >-
+    Can a donation to the pair that is later skimmed back inflate the LP value used to size a bond payout?
   invariant: >
     The valuation of one LP token or position stays within fee-sized bounds when anyone swaps through
     the underlying pool.
@@ -662,6 +708,8 @@ variants:
   - defihacklabs:20220616:InverseFinance
   - defihacklabs:20220321:OneRing Finance
   - defihacklabs:20210519:PancakeBunny
+  - defihacklabs:20221014:INUKO
+  - defihacklabs:20220906:NXUSD
   incidents:
   - uid: defihacklabs:20260831:FloatProtocol
     note: >-
@@ -715,6 +763,15 @@ variants:
     note: >-
       PancakeBunny minted BUNNY rewards based on the spot-valued performance fee; manipulating the WBNB/USDT
       and BUNNY/BNB pairs before withdrawing yield minted ~7M BUNNY (~$45M).
+  - uid: defihacklabs:20221014:INUKO
+    note: >-
+      INUKO's bond valued LP from the pair's live balances; the attacker donated borrowed USDT to the
+      pair, bought a bond at the inflated LP value, skimmed the donation back and claimed after vesting
+      (~$50k).
+  - uid: defihacklabs:20220906:NXUSD
+    note: >-
+      NXUSD priced its LP collateral from manipulable reserves; the attacker skewed the pool with a flash
+      loan, borrowed ~998k NXUSD against overvalued LP and walked away.
 - id: MEV-03
   name: Value derived from protocol state the caller can change instantly (TVL, share rate, supply)
   severity: high
@@ -1272,6 +1329,12 @@ variants:
   - >-
     SushiMaker.convert(token0, token1) callable by anyone, swapping accrued fee tokens through factory.getPair(token,
     WETH) with no minimum output, even when that pair was just created by the caller
+  - >-
+    stablecoin buy()/mint that immediately deploys deposited USDC into a strategy which adds liquidity
+    to an external stableswap at its current composition
+  - >-
+    strategy convertDustToEarned() external with no access control that swaps leftover dust through the
+    pair at spot with no minimum
   questions:
   - >-
     Who can call this function, and which of its swap parameters (fee tier, path, minOut, amount) does
@@ -1324,6 +1387,9 @@ variants:
   - >-
     Does a permissionless fee-conversion route trade through any existing pool, including a thin or attacker-created
     one, without an oracle-based minimum?
+  - >-
+    When a user mint triggers the protocol to add liquidity or swap in an external pool, can the user
+    imbalance that pool first in the same transaction?
   invariant: 'A third party cannot choose when, or with what bounds, the protocol''s own funds are traded.
 
     '
@@ -1384,6 +1450,8 @@ variants:
   - defihacklabs:20220713:SpaceGodzilla
   - defihacklabs:20210804:WaultFinace
   - defihacklabs:20210125:Sushi Badger Digg
+  - defihacklabs:20221202:- OverNight
+  - defihacklabs:20221105:BDEX
   incidents:
   - uid: defihacklabs:20251110:DRLVaultV3
     note: >-
@@ -1452,6 +1520,14 @@ variants:
     note: >-
       The attacker created a WETH/DIGG Sushi pair with a skewed ratio, called SushiMaker.convert to dump
       the fee pool's DIGG-related value into it, then removed liquidity (~81 ETH).
+  - uid: defihacklabs:20221202:- OverNight
+    note: >-
+      USD+ buy() made the strategy add USDC.e into a Synapse pool the attacker had just imbalanced; the
+      attacker swapped back at the improved ratio, extracting ~170k across several blocks.
+  - uid: defihacklabs:20221105:BDEX
+    note: >-
+      The BvaultsStrategy's convertDustToEarned() was public and swapped the strategy's tokens at the
+      current BDEX price; the attacker skewed the pair, triggered it, and swapped back (~16 BNB).
 - id: MEV-08
   name: Discrete price, rate or distribution update can be traded around (instant mint/redeem at stale
     rate)
@@ -1850,6 +1926,12 @@ variants:
   - >-
     bot implements DPPFlashLoanCall/uniswapV2Call that decodes (recipient, amount, ...) from data and
     transfers tokens, with no check that sender == address(this) or that msg.sender is a pool it called
+  - >-
+    bot receiveFlashLoan that trusts msg.sender == BalancerVault but decodes pools/tokens from userData
+    supplied by whoever initiated the loan
+  - >-
+    leverage vault receiveFlashLoan that branches into a deleverage/withdraw path based on userData without
+    checking it initiated the loan
   questions:
   - >-
     In the callback, is initiator == address(this) checked, and is a stored hash of the expected params
@@ -1915,6 +1997,8 @@ variants:
   - defihacklabs:20241223:Moonhacker
   - defihacklabs:20241107:ChiSale
   - defihacklabs:20221211:- MEVbot_0x28d9
+  - defihacklabs:20221014:MEVBOTa47b
+  - defihacklabs:20221014:EFLeverVault
   incidents:
   - uid: defihacklabs:20250726:Unverified670471
     note: >-
@@ -1933,6 +2017,15 @@ variants:
     note: >-
       Any address could make DODO flash-loan to the MEV bot with crafted data, and the bot's callback
       sent its USDT to the encoded recipient (~$1.3K).
+  - uid: defihacklabs:20221014:MEVBOTa47b
+    note: >-
+      A MEV bot's Balancer callback only checked the vault as sender; anyone could take a 1-wei flash
+      loan naming the bot as recipient with userData pointing at a fake pair, draining ~188 WETH.
+  - uid: defihacklabs:20221014:EFLeverVault
+    note: >-
+      EFLeverVault's Balancer callback could be triggered by anyone; a third-party flash loan sent to
+      the vault ran its deleverage path, inflating the vault's ETH balance used to price withdrawals,
+      and a 0.1 ETH depositor withdrew ~750 ETH.
 - id: MEV-14
   name: Reentrancy through flash-loan or flash-action callbacks breaks limits or accounting
   severity: high
@@ -1958,6 +2051,9 @@ variants:
   - >-
     ERC4626-like LSWUSDC vault exposes flashLoan() without nonReentrant and deposit() inside the callback
     mints shares against totalAssets that exclude the lent-out assets
+  - >-
+    pool flash() that checks repayment by comparing balances after the callback, while deposit() is not
+    locked during the flash
   questions:
   - >-
     During the callback, which invariants of the lender/executor are temporarily false, and which public
@@ -1975,6 +2071,9 @@ variants:
     During a flash swap callback, can the borrower call addLiquidity/removeLiquidity, and are LP shares
     computed from balances that the flash swap has temporarily distorted?
   - Can deposit/mint/redeem run during the vault's own flash loan, while totalAssets is temporarily low?
+  - >-
+    Can the flash borrower repay by calling deposit() inside the callback, so the same tokens satisfy
+    the repayment check and mint LP shares?
   invariant: >
     While a flash loan or flash action is in progress, no other state-changing entry point of the same
     system can be entered.
@@ -2014,6 +2113,7 @@ variants:
   - sherlock:2023-12-arcadia-judging:0:1:H-2
   - defihacklabs:20250728:AvaxBIFKNPair
   - defihacklabs:20221223:- Defrost
+  - defihacklabs:20221110:- DFXFinance
   incidents:
   - uid: defihacklabs:20250728:AvaxBIFKNPair
     note: >-
@@ -2023,6 +2123,11 @@ variants:
     note: >-
       During Defrost's LSWUSDC flash loan the attacker deposited at a share price depressed by the outstanding
       loan, repaid, and redeemed the extra shares for profit (~$170K).
+  - uid: defihacklabs:20221110:- DFXFinance
+    note: >-
+      DFX's curve pool lacked a reentrancy lock between flash() and deposit(); the attacker deposited
+      the borrowed tokens inside the callback, satisfying the balance-based repayment while receiving
+      LP, then withdrew (~$4M).
 - id: MEV-15
   name: Flash-loan fee or amount mishandled (repayment reverts, free flash loans, balance-based amounts)
   severity: medium

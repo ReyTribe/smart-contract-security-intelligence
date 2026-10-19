@@ -1107,6 +1107,12 @@ variants:
     function(address tokenIn, address tokenOut, uint256 amount) doing IERC20(tokenIn).transferFrom(msg.sender,
     this, amount) then IERC20(tokenOut).transfer(msg.sender, amount) with tokenIn caller-supplied and
     unvalidated
+  - >-
+    lock migrate(lockId, MigrateParams{pair, liquidityToMigrate, percentageToMigrate, token0, token1,
+    ...}, noLiquidity, sqrtPriceX96, ...) where params.pair is not compared with the locked token of lockId
+  - >-
+    migration creates/initialises the V3 pool at a caller-supplied sqrtPriceX96 and refunds the unused
+    remainder to the caller
   questions:
   - For each token address argument, which stored record should it match, and is that equality checked?
   - >-
@@ -1118,6 +1124,11 @@ variants:
   - >-
     Is the token the contract pulls payment in bound to an allowlist, and does it verify its balance increased
     rather than trusting transferFrom's return value?
+  - >-
+    Does the migration bind the LP token being moved to the lock record the caller owns, rather than to
+    a pair named in calldata?
+  - >-
+    Who receives the refund when only a percentage is migrated, and who set the new pool's initial price?
   invariant: >
     Tokens moved for a record are always the token stored in that record or an explicitly whitelisted
     token.
@@ -1150,6 +1161,7 @@ variants:
   - shieldify:DaosLive-Security-Review.md:0:0:C-01
   - defihacklabs:20230723:MintoFinance
   - defihacklabs:20230627:STRAC
+  - defihacklabs:20221027:Team Finance
   incidents:
   - uid: defihacklabs:20230723:MintoFinance
     note: >-
@@ -1159,3 +1171,8 @@ variants:
     note: >-
       STRAC's unverified swap contract took a caller-supplied payment token; the attacker passed a contract
       whose transferFrom returned true and received the contract's entire STRAC balance.
+  - uid: defihacklabs:20221027:Team Finance
+    note: >-
+      Team Finance's migrate() authorised the caller for their own (worthless) lock but migrated whatever
+      V2 pair params named; the attacker migrated other projects' locked LP into V3 pools initialised
+      at a bad price and kept the refunds (~$15.8M).

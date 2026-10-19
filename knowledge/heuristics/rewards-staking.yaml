@@ -107,6 +107,9 @@ variants:
   - >-
     staking deposit(amount) adds to an existing stake without settling interest or resetting the stake's
     start time, and redeem pays interest = currentStake * rate * (now - firstDepositTime)
+  - >-
+    holding reward = balanceOf(user) * (now - lastUpdate[user]) * rate, with updateUserBalance(user) callable
+    by anyone and transfers not settling the receiver
   questions:
   - >-
     For every function that changes balanceOf/stake/totalSupply (including token transfers, mint to a
@@ -159,6 +162,9 @@ variants:
   - >-
     When a position is topped up, is interest accrued on the old balance first and the clock reset (or
     weighted) for the new amount?
+  - >-
+    When tokens arrive at an address whose clock started earlier, does the address earn holding rewards
+    for time it did not hold them?
   invariant: >
     The sum of all users' earned rewards for any interval equals the rewards emitted in that interval,
     and each user's share uses the balance they held during that interval.
@@ -224,6 +230,7 @@ variants:
   - defihacklabs:20230325:- DBW
   - defihacklabs:20230103:- GDS
   - defihacklabs:20230222:- DYNA
+  - defihacklabs:20221027:VTF Token
   incidents:
   - uid: defihacklabs:20260609:NovaBox
     note: >-
@@ -273,6 +280,10 @@ variants:
       DYNA's staking let a position opened a week earlier be topped up with a flash-swapped balance that
       was paid a full week's interest on redeem. Spread across 200 pre-opened positions, this drained
       the reward pool (~$21K).
+  - uid: defihacklabs:20221027:VTF Token
+    note: >-
+      VTF paid time-weighted holding rewards on current balance; 400 contracts started their clocks early,
+      then the same flash-loaned VTF was passed through each, every one claiming two days of rewards.
 - id: RWD-02
   name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
   severity: medium
@@ -759,6 +770,9 @@ variants:
   - >-
     minter mintFor(): uint hunnyBNBAmount = tokenToHunnyBNB(flip, IBEP20(flip).balanceOf(address(this)))
     and mints reward HUNNY proportional to that value
+  - >-
+    getPerTokenReward() dividing reward by lpToken.balanceOf(address(this)) while a public withdrawTeam(token)
+    can move that LP out
   questions:
   - >-
     Which deposits, refunds, pending requests or failed payouts change the balance that the reward/share
@@ -779,6 +793,9 @@ variants:
   - >-
     Is the performance-fee amount that drives reward minting read from the minter's whole balance instead
     of the fee actually transferred in this call?
+  - >-
+    Can the LP balance used as the reward denominator be reduced to dust by any caller, and can a donated
+    token inflate totalStakeReward?
   invariant: >
     Reward income credited to stakers equals tokens actually received as rewards; deposits, pending requests
     and internal transfers never change accRewardPerShare or share price.
@@ -824,6 +841,7 @@ variants:
   - defihacklabs:20261008:X7Finance
   - defihacklabs:20210628:SafeDollar
   - defihacklabs:20210603:PancakeHunny
+  - defihacklabs:20221121:- sDAO
   incidents:
   - uid: defihacklabs:20261008:X7Finance
     note: >-
@@ -838,6 +856,11 @@ variants:
     note: >-
       PancakeHunny's minter computed rewards from its whole CAKE balance; the attacker donated CAKE to
       the minter before a harvest and received inflated HUNNY mints.
+  - uid: defihacklabs:20221121:- sDAO
+    note: >-
+      sDAO divided rewards by the contract's live LP balance; the attacker staked, pushed reward tokens
+      in, let withdrawTeam() send the LP away, donated a dust LP amount and claimed a near-infinite per-token
+      reward.
 - id: RWD-08
   name: Precision loss in the reward accumulator (increment rounds to zero while the cursor advances)
   severity: medium
@@ -1064,6 +1087,9 @@ variants:
   - >-
     withdraw(amount): reward = position.amount * rate * elapsed (computed on full deposit) paid on every
     call while lastClaim/rewardDebt is not updated
+  - >-
+    claimStakeLp(addr, amount) that adds newly accrued reward to a stored quota each call without resetting
+    what was already credited
   questions:
   - >-
     For each claim-like function, which storage write makes a second identical call pay zero, and is that
@@ -1079,6 +1105,9 @@ variants:
   - >-
     On a partial withdrawal, is the reward computed on the whole position and is the claim timestamp advanced
     so it cannot be paid again?
+  - >-
+    Does repeated calling of the claim function with a tiny amount re-add the same accrued reward to the
+    user's quota?
   invariant: >
     For each (user/position, epoch or accrual interval), rewards are paid at most once and total paid
     never exceeds total accrued.
@@ -1118,11 +1147,16 @@ variants:
   - pashov:team/md/Subsquid-security-review.md:0:0:C-01
   - code4rena:2024-07-loopfi-findings:0:0:H-01
   - defihacklabs:20250104:SorStaking
+  - defihacklabs:20220909:DPC
   incidents:
   - uid: defihacklabs:20250104:SorStaking
     note: >-
       Sorra staking paid the full-position reward on each withdraw(1) without recording the claim; 800
       one-wei withdrawals after the lock elapsed drained ~8 ETH worth of SOR.
+  - uid: defihacklabs:20220909:DPC
+    note: >-
+      DPC's LP-staking claim re-accumulated already-counted rewards on each call; nine claims of 1 wei
+      compounded the user's reward quota, which claimDpcAirdrop paid out (~$104k).
 - id: RWD-12
   name: Epoch or Merkle distributor bookkeeping blocks or mis-scopes legitimate claims
   severity: medium

@@ -911,6 +911,8 @@ variants:
   - >-
     vSafe vault prices Alpaca ibBNB using the Alpaca vault's totalToken()/totalSupply while Vault.work()
     runs attacker-chosen worker/strategy data
+  - >-
+    Compound-fork collateral oracle for a Beefy vault over a Curve stMATIC/MATIC LP that uses get_virtual_price()
   questions:
   - >-
     Which external pool views feed this price, and can that pool make an external call while its storage
@@ -991,6 +993,7 @@ variants:
   - defihacklabs:20230116:- MidasCapital
   - defihacklabs:20210509:RariCapital
   - defihacklabs:20210508:Value Defi
+  - defihacklabs:20221024:Market
   incidents:
   - uid: defihacklabs:20230926:XSDWETHpool
     note: >-
@@ -1027,6 +1030,10 @@ variants:
     note: >-
       Value DeFi's vSafe vault read Alpaca's ibBNB rate during an attacker-driven Alpaca work() call where
       the rate was distorted, minting/redeeming vSafe shares at a wrong price.
+  - uid: defihacklabs:20221024:Market
+    note: >-
+      Market XYZ priced mooCurve stMATIC-MATIC collateral using Curve's virtual price, which was inflated
+      during remove_liquidity's native-token callback; the attacker borrowed against it mid-callback (~$180k).
 - id: REE-11
   name: Reentrancy guard that does not actually protect
   severity: high

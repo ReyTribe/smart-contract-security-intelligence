@@ -928,6 +928,9 @@ variants:
   - >-
     token.permit(owner, address(this), value, deadline, v, r, s) followed by transferFrom(owner, ...)
     with no check that the token implements EIP-2612
+  - >-
+    anySwapOutUnderlyingWithPermit(from, token, to, amount, deadline, v, r, s, chainId) calling IERC20(token.underlying()).permit(...)
+    then safeTransferFrom(from, ...), with `token` caller-supplied
   questions:
   - Is permit.owner/user equal to the account whose position is being credited/debited?
   - >-
@@ -941,6 +944,9 @@ variants:
     If the token has no permit() but has a fallback (e.g. WETH), does the permit call silently succeed
     and get treated as the owner's authorization?
   - Does the code verify the allowance actually increased (or the nonce advanced) after calling permit?
+  - >-
+    Is the wrapper token whose underlying() is permitted and pulled validated against a registry, and
+    does the underlying actually implement permit?
   invariant: >
     Funds pulled via a permit always come from the user being acted for, are the token the protocol accounts
     for, and are at least the amount credited.
@@ -978,11 +984,16 @@ variants:
   - x23:x23:1783:2:incorrect-nonce-passed-to-permit2-permit
   - x23:x23:1358:17:incorrect-integration-of-permit2-in-starbasedca-starbaselimitorder
   - defihacklabs:20250729:AnyswapWETHPermit
+  - defihacklabs:20221123:- NUM
   incidents:
   - uid: defihacklabs:20250729:AnyswapWETHPermit
     note: >-
       permit() on a token without EIP-2612 but with a non-reverting fallback is a no-op that succeeds;
       the router treated it as the owner's authorization and pulled funds via standing approvals.
+  - uid: defihacklabs:20221123:- NUM
+    note: >-
+      Multichain's router accepted an attacker contract as `token` whose underlying() was NUM; NUM's permit
+      was a non-reverting no-op, so the victim's standing approval to the router was spent (~$13k).
 - id: SIG-15
   name: Contract-signature path trusts attacker-controlled code (EIP-1271/6492 misuse)
   severity: critical
@@ -1138,6 +1149,9 @@ variants:
     bridge receive(fromChainId, to, nonce, volume, Signature[] sigs) where each Signature carries a caller-supplied
     signatory and only checks ecrecover == sigs[i].signatory, then _decreaseAuthQuota(signatory, volume)
   - authQuotaOf(signatory) lazily grants a default quota to unknown signatories
+  - >-
+    mint(amount, txHash, receiver, bytes32[] r, bytes32[] s, uint8[] v) that loops over the signature
+    arrays and passes when they are empty
   questions:
   - >-
     Is each counted signer distinct (strictly increasing addresses or a seen-set), and is the empty array
@@ -1157,6 +1171,7 @@ variants:
     Is each recovered signer checked against a registered validator set, or only against a signer address
     supplied in the same calldata?
   - Does any quota or allowance logic give a non-zero default to an address that was never registered?
+  - Does the multi-signer check require signatures.length >= threshold (> 0) before minting?
   invariant: >
     An action executes only if at least threshold distinct, currently authorised signers signed exactly
     this message.
@@ -1192,6 +1207,7 @@ variants:
   - x23:x23:271:6:no-restrictions-on-the-message
   - defihacklabs:20250408:Laundromat
   - defihacklabs:20210710:Chainswap
+  - defihacklabs:20221020:BEGO
   incidents:
   - uid: defihacklabs:20250408:Laundromat
     note: >-
@@ -1202,6 +1218,10 @@ variants:
     note: >-
       Chainswap's bridge accepted signatures from any self-declared signatory and auto-granted quota to
       new ones, so the attacker signed their own mint messages and minted tokens across 20+ projects (~$4.4M).
+  - uid: defihacklabs:20221020:BEGO
+    note: >-
+      BEGO's bridge-style mint verified signers in a loop over caller-supplied arrays; with empty arrays
+      no check ran and anyone could mint unlimited BEGO (~12 BNB).
 - id: SIG-18
   name: Nonce, cancellation or verification state mutable by the wrong party
   severity: medium

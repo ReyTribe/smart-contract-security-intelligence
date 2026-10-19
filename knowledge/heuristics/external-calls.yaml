@@ -1046,6 +1046,12 @@ variants:
     ControllerV4.swapExactJarForJar(_fromJar, _toJar, _fromJarAmount, _toJarMinAmount, _targets[], _data[])
     accepts arbitrary jar addresses and calls _fromJar.token(), withdraws strategy funds and delegatecalls
     approved converters with user data
+  - >-
+    redeem(token_, amount) that pays IERC20(token_.underlying()) after checking token_.expiry() and calling
+    token_.burn(), with token_ not checked against the teller's own deployed bond tokens
+  - >-
+    router swapExactTokensForTokens(amountIn, minOut, path, factories[], fees[], to, deadline) that resolves
+    pairs via a caller-supplied factory and credits swap-mining rewards per swap
   questions:
   - For every view call used in an authorization or safety check, can the callee be attacker-deployed?
   - Does a codehash/proxy check also verify the implementation/singleton behind it?
@@ -1098,6 +1104,12 @@ variants:
   - >-
     Are jar/vault addresses passed to the controller checked against the registry, or does the controller
     trust token() and getRatio() from a caller-supplied contract?
+  - >-
+    Is the bond/wrapper token passed to redeem() one this contract created (registry or CREATE2 check),
+    or can a fake contract report underlying(), expiry() and a no-op burn()?
+  - >-
+    Are factories passed to the router restricted to an allowlist before their pairs' swaps are counted
+    for trading rewards?
   invariant: >
     Every property used for a security decision about an external contract is established by a trusted
     source, not by the contract's own answers.
@@ -1147,6 +1159,8 @@ variants:
   - defihacklabs:20231220:TransitFinance
   - defihacklabs:20220118:Multichain (Anyswap)
   - defihacklabs:20201121:Pickle Finance
+  - defihacklabs:20221021:OlympusDAO
+  - defihacklabs:20221001:BabySwap
   incidents:
   - uid: defihacklabs:20260921:InternetToken
     note: >-
@@ -1195,6 +1209,14 @@ variants:
     note: >-
       Pickle's controller trusted caller-supplied fake jars and let user-built converter data withdraw
       the strategy's DAI into them, stealing ~$20M of cDAI-backed funds.
+  - uid: defihacklabs:20221021:OlympusDAO
+    note: >-
+      Olympus' BondFixedExpiryTeller.redeem trusted a caller-supplied token's underlying() and expiry();
+      a fake token reporting OHM drained ~30k OHM.
+  - uid: defihacklabs:20221001:BabySwap
+    note: >-
+      BabySwap's router accepted caller-supplied factories; a fake factory/pair reported absurd reserves
+      so tiny swaps were credited huge volume in SwapMining, and takerWithdraw paid out BABY rewards.
 - id: EXT-16
   name: >-
     External protocol behaviour assumed wrongly (refunds, fees, returned amounts, availability, required

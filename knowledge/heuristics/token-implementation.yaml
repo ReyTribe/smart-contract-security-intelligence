@@ -357,6 +357,8 @@ variants:
   - >-
     With from == to, does the transfer read both balances first and write them back so the credit overwrites
     the debit?
+  - >-
+    Does running pair.skim(pair) repeatedly change any balance, fee counter or reward state of the token?
   invariant: >
     A transfer with from == to leaves every balance, share and reward accumulator of that account unchanged,
     and sum of balances equals totalSupply.
@@ -397,6 +399,8 @@ variants:
   - defihacklabs:20221230:- DFS
   - defihacklabs:20220725:LPC
   - defihacklabs:20200912:bzx
+  - defihacklabs:20220810:XSTABLE Protocol
+  - defihacklabs:20220809:ANCH
   incidents:
   - uid: defihacklabs:20250307:SBR Token
     note: >-
@@ -439,6 +443,14 @@ variants:
     note: >-
       bZx iTokens cached sender and recipient balances before writing; transferring to oneself doubled
       the balance each time, and the inflated iETH was burned for ETH (~$8M, mostly recovered).
+  - uid: defihacklabs:20220810:XSTABLE Protocol
+    note: >-
+      XST's transfer logic mishandled pair-to-pair transfers; repeated skim(pair) grew the pair's XST
+      balance beyond what was ever deposited, and the excess was skimmed and sold for WETH.
+  - uid: defihacklabs:20220809:ANCH
+    note: >-
+      ANCH credited more than it debited when the pair transferred to itself; 60 skim(pair) iterations
+      inflated the attacker's skimmable excess, which was sold back for USDT.
 - id: TKN-06
   name: transferFrom does not consume the spender's allowance correctly
   severity: critical
@@ -918,6 +930,15 @@ variants:
   - >-
     zap contract buyTokensAndDepositOnBehalf(IFarm farm, ...) that approves the caller-supplied farm for
     the bought tokens and then calls farm.depositOnBehalf
+  - >-
+    any transfer to the pair (even 1 wei) triggers the token contract to swap its accumulated fee balance
+    into a second token (GVC) at the current price
+  - >-
+    swapAndLiquifyStepv1() external with no access control that swaps the token contract's balance and
+    adds liquidity at the current reserves
+  - >-
+    _isAddLiquidityV1() deciding fee exemption from pair balance > reserve, satisfiable with a 1001-wei
+    donation
   questions:
   - Can the denominator of any distribution division be zero (fees set to 0, counters reset)?
   - If the internal swap reverts, does the user's transfer revert too?
@@ -938,6 +959,12 @@ variants:
   - >-
     Does a zap that approves a caller-supplied farm/vault address leave an allowance an attacker contract
     can spend, including tokens held by the zap from other flows?
+  - >-
+    Can an attacker trigger the fee-conversion swap repeatedly with dust transfers after pre-positioning
+    in the output token's pool?
+  - >-
+    Is the swap-and-liquify routine externally callable, so it can run right after an attacker moves the
+    pool price?
   invariant: >
     A user transfer or sell never reverts due to the token's internal fee processing, and the fee swap
     receives a fair price.
@@ -973,6 +1000,8 @@ variants:
   - defihacklabs:20241218:SlurpyCoin
   - defihacklabs:20230621:BabyDogeCoin02
   - defihacklabs:20230529:BabyDogeCoin
+  - defihacklabs:20221129:- SEAMAN
+  - defihacklabs:20221129:- MBC & ZZSH
   incidents:
   - uid: defihacklabs:20240905:HANAToken
     note: >-
@@ -1000,6 +1029,15 @@ variants:
       FarmZAP approved an attacker-supplied 'farm' for its BABYDOGE; the attacker pulled the zap's tokens,
       used them to trigger BabyDoge's zero-slippage swapAndLiquify inside a sandwich and took ~$135k.
       Also relevant to EXT-01.
+  - uid: defihacklabs:20221129:- SEAMAN
+    note: >-
+      SEAMAN converted accrued fees into GVC on every transfer to the pair; the attacker bought GVC, sent
+      20 one-wei SEAMAN transfers to fire the buybacks, then sold GVC (~$7k).
+  - uid: defihacklabs:20221129:- MBC & ZZSH
+    note: >-
+      MBC and ZZSH exposed swapAndLiquifyStepv1() publicly; the attacker skewed each pool, forced the
+      contract to add liquidity at the bad ratio, then sold tax-free by faking an add-liquidity via a
+      dust donation (~$5.9k).
 - id: TKN-14
   name: totalSupply desynchronised from balances on mint/burn/fee paths
   severity: medium
@@ -1314,6 +1352,10 @@ variants:
   - >-
     token _transfer that, when from is an LP pair, distributes a 'reward' share of amount to several other
     pairs
+  - >-
+    fee counter incremented on transfers out of the pair (including skim(pair) self-transfers) and later
+    burned from the pair by a public distributeFee()
+  - _transfer burning a share of the pair's balance on every call, including zero-value transfers
   questions:
   - >-
     Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
@@ -1407,6 +1449,8 @@ variants:
   - >-
     Is any transfer-time reward or fee distribution paid to other AMM pairs, so skimming tokens around
     pairs repeatedly re-credits them?
+  - >-
+    Can a fee accrual that is later debited from the pair be inflated by transfers the pair makes to itself?
   invariant: >
     Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
     its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
@@ -1525,6 +1569,9 @@ variants:
   - defihacklabs:20220524:HackDao
   - defihacklabs:20220424:Wiener DOGE
   - defihacklabs:20220421:Zeed Finance
+  - defihacklabs:20221207:- AES (Deflationary token)
+  - defihacklabs:20221020:HEALTH
+  - defihacklabs:20221018:PLTD
   incidents:
   - uid: defihacklabs:20260930:SKYDAO
     note: >-
@@ -1749,3 +1796,16 @@ variants:
     note: >-
       YEED's transfer from a pair paid reward amounts to the other YEED pairs, so a skim loop between
       three pairs kept minting rewards into pair balances that the attacker skimmed out (~$1M).
+  - uid: defihacklabs:20221207:- AES (Deflationary token)
+    note: >-
+      AES accrued a fee on every pair-originated transfer and distributeFee() burned that amount from
+      the pair; 37 skim(pair) loops inflated the counter, distributeFee + sync collapsed the AES reserve
+      (~$60k).
+  - uid: defihacklabs:20221020:HEALTH
+    note: >-
+      HEALTH burned tokens from the pair inside _transfer on any transfer; 1000 zero-amount transfers
+      deflated the pair reserve and the attacker sold into the inflated price (~16 BNB).
+  - uid: defihacklabs:20221018:PLTD
+    note: >-
+      PLTD's transfer path into the pair debited the pair's own balance; a transfer sized from the pair
+      balance followed by skim left the pair nearly empty of PLTD so a sell drained its USDT.
