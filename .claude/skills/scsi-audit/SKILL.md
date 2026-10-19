@@ -128,7 +128,11 @@ and drop ones that clearly do not apply. Add the gap hunters:
   parameter changes, role rotation, pause, migration/upgrade): which stored
   values are not resynced, which checks become stale.
 
-Launch all hunters AND the invariant fuzzer in one message.
+Launch the hunters and the invariant fuzzer in waves of about 8 agents (each
+wave in one message; start the next wave as agents finish). Launching 16+ at
+once exhausts a usage window in minutes and stalls the whole stage. If agents
+stop on a usage limit, resume each one with SendMessage after the reset instead
+of starting new ones.
 
 Hunter prompt (fill the placeholders):
 
