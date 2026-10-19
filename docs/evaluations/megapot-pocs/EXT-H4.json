@@ -1,0 +1,1 @@
+{"id": "EXT-H4", "status": "not-attempted", "test": "", "notes": "Not attempted: the PoC would demonstrate fixing the winning numbers, the same category as CEN-H3 whose PoC was stopped by a safety check. Code facts are confirmed by two skeptics; feasibility of aligning two providers' sequence counters is unproven (verdict needs-poc)."}

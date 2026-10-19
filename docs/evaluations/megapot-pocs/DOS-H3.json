@@ -1,0 +1,6 @@
+{
+ "id": "DOS-H3",
+ "status": "confirmed",
+ "test": "test/scsi/DOS-H3.t.sol",
+ "notes": "2/2 pass. Deployment config from scripts/verify-contracts.js, governancePoolCap 1e15 (above the math cap). LP deposits exactly lpPoolCap (28,055,868.75 USDC) -> drawing 1 bonusballMax 225 (= 255 - normalBallMax); 20 tickets sell, drawing 1 settles with LP profit -> drawing 2 bonusballMax 226. Buying a ticket with bonusball 226 reverts with arithmetic panic. runJackpot for drawing 2; a Pyth random number whose scaled bonusball is 226 (found by applying FisherYatesRejection.draw as ScaledEntropyProvider does): Jackpot.scaledEntropyCallback reverts with panic 0x11 (stdError.arithmeticError) and the Pyth-style delivery reverts with CallbackFailed three times at 300M gas (not OOG; callback needs ~60M), drawing 2 stays locked, runJackpot and lpDeposit revert JackpotLocked. Control: a random number with bonusball 49 settles drawing 2 normally. Recovery only via owner unlock + re-request (re-roll after the result is public) or emergency mode. Likelihood per drawing ~ (bb-225)/bb. Note DOS-H2 (~60M gas at bb 225) would block settlement on Base first. Run: forge test --match-path test/scsi/DOS-H3.t.sol --skip '*/invariants/*' -vvv (other in-progress PoC files from parallel writers may also need --skip if they do not compile)"
+}

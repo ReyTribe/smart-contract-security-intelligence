@@ -1,0 +1,6 @@
+{
+ "id": "CEN-H1",
+ "status": "confirmed",
+ "test": "test/scsi/CEN-H1.t.sol",
+ "notes": "Confirmed. Deploys the real system (Jackpot, LPManager, TicketNFT, GuaranteedMinimumPayoutCalculator C1, ScaledEntropyProvider over EntropyMock, USDCMock; DOSGas deployment), LP deposit 1.4M USDC. Alice buys {1,2,3,4,5}+bb1 and {1,2,3,4,6}+bb2. runJackpot, then the configured entropy provider (vm.prank(ScaledEntropyProvider)) delivers winning numbers {1,2,3,4,5} bb1 to scaledEntropyCallback; drawing 1 settles. C1 stores tier11=560,000 USDC, tier8=81.45 USDC. Control: claiming without a swap pays payout minus referralWinShare (532,000 USDC for the jackpot ticket). Attack: owner calls setPayoutCalculator(C2), where C2 is a fresh GuaranteedMinimumPayoutCalculator with identical config. Alice claims both tickets: paid 0 and 0, NFTs burned, Jackpot USDC balance unchanged. Switching back to C1 does not help (claim reverts, ticket gone); owed ~560,081 USDC stays stranded in Jackpot. Run with: forge test --match-path test/scsi/CEN-H1.t.sol --skip '*/invariants/*' --skip '*/CEN-H3*' (a parallel writer's CEN-H3.t.sol did not compile at run time)."
+}

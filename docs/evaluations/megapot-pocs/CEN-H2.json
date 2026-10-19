@@ -1,0 +1,6 @@
+{
+ "id": "CEN-H2",
+ "status": "confirmed",
+ "test": "test/scsi/CEN-H2.t.sol",
+ "notes": "Confirmed. Same realistic deployment. Owner calls setPayoutCalculator(C2) (identical, correctly configured fresh calculator) while drawing 1 is open, after tickets are bought. Drawing 1 settles via the entropy provider with {1,2,3,4,5} bb1. C2.getDrawingTierPayouts(1) is all 0 (C1 holds drawingTierInfo[1] with minPayout>0, C2 has none); Alice's jackpot ticket and 4-match ticket each claim 0. drawingAccumulator[1] = 1.0000028e18 vs 0.59994e18 in the no-swap control: LPs keep the whole ~571,182 USDC prize set. Control (no swap): tier11=560,000 USDC, tier8=81.45 USDC, both claims pay >0. Run with: forge test --match-path test/scsi/CEN-H2.t.sol --skip '*/invariants/*' --skip '*/CEN-H3*'."
+}

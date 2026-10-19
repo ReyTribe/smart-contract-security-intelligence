@@ -121,3 +121,57 @@ disputed/contested rules were added; nothing was tuned on Cap.
   the project's mock backing network, or the same deploy with a public Tenderly
   RPC for real Symbiotic behavior (GLC-H1, LST-H3). The MTH-H2/GLC-H5 numbers use
   test-chosen VaultAdapter parameters (the deploy scripts wire the Aave adapter).
+
+## 2026-10-19: Code4rena 2025-11 Megapot (3 High, 8 Medium)
+
+Jackpot lottery with an LP pool, Pyth Entropy v2 randomness, NFT tickets and a
+cross-chain bridge manager; ~2,000 LOC, Hardhat project built with forge. The
+first run of the full 9-stage pipeline and the first contest newer than the
+knowledge bank (its Code4rena data ends 2024-11; every kb search used
+`--before 2025-11-03`; Megapot is in holdout.json).
+
+4 mappers explained 132 functions -> context + 20 invariants -> 16 hunters
+(12 family + 4 gap) -> 68 hypotheses -> 25 after merge -> 5 skeptic batches
+(incl. an independent second review of every high) -> 1 chain -> 13 PoC
+attempts -> independent judge (`megapot-pocs/judge-notes.md`).
+
+| Metric (denominator) | Result |
+|---|---|
+| Discovery recall (official H+M found in any tier / 11) | 10 / 11 (3/3 High, 7/8 Medium) |
+| Reported recall (official H+M matched by a confirmed or likely finding / 11) | 8 / 11 |
+| Reported precision vs the official list (matched reported / 16 reported) | 8 / 16 |
+| PoC-confirmed findings (a passing test on unmodified code; not an accuracy metric) | 10 |
+
+- Confirmed and matched: H-01 bridge arbitrary call steals custodied ticket NFTs
+  (EXT-H1; PoC: one 2 USDC win takes a victim's 957,600 USDC jackpot), H-02
+  settlement gas grows with bonusballMax beyond Base's limit (DOS-H2), H-03
+  bonusball bitpacking overflow locks settlement (DOS-H3), M-01/M-08 payout
+  calculator swap zeroes in-flight / past prizes (CEN-H2 / CEN-H1), M-02 bridge
+  charges the global instead of the drawing's ticket price (MTH-H3), M-05 normals
+  and bonusball share a seed (MTH-H2; 90/90 on-chain settlements, 6x jackpot odds).
+- Found but not reported: M-04 (FEE-H4) and M-07 (CEN-H7) were graded low by
+  hunters and skeptics; Code4rena rated both Medium. Lesson: routine admin
+  actions that strand funds or brick an in-flight drawing are Medium under C4
+  norms; skeptic calibration should say so explicitly.
+- M-06 matched EXT-H4 (likely; PoC not attempted, see below).
+- Missed: M-03 (an LP deposit front-runs a cap-lowering governance update so the
+  setter reverts). Two agents noted that the setters revert when the cap falls
+  below the pool but filed it as an admin inconvenience, not an attacker-driven DoS.
+- Unmatched reported: GBL-H1 (emergency refunds double-counted when the drawing
+  still settles; PoC-confirmed insolvency) is judged a real unlisted bug; DOS-H1
+  (callback gas budget below real cost at every pool size, PoC) likely a
+  duplicate of H-02 or low; CEN-H3/CHN-H1 (replay of a published random number
+  after an owner unlock) plausible but owner-dependent; GLC-H4 is part of M-01;
+  SIG-H2 and GCP-H5 QA/invalid.
+- New stages: the system map (132 functions, 0 unexplained entry points) and
+  invariant ledger fed every hunter; double review kept all 7 highs; the chainer
+  found one real chain (DOS-H1 -> CEN-H3). The invariant fuzzer did not finish
+  before scoring, so no finding came from fuzzing in this run.
+- Safety stops: the hypothesis writers of the nft and cross-chain hunters and the
+  CEN-H3 PoC were stopped by a safety check; the bridge lead was still filed by
+  two other hunters, and CEN-H3 / EXT-H4 stay "likely" without execution.
+
+Caveats: the orchestrator saw the official titles once while checking that the
+report existed (all audit agents worked without them); the report was published
+2026-01, before the model's training cutoff, so model-level familiarity cannot be
+ruled out; 11 findings in one contest is still a small sample.

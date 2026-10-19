@@ -1,0 +1,6 @@
+{
+ "id": "MTH-H3",
+ "status": "confirmed",
+ "test": "test/scsi/MTH-H3.t.sol",
+ "notes": "3/3 pass with the real JackpotBridgeManager and the DOSGas deployment pattern (USDCMock, EntropyMock). Drawing 1 is opened at 1e6, then the owner calls setTicketPrice in the middle of the drawing. (a) Price raised to 2e6: a direct Jackpot buyer (control) pays 10e6 for 10 tickets. A bridge buyer pays 20e6 for the same 10 tickets and Jackpot receives 10e6, so 10e6 USDC is stranded in the bridge. A second bridge purchase strands another 10e6, for 20e6 in total. The bridge has no sweep or owner function. Its only USDC outflows are jackpot.buyTickets, where the next approve() overwrites the leftover allowance, and _bridgeFunds, which must move exactly the freshly claimed amount, so nothing can return the excess. (b) Price lowered to 5e5: every bridge buyTickets call reverts with ERC20InsufficientAllowance(5e6 approved < 1e7 pulled) for the rest of the drawing, still at drawingTime-1. Direct purchases keep working at 1e6. Control with no price change: the user pays exactly 10e6 and the bridge balance is 0. Run with --skip '*/invariants/*'."
+}
