@@ -8,6 +8,7 @@ interrupted on load).
 """
 
 import json
+import subprocess
 import threading
 import traceback
 import uuid
@@ -26,7 +27,7 @@ JOBS_ROOT = PROJECT_ROOT / "data" / "jobs"
 class Job:
     id: str
     kind: str
-    status: str  # queued | running | done | failed | interrupted
+    status: str  # queued | running | done | failed | cancelled | interrupted
     created_at: str
     params: dict
     target_id: str | None = None
@@ -53,6 +54,23 @@ class Job:
 
 
 _lock = threading.Lock()
+# Subprocesses of running jobs (audits), so they can be cancelled.
+_processes: dict[str, subprocess.Popen] = {}
+_cancelled: set[str] = set()
+
+
+def register_process(job_id: str, process: subprocess.Popen) -> None:
+    _processes[job_id] = process
+
+
+def cancel(job_id: str) -> bool:
+    """Terminate a running job's subprocess. False if there is nothing to cancel."""
+    process = _processes.get(job_id)
+    if process is None or process.poll() is not None:
+        return False
+    _cancelled.add(job_id)
+    process.terminate()
+    return True
 
 
 def _now() -> str:
@@ -71,9 +89,15 @@ def start(kind: str, params: dict, work: Callable[[Job], dict], target_id: str |
             job.result = work(job) or {}
             job.status = "done"
         except Exception as exc:  # the job records it; the server keeps running
-            job.status = "failed"
-            job.error = str(exc)
-            job.log(traceback.format_exc())
+            if job.id in _cancelled:
+                job.status = "cancelled"
+                job.log("cancelled by user")
+            else:
+                job.status = "failed"
+                job.error = str(exc)
+                job.log(traceback.format_exc())
+        finally:
+            _processes.pop(job.id, None)
         job.finished_at = _now()
         with _lock:
             job.save()

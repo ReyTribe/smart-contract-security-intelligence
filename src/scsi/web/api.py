@@ -19,6 +19,7 @@ from pathlib import Path
 
 import yaml
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -28,7 +29,7 @@ from scsi.config import PROJECT_ROOT
 from scsi.knowledge import heuristics, query
 from scsi.knowledge.store import connect
 from scsi.targets import ingest
-from scsi.web import jobs
+from scsi.web import jobs, runs
 
 
 @asynccontextmanager
@@ -88,6 +89,18 @@ def kb_finding(uid: str) -> dict:
     if finding is None:
         raise HTTPException(404, "finding not found")
     return finding
+
+
+@app.get("/api/kb/exploits/{uid:path}")
+def kb_exploit(uid: str) -> dict:
+    conn = connect()
+    try:
+        exploit = query.show_exploit(conn, uid)
+    finally:
+        conn.close()
+    if exploit is None:
+        raise HTTPException(404, "exploit not found")
+    return exploit
 
 
 @app.get("/api/kb/families")
@@ -264,6 +277,7 @@ def run_audit(target_id: str) -> dict:
         job.log("$ " + " ".join(command[:3]))
         process = subprocess.Popen(command, cwd=PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True)
+        jobs.register_process(job.id, process)
         assert process.stdout is not None
         for line in process.stdout:
             job.log(_summarize_stream_line(line))
@@ -304,6 +318,121 @@ def results(target_id: str) -> dict:
                                     "severity_disputed": h.severity_disputed} for h in hypotheses],
         "report": report,
         "errors": errors,
+    }
+
+
+# Runs: targets + held-out evaluation runs, with artifact-derived progress -----
+
+def _run_or_404(run_id: str) -> runs.Run:
+    run = runs.get_run(run_id)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    return run
+
+
+def _latest_audit_job(run: runs.Run) -> jobs.Job | None:
+    audit_jobs = [job for job in jobs.list_jobs(run.id) if job.kind == "audit"] if run.kind == "target" else []
+    return audit_jobs[0] if audit_jobs else None
+
+
+def _run_summary(run: runs.Run) -> dict:
+    job = _latest_audit_job(run)
+    stages = runs.pipeline(run, job.status if job else None)
+    current = next((stage for stage in stages if stage["status"] != "done"), None)
+    tiers: dict[str, int] = {}
+    for row in runs.findings(run):
+        tiers[row["tier"]] = tiers.get(row["tier"], 0) + 1
+    updated = max((stage["updated_at"] for stage in stages if stage["updated_at"]), default=None)
+    return runs.as_dict(run) | {
+        "status": job.status if job else ("complete" if stages[-1]["status"] == "done" else "idle"),
+        "job_id": job.id if job else None,
+        "current_stage": current["key"] if current else None,
+        "stages_done": sum(stage["status"] == "done" for stage in stages),
+        "stage_count": len(stages),
+        "tiers": tiers,
+        "updated_at": updated,
+    }
+
+
+@app.get("/api/runs")
+def list_runs() -> list[dict]:
+    return [_run_summary(run) for run in runs.list_runs()]
+
+
+@app.get("/api/runs/{run_id}")
+def get_run(run_id: str) -> dict:
+    run = _run_or_404(run_id)
+    job = _latest_audit_job(run)
+    data = _run_summary(run) | {"pipeline": runs.pipeline(run, job.status if job else None)}
+    if (run.audit_dir / "audit-map.json").exists():
+        from scsi.audit import system_map
+        _, _, unexplained = system_map.check(run.audit_dir)
+        data["unexplained_entry_points"] = unexplained
+    return data
+
+
+@app.get("/api/runs/{run_id}/findings")
+def run_findings(run_id: str) -> list[dict]:
+    return runs.findings(_run_or_404(run_id))
+
+
+@app.get("/api/findings")
+def all_findings() -> list[dict]:
+    return [row for run in runs.list_runs() for row in runs.findings(run)]
+
+
+@app.get("/api/runs/{run_id}/report.md", response_class=PlainTextResponse)
+def run_report_markdown(run_id: str) -> str:
+    run = _run_or_404(run_id)
+    if not (run.audit_dir / "hypotheses").exists():
+        raise HTTPException(404, "no findings yet")
+    report, _, _ = build_report(run.audit_dir, run.label)
+    return report
+
+
+@app.get("/api/runs/{run_id}/report.json")
+def run_report_json(run_id: str) -> dict:
+    run = _run_or_404(run_id)
+    return {"run": runs.as_dict(run), "pipeline": runs.pipeline(run), "findings": runs.findings(run)}
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str) -> dict:
+    if jobs.load(job_id) is None:
+        raise HTTPException(404, "job not found")
+    if not jobs.cancel(job_id):
+        raise HTTPException(409, "job is not running a cancellable process")
+    return {"cancelled": True}
+
+
+@app.get("/api/system")
+def system() -> dict:
+    def version(command: list[str]) -> str | None:
+        if not shutil.which(command[0]):
+            return None
+        try:
+            out = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return (out.stdout or out.stderr).strip().splitlines()[0] if (out.stdout or out.stderr).strip() else None
+
+    conn = connect()
+    try:
+        stats = query.stats(conn)
+    finally:
+        conn.close()
+    cards = [heuristics.validate(family) for family in heuristics.available()]
+    all_jobs = jobs.list_jobs()
+    return {
+        "tools": {"forge": version(["forge", "--version"]), "claude": version(["claude", "--version"])},
+        "knowledge_bank": {k: stats[k] for k in ("findings", "duplicates", "exploits", "exploits_with_poc",
+                                                 "checklist", "documents")},
+        "cards": {"families": len(cards), "variants": sum(c.variants for c in cards),
+                  "with_errors": [c.family for c in cards if c.errors]},
+        "jobs": {status: sum(job.status == status for job in all_jobs)
+                 for status in ("queued", "running", "done", "failed", "cancelled", "interrupted")},
+        "privacy": "Audits run through Claude Code: source files the agents read are sent to Anthropic's API "
+                   "under your Claude account. The knowledge bank, builds, fuzzing and PoCs run locally.",
     }
 
 

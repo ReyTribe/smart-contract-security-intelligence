@@ -154,7 +154,8 @@ Hunter prompt (fill the placeholders):
 >    (critical|high|medium|low|info), `confidence` (high|medium|low), `locations`
 >    (["src/Vault.sol:120-134", ...], relative to the target root), `description`,
 >    `attack_path` (ordered steps), `preconditions` (list), `impact`, `poc_plan`
->    (how a Foundry test would prove it), `related_findings` (uids, may be empty).
+>    (how a Foundry test would prove it), `related_findings` (uids, may be empty),
+>    and `recommendation` (the concrete fix, one or two sentences).
 > 8. Write `{AUDIT}/coverage/{FAMILY}.json`: a JSON list of "path:function" for
 >    every in-scope function you actually examined.
 > 9. Do not modify the target codebase. Reply with one line per hypothesis

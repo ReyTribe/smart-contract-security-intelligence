@@ -69,3 +69,83 @@ def test_evaluations_list_and_detail(client):
     detail = client.get(f"/api/evaluations/{items[0]['slug']}").json()
     assert detail["notes_markdown"].startswith("## ") and detail["report_markdown"]
     assert client.get("/api/evaluations/nope").status_code == 404
+
+
+def _eval_run(tmp_path, monkeypatch):
+    from scsi.web import runs
+
+    monkeypatch.setattr(runs, "EVAL_ROOT", tmp_path / "eval")
+    root = tmp_path / "eval" / "2099-01-demo" / "repo"
+    audit = root / ".scsi-audit"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "Vault.sol").write_text("contract Vault {}")
+    (audit / "hypotheses").mkdir(parents=True)
+    (audit / "map").mkdir()
+    (audit / "verdicts").mkdir()
+    (audit / "pocs").mkdir()
+    (audit / "audit-map.json").write_text('{"compiled": true, "contracts": []}')
+    (audit / "map" / "vault.json").write_text("[]")
+    (audit / "context.md").write_text("# context")
+    (audit / "invariants.json").write_text("[]")
+    hypothesis = {"id": "VLT-H1", "family": "vault-share-accounting", "variant": "VLT-01", "title": "Inflation",
+                  "severity": "high", "confidence": "high", "locations": ["src/Vault.sol:1"], "description": "d",
+                  "attack_path": ["a"], "preconditions": [], "impact": "loss", "poc_plan": "p",
+                  "related_findings": [], "recommendation": "Seed the vault."}
+    import json
+    (audit / "hypotheses" / "vault-share-accounting.json").write_text(json.dumps([hypothesis]))
+    (audit / "verdicts" / "batch-1.json").write_text(json.dumps([{"id": "VLT-H1", "verdict": "valid",
+                                                                  "severity": "high", "reason": "r"}]))
+    (audit / "pocs" / "VLT-H1.json").write_text(json.dumps({"id": "VLT-H1", "status": "confirmed",
+                                                            "test": "test/scsi/VLT-H1.t.sol"}))
+    return "eval-2099-01-demo"
+
+
+def test_runs_pipeline_and_findings_are_derived_from_artifacts(client, tmp_path, monkeypatch):
+    run_id = _eval_run(tmp_path, monkeypatch)
+    listed = {r["id"]: r for r in client.get("/api/runs").json()}
+    assert listed[run_id]["kind"] == "evaluation"
+    assert listed[run_id]["ecosystem"] == "EVM / Solidity"
+    assert listed[run_id]["verification"] == ["foundry-poc", "invariant-fuzz"]
+
+    run = client.get(f"/api/runs/{run_id}").json()
+    status = {stage["key"]: stage["status"] for stage in run["pipeline"]}
+    assert status == {"ingest": "done", "recon": "done", "context": "done", "investigate": "done",
+                      "fuzz": "pending", "converge": "pending", "falsify": "done", "prove": "done",
+                      "report": "pending"}
+    assert run["current_stage"] == "fuzz" and run["tiers"] == {"confirmed": 1}
+
+    rows = client.get("/api/findings").json()
+    assert rows[0]["verification"] == "poc-confirmed" and rows[0]["discovery_stage"] == "investigate"
+    assert rows[0]["recommendation"] == "Seed the vault." and rows[0]["run_id"] == run_id
+    assert "**Recommendation:** Seed the vault." in client.get(f"/api/runs/{run_id}/report.md").text
+    assert client.get(f"/api/runs/{run_id}/report.json").json()["findings"][0]["id"] == "VLT-H1"
+    assert client.get("/api/runs/nope").status_code == 404
+
+
+def test_cancel_and_exploit_and_system_endpoints(client):
+    assert client.post("/api/jobs/nope/cancel").status_code == 404
+    assert client.get("/api/kb/exploits/defihacklabs:1:none").status_code == 404
+    system = client.get("/api/system").json()
+    assert set(system) >= {"tools", "knowledge_bank", "cards", "jobs", "privacy"}
+    assert system["cards"]["families"] == 31 and system["cards"]["with_errors"] == []
+
+
+def test_cancel_terminates_a_running_process(tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(jobs, "JOBS_ROOT", tmp_path / "jobs")
+
+    def work(job):
+        process = subprocess.Popen(["sleep", "30"])
+        jobs.register_process(job.id, process)
+        if process.wait() != 0:
+            raise RuntimeError("exited")
+        return {}
+
+    job = jobs.start("audit", {}, work)
+    deadline = time.time() + 5
+    while not jobs.cancel(job.id) and time.time() < deadline:
+        time.sleep(0.05)
+    while jobs.load(job.id).status in {"queued", "running"} and time.time() < deadline + 5:
+        time.sleep(0.05)
+    assert jobs.load(job.id).status == "cancelled"

@@ -55,6 +55,7 @@ class Hypothesis:
     poc_plan: str
     related_findings: list[str]
     also_found_by: list[str] = field(default_factory=list)
+    recommendation: str = ""  # optional: how to fix it
     verdict: dict | None = None
     poc: dict | None = None
 
@@ -175,7 +176,8 @@ def load_hypotheses(audit_dir: Path) -> tuple[list[Hypothesis], list[str]]:
             errors.extend(problems)
             if not problems:
                 ids.add(item["id"])
-                hypotheses.append(Hypothesis(**{k: item[k] for k in HYPOTHESIS_FIELDS}))
+                hypotheses.append(Hypothesis(**{k: item[k] for k in HYPOTHESIS_FIELDS},
+                                             recommendation=str(item.get("recommendation") or "")))
     return hypotheses, errors
 
 
@@ -315,6 +317,8 @@ def render_report(project: str, hypotheses: list[Hypothesis]) -> str:
         if h.preconditions:
             lines += ["", "**Preconditions:** " + "; ".join(h.preconditions)]
         lines += ["", f"**Impact:** {h.impact}"]
+        if h.recommendation:
+            lines += ["", f"**Recommendation:** {h.recommendation}"]
         if h.related_findings:
             lines += ["", "**Similar past findings:** " + ", ".join(f"`{uid}`" for uid in h.related_findings[:5])]
         lines.append("")
