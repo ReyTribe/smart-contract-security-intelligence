@@ -222,7 +222,11 @@ For each batch launch a skeptic with:
 > specific code, say `needs-poc`, not `invalid`. Severity calibration
 > (Sherlock/Code4rena norms): loss of user funds through a missing protection
 > (e.g. no min-out/slippage bound) is Medium even when an integrated protocol
-> behaves the same way. Grade on reachability, attacker control, likelihood
+> behaves the same way. A routine, documented admin action (a setter, a
+> provider/calculator swap, a pause or emergency switch used as intended) that
+> strands user funds or bricks an in-flight round/drawing/position is also
+> Medium: the README trusting the admin covers malice, not the protocol's own
+> missing safeguards. Grade on reachability, attacker control, likelihood
 > and impact, and state each.
 > If a hypothesis you reject (or grade down) contains a SECONDARY claim with a
 > different root cause that you could not refute, add it to
