@@ -708,6 +708,10 @@ variants:
   - uint64(epochDuration * epochId) timestamps
   - uint40(value) stored while validation uses type(uint48).max
   - += uint128(_amount) into a smaller-typed balance
+  - >-
+    collateralizedMint(params, ..., uint256 shares, ...) stores uint128(shares) in the position while
+    collateral required is computed from the full uint256 shares
+  - ERC1155 long/short balances minted from the uint256 amount but pool totals kept in uint128 fields
   questions:
   - >-
     For every narrowing cast, can the input exceed the target type's max with attacker-chosen or long-lived
@@ -717,12 +721,20 @@ variants:
     versa)?
   - Does the validation bound match the storage type (uint48 check, uint40 store)?
   - Is a multiple of 2**N a valid input that truncates to exactly zero?
+  - >-
+    When a uint256 share or amount argument is narrowed to uint128 for storage, is it checked with SafeCast
+    so that values above 2^128 revert instead of wrapping?
+  - >-
+    Are the amount used to compute collateral pulled and the amount written to pool accounting the same,
+    already-narrowed value?
   invariant: >
     The amount recorded for a user always equals the amount actually transferred and stored; narrowing
     never changes a value.
   false_positive_guards:
   - SafeCast (or an explicit require(x <= type(uintN).max)) precedes the cast.
   - The value is bounded by construction (e.g., derived from a uint96 total supply).
+  - >-
+    Inputs are bounded by require(shares <= type(uint128).max) or SafeCast.toUint128 before any accounting.
   exploit_scenario: >
     An order contract pulls tokens with Permit2 using uint160(amountIn) but stores amountIn as uint256.
     The attacker submits amountIn = 2**160 + 1: only 1 wei is pulled, the order records 2**160 + 1, and
@@ -745,6 +757,13 @@ variants:
   - code4rena:2022-10-juicebox-findings:0:6:M-02
   - code4rena:2021-12-pooltogether-findings:0:10:M-04
   - sherlock:2023-10-perennial-judging:0:15:M-12
+  - defihacklabs:20250328:Alkimiya_IO
+  incidents:
+  - uid: defihacklabs:20250328:Alkimiya_IO
+    note: >-
+      SilicaPools cast a caller-supplied uint256 shares to uint128 when recording the mint, so shares
+      = 2^128 + 2 cost almost no collateral but minted a huge ERC1155 balance that redeemShort later paid
+      out in WBTC.
 - id: MTH-11
   name: Signed/unsigned conversion of negative values or subtraction before the cast
   severity: high

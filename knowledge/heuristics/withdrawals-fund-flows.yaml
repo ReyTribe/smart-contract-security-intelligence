@@ -62,6 +62,9 @@ variants:
     withdrawInvestment() pays from totalInvested[user] but leaves shares[user] untouched, while emergencyWithdrawAll()
     pays from shares
   - two exit functions reading different ledgers for the same position
+  - >-
+    exitProgram() refunds user.balance (including buy credit) but join() re-registers without the previous
+    balance being cleared
   questions:
   - >-
     Which storage write makes a second identical call to this payout function revert or pay zero, and
@@ -78,6 +81,9 @@ variants:
   - >-
     For every exit path, which ledgers does it decrement, and can a second exit path still pay against
     the ledger the first one left intact?
+  - >-
+    After exitProgram pays out, are all of the user's balances (deposit, bought credit, rewards) zeroed
+    so join+exit cannot pay them again?
   invariant: >
     For any user, the sum of all payouts across all exit functions never exceeds that user's recorded
     entitlement.
@@ -109,11 +115,17 @@ variants:
   - x23:x23:1092:6:the-release-function-allows-users-to-withdraw-all-funds
   - x23:x23:1838:15:missing-status-check-allows-repeated-payouts-in-releaseescrow
   - defihacklabs:20250817:AutoPooledTradingBot
+  - defihacklabs:20250106:Mosca
   incidents:
   - uid: defihacklabs:20250817:AutoPooledTradingBot
     note: >-
       withdrawInvestment paid 90% of a deposit without burning shares or reducing pool accounting, so
       emergencyWithdrawAll paid the same position again in the same transaction.
+  - uid: defihacklabs:20250106:Mosca
+    note: >-
+      Per the PoC shape, Mosca's exitProgram paid a buy-credited balance that survived re-joining, so
+      20 join/exit cycles under a flash loan repeatedly withdrew it (~19k). Root cause inferred; no published
+      post-mortem.
 - id: WDR-02
   name: Emergency or rescue exit cannot actually pay out
   severity: high

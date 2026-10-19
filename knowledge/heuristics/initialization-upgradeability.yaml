@@ -164,6 +164,9 @@ variants:
   - >-
     function initialize(address router) public { owner = ...; router = ...; pair = ...; _approve(address(this),
     router, max); }  // no initializer modifier
+  - >-
+    initialize() public sets owner = msg.sender without an initializer guard; withdrawFees(to, amount)
+    onlyOwner
   questions:
   - >-
     What storage read makes the second call to the initializer revert, and is it written unconditionally
@@ -181,6 +184,7 @@ variants:
   - >-
     After deployment, can initialize() be called again to overwrite owner, router or pair and the contract's
     own allowances?
+  - Can initialize() be called again after deployment to reassign ownership?
   invariant: >
     After the first successful initialization, no call can change the values set by the initializer except
     via the dedicated access-controlled setters.
@@ -221,6 +225,7 @@ variants:
   - code4rena:2022-06-canto-v2-findings:0:9:M-02
   - defihacklabs:20260916:Startale
   - defihacklabs:20250615:WaleCoin
+  - defihacklabs:20250215:unverified_d4f1
   incidents:
   - uid: defihacklabs:20260916:Startale
     note: >-
@@ -231,6 +236,10 @@ variants:
     note: >-
       A live token's initialize() could be re-called, letting the attacker install a malicious router
       that became authorised and then drained the token contract's BNB via the buyback path.
+  - uid: defihacklabs:20250215:unverified_d4f1
+    note: >-
+      The victim's initialize() could be re-run by anyone, giving the attacker ownership and the right
+      to call withdrawFees for 23 BNB.
 - id: UPG-03
   name: Unprotected reinitializer or migration entry point
   severity: high

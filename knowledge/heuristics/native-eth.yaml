@@ -816,6 +816,11 @@ variants:
     paid from contract balance
   - 'stargate/LayerZero send{value: X} with refundAddress from user params'
   - fee computed on overall msg.value including the messaging fee
+  - >-
+    _transferNative(from, to, amount): if (from == msg.sender) send from address(this) without require(msg.value
+    == amount)
+  - >-
+    cancel() lock check written as block.timestamp < createdAt + lock (inverted) so cancellation is immediate
   questions:
   - >-
     Sum all uses of msg.value in this call (deposits, fees, forwarded value); can the forwarded amount
@@ -825,12 +830,17 @@ variants:
   - >-
     Are native fees accounted on the host side so later withdrawals of tracked fees do not exceed the
     real balance?
+  - >-
+    When a native-token deposit is recorded, is it backed by msg.value in the same call, or can the contract's
+    existing balance fund it?
+  - Is the cancel/refund time lock comparison oriented correctly?
   invariant: >
     Native value leaving the contract on behalf of a caller never exceeds msg.value minus the value already
     consumed in the same call, and the contract's own ETH is never spent on caller-controlled fees.
   false_positive_guards:
   - The forwarded value is exactly the quoted fee and msg.value must equal the sum of all uses.
   - Fee-driving parameters are fixed by the protocol, or the caller pays the fee directly.
+  - Native commitments are credited only from msg.value and refunds pay at most the recorded msg.value.
   exploit_scenario: >
     A factory's crossChainBuy deposits the user's ETH to a DAO and then calls sendMsg{value: msg.value
     - fees}. The deposit portion was already sent out, so the call forwards ETH from protocol fees held
@@ -859,6 +869,13 @@ variants:
     x23:x23:1229:7:fee-calculation-in-_senddeposits-is-done-for-overall-msg-value-instead-of-bridged-value
   - pashov:team/md/TapiocaDAO-security-review.md:0:9:H-07
   - x23:x23:2739:12:invalid-overall-ether-accounting-within-the-system
+  - defihacklabs:20250226:HenloKart
+  incidents:
+  - uid: defihacklabs:20250226:HenloKart
+    note: >-
+      HenloKart treated from == msg.sender as permission to move ETH out of the contract's own balance,
+      so a zero-value race commitment was funded by the victim, and an inverted cancel lock let the attacker
+      refund it immediately.
 - id: ETH-14
   name: Multiple representations of native ETH handled inconsistently
   severity: high

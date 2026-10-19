@@ -515,6 +515,9 @@ variants:
   - takeCollateral / withdrawCollateral with no post-transfer health check
   - '`min(twap, spot)` / `max(...)` choice that favours the borrower for the token ordering'
   - '`getNominalICR` used where a priced ICR is needed; `>=` and `<=` swapped in post-op checks'
+  - >-
+    redeem/lend(-amount) checks health factor using the user's collateral value before the shares are
+    burned (or with the pre-update pool state)
   questions:
   - >-
     For every path that increases debt or removes collateral, where is the solvency check and does it
@@ -527,6 +530,9 @@ variants:
   - >-
     Does a newly-borrowed market with no prior borrow index make any recomputed term zero and skip the
     check?
+  - >-
+    Is the solvency check run after collateral is removed and debt is added, using the post-operation
+    balances?
   invariant: >
     After any borrow or collateral removal completes, the account's risk-adjusted collateral value is
     at least its total debt across all markets and chains.
@@ -566,6 +572,12 @@ variants:
   - sherlock:2024-04-teller-finance-judging:0:6:H-7
   - code4rena:2024-04-noya-findings:0:16:H-17
   - code4rena:2024-06-badger-findings:0:0:M-01
+  - defihacklabs:20250112:Unilend
+  incidents:
+  - uid: defihacklabs:20250112:Unilend
+    note: >-
+      Unilend's health-factor check evaluated the position before the redemption took effect, so the attacker
+      redeemed 60M USDC of collateral and borrowed the entire stETH side in the same flow (60 stETH).
 - id: LND-08
   name: Decimal or unit mismatch in collateral and debt valuation
   severity: high

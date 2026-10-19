@@ -76,6 +76,82 @@ unresolved_sharpen:
   note: A YDT function moved tokens from the pair to the caller when given the tax-module address as a parameter
     (authorisation from caller data, ACL-11), followed by a public sync() and a sell.
   batch: exploits-04
+- family: token-implementation
+  variant: NEW-pair-burn-sync
+  uid: defihacklabs:20250318:DCFToken
+  add_code_signals:
+  - '_transfer: if (to == pair) { _burn(pair, amount / 2); pair.sync(); } (destroys tokens already in the pool on
+    every sell-side transfer)'
+  add_questions:
+  - Does any transfer branch destroy or move tokens held by the pair, rather than tokens of the sender, and how
+    much can an attacker trigger in one transaction?
+  add_false_positive_guards: []
+  note: On transfers into the BUSD/DCF pair DCF burned roughly half the transferred amount from the pair's own balance
+    and synced, so a large flash-funded position plus one transfer pumped DCF (and the linked DCT) and ~442k BUSD
+    was extracted.
+  batch: exploits-05
+- family: token-implementation
+  variant: NEW-pair-burn-sync
+  uid: defihacklabs:20250107:IPC Incorrect burn pairs
+  add_code_signals:
+  - sell path burns a fraction of the pair's token balance 'to pump the price' and then syncs
+  add_questions:
+  - Is the pair-side burn bounded per block/transaction, or can repeated buy/sell loops compound it?
+  add_false_positive_guards: []
+  note: Every IPC sell burned tokens from the pair, so 16 flash-funded buy/sell rounds each shrank the IPC reserve
+    and the attacker captured ~590k USDT.
+  batch: exploits-05
+- family: token-implementation
+  variant: NEW-pair-burn-sync
+  uid: defihacklabs:20250224:INVISTECH
+  add_code_signals:
+  - transfer tax when from == pair is charged by debiting additional tokens from the pair (from) rather than deducting
+    from the amount received
+  add_questions:
+  - On a buy, is the tax taken out of the amount delivered to the buyer, or does the token debit extra tokens from
+    the pair beyond what the pair's swap math sent?
+  add_false_positive_guards:
+  - Tax is computed as amount * rate and the recipient receives amount - tax; the pair is debited exactly amount.
+  note: INVISTECH charged its buy tax from the pair's balance in addition to the swapped amount, so each buy removed
+    extra tokens from the pool without compensation and a flash-loan buy/sell cycle drained 5 WBNB.
+  batch: exploits-05
+- family: token-implementation
+  variant: NEW-pair-burn-sync
+  uid: defihacklabs:20250101:LAURAToken
+  add_code_signals:
+  - public removeLiquidityWhenKIncreases() that removes or burns token-side liquidity from the pair whenever reserve0*reserve1
+    grew
+  add_questions:
+  - Can anyone grow k (add liquidity, donate) and then trigger the token's liquidity-removal hook, and who benefits
+    from the removed token-side reserve?
+  add_false_positive_guards: []
+  note: LAURA exposed removeLiquidityWhenKIncreases; after a flash-funded swap+addLiquidity raised k, calling it
+    pulled LAURA out of the pair so the remaining WETH could be swapped out (12.34 ETH).
+  batch: exploits-05
+- family: token-implementation
+  variant: NEW-pair-burn-sync
+  uid: defihacklabs:20250121:Ast
+  add_code_signals:
+  - transfer hook classifies a transfer out of the pair (skim, swap output) as a liquidity removal and applies a
+    second debit/burn to the pair
+  add_questions:
+  - When the pair transfers tokens out via skim(), does the token's add/remove-liquidity detection misfire and debit
+    the pair twice?
+  add_false_positive_guards: []
+  note: AST's transfer logic treated tokens skimmed out of the BUSD/AST pair as a liquidity removal and deducted
+    them twice, leaving 1 wei of AST after sync; the attacker sold the skimmed AST for ~65k.
+  batch: exploits-05
+- family: access-control
+  variant: NEW-sybil-eligibility
+  uid: defihacklabs:20250311:DUCKVADER
+  add_code_signals:
+  - buyTokens(0) mints a free/bonus amount to first-time buyers keyed on msg.sender with no payment required
+  add_questions:
+  - Does a zero-payment buy still mint tokens, and can fresh contracts each claim the first-buy amount?
+  add_false_positive_guards: []
+  note: DUCKVADER's buyTokens minted tokens for a zero payment; the attacker deployed many child contracts, each
+    called buyTokens(0), consolidated and sold (~5 ETH).
+  batch: exploits-05
 new:
 - family: token-implementation
   uids:
@@ -1142,3 +1218,105 @@ new:
   - liquid-staking
   - yield-aggregator
   batch: exploits-04
+- family: access-control
+  uids:
+  - defihacklabs:20250330:LeverageSIR
+  - pashov:team/md/Clave-security-review_2024-12-23.md:0:4:L-01
+  name: Callback authentication reads a transient storage slot that another code path reuses for different data
+  severity: high
+  root_cause: The contract authenticates an external callback (uniswapV3SwapCallback, flash callback) by tload-ing
+    an 'expected caller' from a fixed transient slot written at the start of the operation, but the same slot is
+    later written with unrelated data (a minted amount, a temporary result) in the same transaction. If the later
+    value is attacker-shaped, it can equal an address the attacker controls, and the callback then accepts that
+    address as the legitimate pool.
+  preconditions:
+  - Callback auth uses tload(slot) of an address instead of recomputing the pool address from factory+key
+  - The same slot number (often a small literal like 0 or 1) is tstored elsewhere with user-influenced values
+  - Attacker can produce an address equal to the stored value (CREATE2 vanity mining for 'small' numbers)
+  code_signals:
+  - assembly { tstore(1, pool) } ... require(msg.sender == address(uint160(tload(1)))) in a swap callback
+  - assembly { tstore(1, amount) } in a different function (mint/burn) using the same literal slot
+  - transient slots referenced by numeric literals rather than unique keccak-derived constants
+  - callback pays tokens from contract balance based on decoded calldata
+  invariant: Between the operation that sets the callback-auth slot and the callback, the slot holds only the address
+    written for that operation; after the operation completes it is cleared, and no other code path writes it.
+  questions:
+  - 'List every tstore in the codebase: do any two code paths write the same transient slot with values of different
+    meaning?'
+  - Is the expected callback caller recomputed from trusted inputs (factory, token pair, fee) rather than read from
+    a mutable slot?
+  - Is the auth slot cleared after the callback, so a later direct call to the callback cannot pass with a leftover
+    value?
+  - Could a user-influenced uint written to the slot be interpreted as an address the attacker can deploy to (vanity
+    CREATE2)?
+  false_positive_guards:
+  - Callback checks msg.sender == PoolAddress.computeAddress(factory, key) derived from calldata validated against
+    a registry.
+  - Transient slots are namespaced keccak256 constants with a single writer, cleared on exit.
+  exploit_scenario: A leveraged vault stores the Uniswap pool in transient slot 1 for callback validation, but its
+    mint path later stores the minted amount in slot 1. An attacker sized a mint so the amount equals a vanity CREATE2
+    address, deployed a contract there, and called uniswapV3SwapCallback directly to withdraw the vault's USDC,
+    WBTC and WETH (~$354k).
+  poc_recipe:
+  - Fork at the vault's deployment state; identify all tstore/tload slots and their writers
+  - Call the function that writes user-influenced data into the callback-auth slot and record the stored value
+  - Deploy a helper at the address equal to that value (CREATE2 salt search in test) or vm.etch
+  - From the helper, call the callback with calldata requesting a transfer of vault tokens; assert the vault balance
+    decreases
+  fix: Use unique keccak-derived transient slot constants with a single purpose; authenticate callbacks by recomputing
+    the pool address from factory and pool key; clear the slot (tstore 0) at the end of the operation and inside
+    the callback after use.
+  protocol_types:
+  - leverage-vaults
+  - amm-integrations
+  - lending
+  - routers
+  batch: exploits-05
+- family: gaming-randomness
+  uids:
+  - defihacklabs:20250314:H2O
+  - x23:x23:447:18:weak-prng
+  - x23:x23:746:49:weak-source-of-randomness-block-number
+  - x23:x23:1545:0:F-2024-7595
+  - sherlock:2024-06-boost-aa-wallet-judging:0:2:M-1
+  name: Value-bearing outcome derived from block data that the caller can predict or retry until favourable
+  severity: high
+  root_cause: A reward, mint, burn or game outcome is decided by keccak256(block.timestamp, blockhash(block.number-1),
+    on-chain state) inside the same transaction that pays it. A contract caller computes the same value before acting,
+    or reverts when the outcome is unfavourable, so the 'random' branch is always won.
+  preconditions:
+  - Outcome computed from block.timestamp, blockhash, block.prevrandao, block.number, msg.sender or contract state
+  - Outcome is settled atomically in the same transaction (no commit-reveal or VRF callback)
+  - Callers can be contracts (or the check is bypassable from a constructor)
+  code_signals:
+  - uint r = uint(keccak256(abi.encodePacked(block.timestamp, pair, blockhash(block.number - 1)))) % 2;
+  - token _transfer branches on the pseudo-random value to mint bonus tokens or burn from the pair
+  - randomness used in transfer hooks triggered by pair.skim / swap loops
+  - onlyEOA / tx.origin == msg.sender used as the only protection
+  invariant: No participant can know or select the outcome of a value-bearing random draw before their action becomes
+    irrevocable.
+  questions:
+  - Which inputs feed the random value, and can a contract in the same block compute them before calling?
+  - Can the caller revert the transaction when the outcome is unfavourable and retry at no cost beyond gas?
+  - Is the random outcome settled in the same transaction as the bet or trigger, rather than via commit-reveal or
+    a VRF callback?
+  - Can the random-triggered branch be invoked many times per transaction (e.g. a transfer/skim loop)?
+  false_positive_guards:
+  - Outcome comes from Chainlink VRF / a commit-reveal scheme where the commit is locked before the seed is known.
+  - The random branch has negligible economic value and cannot be looped.
+  exploit_scenario: H2O's transfer logic used keccak256(timestamp, pair, previous blockhash) % 2 to decide whether
+    a transfer minted extra tokens. An attacker flash-bought H2O, waited for a block where the bit was favourable
+    (or let unfavourable attempts revert), looped transfer-to-pair + skim 50 times to trigger the mint, and sold
+    (~$22k).
+  poc_recipe:
+  - In a fork test, compute the contract's random expression for the current block and warp until it is favourable
+  - Trigger the randomized branch repeatedly in one transaction and measure value gained
+  - Show the same call path reverting when the expression is unfavourable, demonstrating free retries
+  fix: Use Chainlink VRF or a commit-reveal scheme with a delay; never settle value-bearing randomness in the same
+    transaction it is requested; do not run random value logic inside token transfer hooks.
+  protocol_types:
+  - tokens
+  - lotteries
+  - games
+  - nft-mints
+  batch: exploits-05

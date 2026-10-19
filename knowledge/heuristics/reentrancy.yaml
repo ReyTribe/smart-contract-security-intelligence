@@ -58,6 +58,10 @@ variants:
   - >-
     removeLiquidityViaContract: router.removeLiquidity, WBNB.withdraw, to.call{value:}, then lpInfo[user].lpAmount
     -= liquidity
+  - >-
+    claimReferral(): uint amt = referralReward[msg.sender]; payable(msg.sender).call{value: amt}("");
+    referralReward[msg.sender] = 0;
+  - referral rewards credited from buyAsset to a referrer the buyer chooses
   questions:
   - >-
     Which storage write makes a second identical call fail, and does it happen before or after the first
@@ -75,6 +79,7 @@ variants:
   - >-
     In token-embedded LP custody functions, is the user's lpAmount decremented before the native payout
     call?
+  - Is the referral balance zeroed before the native transfer, and is claimReferral nonReentrant?
   invariant: >
     For each user and record, the total paid out across any nested call sequence is at most the entitlement
     that existed at the start of the outermost call.
@@ -126,11 +131,16 @@ variants:
   - code4rena:2021-05-nftx-findings:0:6:M-03
   - x23:x23:1131:6:operations-are-vulnerable-to-signature-replay-via-reentrancy
   - defihacklabs:20260527:Joe Agent
+  - defihacklabs:20250221:StepHeroNFTs
   incidents:
   - uid: defihacklabs:20260527:Joe Agent
     note: >-
       Joe Agent sent BNB before reducing lpInfo[user].lpAmount, so the attacker re-entered 25 times on
       one LP position and burned other depositors' LP (~$45K).
+  - uid: defihacklabs:20250221:StepHeroNFTs
+    note: >-
+      StepHero's claimReferral sent BNB before clearing the referrer balance; the attacker self-referred
+      via buyAsset and re-entered claimReferral from receive() (137.9 BNB).
 - id: REE-02
   name: Mint receiver hook re-enters before supply or claim counters are updated
   severity: critical

@@ -112,6 +112,9 @@ variants:
     ticket purchase and DestructionOfLotteryTickets() redemption both priced from the Nalakuvara/USDC
     pair reserves
   - lending pair oracle for a long-tail collateral derived from DEX reserves or a short window
+  - >-
+    payout = router.getAmountsOut(amount, [OTC, WETH])[1]; payable(msg.sender).transfer(payout) in a burn/redeem
+    function
   questions:
   - >-
     For each price used in borrow, mint, redeem, liquidate or rebalance, which contract and function does
@@ -179,6 +182,9 @@ variants:
   - >-
     Can the collateral's oracle price be moved by buying the collateral across its main pools in the same
     transaction as add-collateral and borrow?
+  - >-
+    Is an ETH payout from protocol reserves sized by getAmountsOut on a pool the caller can swap against
+    in the same transaction?
   invariant: >
     No value the protocol releases or credits can be changed by trades the caller makes earlier in the
     same transaction.
@@ -247,6 +253,7 @@ variants:
   - defihacklabs:20250620:HoldSafe
   - defihacklabs:20250509:Nalakuvara_LotteryTicket50
   - defihacklabs:20250407:AmpKashi
+  - defihacklabs:20250211:Scorch
   incidents:
   - uid: defihacklabs:20261015:KolanHook
     note: >-
@@ -309,6 +316,10 @@ variants:
     note: >-
       AMP bought across three pools inflated its oracle value as Kashi collateral, letting the attacker
       borrow more USDC than the AMP was worth.
+  - uid: defihacklabs:20250211:Scorch
+    note: >-
+      Scorch.scorch() paid ETH for burned OTC at a live getAmountsOut quote; a WETH->OTC swap inflated
+      the quote before burning.
 - id: MEV-02
   name: LP token or liquidity position valued from manipulable reserves or composition
   severity: high
@@ -343,6 +354,7 @@ variants:
     collateral value of a concentrated-liquidity NFT includes uncollected fees (tokensOwed / feeGrowthInside)
     at spot sqrtPriceX96
   - reinvest/restructureBadDebt callable by anyone on an underwater position
+  - NFT-collateral market values a Camelot/Uniswap V3 LP position from current slot0 price / tick
   questions:
   - >-
     Does the LP or position valuation use current reserves or spot-derived amounts, or a fair-reserves
@@ -366,6 +378,9 @@ variants:
     to accrue fees, then borrow against them?
   - >-
     Is the LP position valued at a manipulation-resistant price rather than the pool's current sqrtPrice?
+  - >-
+    Is a concentrated-liquidity position used as collateral valued from a TWAP or oracle price, or from
+    the pool's current sqrtPrice that the borrower can move?
   invariant: >
     The valuation of one LP token or position stays within fee-sized bounds when anyone swaps through
     the underlying pool.
@@ -375,6 +390,9 @@ variants:
   - Position amounts are computed at the oracle-implied sqrtPrice, not slot0.
   - The pool is protocol-internal and only the protocol can trade it.
   - mint()/burn() revert when slot0 deviates from a TWAP beyond a small bound
+  - >-
+    Position amounts are computed at an oracle-derived sqrtPrice, and positions in thin pools are not
+    accepted.
   exploit_scenario: >
     A lending market accepts LP tokens as collateral and values them as reserve0*p0 + reserve1*p1 over
     supply. The attacker flash-borrows token0, dumps it into the pool, deposits the LP (now valued higher
@@ -408,6 +426,7 @@ variants:
   - defihacklabs:20260831:FloatProtocol
   - defihacklabs:20260823:ArrakisGUNI
   - defihacklabs:20250426:ImpermaxV3
+  - defihacklabs:20250118:Paribus
   incidents:
   - uid: defihacklabs:20260831:FloatProtocol
     note: >-
@@ -424,6 +443,10 @@ variants:
       Uniswap V3 LP collateral was valued from spot price plus unclaimed fees; flash-loan wash trades
       generated fees and moved price so the position over-borrowed, then bad-debt restructuring socialised
       the loss.
+  - uid: defihacklabs:20250118:Paribus
+    note: >-
+      Paribus accepted Camelot V3 LP NFTs as collateral; the attacker moved the pool price, minted a position,
+      deposited it and borrowed ETH/ARB/WBTC/USDT against the inflated valuation (~86k).
 - id: MEV-03
   name: Value derived from protocol state the caller can change instantly (TVL, share rate, supply)
   severity: high
@@ -838,6 +861,14 @@ variants:
   - >-
     public function that takes a token and pushes the contract's whole balance of it through an AMM /
     liquidity path with no caller check and no minimum output
+  - public swapit() sells the contract's own USDC through the AMM with amountOutMin = 0
+  - >-
+    helper contract holding tokens and router approvals exposes buy/sell functions with recipient or output
+    routing chosen by the caller
+  - >-
+    public finishRound() / swapProfitFees() sells accumulated fee tokens via router with amountOutMin
+    0 or a spot-derived minimum
+  - FortuneWheel.swapProfitFees() public, swapping contract-held profit with no minimum output
   questions:
   - >-
     Who can call this function, and which of its swap parameters (fee tier, path, minOut, amount) does
@@ -856,6 +887,12 @@ variants:
   - >-
     Can an outsider force the contract to swap or add liquidity with its own balances at a moment the
     outsider chooses, and is there any minOut that would stop a sandwich?
+  - >-
+    Can anyone trigger the contract's treasury/buyback swap at a time of their choosing (i.e. inside a
+    sandwich)?
+  - Can a caller choose where the output of a helper-funded swap is sent?
+  - Are fee-conversion swaps restricted to a keeper and bounded by an oracle price?
+  - Can a caller choose when the game's accumulated fees are swapped?
   invariant: 'A third party cannot choose when, or with what bounds, the protocol''s own funds are traded.
 
     '
@@ -865,6 +902,7 @@ variants:
     an oracle-derived bound.
   - Amounts swapped are dust relative to pool depth, so a sandwich is unprofitable after fees.
   - The function is keeper-only, or it enforces an oracle-derived minimum output.
+  - Swap is keeper-only and uses an oracle-derived minimum output.
   exploit_scenario: >
     A treasury has a public veCRVlock() that swaps its holdings for CRV with no minimum. The attacker
     flash-borrows, buys CRV, calls veCRVlock() so the treasury buys CRV at the inflated price, then sells
@@ -898,6 +936,10 @@ variants:
   - x23:x23:1003:101:sandwich-claim-reward-swap
   - defihacklabs:20251110:DRLVaultV3
   - defihacklabs:20250822:Unverified_6f7a
+  - defihacklabs:20250306:unverified
+  - defihacklabs:20250208:GMT7
+  - defihacklabs:20250111:RoulettePotV2
+  - defihacklabs:20250110:JPulsepot
   incidents:
   - uid: defihacklabs:20251110:DRLVaultV3
     note: >-
@@ -908,6 +950,22 @@ variants:
       An unverified contract exposed a selector that pushed its live DAI/WETH/FEI balances through its
       liquidity path for any caller, so the attacker triggered it once per token and captured the induced
       imbalance via a flash swap (~$7.6k).
+  - uid: defihacklabs:20250306:unverified
+    note: >-
+      A public swapit() let any caller make the contract swap its USDC through the same Aerodrome pool
+      the caller had just pushed, so the caller harvested the price impact.
+  - uid: defihacklabs:20250208:GMT7
+    note: >-
+      GMT7's helper exposed public trading functions; the attacker made it buy GMT7 then repeatedly sell
+      the helper's GMT7 with the USDT output routed to the attacker (16.75 BNB).
+  - uid: defihacklabs:20250111:RoulettePotV2
+    note: >-
+      RoulettePotV2's public finishRound/swapProfitFees swapped the protocol's LINK/BNB fees inside an
+      attacker sandwich of the PancakeSwap pair (~28k).
+  - uid: defihacklabs:20250110:JPulsepot
+    note: >-
+      Same shape as RoulettePotV2: JPulsepot's public swapProfitFees was sandwiched with a flash loan
+      to extract ~21.5k.
 - id: MEV-08
   name: Discrete price, rate or distribution update can be traded around (instant mint/redeem at stale
     rate)
@@ -1518,6 +1576,13 @@ variants:
   - addLiquidityETH(token, X, X /*amountMin == desired*/, eth, ...)
   - token constructor creates the pair but transfer hooks swap through it before liquidity exists
   - graduate()/finalizeCurve()/migrate() callable once with no fallback path
+  - >-
+    graduation addLiquidity(token, sqrtPriceX96) calls createAndInitializePoolIfNecessary and mints a
+    position without checking the pool did not already exist at a different price
+  - pre-graduation transfer restrictions do not stop users from creating/initialising the future V3 pool
+  - >-
+    buyToken(..., pair) on a bonding-curve token whose graduation addLiquidityETH targets a V2 pair anyone
+    can pre-seed via transfer + mint
   questions:
   - >-
     Can anyone create, initialise, donate to, or sync the target pool before the protocol's call, and
@@ -1530,6 +1595,14 @@ variants:
   - >-
     If the pool was initialised at a skewed price, can an attacker arbitrage the liquidity the protocol
     adds right after?
+  - >-
+    If the target pool already exists and was initialised by someone else, does graduation revert, or
+    does it add liquidity at the attacker's price?
+  - >-
+    Can holders of the pre-launch token reach the DEX pool (create/initialise) before the platform migrates?
+  - >-
+    Does the launch/graduation path tolerate an already-seeded pair and use minimum amounts derived from
+    the curve price?
   invariant: >
     Protocol pool seeding succeeds and lands at the intended price whatever state outsiders put the pool
     in beforehand.
@@ -1540,6 +1613,8 @@ variants:
   - >-
     The pool uses a protocol-controlled factory or hook that restricts who can initialise or add liquidity
     before graduation.
+  - >-
+    Migration checks slot0.sqrtPriceX96 equals the intended price (or swaps it back) and reverts otherwise.
   exploit_scenario: >
     A meme launchpad graduates at 16 ETH by calling addLiquidityETH with amountTokenMin == desired. Before
     graduation, an attacker sends 1 wei of WETH to the predicted pair and calls sync(). The router's quote
@@ -1572,6 +1647,18 @@ variants:
     x23:x23:2302:0:h-01-basepriceausd-initpoolandposition-pool-initialization-is-vulnerable-to-frontrunning
   - >-
     x23:x23:2258:0:h-01-a-malicious-user-can-cease-all-transactions-between-users-by-forcibly-sending-tokens-directly-to-an-empty-liquidity-pool
+  - defihacklabs:20250211:FourMeme
+  - defihacklabs:20250304:Pump
+  incidents:
+  - uid: defihacklabs:20250211:FourMeme
+    note: >-
+      Four.meme migrated bonding-curve liquidity into a PancakeSwap V3 pool the attacker had already created
+      and initialised at an absurd price, so dust meme tokens bought ~23 WBNB each across ~20 tokens (~186k).
+  - uid: defihacklabs:20250304:Pump
+    note: >-
+      Pump-style launch tokens (TAGAIFUN, GROK, PEPE, TEST) added liquidity with no minimums into a pair
+      the attacker had pre-seeded with WBNB and LP-minted, then bought on the curve and sold into the
+      mispriced pool (11.29 BNB).
 - id: MEV-17
   name: Empty or near-empty AMM pool lets the first or sole LP set a manipulable ratio
   severity: medium
@@ -1693,6 +1780,9 @@ variants:
   - >-
     buy() raises the stepwise price after each purchase but sell() pays at the current (raised) price
     without stepping it back down symmetrically
+  - >-
+    buy() sells wKeyDAO at a fixed BUSD price with no relation to the AMM price and no per-address/total
+    cap enforced
   questions:
   - >-
     If a user converts X to Y and immediately back, with no price move, do they get at most X minus fees
@@ -1726,6 +1816,9 @@ variants:
   - >-
     If an account performs N buys followed by N sells of the same size, is the total received ever more
     than the total paid?
+  - >-
+    Is the fixed-price sale price below the token's market price, and how many times can one caller buy
+    within a transaction?
   invariant: >
     For every amount, sell(buy(x)) <= x and redeem(mint(x)) <= x; pool reserves never decrease from a
     round trip.
@@ -1768,6 +1861,7 @@ variants:
   - defihacklabs:20250725:WhereIsMyDragonTreasure
   - defihacklabs:20250716:VDS
   - defihacklabs:20250426:Lifeprotocol
+  - defihacklabs:20250316:wKeyDAO
   incidents:
   - uid: defihacklabs:20260625:OceanBPoolSideStaking
     note: >-
@@ -1796,6 +1890,10 @@ variants:
     note: >-
       Stepwise buy/sell pricing was asymmetric; 53 buys followed by 53 sells inside a flash loan returned
       more BUSD than paid.
+  - uid: defihacklabs:20250316:wKeyDAO
+    note: >-
+      wKeyDAOSell's unprotected buy() sold tokens at a fixed price below the PancakeSwap price and could
+      be repeated 67 times, so flash-loaned BUSD bought and immediately resold for profit.
 - id: MEV-19
   name: Terms of a pending user action can be changed under it by a counterparty or admin
   severity: medium

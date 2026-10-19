@@ -223,6 +223,10 @@ variants:
   - require(block.timestamp >= lastMinted + 365 days) where lastMinted is never assigned
   - data = mintingData[mintingYear]; _updateMintingYear(); (load before update)
   - limit consumed with a value returned by a capping helper while the full requested amount is minted
+  - >-
+    _transfer burns burnRate of the liquidity pool's balance when block.timestamp > lastBurnTime + lastBurnGapTime,
+    then calls pair.sync()
+  - lastBurnTime is not updated (or updated only on another path) after the auto-burn fires
   questions:
   - >-
     Which storage write prevents the same period's emission from being minted twice, and is it executed
@@ -230,6 +234,10 @@ variants:
   - Is the current period/epoch computed before the per-period state is loaded?
   - Is the amount subtracted from the quota exactly the amount minted?
   - Who can call the emission function (often permissionless keepers)?
+  - >-
+    After a periodic burn or rebase fires inside transfer, is the timestamp marker updated in the same
+    branch so it can fire at most once per period?
+  - Can a zero-value or self transfer trigger the periodic pool burn?
   invariant: >
     Total tokens minted in any period never exceed that period's scheduled emission or quota, and each
     period's emission remains mintable once.
@@ -238,6 +246,9 @@ variants:
   - >-
     The emission function is owner-only and the owner is trusted not to call it twice (still flag as medium
     if docs promise automatic limits).
+  - >-
+    The periodic action is keeper-only, or lastBurnTime is written before the burn and amount == 0 transfers
+    return early.
   exploit_scenario: >
     Minter.updatePeriod() mints weekly emissions when currentPeriod > lastMintedPeriod but never updates
     lastMintedPeriod. After the first week an attacker calls updatePeriod() in a loop, minting unlimited
@@ -261,6 +272,13 @@ variants:
   - x23:x23:657:1:c01-denial-of-service-first-year-mint
   - x23:x23:1704:5:mint-can-exceed-epoch-limit
   - code4rena:2023-10-nextgen-findings:0:3:H-04
+  - defihacklabs:20250320:BBXToken
+  incidents:
+  - uid: defihacklabs:20250320:BBXToken
+    note: >-
+      BBX burned a percentage of the pair's token balance on every transfer once the burn gap had elapsed
+      but never advanced lastBurnTime; 500 zero-value self transfers burned the pair's BBX away and the
+      attacker sold into the inflated price. See also NEW-pair-burn-sync.
 - id: TKN-05
   name: Self-transfer (from == to) inflates balance or shares
   severity: high
@@ -280,11 +298,29 @@ variants:
   - unchecked balance writes in rebasing/base-balance tokens
   - transfer_share_and_rewards / transferShares without require(from != to)
   - negative amount for sender then abs() for receiver in incentive accounting
+  - >-
+    _transfer caches fromBalance and toBalance before writing, so from == to ends with the balance reduced
+    (or zeroed) instead of unchanged
+  - self transfer reachable by pair.skim(pair) (the pair sends its own excess to itself)
+  - same skim(pair) -> transfer(pair, 1) -> sync() shape against a fee/tax token
+  - >-
+    _beforeTokenTransfer / _update calls _claimRewards(from) and _claimRewards(to) (or credits both) without
+    skipping from == to
+  - per-NFT reward debt updated for from after the payout but to's payout reads the pre-update value
   questions:
   - If from == to, what is the final stored balance after both writes?
   - Do reward/incentive/share side effects for sender and receiver net to zero on a self-transfer?
   - >-
     Is there any entry point (transfer, transferFrom, batch, proxy) that lets the user choose to == from?
+  - >-
+    What is the pair's balance after skim(pair), i.e. a transfer where from == to == pair; is it unchanged?
+  - Do custom tax or burn branches double-apply when sender and recipient are the same address?
+  - >-
+    Does the token's self-transfer or tax path change the pair's balance when the pair transfers to itself?
+  - >-
+    If an NFT is transferred to its own owner, are rewards paid twice or is the reward debt left unchanged
+    so the same accrual can be claimed again?
+  - Is the transfer-hook reward claim idempotent within one block?
   invariant: >
     A transfer with from == to leaves every balance, share and reward accumulator of that account unchanged,
     and sum of balances equals totalSupply.
@@ -293,6 +329,10 @@ variants:
     Writes are done in place (_balances[from] -= amount; _balances[to] += amount;) so self-transfer nets
     to zero.
   - The function explicitly returns early or reverts when from == to.
+  - Standard OZ _update (writes from then reads to) with no extra branches keyed on from/to.
+  - >-
+    Hook returns early when from == to, or rewards are paid from an accumulator that is checkpointed before
+    any transfer.
   exploit_scenario: >
     A yield token computes base balances into locals and writes _baseBalances[from] then _baseBalances[to].
     Alice transfers her full balance to herself repeatedly, doubling it each time, then redeems the inflated
@@ -311,6 +351,23 @@ variants:
   - code4rena:2023-02-kuma-findings:0:0:H-01
   - code4rena:2021-08-notional-findings:0:0:H-01
   - code4rena:2024-03-acala-findings:0:0:H-01
+  - defihacklabs:20250307:SBR Token
+  - defihacklabs:20250307:UNI
+  - defihacklabs:20250114:IdolsNFT
+  incidents:
+  - uid: defihacklabs:20250307:SBR Token
+    note: >-
+      SBR's transfer mishandled from == to: skim(pair) caused the pair to lose its SBR balance, a 1-wei
+      transfer plus sync() locked in a near-zero reserve, and dust SBR was sold for 8.5 ETH. Self-transfer
+      bugs can deflate as well as inflate.
+  - uid: defihacklabs:20250307:UNI
+    note: >-
+      Same pattern as SBR on the SamPrisonman token: a self-transfer by the pair corrupted its token balance,
+      sync() recorded it, and a 4e-15 ETH buy was sold back for ~14k.
+  - uid: defihacklabs:20250114:IdolsNFT
+    note: >-
+      TheIdols paid accrued stETH rewards to both sender and receiver in the transfer hook; safeTransferFrom(self,
+      self) repeated ~2000 times per tx re-claimed rewardPerGod each time, draining 97 stETH.
 - id: TKN-06
   name: transferFrom does not consume the spender's allowance correctly
   severity: critical
@@ -331,6 +388,7 @@ variants:
     via the contract's own approval
   - two allowance sources where the first insufficient one reverts instead of falling back
   - _allowed[msg.sender][to] = _allowed[msg.sender][to].sub(value) after _transfer(from, to, value)
+  - 'transferFrom: if (msg.sender == taxWallet) skip _spendAllowance'
   questions:
   - >-
     On every path that moves tokens of `from` on behalf of msg.sender, which storage write reduces msg.sender's
@@ -341,6 +399,9 @@ variants:
     valid allowance get rejected?
   - >-
     Does transferFrom check and decrement _allowed[from][msg.sender], or some other key such as [msg.sender][to]?
+  - >-
+    Does any address (tax wallet, marketing, router) get an allowance bypass in transferFrom, and can
+    it reach the AMM pair's balance?
   invariant: >
     The total amount a spender can move from an owner never exceeds the sum of allowances the owner granted,
     in the units the owner approved.
@@ -369,11 +430,17 @@ variants:
   - code4rena:2021-10-badgerdao-findings:0:1:H-02
   - code4rena:2021-08-notional-findings:0:12:M-03
   - defihacklabs:20250428:tcdp
+  - defihacklabs:20250128:MCAI
   incidents:
   - uid: defihacklabs:20250428:tcdp
     note: >-
       transferFrom decremented the caller's self-approval instead of the owner's allowance, so anyone
       pulled all tCDP from holders and redeemed the Compound ETH collateral.
+  - uid: defihacklabs:20250128:MCAI
+    note: >-
+      MCAI let the tax wallet call transferFrom without allowance, so it pulled 99.99% of MCAI from the
+      pair, synced, and sold for 12 WETH. An allowance bypass for a privileged address is a backdoor even
+      when not used by insiders.
 - id: TKN-07
   name: Transfer logic acts on msg.sender instead of the `from` argument
   severity: high

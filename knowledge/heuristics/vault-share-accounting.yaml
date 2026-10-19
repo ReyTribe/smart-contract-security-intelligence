@@ -1310,6 +1310,9 @@ variants:
   - >-
     reposition() permissionless (minter guard inactive) once the tick is pushed out of the LP range, driving
     liquidity to 0
+  - >-
+    Compound-fork getCashPrior() = underlying.balanceOf(address(this)) so direct transfers raise exchangeRateStored
+  - supply cap enforced in mint() on totalSupply * exchangeRate, which donations bypass
   questions:
   - >-
     Which tokens held by this contract belong to other users/pools/fees, and does any transfer use the
@@ -1324,12 +1327,16 @@ variants:
   - >-
     Can an unprivileged caller force the vault into that state (push the tick out of range, then reposition)
     in the same tx as a 1-wei deposit?
+  - >-
+    Can a donation to the market contract raise the cToken exchange rate and push collateral value above
+    the market's supply cap?
   invariant: >
     Operations move and check only the amounts attributable to the current action; unsolicited transfers
     or delegations cannot block them.
   false_positive_guards:
   - The contract never holds tokens outside the operation and sweeps excess to a treasury first.
   - The equality check is on a tracked delta (balanceAfter - balanceBefore).
+  - Market tracks internal cash rather than balanceOf.
   exploit_scenario: >
     A hook holds am-AMM bids and rents in pool tokens. The attacker creates a pool whose token is the
     victim pool's LP token and triggers a rebalance; the post-hook forwards the hook's whole balance of
@@ -1357,9 +1364,15 @@ variants:
   - pashov:team/md/Aegis-security-review-September.md:0:0:C-01
   - x23:x23:1573:15:incorrect-predicate-operator-prevents-withdrawals
   - defihacklabs:20261009:BitBay
+  - defihacklabs:20250227:Venus_ZKSync
   incidents:
   - uid: defihacklabs:20261009:BitBay
     note: >-
       deposit(1) to mint one share, swap on the v4 pool to push the tick out of the LP range, call reposition()
       to drive liquidity to 0 leaving the pooled funds as raw balance, then withdraw(1) to hit the liquidity==0
       branch and sweep the entire pool.
+  - uid: defihacklabs:20250227:Venus_ZKSync
+    note: >-
+      On Venus zkSync the attacker donated wUSDM directly to the vwUSDM market, inflating its exchange
+      rate past the supply cap, then borrowed WETH and self-liquidated positions costing the protocol
+      ~86.7 WETH.

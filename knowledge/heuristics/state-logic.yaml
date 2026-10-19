@@ -628,6 +628,9 @@ variants:
   - >-
     claimAward(id) pays the same fixed reward again out of the shared proxy balance; no per-award reserve/locked
     collateral
+  - >-
+    withdrawWithoutHedge(trancheID) checks ownerOf and lock period but not tranche.state == Open, and
+    pays tranche.share * totalBalance / totalShare without zeroing share
   questions:
   - >-
     After this action succeeds, which storage write makes a second identical call fail or pay zero, and
@@ -645,11 +648,15 @@ variants:
   - Is there an amount==0 or edge path that pays out but skips the consuming branch?
   - Can a claimed one-shot reward be reset to claimable by anyone and claimed again?
   - Is the reward backed by a reserved/locked amount, or paid from a shared pool each time?
+  - >-
+    After a tranche or position is withdrawn, is its state flipped to Closed (and share zeroed) so the
+    same id cannot be withdrawn again?
   invariant: >
     For every user/id, the value released by the one-shot action over all calls is at most the entitlement.
   false_positive_guards:
   - The entitlement is zeroed before the transfer in every path.
   - A second call recomputes entitlement from monotonic state and pays zero.
+  - require(t.state == TrancheState.Open) precedes payout and t.state = Closed is set before transfer.
   exploit_scenario: >
     After a migration succeeds, migrateFractions(vault, proposalId) computes the user's share of new tokens
     from userProposalEth and userProposalFractions but never clears them; the user calls it repeatedly
@@ -672,6 +679,7 @@ variants:
   - pashov:team/md/Polygun-security-review_2026-02-17.md:0:1:H-02
   - defihacklabs:20260921:DoinGud
   - defihacklabs:20260905:DHC
+  - defihacklabs:20250223:HegicOptions
   incidents:
   - uid: defihacklabs:20260921:DoinGud
     note: >-
@@ -683,6 +691,10 @@ variants:
       Seed with a flash loan, create an award with a fixed reward, participate + claim once, then loop
       { participateAward(id, dust) to reset status 2->1 ; claimAward(id) } draining the shared proxy balance,
       dump to USDT and repay.
+  - uid: defihacklabs:20250223:HegicOptions
+    note: >-
+      Hegic's WBTC ATM puts pool let withdrawWithoutHedge be called repeatedly on the same 0.0025 WBTC
+      tranche; 431 repeated calls across two txs drained the pool's WBTC from LPs (reported ~104k).
 - id: LOG-11
   name: State change made on a memory copy and never persisted
   severity: high

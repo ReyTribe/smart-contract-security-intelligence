@@ -1231,6 +1231,12 @@ variants:
   - >-
     public function taking token addresses / path and swapping the contract's entire WBNB balance through
     Pancake
+  - >-
+    swapTokensForTokens(address[] path, uint256 amountIn, uint256 amountOutMin, address to) public, spending
+    the contract's balance
+  - >-
+    depositFromPairedLpToken(uint256 lpAmount, uint256 slippageOverride) public: swaps accumulated paired-LP
+    rewards into the reward token with a caller-supplied slippage
   questions:
   - Who can call the function, and whose funds does the swap use?
   - Which trade parameters (minOut, path, intermediate tokens, pool, fee tier) come from the caller?
@@ -1239,12 +1245,16 @@ variants:
     Can an issuance/redemption caller choose the weights or routes used to trade components the index
     already holds, and does the trade have a minimum output tied to an oracle?
   - Can an arbitrary caller choose the tokens or path for a swap that spends the contract's own funds?
+  - >-
+    Does a swap helper that spends address(this) balances let the caller set path, amountOutMin and recipient?
+  - Can any caller trigger the reward-conversion swap and also loosen its slippage bound?
   invariant: >
     The execution quality of a trade on assets owned by A cannot be set by a caller B != A below A's (or
     governance's) bound.
   false_positive_guards:
   - Caller-supplied slippage is clamped to an oracle-derived minimum or governance max deviation.
   - Paths are restricted to whitelisted tokens/pools.
+  - Slippage override is admin-only and the conversion uses a TWAP-based minimum.
   exploit_scenario: >
     A DCA order's execution is permissionless and accepts a hop path. An attacker creates MYTOKEN with
     thin pools, executes USDC -> MYTOKEN -> WETH for the victim, extracts value in the intermediate hop,
@@ -1267,6 +1277,8 @@ variants:
   - shieldify:Surge-Security-Review.md:0:0:H-01
   - defihacklabs:20260627:CookFinanceIssuance
   - defihacklabs:20250804:BscInitcodeToken
+  - defihacklabs:20250104:98Token
+  - defihacklabs:20250208:Peapods Finance
   incidents:
   - uid: defihacklabs:20260627:CookFinanceIssuance
     note: >-
@@ -1277,6 +1289,15 @@ variants:
       The victim exposed a public function that swapped its full WBNB balance along a caller-supplied
       token path; the attacker routed it through freshly seeded pools of its own fee-on-transfer tokens
       and captured the WBNB.
+  - uid: defihacklabs:20250104:98Token
+    note: >-
+      The 98 swap contract's unprotected swapTokensForTokens sold its own 98 tokens to the caller-supplied
+      recipient with amountOutMin 0 (28k USDT).
+  - uid: defihacklabs:20250208:Peapods Finance
+    note: >-
+      Peapods TokenRewards let anyone call depositFromPairedLpToken with a caller-chosen slippage (999
+      = ~100%), so the attacker pushed the pOHM/PEAS pool, forced the contract's conversion at the bad
+      price, and swapped back.
 - id: SWP-20
   name: Custom AMM swap-output math or split-route rounding wrong
   severity: high

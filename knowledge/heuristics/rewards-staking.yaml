@@ -82,6 +82,10 @@ variants:
   - >-
     public getReward(address account) that computes balance * accRewardPerShare - rewardDebt[account]
     for any address
+  - >-
+    claim(): owed = profitPerShare * balanceOf(msg.sender, id) - claimed[msg.sender] where balanceOf is
+    the current ERC1155 balance
+  - ERC1155 transfers do not checkpoint or carry the claimed debt with the token
   questions:
   - >-
     For every function that changes balanceOf/stake/totalSupply (including token transfers, mint to a
@@ -112,6 +116,9 @@ variants:
     When vault shares are transferred, are pending rewards of both sender and receiver checkpointed so
     the receiver's rewardDebt starts at balance * acc?
   - Can the same shares be moved to a fresh address, claimed on, and moved again within one transaction?
+  - >-
+    If NFTs are minted after a profit deposit, or moved to a fresh address, does the new holder's entitlement
+    include profit that the shares never earned or that was already claimed?
   invariant: >
     The sum of all users' earned rewards for any interval equals the rewards emitted in that interval,
     and each user's share uses the balance they held during that interval.
@@ -127,6 +134,7 @@ variants:
   - Receipt token is non-transferable or its transfer hook settles rewards for both parties.
   - >-
     Share transfers are disabled, or the ERC20 transfer hook calls the reward checkpoint for both parties.
+  - Reward debt is updated in _update/_beforeTokenTransfer for both from and to.
   exploit_scenario: >
     A staking vault calls the gauge's userCheckpoint() in every function except transfer(), where it runs
     after balances are updated. Alice stakes once, waits, then transfers her vault tokens to a fresh address
@@ -162,6 +170,7 @@ variants:
   - defihacklabs:20260609:NovaBox
   - defihacklabs:20260101:PRXVT
   - defihacklabs:20250823:EquilibriaEPendle
+  - defihacklabs:20250201:GoldReserve
   incidents:
   - uid: defihacklabs:20260609:NovaBox
     note: >-
@@ -176,6 +185,11 @@ variants:
     note: >-
       VaultEPendle did not update reward debt on share transfers, so flash-minted stk-ePendle shares were
       cycled through fresh receivers that each claimed the full historical native reward (~$62k).
+  - uid: defihacklabs:20250201:GoldReserve
+    note: >-
+      GoldReserve computed claimable profit from the caller's current ERC1155 balance and tracked claimed
+      amounts per address; minting after a deposit and cycling the same NFTs through fresh addresses claimed
+      the same profit repeatedly (12.74 BNB). Related: NEW-sybil-eligibility.
 - id: RWD-02
   name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
   severity: medium
@@ -886,6 +900,9 @@ variants:
   - finishStake(id) transfers without marking stakes[id].finished
   - if (amountRequested != 0 && amountRequested < reward) — 0 means 'all'
   - per-tokenId claimed check where tokenIds can be merged/recreated in the same block
+  - >-
+    withdraw(amount): reward = position.amount * rate * elapsed (computed on full deposit) paid on every
+    call while lastClaim/rewardDebt is not updated
   questions:
   - >-
     For each claim-like function, which storage write makes a second identical call pay zero, and is that
@@ -898,6 +915,9 @@ variants:
     Can the claim key (tokenId, position id, lock id) be recreated or changed to claim the same epoch
     again?
   - Is every fee or split deducted from the amount sent to the user?
+  - >-
+    On a partial withdrawal, is the reward computed on the whole position and is the claim timestamp advanced
+    so it cannot be paid again?
   invariant: >
     For each (user/position, epoch or accrual interval), rewards are paid at most once and total paid
     never exceeds total accrued.
@@ -936,6 +956,12 @@ variants:
   - code4rena:2022-07-golom-findings:0:8:H-09
   - pashov:team/md/Subsquid-security-review.md:0:0:C-01
   - code4rena:2024-07-loopfi-findings:0:0:H-01
+  - defihacklabs:20250104:SorStaking
+  incidents:
+  - uid: defihacklabs:20250104:SorStaking
+    note: >-
+      Sorra staking paid the full-position reward on each withdraw(1) without recording the claim; 800
+      one-wei withdrawals after the lock elapsed drained ~8 ETH worth of SOR.
 - id: RWD-12
   name: Epoch or Merkle distributor bookkeeping blocks or mis-scopes legitimate claims
   severity: medium

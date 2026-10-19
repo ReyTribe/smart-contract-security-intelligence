@@ -63,6 +63,9 @@ variants:
   - >-
     frontends that set approve(multicall, amount) instead of approving a router that pulls and forwards
     in the same tx
+  - >-
+    function f(address token, address router, address lp) public { IERC20(lp).approve(router, max); IRouter(router).addLiquidity(...)
+    } with router caller-supplied
   questions:
   - >-
     Which address receives each approve/increaseAllowance call, and can a caller influence it directly
@@ -80,6 +83,9 @@ variants:
   - >-
     Is the executor meant to be stateless (no lingering allowances), and does the documentation/UI enforce
     exact-amount approvals consumed in the same tx?
+  - >-
+    Is every router/spender address that receives approval of contract-held LP or tokens a hardcoded trusted
+    address?
   invariant: >
     After any external interaction completes, no address other than the protocol's trusted contracts holds
     a non-zero allowance over tokens owned by this contract.
@@ -94,6 +100,7 @@ variants:
   - >-
     The executor rejects calls whose target is a token with selector transferFrom / permit, or it is only
     callable by the router inside the user's own transaction.
+  - Router is immutable or checked against an allowlist.
   exploit_scenario: >
     A DEX aggregator approves `swapData.addr` for the input amount before calling it. An attacker passes
     their own contract as `swapData.addr`, which does nothing during the call; afterwards it calls transferFrom(router,
@@ -122,11 +129,16 @@ variants:
   - pashov:team/md/Spectra-security-review.md:0:2:M-03
   - shieldify:Vyper-Security-Review.md:0:0:M-01
   - defihacklabs:20260407:SquidMulticallAllowanceDrain
+  - defihacklabs:20250108:HORS
   incidents:
   - uid: defihacklabs:20260407:SquidMulticallAllowanceDrain
     note: >-
       Users approved a public generic multicall executor, so any caller could have it call token.transferFrom(user,
       caller) and spend those approvals.
+  - uid: defihacklabs:20250108:HORS
+    note: >-
+      The HORS helper approved its LP tokens to a caller-supplied 'router' and called addLiquidity on
+      it; a fake router used the approval to transferFrom all LP tokens, which were removed for 14.8 WBNB.
 - id: EXT-02
   name: Swap or execution calldata not bound to the parameters the protocol validated
   severity: high
@@ -861,11 +873,19 @@ variants:
   - ERC6492_DETECTION_SUFFIX / 0x6492649264926492...
   - (address prepareTo, bytes prepareData, bytes sig) = abi.decode(...); prepareTo.call(prepareData)
   - UniversalSigValidator used inside a contract that is a wallet owner
+  - >-
+    public isValidSigImpl(signer, hash, signature, allowSideEffects) that, for ERC-6492-wrapped signatures,
+    does factory.call(factoryCalldata) from the router
+  - router holds user allowances or balances
   questions:
   - >-
     Is the prepare call executed by a contract that has privileges anywhere (wallet owner, approved spender)?
   - Is prepareTo restricted to known factories and only used when the signer has no code?
   - Can the side effects of the prepare call influence the subsequent signature check?
+  - >-
+    Is the ERC-6492 'prepare' call made from a contract that holds user approvals, and can the caller
+    pick the factory address and calldata?
+  - Is the side-effecting validation entry point external?
   invariant: >
     Validating a signature never causes the verifier to perform state-changing calls with attacker-chosen
     target and data.
@@ -873,6 +893,8 @@ variants:
   - >-
     6492 validation is done through an isolated, unprivileged helper (e.g. a reverting off-chain-style
     validator) or restricted to allowlisted factories for undeployed signers.
+  - >-
+    6492 prepare calls are made from a dedicated, permissionless singleton that holds no funds or approvals.
   exploit_scenario: >
     A spend-permission manager is an owner of many smart wallets. The attacker submits a permission with
     a 6492-wrapped signature whose prepareTo is the victim wallet and prepareData is executeBatch(transfer
@@ -891,6 +913,12 @@ variants:
   examples:
   - x23:x23:1407:3:erc-6492-allows-draining-of-any-wallet-with-spendpermissionmanager
   - x23:x23:1407:4:erc-6492-implementation-allows-draining-wallet-funds-by-manipulating-ownerindex
+  - defihacklabs:20250123:ODOS
+  incidents:
+  - uid: defihacklabs:20250123:ODOS
+    note: >-
+      ODOS exposed isValidSigImpl with side effects allowed; an ERC-6492 signature whose 'factory' was
+      a token and calldata a transferFrom made the router spend users' approvals (~50k).
 - id: EXT-15
   name: Trusting an external contract's self-reported identity or properties
   severity: high
