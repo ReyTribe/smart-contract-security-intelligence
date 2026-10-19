@@ -1,8 +1,29 @@
 {
  "why": "Contests reserved for evaluating the auditor. Their findings are excluded from family dossiers so no heuristic card is distilled from them; audits of them must run kb search with --before the contest date.",
  "documents": [
-  {"source": "sherlock", "external_id": "2025-07-allbridge-core-yield-judging", "repo": "sherlock-audit/2025-07-allbridge-core-yield", "before": "2025-07-01"},
-  {"source": "sherlock", "external_id": "2025-07-oku-trade-order-types-judging", "repo": "sherlock-audit/2025-07-oku-trade-order-types", "before": "2025-07-01"},
-  {"source": "sherlock", "external_id": "2025-07-cap-judging", "repo": "sherlock-audit/2025-07-cap", "before": "2025-07-01"}
+  {
+   "source": "sherlock",
+   "external_id": "2025-07-allbridge-core-yield-judging",
+   "repo": "sherlock-audit/2025-07-allbridge-core-yield",
+   "before": "2025-07-01"
+  },
+  {
+   "source": "sherlock",
+   "external_id": "2025-07-oku-trade-order-types-judging",
+   "repo": "sherlock-audit/2025-07-oku-trade-order-types",
+   "before": "2025-07-01"
+  },
+  {
+   "source": "sherlock",
+   "external_id": "2025-07-cap-judging",
+   "repo": "sherlock-audit/2025-07-cap",
+   "before": "2025-07-01"
+  },
+  {
+   "source": "code4rena",
+   "external_id": "2025-11-megapot",
+   "repo": "code-423n4/2025-11-megapot",
+   "before": "2025-11-03"
+  }
  ]
 }
