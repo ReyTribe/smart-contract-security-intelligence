@@ -51,3 +51,11 @@ Existing incident notes that pointed at a placeholder now point at the final id:
 `NEW-pair-burn-sync` -> TKN-17 (access-control x3, token-implementation x1),
 `NEW-sybil-eligibility` -> ACL-19 (fees, rewards-staking), and the MetaPool note in
 liquid-staking-restaking LST-15 -> VLT-19.
+
+## Older exploits (pre-2025), batches 10-17
+
+- Batch 10 (54 incidents): 46 sharpen, 8 skip, 0 new; applied.
+- Batch 11 (54 incidents): not distilled. The distiller's output was stopped by a
+  safety check while being written and the partial file was deleted; it was not
+  retried in another form. Its incidents remain in the knowledge bank (searchable,
+  with PoC code) but are not linked from any card.
