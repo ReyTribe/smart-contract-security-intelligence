@@ -16,6 +16,13 @@ All commands run from the SCSI repo root:
 `/Users/ifureemmanueludo/Downloads/engineering excel /smart_contract_security_intelligence_v0`
 (quote the path; it contains a space). Below, `SCSI` means `.venv/bin/scsi`.
 
+Cost accounting: whenever an agent finishes, record it with
+`SCSI audit usage "AUDIT" --add <stage> <agent-label> <tokens> <duration_ms>`
+(stage: map, context, investigate, fuzz, falsify, converge, prove, judge, other;
+tokens and duration come from the agent's completion notice; add
+`--status failed|stopped` when it did not complete). `SCSI audit usage "AUDIT"`
+prints the totals; report them with the results.
+
 ## Inputs
 
 - `PROJECT`: absolute path of the codebase to audit (ask if not given).

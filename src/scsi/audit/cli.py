@@ -45,6 +45,12 @@ def add_commands(sub) -> None:
     analyze_cmd.add_argument("--src", default=None, help="Source folder for Aderyn (e.g. contracts)")
     analyze_cmd.add_argument("--tools", nargs="*", default=["aderyn", "slither"])
 
+    usage_cmd = audit_sub.add_parser("usage", help="Record or summarise agent cost for a run (usage.json)")
+    usage_cmd.add_argument("audit_dir")
+    usage_cmd.add_argument("--add", nargs=4, metavar=("STAGE", "AGENT", "TOKENS", "DURATION_MS"),
+                           help="Append one agent record")
+    usage_cmd.add_argument("--status", default="completed", help="completed | failed | stopped")
+
     map_cmd = audit_sub.add_parser("map", help="Validate mapper notes + invariant ledger, write system-map.md")
     map_cmd.add_argument("audit_dir")
     map_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
@@ -124,6 +130,15 @@ def run(args) -> int:
         from scsi.audit.coverage import ledger, render
         table = ledger(Path(args.audit_dir), tuple(args.scope))
         print(render(table, args.min))
+        return 0
+
+    if args.audit_cmd == "usage":
+        from scsi.audit import usage
+        audit_dir = Path(args.audit_dir)
+        if args.add:
+            stage, agent, tokens, duration = args.add
+            usage.add(audit_dir, stage, agent, int(tokens), int(duration), args.status)
+        print(json.dumps(usage.summary(usage.load(audit_dir)), indent=1))
         return 0
 
     if args.audit_cmd == "analyze":

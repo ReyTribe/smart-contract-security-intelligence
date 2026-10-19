@@ -24,6 +24,7 @@ from fastapi.responses import PlainTextResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from scsi.audit import usage
 from scsi.audit.hypotheses import build_report
 from scsi.audit.recon import recon, to_json, to_markdown
 from scsi.config import PROJECT_ROOT
@@ -357,6 +358,7 @@ def _run_summary(run: runs.Run) -> dict:
         "stage_count": len(stages),
         "tiers": tiers,
         "updated_at": updated,
+        "usage": usage.summary(usage.load(run.audit_dir)) if usage.path(run.audit_dir).exists() else None,
         "report_ready": report_stage["status"] == "done",
         "report_updated_at": report_stage["updated_at"],
     }
