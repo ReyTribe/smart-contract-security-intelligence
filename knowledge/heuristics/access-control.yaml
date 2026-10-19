@@ -99,6 +99,13 @@ variants:
   - swapAndLiquify treats address(this).balance as swap proceeds and sends it to router.addLiquidityETH
   - function setBurnRate(uint256 rate) public  // no owner check
   - transfer to pair burns balanceOf(pair) * burnRate / 1000 then sync()
+  - >-
+    setMarketingWallet(address) without onlyOwner, paired with rescueEth()/rescueTokens() that pays the
+    marketing wallet
+  - claimEther(address receiver, uint256 amount) / withdrawETH(to, amount) with no modifier
+  - >-
+    grantRole(bytes32(0), caller) succeeds for an unprivileged caller - custom/overridden grantRole without
+    onlyRole(getRoleAdmin(role)), followed by adminWithdraw(handler, token, recipient, amount)
   questions:
   - >-
     For every function that writes an address, role, or boolean flag used elsewhere as a trust anchor,
@@ -145,6 +152,15 @@ variants:
   - Is the router/pair setter actually restricted (not just commented as onlyOwner)?
   - Does swapAndLiquify use the ETH balance delta from the swap, or the whole contract balance?
   - Can anyone change the burn/tax rate that the transfer hook applies to the AMM pair's balance?
+  - >-
+    For each payout destination variable (marketingWallet, treasury, feeReceiver), who can set it, and
+    which public functions send funds to it?
+  - >-
+    Does every function that sends native value to a caller-supplied receiver have an owner/role check
+    or debit a per-user ledger?
+  - >-
+    If AccessControl.grantRole/revokeRole/_setupRole is overridden or re-implemented, does it still require
+    the caller to hold the role's admin role?
   invariant: >
     Only the designated admin role can change trusted configuration; for any non-admin caller every setter
     and admin action reverts.
@@ -198,6 +214,9 @@ variants:
   - defihacklabs:20250519:BetaPresale
   - defihacklabs:20250427:bitdog
   - defihacklabs:20250404:AIRWA
+  - defihacklabs:20240911:INUMI
+  - defihacklabs:20241109:X319
+  - defihacklabs:20240828:Unverified_667d
   incidents:
   - uid: defihacklabs:20260926:DAOstack
     note: >-
@@ -243,6 +262,18 @@ variants:
     note: >-
       Public setBurnRate plus a pair-burning transfer hook (TKN-17): the attacker set 98%, made a zero
       transfer to the pair to burn its reserve, reset the rate and sold.
+  - uid: defihacklabs:20240911:INUMI
+    note: >-
+      The fee-wallet setter was public and rescueEth() paid that wallet; setting it to self then calling
+      rescueEth drained the contract's ETH. Two individually 'harmless' functions compose into a drain.
+  - uid: defihacklabs:20241109:X319
+    note: >-
+      claimEther(receiver, amount) had no access control or ledger debit; the attacker called it from
+      a constructor and withdrew ~20.85 ETH.
+  - uid: defihacklabs:20240828:Unverified_667d
+    note: >-
+      A bridge-handler-style vault let anyone call grantRole(DEFAULT_ADMIN_ROLE, self) and then adminWithdraw
+      tokens held by a handler; role administration itself was unguarded.
 - id: ACL-02
   name: Unrestricted mint, or burn/transfer from an arbitrary holder
   severity: critical
@@ -273,6 +304,12 @@ variants:
     tokenMarketing()/tradingTake() public functions writing _balances[...] gated only by msg.sender.balance
     < threshold
   - function burn(address from, uint256 amount) external with no onlyOwner and no allowance spend
+  - >-
+    collateral token mint(address to, uint256 amount) with no minter check, where that token is accepted
+    as vault collateral at a fixed/oracle price
+  - >-
+    unverified helper/distributor function (selector-only, e.g. 0x008ea502) taking (amount, recipient,
+    ...) that transfers tokens from a funded holder to the caller-specified recipient without auth
   questions:
   - >-
     For each mint/burn/debit entry point, what restricts the caller, and is the holder address compared
@@ -295,6 +332,12 @@ variants:
   - >-
     Can burn(address from, ...) be called on the AMM pair address by anyone, and does it consume an allowance
     from `from`?
+  - >-
+    For every token the protocol accepts as collateral or deposit, is its mint function restricted, and
+    was that verified on the deployed token rather than assumed?
+  - >-
+    Which functions move tokens out of a third-party holder or distributor balance, and is the caller
+    or recipient restricted?
   invariant: >
     A holder's balance only decreases when the holder or an address they approved (with allowance consumed)
     initiates it, and supply only increases through the authorised minter.
@@ -338,6 +381,8 @@ variants:
   - defihacklabs:20250713:UPENG
   - defihacklabs:20250429:FlyLong
   - defihacklabs:20250318:unverified
+  - defihacklabs:20240920:Shezmu
+  - defihacklabs:20240911:AIRBTC_exp
   incidents:
   - uid: defihacklabs:20250713:UPENG
     note: >-
@@ -351,6 +396,14 @@ variants:
     note: >-
       SWT exposed an unauthenticated burn(address,uint256); the attacker burned the SWT/WAVAX pair's SWT
       balance to 1 wei, synced, and swapped 10 SWT back for nearly all WAVAX. Pairs with TKN-17.
+  - uid: defihacklabs:20240920:Shezmu
+    note: >-
+      The vault's collateral token had a public mint; the attacker minted ~2^128 collateral, deposited
+      it and borrowed ~$4.9M of the protocol stablecoin.
+  - uid: defihacklabs:20240911:AIRBTC_exp
+    note: >-
+      A distribution contract exposed a function that sent its full token balance to any caller-chosen
+      address; the attacker pulled the balance and sold it on the pair.
 - id: ACL-03
   name: Flow-internal function or helper exposed externally
   severity: high
@@ -379,6 +432,9 @@ variants:
   - >-
     token contract exposes addLiquidity(uint256,uint256) public, spending address(this) token and USDT
     balances through the router
+  - >-
+    swapTokenU(uint256 amount, address _target) public: swaps the contract's own token balance to USDT
+    and sends output to _target
   questions:
   - >-
     Which functions have a comment or naming convention implying a single intended caller, and does each
@@ -398,6 +454,9 @@ variants:
   - >-
     Can an external caller make the token add its own reserves as liquidity at a ratio the caller has
     just manipulated?
+  - >-
+    Can an external caller choose both the amount of protocol-held tokens to swap and the recipient of
+    the proceeds?
   invariant: >
     State that is only meant to change as part of flow F changes only when F executes; direct calls by
     other addresses revert.
@@ -438,6 +497,7 @@ variants:
   - pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:1:H-02
   - defihacklabs:20260716:PerpetualProtocol
   - defihacklabs:20250306:PTM
+  - defihacklabs:20241203:Pledge
   incidents:
   - uid: defihacklabs:20260716:PerpetualProtocol
     note: >-
@@ -448,6 +508,10 @@ variants:
     note: >-
       PTM's public addLiquidity spent the token contract's own PTM/USDT through the router; after flash-buying
       PTM the attacker forced liquidity in at the skewed ratio and sold back.
+  - uid: defihacklabs:20241203:Pledge
+    note: >-
+      An internal treasury-conversion helper was external and unguarded with a caller-chosen recipient;
+      calling swapTokenU(contractBalance, attacker) converted all held MFT to USDT for the attacker.
 - id: ACL-04
   name: Caller-chosen payer address spends other users' allowances
   severity: critical
@@ -484,6 +548,7 @@ variants:
   - >-
     transferTokens(token, from, to, amount) external with no onlyOwner, calling token.transferFrom(from,
     to, amount)
+  - public erc20TransferFrom(token, to, from, amount) with no caller check on a contract users approved
   questions:
   - >-
     For every transferFrom/safeTransferFrom/permit2.transferFrom, where does the `from` address come from,
@@ -511,6 +576,9 @@ variants:
   - >-
     Does any helper in the implementation call transferFrom with a caller-supplied from address without
     checking msg.sender == from or a signed order?
+  - >-
+    In every transferFrom wrapper, is `from` forced to msg.sender (or to an account that signed for this
+    exact call)?
   invariant: >
     Tokens leave address A only in transactions where A is msg.sender or A explicitly authorised msg.sender
     for that amount.
@@ -554,6 +622,7 @@ variants:
   - defihacklabs:20260909:EtherFiAtomicQueue
   - defihacklabs:20250618:BankrollStackPlus
   - defihacklabs:20250211:LimitOrderProtocol
+  - defihacklabs:20241022:Erc20transfer
   incidents:
   - uid: defihacklabs:20260915:BonfireSwap
     note: >-
@@ -573,6 +642,10 @@ variants:
     note: >-
       The proxy's implementation exposed an unrestricted transferTokens helper; the attacker moved a victim's
       2.8M BRAINS using the allowance the victim had given the protocol.
+  - uid: defihacklabs:20241022:Erc20transfer
+    note: >-
+      An unprotected erc20TransferFrom(token, to, from, amount) helper on a contract with outstanding
+      USDC approvals let anyone move approvers' tokens to themselves.
 - id: ACL-05
   name: Missing owner/approval check on a user-owned object (tokenId, position, loan, request)
   severity: high
@@ -1058,6 +1131,16 @@ variants:
   - >-
     pay(exchange, calldata, payToken, receiveToken) performs exchange.call(calldata) then checks only
     balance deltas of caller-chosen tokens
+  - >-
+    extMulticall(CallData[] calls) on an upgradeable proxy that loops target.call(callData) with no target
+    allowlist, while users have setApprovalForAll'd NFTs to that proxy
+  - >-
+    multiCallWithRevert(address token, bytes[] data) that forwards each data blob to token.call(...) -
+    lets the caller encode transferFrom(approver, anyone, amount)
+  - >-
+    settler/aggregator action (e.g. a BASIC sell-to-pool action) that takes pool address, offset and arbitrary
+    calldata and performs pool.call(data) from the settler, where users have left ERC20 allowances on
+    the settler
   questions:
   - >-
     Which addresses have approved this contract or granted it a role, and can any user-reachable function
@@ -1137,6 +1220,19 @@ variants:
   - >-
     If the caller supplies a fake token for both payToken and receiveToken, does any check still bind
     the external call to a legitimate swap?
+  - >-
+    Which assets have users approved to this contract (ERC20 allowances, ERC721 setApprovalForAll), and
+    can any public multicall/extMulticall make the contract call transferFrom/safeTransferFrom on those
+    tokens?
+  - >-
+    Does any helper that 'batches token calls' restrict the selector (e.g. forbid transferFrom/approve)
+    or force from == msg.sender?
+  - >-
+    For each generic 'call pool with calldata' action in a settler or router, can the pool be an ERC20
+    token and the calldata be transferFrom(someone-who-approved-this-contract, attacker, x)?
+  - >-
+    Is the router designed to hold zero standing allowances (Permit2/AllowanceHolder only), and is that
+    enforced, or do some users approve it directly?
   invariant: >
     Calls made by the deputy can only exercise authority belonging to the user who triggered them, never
     the deputy's own approvals or roles.
@@ -1169,6 +1265,9 @@ variants:
   - >-
     The executor holds no standing user allowances; funds arrive only via per-order Permit2 transfers
     bound to msg.sender.
+  - >-
+    The executing contract never holds standing user allowances (funds pulled via Permit2 with signature
+    bound to the action), so arbitrary calls can only touch transient balances.
   exploit_scenario: >
     A swap helper holds max approvals from users and executes `zrxTo.call(zrxData)` for the 0x quote.
     The attacker sets zrxTo to USDC and zrxData to transferFrom(victim, attacker, balance); the helper
@@ -1214,6 +1313,9 @@ variants:
   - defihacklabs:20250614:TSAggregatorGeneric
   - defihacklabs:20250311:ZeroExSettler
   - defihacklabs:20250306:RnsPay
+  - defihacklabs:20231217:FloorProtocol
+  - defihacklabs:20240904:Unverified_16d0
+  - defihacklabs:20241120:MainnetSettler
   incidents:
   - uid: defihacklabs:20261006:MakerDAOFlipKeeper
     note: >-
@@ -1282,6 +1384,20 @@ variants:
     note: >-
       RnsPay executed caller-supplied exchange calldata and validated it with balance checks on a caller-chosen
       (fake) token, so the call could be USDC.transferFrom(approvedVictim, attacker).
+  - uid: defihacklabs:20231217:FloorProtocol
+    note: >-
+      A protocol proxy that users approved for their NFTs exposed extMulticall that executes caller-chosen
+      target/calldata; the attacker batched safeTransferFrom(victim, attacker, id) for every NFT held
+      by an approver. ~$1.6M of blue-chip NFTs stolen.
+  - uid: defihacklabs:20240904:Unverified_16d0
+    note: >-
+      A helper contract that users approved for USDT exposed multiCallWithRevert(token, calls) with caller-controlled
+      calldata; anyone could encode transferFrom(approver, tx.origin, balance) and drain every approver.
+  - uid: defihacklabs:20241120:MainnetSettler
+    note: >-
+      A swap settler's generic action executed caller-chosen calldata against a caller-chosen target;
+      because some users had approved the settler directly, the attacker encoded token.transferFrom(approver,
+      attacker, amount) as the 'pool call'.
 - id: ACL-11
   name: Authorization derived from caller-controlled data
   severity: critical
@@ -1834,6 +1950,9 @@ variants:
     hub lets any staked relay pick any (paymaster, forwarder)
   - function setTrustedForwarder(address f) external  // no access control
   - _msgSender() reads the last 20 bytes of calldata when msg.sender == trustedForwarder
+  - >-
+    token inheriting ERC2771Context (trusted forwarder) and Multicall: multicall delegatecalls self with
+    abi.encodePacked(burn.selector, amount, victim) so _msgSender() reads the appended last 20 bytes
   questions:
   - >-
     For each privileged function, which identity does the guard use (msg.sender, _msgSender(), EVC owner),
@@ -1859,12 +1978,18 @@ variants:
   - >-
     Who can set the ERC-2771 trusted forwarder, and once set can it spoof owner-only setters via the calldata
     suffix?
+  - >-
+    If the contract trusts a forwarder and also exposes multicall/delegatecall-to-self, can a forwarded
+    request embed sub-calls whose trailing 20 bytes spoof _msgSender()?
   invariant: >
     The identity used for authorisation and accounting is the end user who authorised the action, consistently
     across every layer.
   false_positive_guards:
   - The forwarder is immutable, trusted, and excluded from admin functions.
   - The router performs its own per-user authorisation before invoking privileged calls.
+  - >-
+    Multicall is the ERC2771-aware OZ version (>=4.9.5/5.0.1) that re-appends the real sender context
+    to each sub-call.
   exploit_scenario: >
     A payout vault authorises setMerkleRoots via msg.sender being a payout manager. The team grants the
     batch router that role so it can batch updates; the router has no caller check, so anyone calls the
@@ -1894,6 +2019,7 @@ variants:
   - defihacklabs:20260901:ReflexerGEB
   - defihacklabs:20260916:Nimiq
   - defihacklabs:20250506:Crosswise
+  - defihacklabs:20231228:DominoTT
   incidents:
   - uid: defihacklabs:20260901:ReflexerGEB
     note: >-
@@ -1910,6 +2036,11 @@ variants:
     note: >-
       Public setTrustedForwarder let the attacker become forwarder, spoof the owner to set a 100% deposit
       fee, spoof a staker to deposit, and route the fee into the pair for profit.
+  - uid: defihacklabs:20231228:DominoTT
+    note: >-
+      ERC2771 + Multicall address spoofing: a forwarded multicall carried burn(amount) with the AMM pair's
+      address appended, so _msgSender() resolved to the pair and its tokens were burned, after which sync()
+      let the attacker sell into a depleted reserve.
 - id: ACL-19
   name: >-
     Per-address limit, eligibility or EOA-only check used as a value control is bypassed with fresh or

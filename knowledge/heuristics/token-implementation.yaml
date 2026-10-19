@@ -307,6 +307,9 @@ variants:
     _beforeTokenTransfer / _update calls _claimRewards(from) and _claimRewards(to) (or credits both) without
     skipping from == to
   - per-NFT reward debt updated for from after the payout but to's payout reads the pre-update value
+  - >-
+    _transfer that computes fromBalance and toBalance into locals, then writes _balances[from] = fromBalance
+    - amount; _balances[to] = toBalance + amount (from == to inflates)
   questions:
   - If from == to, what is the final stored balance after both writes?
   - Do reward/incentive/share side effects for sender and receiver net to zero on a self-transfer?
@@ -321,6 +324,7 @@ variants:
     If an NFT is transferred to its own owner, are rewards paid twice or is the reward debt left unchanged
     so the same accrual can be claimed again?
   - Is the transfer-hook reward claim idempotent within one block?
+  - With from == to, does the transfer code read both balances before writing either?
   invariant: >
     A transfer with from == to leaves every balance, share and reward accumulator of that account unchanged,
     and sum of balances equals totalSupply.
@@ -354,6 +358,7 @@ variants:
   - defihacklabs:20250307:SBR Token
   - defihacklabs:20250307:UNI
   - defihacklabs:20250114:IdolsNFT
+  - defihacklabs:20241210:LABUBU Token
   incidents:
   - uid: defihacklabs:20250307:SBR Token
     note: >-
@@ -368,6 +373,10 @@ variants:
     note: >-
       TheIdols paid accrued stETH rewards to both sender and receiver in the transfer hook; safeTransferFrom(self,
       self) repeated ~2000 times per tx re-claimed rewardPerGod each time, draining 97 stETH.
+  - uid: defihacklabs:20241210:LABUBU Token
+    note: >-
+      The token cached both balances then wrote them back, so a self-transfer added the amount; the attacker
+      flash-borrowed the pool's tokens, self-transferred to inflate, repaid and sold the surplus.
 - id: TKN-06
   name: transferFrom does not consume the spender's allowance correctly
   severity: critical
@@ -603,6 +612,9 @@ variants:
   - if (isExempt[from] || isExempt[to]) return; placed before the blacklist check
   - blacklist implemented via AccessControl role (renounceRole available to holder)
   - safeBatchTransferFrom / redirect approvals path without the check
+  - >-
+    ERC3156 flashLoan on the token mints `amount` to the receiver and burns it afterwards, while presale-frozen
+    balances are enforced only via getFreeBalance() in transfer
   questions:
   - >-
     For each balance-changing path (transfer, transferFrom, batch, mint, burn, bridge, wrap), which of
@@ -612,6 +624,9 @@ variants:
     Can a restricted user remove their own restriction (renounceRole) or route through an approved third
     party?
   - Can the admin still burn/seize from restricted accounts if that is a documented power?
+  - >-
+    Do flash-mint and flash-burn paths respect frozen/vesting balances, or can a flash mint raise the
+    'free balance' and the closing burn consume the frozen tokens instead?
   invariant: >
     A restricted address can neither send, receive, nor cause a transfer of tokens through any path, while
     admin enforcement actions on it still work.
@@ -644,6 +659,12 @@ variants:
   - x23:x23:2015:3:blacklist-enforcement-bypassed-when-recipient-is-transaction-limit-exempt
   - pashov:team/md/Sofamon-security-review-August.md:0:3:M-01
   - code4rena:2023-09-ondo-findings:0:3:M-04
+  - defihacklabs:20241022:Vista
+  incidents:
+  - uid: defihacklabs:20241022:Vista
+    note: >-
+      During the token's own flash loan the minted amount counted as free balance, so the attacker sold
+      presale-locked tokens; the closing burn did not check the freeze, effectively unlocking them (~$29k).
 - id: TKN-11
   name: Max-wallet / max-tx anti-whale limits bypassable or blocking AMM sells
   severity: medium
@@ -771,10 +792,30 @@ variants:
   - swapBack() / swapAndLiquify() called in _transfer when contractBalance >= swapThreshold
   - ethForDev = ethBalance * tokensForDev / totalTokensToSwap
   - swapExactTokensForETHSupportingFeeOnTransferTokens(amount, 0, path, ...)
+  - >-
+    transfer hook that sells the token contract's own balance once balanceOf(address(this)) >= threshold,
+    with amountOutMin 0
+  - >-
+    same template: swapBack when balanceOf(token) >= 4.2069e18-style threshold; anyone can transfer tokens
+    into the token contract
+  - same template meme token with swapTokensForEth on threshold inside _transfer
+  - >-
+    BuyOrSell()/swapEthForTokens() invoked inside transfer to spend the contract's accumulated BNB on
+    buybacks when transfers hit certain conditions (transfer to the token contract, then 1-wei transfer)
   questions:
   - Can the denominator of any distribution division be zero (fees set to 0, counters reset)?
   - If the internal swap reverts, does the user's transfer revert too?
   - Is slippage protection present on swaps the token performs, and who controls when they trigger?
+  - >-
+    Can an outsider force the contract balance across the swap threshold (by transferring tokens to the
+    token contract) and sandwich the resulting internal sell?
+  - Does the swap-back size depend on contract balance that an outsider can donate to?
+  - >-
+    Is the swap-back amount capped (e.g. min(balance, swapTokensAtAmount)) and protected by a minimum
+    output?
+  - >-
+    Can a user trigger the token's buyback (spending contract-held ETH) at will, after first pumping the
+    price?
   invariant: >
     A user transfer or sell never reverts due to the token's internal fee processing, and the fee swap
     receives a fair price.
@@ -800,6 +841,27 @@ variants:
   - x23:x23:1553:1:exposure-to-sandwich-attacks-in-swapback-due-to-zero-amountoutmin
   - x23:x23:2528:9:pandatoken-swapandliquify-zero-slippage-sandwich-risk
   - x23:x23:2015:5:fee-distribution-in-autoswapback-misallocates-between-marketing-and-liquidity
+  - defihacklabs:20240905:HANAToken
+  - defihacklabs:20240920:DOGGO
+  - defihacklabs:20240923:PestoToken
+  - defihacklabs:20241218:SlurpyCoin
+  incidents:
+  - uid: defihacklabs:20240905:HANAToken
+    note: >-
+      The attacker topped the token contract's balance up to the swap-back threshold inside a flash loan,
+      triggered its zero-slippage internal sell, and profited from the price impact.
+  - uid: defihacklabs:20240920:DOGGO
+    note: >-
+      Copy of the HANA pattern: flash-borrowed tokens donated to the token contract to hit the threshold,
+      forcing an internal sell the attacker sandwiched.
+  - uid: defihacklabs:20240923:PestoToken
+    note: >-
+      Third instance of the threshold-triggered swap-back sandwich within a month, by the same attacker
+      contract - a template-level flaw worth a dedicated check on any launchpad meme token.
+  - uid: defihacklabs:20241218:SlurpyCoin
+    note: >-
+      Transfers to the token contract followed by a 1-wei transfer triggered a buyback with contract BNB;
+      the attacker repeatedly forced buybacks after buying, then sold into the inflated price.
 - id: TKN-14
   name: totalSupply desynchronised from balances on mint/burn/fee paths
   severity: medium
@@ -871,6 +933,9 @@ variants:
   - >-
     ERC1155 _update/_afterTokenTransfer hook increments tierBalanceOf for every batch item without skipping
     amounts[i] == 0
+  - >-
+    dividend tracker setBalance(holder, IERC20(lpPair).balanceOf(holder)) called from the token's transfer
+    hook while a swap/addLiquidity is mid-flight
   questions:
   - >-
     Which per-holder variables depend on balance, and is each updated in the hook every transfer, mint
@@ -880,6 +945,9 @@ variants:
   - >-
     Does the side-ledger hook update per-tier counts based on item presence rather than on the transferred
     amount, so zero-amount batch entries inflate the receiver?
+  - >-
+    When the side ledger snapshots LP balances during a transfer hook, can a holder add then remove liquidity
+    within one transaction and keep the credited dividend share?
   invariant: >
     For every account, side-ledger state is consistent with its current balance after any transfer, mint
     or burn.
@@ -911,11 +979,16 @@ variants:
   - code4rena:2022-10-traderjoe-findings:0:6:M-02
   - code4rena:2023-01-timeswap-findings:0:9:M-07
   - defihacklabs:20260623:RoyalRoyalties
+  - defihacklabs:20241214:JHY
   incidents:
   - uid: defihacklabs:20260623:RoyalRoyalties
     note: >-
       Royal1155LDA incremented tier balances for zero-amount batch items, so a zero-balance sender gave
       a fresh receiver 100x apparent tier ownership and claimed 100x royalties (~261K USDC).
+  - uid: defihacklabs:20241214:JHY
+    note: >-
+      The dividend contract set each address's share equal to its current LP balance from inside transfers;
+      the attacker added liquidity, got credited, removed liquidity and repeated to drain dividends.
 - id: TKN-16
   name: Mint/burn conversion uses supply or rate read after it was mutated
   severity: high
@@ -1022,6 +1095,13 @@ variants:
   - >-
     function(pair, to, amount, taxModule) that moves tokens out of the pair when the caller passes the
     tax-module address as an argument
+  - >-
+    _transfer: if (to == uniswapV2Pair) { burn/move a share of the pair's balance; pair.sync(); } executed
+    on every sell
+  - MFT.transfer() on sell burns tokens from the pool proportional to amount
+  - >-
+    transferFrom(pair, dead, 0) accepted from any caller (zero amount passes allowance check) and triggering
+    a burn/update hook that debits the `from` address's balance
   questions:
   - >-
     Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
@@ -1047,6 +1127,15 @@ variants:
   - >-
     Is the pair-side burn bounded per block or per transaction, or can repeated buy/sell loops compound
     it?
+  - >-
+    Can a holder trigger the sell-side pair burn repeatedly (many small sells from fresh contracts) to
+    collapse the pair's reserve of the token?
+  - >-
+    Is the pool-side burn bounded per block or per transaction, and computed from the trade size rather
+    than pair balance?
+  - >-
+    Do zero-amount transfers or transferFroms (which need no allowance) execute side effects on `from`
+    such as burns, rebases or reward distributions?
   invariant: >
     Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
     its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
@@ -1122,6 +1211,9 @@ variants:
   - defihacklabs:20250224:INVISTECH
   - defihacklabs:20250101:LAURAToken
   - defihacklabs:20250121:Ast
+  - defihacklabs:20241001:FireToken
+  - defihacklabs:20241117:MFT
+  - defihacklabs:20240905:PLN
   incidents:
   - uid: defihacklabs:20260930:SKYDAO
     note: >-
@@ -1230,3 +1322,17 @@ variants:
     note: >-
       AST's transfer logic treated tokens skimmed out of the BUSD/AST pair as a liquidity removal and
       deducted them twice, leaving 1 wei of AST after sync; the attacker sold the skimmed AST for ~65k.
+  - uid: defihacklabs:20241001:FireToken
+    note: >-
+      Each sell burned tokens from the pair and called sync; the attacker repeated small sells from fresh
+      contracts (bypassing an isContract check by acting in constructors) until the pair's token reserve
+      was near zero, then sold for the WETH.
+  - uid: defihacklabs:20241117:MFT
+    note: >-
+      MFT burned tokens from the pair on each sell; after buying most of the pair's MFT, the attacker's
+      sells triggered burns that drained the remaining reserve and the attacker sold for USDT.
+  - uid: defihacklabs:20240905:PLN
+    note: >-
+      A zero-amount transferFrom from the pair, which needed no allowance, ran the token's burn/update
+      logic against the pair's balance; the attacker bought PLN, triggered it, and sold into the skewed
+      reserve (~$400k).

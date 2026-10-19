@@ -712,6 +712,9 @@ variants:
     collateralizedMint(params, ..., uint256 shares, ...) stores uint128(shares) in the position while
     collateral required is computed from the full uint256 shares
   - ERC1155 long/short balances minted from the uint256 amount but pool totals kept in uint128 fields
+  - >-
+    stake(uint256 amnt) that transfers uint128(amnt) (or stores the full value) while crediting the user
+    with the uncast uint256 amount; amount = 2**128 truncates to 0
   questions:
   - >-
     For every narrowing cast, can the input exceed the target type's max with attacker-chosen or long-lived
@@ -727,6 +730,8 @@ variants:
   - >-
     Are the amount used to compute collateral pulled and the amount written to pool accounting the same,
     already-narrowed value?
+  - >-
+    Do the amount transferred in and the amount credited come from the same variable after the same cast?
   invariant: >
     The amount recorded for a user always equals the amount actually transferred and stored; narrowing
     never changes a value.
@@ -735,6 +740,7 @@ variants:
   - The value is bounded by construction (e.g., derived from a uint96 total supply).
   - >-
     Inputs are bounded by require(shares <= type(uint128).max) or SafeCast.toUint128 before any accounting.
+  - SafeCast.toUint128 is used, which reverts on truncation.
   exploit_scenario: >
     An order contract pulls tokens with Permit2 using uint160(amountIn) but stores amountIn as uint256.
     The attacker submits amountIn = 2**160 + 1: only 1 wei is pulled, the order records 2**160 + 1, and
@@ -758,12 +764,17 @@ variants:
   - code4rena:2021-12-pooltogether-findings:0:10:M-04
   - sherlock:2023-10-perennial-judging:0:15:M-12
   - defihacklabs:20250328:Alkimiya_IO
+  - defihacklabs:20241121:Matez
   incidents:
   - uid: defihacklabs:20250328:Alkimiya_IO
     note: >-
       SilicaPools cast a caller-supplied uint256 shares to uint128 when recording the mint, so shares
       = 2^128 + 2 cost almost no collateral but minted a huge ERC1155 balance that redeemShort later paid
       out in WBTC.
+  - uid: defihacklabs:20241121:Matez
+    note: >-
+      Staking cast the amount to a narrower type for the token transfer but credited the full uint256;
+      staking 2^128 moved zero tokens while recording a huge stake, which unlocked referral/claim rewards.
 - id: MTH-11
   name: Signed/unsigned conversion of negative values or subtraction before the cast
   severity: high

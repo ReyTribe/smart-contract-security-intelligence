@@ -975,6 +975,10 @@ variants:
     createToken(..., router, factory) uses IRouter(router).factory().createPair()/getPair() result without
     checking it against a canonical factory
   - factory later transfers LP tokens to the stored pair and calls burn()
+  - >-
+    exactInputV3Swap(params) where params.pools is a uint256[] of caller-packed pool addresses; the router
+    reads pool.token0()/token1()/fee() from the supplied address and then transfers its own held balance
+    as 'swap output'
   questions:
   - For every view call used in an authorization or safety check, can the callee be attacker-deployed?
   - Does a codehash/proxy check also verify the implementation/singleton behind it?
@@ -1014,6 +1018,10 @@ variants:
   - >-
     Are router and factory addresses supplied by the caller, and is the returned pair checked to contain
     the newly created token?
+  - >-
+    Is every pool address in a caller-supplied route validated against the DEX factory (getPool / computeAddress),
+    or does the router trust token0()/token1() returned by the address itself?
+  - Does the router hold residual balances that a fake pool's reported 'amountOut' can make it release?
   invariant: >
     Every property used for a security decision about an external contract is established by a trusted
     source, not by the contract's own answers.
@@ -1059,6 +1067,7 @@ variants:
   - defihacklabs:20250801:PendleReflector
   - defihacklabs:20250628:InitcodeFactoryFees
   - defihacklabs:20250608:TokenFactory
+  - defihacklabs:20231220:TransitFinance
   incidents:
   - uid: defihacklabs:20260921:InternetToken
     note: >-
@@ -1094,6 +1103,10 @@ variants:
     note: >-
       Token factory trusted caller-supplied router/factory; the fake factory returned an existing HODOGE/WBNB
       pair, so the factory moved its unrelated stuck LP to that pair and burned it to the attacker.
+  - uid: defihacklabs:20231220:TransitFinance
+    note: >-
+      The router accepted caller-supplied pool addresses and trusted their self-reported tokens; a fake
+      pool made the router send its residual USDT/BNB holdings (~$110k) as swap output.
 - id: EXT-16
   name: >-
     External protocol behaviour assumed wrongly (refunds, fees, returned amounts, availability, required

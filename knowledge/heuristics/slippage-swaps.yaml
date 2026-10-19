@@ -855,6 +855,19 @@ variants:
   - >-
     uniswapV3SwapCallback(int256 a0, int256 a1, bytes data) pays IPool(msg.sender).token1() to msg.sender
     with no factory/pool verification
+  - >-
+    uniswapV3SwapCallback(int256 a0, int256 a1, bytes data) on a bot/aggregator contract that pays the
+    positive delta to msg.sender (or to an address in data) without checking msg.sender against factory-computed
+    pool address
+  - >-
+    callback decodes (token, payer/recipient, amount) from `data` and transfers token from the contract
+    to msg.sender - both token and amount attacker-controlled
+  - >-
+    pancakeV3SwapCallback (fork-renamed callback) with no pool validation - grep for every *SwapCallback
+    / *FlashCallback name, not only the Uniswap ones
+  - >-
+    solver/settlement helper contract holding WETH with a public uniswapV3SwapCallback that pays to an
+    address encoded in data
   questions:
   - >-
     In each callback, how is msg.sender authenticated as a legitimate pool (factory + init code hash +
@@ -876,6 +889,18 @@ variants:
   - >-
     Does the swap callback verify msg.sender is a pool deployed by the canonical factory for the expected
     token pair?
+  - >-
+    Does the swap callback recompute the expected pool from (factory, token0, token1, fee) and compare
+    it to msg.sender before paying?
+  - >-
+    Are token and payer in the callback derived from trusted state, or decoded from the attacker-supplied
+    data argument?
+  - >-
+    Have all fork-specific callback names (pancakeV3SwapCallback, algebraSwapCallback, solidlyV3SwapCallback...)
+    been checked for caller authentication, not just uniswapV3SwapCallback?
+  - >-
+    Do solver or MEV helper contracts that hold inventory between settlements expose any callback entry
+    point callable outside a swap they initiated?
   invariant: >
     Tokens are only pulled from an address that initiated the current swap, and only by a pool the protocol
     itself called.
@@ -888,6 +913,9 @@ variants:
     caller data.
   - >-
     The callback only proceeds when a transient 'expected pair' set by the victim's own call matches msg.sender.
+  - >-
+    Callback uses CallbackValidation.verifyCallback(factory, poolKey) or a transient 'expectedPool' set
+    only by this contract's own swap call.
   exploit_scenario: >
     Burve exposes uniswapV3MintCallback with no access control and decodes the source address from data.
     An attacker calls it with a victim who approved the contract and amounts equal to the allowance, transferring
@@ -915,6 +943,10 @@ variants:
   - defihacklabs:20250816:unverified
   - defihacklabs:20250726:Unverified6883
   - defihacklabs:20250411:Unverified 0x6077
+  - defihacklabs:20240905:Unverified_a89f
+  - defihacklabs:20240912:Unverified_03f9
+  - defihacklabs:20240918:Unverified_766a
+  - defihacklabs:20241107:CoW
   incidents:
   - uid: defihacklabs:20260907:RouterDrain
     note: >-
@@ -934,6 +966,23 @@ variants:
     note: >-
       A public uniswapV3SwapCallback paid whatever token msg.sender reported via token1(); a fake 'pool'
       drained the contract's WETH and USDC.
+  - uid: defihacklabs:20240905:Unverified_a89f
+    note: >-
+      A trading bot's uniswapV3SwapCallback was callable by anyone; the attacker invoked it directly with
+      a fabricated positive delta and the contract paid out its WETH.
+  - uid: defihacklabs:20240912:Unverified_03f9
+    note: >-
+      Same unauthenticated V3 callback class: data supplied (WETH, attacker, fee) and fabricated deltas
+      made the contract transfer its WETH to the caller.
+  - uid: defihacklabs:20240918:Unverified_766a
+    note: >-
+      A PancakeV3 swap callback with no caller check paid out WBNB on a direct call with fabricated deltas;
+      reviewers grepping only for uniswapV3SwapCallback would miss it.
+  - uid: defihacklabs:20241107:CoW
+    note: >-
+      A CoW solver's helper contract exposed an unauthenticated uniswapV3SwapCallback; the attacker called
+      it with a crafted negative/positive delta pair and data naming WETH and the attacker, draining the
+      solver's inventory.
 - id: SWP-14
   name: Token order or swap direction mixed up (reserves, paths, positional arguments)
   severity: high

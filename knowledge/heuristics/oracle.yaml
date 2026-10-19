@@ -1071,6 +1071,9 @@ variants:
   - >-
     fallback route token/WETH whose pool has zero liquidity, and a price helper that returns 0 instead
     of reverting
+  - >-
+    market oracle deployed with a scale factor computed from wrong base/quote token decimals (e.g. PAXG
+    18 vs USDC 6 treated as equal), making collateral worth 1e12x too much
   questions:
   - >-
     For each hardcoded feed address, does it match the documented pair on the target chain (base, quote,
@@ -1087,6 +1090,9 @@ variants:
     or return 0, and does totalAssets silently drop that reserve?
   - >-
     Is there a deploy-time / config-time check that every route resolves to a pool with non-trivial liquidity?
+  - >-
+    For each permissionless market or oracle deployment, does oracle.price() for one unit of collateral,
+    converted to loan-token units, match the real market price within a few percent?
   invariant: >
     For every supported asset, the price function reads the feed for that asset's own pair, and configuration
     changes cannot leave a supported asset without a valid feed.
@@ -1122,12 +1128,18 @@ variants:
   - x23:x23:2784:5:data-consistency-oracle-types-not-updated
   - x23:x23:2784:23:data-consistency-oracle-type-removal-kydonix
   - defihacklabs:20260425:SingularityDynaVault
+  - defihacklabs:20241013:MorphoBlue
   incidents:
   - uid: defihacklabs:20260425:SingularityDynaVault
     note: >-
       Oracle routes pointed at non-existent or empty pools and silently priced reserves at zero, so totalAssets
       counted only idle USDC; deposits minted shares at that undervalued price and in-kind redemption
       paid out the real reserves (~$413k).
+  - uid: defihacklabs:20241013:MorphoBlue
+    note: >-
+      Not a core-protocol bug: a PAXG/USDC market's oracle was configured with a wrong decimals scale,
+      so a small PAXG deposit could borrow ~$230k USDC. Isolated-market protocols should flag mispriced
+      oracle configs.
 - id: ORC-17
   name: Request/commit versioned oracle treats missing, expired or mismatched versions as valid
   severity: high

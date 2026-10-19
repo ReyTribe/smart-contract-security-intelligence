@@ -70,6 +70,12 @@ variants:
     (cumulateToLiquidityIndex)
   - newly listed or empty reserve accepted as collateral with non-zero LTV
   - lending market whitelists an ERC4626 collateral vault with near-zero totalSupply
+  - >-
+    CompoundV2 fork market (cToken of an LP token) with a gulp()/sweep that folds donated underlying into
+    cash, and redeemUnderlying rounding the burned cTokens down
+  - >-
+    attacker holds 2 wei of cTokens in a listed market; transfers LP and reward tokens straight to the
+    cToken then accrueInterest() before borrowing
   questions:
   - >-
     With totalSupply == 0, what does the first deposit mint, and can the depositor then redeem down to
@@ -99,6 +105,11 @@ variants:
   - >-
     When a protocol lists a third-party ERC4626 share as collateral, what stops a donation to that vault's
     controller/asset balance from inflating the share price used as the collateral oracle?
+  - >-
+    Can a market with near-zero totalSupply have its exchange rate inflated by donation plus gulp(), and
+    does redeemUnderlying round the cTokens burned in the redeemer's favour?
+  - >-
+    Does every listed market have dead shares minted at listing so a dust holder cannot own 100% of supply?
   invariant: >
     For any deposit of A assets into a vault with supply S > 0, convertToAssets(sharesMinted) >= A - epsilon,
     independent of donations made before the deposit; a deposit never mints zero shares.
@@ -153,6 +164,8 @@ variants:
   - defihacklabs:20260420:ThetanutsVaultShareRounding
   - defihacklabs:20250721:BoJLeverageMarket
   - defihacklabs:20250626:ResupplyFi
+  - defihacklabs:20231230:ChannelsFinance
+  - defihacklabs:20231231:Channels
   incidents:
   - uid: defihacklabs:20260420:ThetanutsVaultShareRounding
     note: >-
@@ -166,6 +179,15 @@ variants:
     note: >-
       Donation inflation of an external, empty collateral vault fed directly into a lender's price; the
       inflation itself only needed a crvUSD transfer to the vault's controller and a 1-wei-share mint.
+  - uid: defihacklabs:20231230:ChannelsFinance
+    note: >-
+      Classic Compound-fork empty-market inflation: with a tiny cToken supply the attacker donated LP
+      tokens, inflated the exchange rate, borrowed other markets against it, then used redeemUnderlying's
+      rounding to withdraw almost all donated underlying (~$319k).
+  - uid: defihacklabs:20231231:Channels
+    note: >-
+      A follow-up on the same fork: owning 2 wei of a market's cTokens, the attacker donated LP tokens
+      to inflate their value and borrowed out the USDC and BUSD markets.
 - id: VLT-02
   name: Inflation via repeated rounding (no donation needed) or broken bootstrap guard
   severity: high

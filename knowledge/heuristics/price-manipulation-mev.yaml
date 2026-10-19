@@ -115,6 +115,18 @@ variants:
   - >-
     payout = router.getAmountsOut(amount, [OTC, WETH])[1]; payable(msg.sender).transfer(payout) in a burn/redeem
     function
+  - >-
+    asset price = median/average of several Curve pools' get_p()/last_price/price_oracle() for one asset
+    (sUSDe) - several spot-derived inputs that one flash-loaned actor can move together
+  - >-
+    Aave-v2 fork price source for a long-tail collateral (BOO) computed from a DEX pair's reserves (getReserves
+    ratio) in the lending oracle
+  - >-
+    Compound fork getUnderlyingPrice(cToken) for a long-tail asset (uSUI) read from a thin Uniswap V3
+    pool's slot0/spot
+  - >-
+    initialMint()/mint payable that prices native deposits via the WBNB/USDT V2 pair reserves (getReserves)
+    to compute stablecoin out
   questions:
   - >-
     For each price used in borrow, mint, redeem, liquidate or rebalance, which contract and function does
@@ -185,6 +197,20 @@ variants:
   - >-
     Is an ETH payout from protocol reserves sized by getAmountsOut on a pool the caller can swap against
     in the same transaction?
+  - >-
+    If the price is a median or blend of several pool readings, can a single actor with flash liquidity
+    move a majority of those pools in one transaction?
+  - >-
+    Does any input to the median read instantaneous state (get_p, balances) rather than a manipulation-resistant
+    EMA with a long half-life?
+  - >-
+    For each listed collateral, is the price source a Chainlink/TWAP feed or a pair reserves ratio that
+    can be skewed by draining one side of the pool?
+  - >-
+    Is any listed market's oracle a single thin V3 pool, and is the collateral factor of that market non-zero?
+  - >-
+    Does the stablecoin mint convert native value to USD using a pair reserve ratio a flash loan can skew
+    within the same transaction?
   invariant: >
     No value the protocol releases or credits can be changed by trades the caller makes earlier in the
     same transaction.
@@ -254,6 +280,10 @@ variants:
   - defihacklabs:20250509:Nalakuvara_LotteryTicket50
   - defihacklabs:20250407:AmpKashi
   - defihacklabs:20250211:Scorch
+  - defihacklabs:20240610:UwULend
+  - defihacklabs:20241119:PolterFinance
+  - defihacklabs:20241026:CompoundFork
+  - defihacklabs:20241010:HYDT
   incidents:
   - uid: defihacklabs:20261015:KolanHook
     note: >-
@@ -320,6 +350,24 @@ variants:
     note: >-
       Scorch.scorch() paid ETH for burned OTC at a live getAmountsOut quote; a WETH->OTC swap inflated
       the quote before burning.
+  - uid: defihacklabs:20240610:UwULend
+    note: >-
+      The lending market priced sUSDe as the median of several Curve pools' instantaneous prices; the
+      attacker skewed all of them with flash loans, borrowed at the depressed price and liquidated/used
+      inflated collateral, netting ~$19.3M.
+  - uid: defihacklabs:20241119:PolterFinance
+    note: >-
+      The lending fork priced BOO from SpookySwap pair reserves; flash-draining the BOO side of the pairs
+      inflated BOO's price, letting a small deposit borrow every reserve (~$7M).
+  - uid: defihacklabs:20241026:CompoundFork
+    note: >-
+      The fork priced a thin wrapped asset from a V3 pool spot price; after borrowing the whole supply
+      of the asset and pushing its pool price up, the attacker's small deposit valued as enormous collateral
+      and borrowed out the WETH market.
+  - uid: defihacklabs:20241010:HYDT
+    note: >-
+      HYDT's mint used the WBNB-USDT pair spot price; the attacker dumped flash-loaned USDT into the pair
+      to inflate WBNB's price, minted excess HYDT for 11 BNB and sold it.
 - id: MEV-02
   name: LP token or liquidity position valued from manipulable reserves or composition
   severity: high
@@ -869,6 +917,12 @@ variants:
     public finishRound() / swapProfitFees() sells accumulated fee tokens via router with amountOutMin
     0 or a spot-derived minimum
   - FortuneWheel.swapProfitFees() public, swapping contract-held profit with no minimum output
+  - >-
+    proxy function taking an amount equal to the contract's own token balance (e.g. f(CCV.balanceOf(this)))
+    that swaps it to BUSD (or vice versa) with no caller check and no minimum output
+  - >-
+    factory function (selector 0x6c0472da) callable by anyone that spends factory-held vETH to buy/provide
+    a meme token at the current curve price with zero minimums
   questions:
   - >-
     Who can call this function, and which of its swap parameters (fee tier, path, minOut, amount) does
@@ -893,6 +947,12 @@ variants:
   - Can a caller choose where the output of a helper-funded swap is sent?
   - Are fee-conversion swaps restricted to a keeper and bounded by an oracle price?
   - Can a caller choose when the game's accumulated fees are swapped?
+  - >-
+    Can an outsider trigger a function that swaps the protocol's whole token balance through an AMM in
+    the same transaction as their own price-moving trade?
+  - >-
+    Does any permissionless factory or launchpad function spend protocol-owned liquidity on a pool or
+    bonding curve whose price the caller can move first?
   invariant: 'A third party cannot choose when, or with what bounds, the protocol''s own funds are traded.
 
     '
@@ -940,6 +1000,8 @@ variants:
   - defihacklabs:20250208:GMT7
   - defihacklabs:20250111:RoulettePotV2
   - defihacklabs:20250110:JPulsepot
+  - defihacklabs:20231228:CCV
+  - defihacklabs:20241114:vETH
   incidents:
   - uid: defihacklabs:20251110:DRLVaultV3
     note: >-
@@ -966,6 +1028,15 @@ variants:
     note: >-
       Same shape as RoulettePotV2: JPulsepot's public swapProfitFees was sandwiched with a flash loan
       to extract ~21.5k.
+  - uid: defihacklabs:20231228:CCV
+    note: >-
+      Two unverified proxies exposed public functions that swapped their whole CCV/BUSD balance through
+      the pair; the attacker sandwiched them inside a flash loan.
+  - uid: defihacklabs:20241114:vETH
+    note: >-
+      A launchpad factory let anyone make it trade its vETH reserves against a token pool; the attacker
+      bought the token with a flash loan, triggered the factory buy at the inflated price, and sold back
+      (~$450k).
 - id: MEV-08
   name: Discrete price, rate or distribution update can be traded around (instant mint/redeem at stale
     rate)
@@ -1351,6 +1422,16 @@ variants:
   - >-
     receiveFlashLoan(tokens, amounts, fees, userData) that does not check msg.sender == BalancerVault
     and that an in-flight flag was set by the contract itself
+  - >-
+    vault/strategy implements Aave executeOperation(asset, amount, premium, initiator, params) and branches
+    on an operationType decoded from params (SUPPLY/REDEEM) without require(msg.sender == POOL && initiator
+    == address(this))
+  - >-
+    callback approves params-supplied mToken/spender for the vault's whole balance (IERC20(token).approve(mToken,
+    total))
+  - >-
+    receiveFlashLoan(tokens, amounts, fees, userData) on a non-borrower contract that does not check it
+    initiated the loan; Balancer flashLoan(recipient=victim) lets anyone trigger it
   questions:
   - >-
     In the callback, is initiator == address(this) checked, and is a stored hash of the expected params
@@ -1365,6 +1446,13 @@ variants:
   - >-
     Can an attacker take a flash loan to its own contract and forward a callback-shaped call into the
     victim so that the victim repays the attacker's loan?
+  - >-
+    Can the flash-loan callback be invoked directly (not via the pool) and does it check both msg.sender
+    == lending pool and initiator == address(this)?
+  - Does any branch of the callback approve or transfer to an address decoded from params?
+  - >-
+    Since Balancer/Aave/DODO flash loans let any caller name the recipient, does the receiver's callback
+    reject loans it did not initiate (stored flag or initiator check)?
   invariant: >
     Callback logic runs only for loans this contract itself started with parameters it chose, and flash
     actions affect only the caller's own positions.
@@ -1403,11 +1491,22 @@ variants:
   - x23:x23:1468:0:anyone-can-call-the-flashrepayfromcoll-function-for-any-loan
   - sherlock:2023-12-arcadia-judging:0:0:H-1
   - defihacklabs:20250726:Unverified670471
+  - defihacklabs:20241223:Moonhacker
+  - defihacklabs:20241107:ChiSale
   incidents:
   - uid: defihacklabs:20250726:Unverified670471
     note: >-
       The proxy accepted a forwarded Balancer receiveFlashLoan callback without validating the caller
       or initiator, so it repaid a loan the attacker kept (~$1.8k).
+  - uid: defihacklabs:20241223:Moonhacker
+    note: >-
+      A leveraged Moonwell vault's executeOperation could be called by anyone with arbitrary params; the
+      attacker made it repay and redeem its mUSDC position and approve the attacker as 'mToken', then
+      transferFrom'd the freed USDC (~$319k).
+  - uid: defihacklabs:20241107:ChiSale
+    note: >-
+      The attacker started a Balancer flash loan naming the victim contract as recipient; its receiveFlashLoan
+      ran its logic without verifying it had requested the loan, costing the victim its funds.
 - id: MEV-14
   name: Reentrancy through flash-loan or flash-action callbacks breaks limits or accounting
   severity: high

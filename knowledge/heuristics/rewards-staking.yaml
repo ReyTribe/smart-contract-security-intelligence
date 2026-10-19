@@ -86,6 +86,9 @@ variants:
     claim(): owed = profitPerShare * balanceOf(msg.sender, id) - claimed[msg.sender] where balanceOf is
     the current ERC1155 balance
   - ERC1155 transfers do not checkpoint or carry the claimed debt with the token
+  - >-
+    staking receipt token (sPYTHIA) is a transferable ERC20 whose transfer() moves balance but not rewardDebt/lastClaim;
+    claimRewards() computes rewards as balanceOf * accPerShare - rewardDebt[user]
   questions:
   - >-
     For every function that changes balanceOf/stake/totalSupply (including token transfers, mint to a
@@ -119,6 +122,9 @@ variants:
   - >-
     If NFTs are minted after a profit deposit, or moved to a fresh address, does the new holder's entitlement
     include profit that the shares never earned or that was already claimed?
+  - >-
+    When the staking receipt token is transferred, are rewards settled and rewardDebt moved for both sender
+    and receiver?
   invariant: >
     The sum of all users' earned rewards for any interval equals the rewards emitted in that interval,
     and each user's share uses the balance they held during that interval.
@@ -135,6 +141,7 @@ variants:
   - >-
     Share transfers are disabled, or the ERC20 transfer hook calls the reward checkpoint for both parties.
   - Reward debt is updated in _update/_beforeTokenTransfer for both from and to.
+  - The receipt token overrides _update/_transfer to checkpoint both parties, or is non-transferable.
   exploit_scenario: >
     A staking vault calls the gauge's userCheckpoint() in every function except transfer(), where it runs
     after balances are updated. Alice stakes once, waits, then transfers her vault tokens to a fresh address
@@ -171,6 +178,7 @@ variants:
   - defihacklabs:20260101:PRXVT
   - defihacklabs:20250823:EquilibriaEPendle
   - defihacklabs:20250201:GoldReserve
+  - defihacklabs:20240902:Pythia
   incidents:
   - uid: defihacklabs:20260609:NovaBox
     note: >-
@@ -190,6 +198,11 @@ variants:
       GoldReserve computed claimable profit from the caller's current ERC1155 balance and tracked claimed
       amounts per address; minting after a deposit and cycling the same NFTs through fresh addresses claimed
       the same profit repeatedly (12.74 BNB). Related: ACL-19.
+  - uid: defihacklabs:20240902:Pythia
+    note: >-
+      The staking receipt was freely transferable without settling rewards; the attacker cycled the same
+      stake through 30 fresh contracts, each claiming the full accumulated reward with zero rewardDebt
+      (21 ETH).
 - id: RWD-02
   name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
   severity: medium

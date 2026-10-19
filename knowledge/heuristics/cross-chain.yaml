@@ -70,6 +70,9 @@ variants:
   - >-
     retryMessageIn(fromChain, orderId, token, amount, from, message, proof) callable by anyone with an
     empty proof
+  - >-
+    public renamed/debug LayerZero handler (nonblockingLzReceive1) that mints to _srcAddress without the
+    endpoint and trusted-remote checks of the real lzReceive
   questions:
   - >-
     For each inbound entry point, which line enforces msg.sender == endpoint/messenger/gateway, and can
@@ -88,6 +91,9 @@ variants:
   - >-
     Does the retry/replay path for failed inbound messages verify the message against a stored hash of
     the originally verified failed message, or does it accept new caller-supplied payload bytes?
+  - >-
+    Are there copies or overloads of the message handler (suffixes, test helpers) that skip the endpoint/trusted-remote
+    checks?
   invariant: >
     Every state change triggered by an inbound message is attributable to the canonical transport delivering
     a payload originated by the configured contract on an allowed source chain.
@@ -127,6 +133,7 @@ variants:
   - code4rena:2022-02-anchor-findings:0:2:H-03
   - defihacklabs:20260819:AllbridgeCCTP
   - defihacklabs:20260520:MAPProtocol
+  - defihacklabs:20241123:Ak1111
   incidents:
   - uid: defihacklabs:20260819:AllbridgeCCTP
     note: >-
@@ -137,6 +144,10 @@ variants:
     note: >-
       MAP Protocol's retryMessageIn accepted a caller-built mint payload without proof or stored-hash
       check, minting 1e15 MAPO to the attacker.
+  - uid: defihacklabs:20241123:Ak1111
+    note: >-
+      A leftover nonblockingLzReceive1 variant had no caller check and minted tokens to any address; the
+      attacker minted an amount equal to the pair balance and dumped it.
 - id: XCH-02
   name: L1-to-L2 sender aliasing applied wrongly, evaded or not accounted for
   severity: high

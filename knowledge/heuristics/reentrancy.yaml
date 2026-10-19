@@ -62,6 +62,9 @@ variants:
     claimReferral(): uint amt = referralReward[msg.sender]; payable(msg.sender).call{value: amt}("");
     referralReward[msg.sender] = 0;
   - referral rewards credited from buyAsset to a referrer the buyer chooses
+  - >-
+    splitLock(id, newAmount, newUnlockTime) payable that refunds/forwards ETH (fee) via call before writing
+    the reduced amount to locks[id] and creating the split lock from a memory copy
   questions:
   - >-
     Which storage write makes a second identical call fail, and does it happen before or after the first
@@ -80,6 +83,9 @@ variants:
     In token-embedded LP custody functions, is the user's lpAmount decremented before the native payout
     call?
   - Is the referral balance zeroed before the native transfer, and is claimReferral nonReentrant?
+  - >-
+    Does splitLock/mergeLock send ETH or tokens before storing both the reduced parent lock and the new
+    child lock, and is withdrawLock guarded by the same reentrancy lock?
   invariant: >
     For each user and record, the total paid out across any nested call sequence is at most the entitlement
     that existed at the start of the outermost call.
@@ -132,6 +138,7 @@ variants:
   - x23:x23:1131:6:operations-are-vulnerable-to-signature-replay-via-reentrancy
   - defihacklabs:20260527:Joe Agent
   - defihacklabs:20250221:StepHeroNFTs
+  - defihacklabs:20241227:Bizness
   incidents:
   - uid: defihacklabs:20260527:Joe Agent
     note: >-
@@ -141,6 +148,11 @@ variants:
     note: >-
       StepHero's claimReferral sent BNB before clearing the referrer balance; the attacker self-referred
       via buyAsset and re-entered claimReferral from receive() (137.9 BNB).
+  - uid: defihacklabs:20241227:Bizness
+    note: >-
+      splitLock sent the ETH fee/refund before persisting the split; the receiver re-entered withdrawLock
+      on the parent (withdrawing its full amount), then splitLock created a child lock worth amount-1
+      from the stale copy, doubling the locked tokens.
 - id: REE-02
   name: Mint receiver hook re-enters before supply or claim counters are updated
   severity: critical
@@ -405,6 +417,10 @@ variants:
     - before;
   - address(this).balance - ethBefore - wethBefore != amount
   - sweep of the whole tokenTo balance to the caller after the trade
+  - >-
+    two lending-pool versions (old and new) whose funds live in the same Safe/vault; old pool's flashLoan
+    checks vault balance after >= before, and new pool's repay(nftId, amount, pineWallet) transfers repayment
+    into that same vault
   questions:
   - >-
     Which external calls happen between the 'before' and 'after' balance reads, and can any of them reach
@@ -415,6 +431,12 @@ variants:
   - >-
     Does the function send the entire contract balance (not the computed amount) to the caller at the
     end?
+  - >-
+    If two pools or contract versions share one fund custodian, can a flash loan from one be 'repaid'
+    by a repayment to the other, so the same tokens satisfy both balance checks?
+  - >-
+    Is the flash-loan return measured by an explicit transferFrom of principal+fee rather than by the
+    custodian's balance delta?
   invariant: 'Every unit of incoming value is credited to exactly one operation.
 
     '
@@ -423,6 +445,9 @@ variants:
     All functions that use balance deltas share one nonReentrant lock (across diamond facets, the same
     storage slot).
   - Swap targets/adapters are whitelisted and cannot call back.
+  - >-
+    The flash-loan entry point and all repay/deposit paths share a global reentrancy lock, or the loan
+    is repaid by an explicit pull.
   exploit_scenario: >
     A lending NFT protocol checks a sale by requiring the contract's ETH balance to grow by the sale amount.
     The attacker supplies a fake NFT whose safeTransferFrom re-enters sellNftToMarket for a second lien
@@ -446,6 +471,13 @@ variants:
   - code4rena:2023-05-particle-findings:0:3:H-04
   - code4rena:2022-03-lifinance-findings:0:9:M-08
   - x23:x23:72:16:reentrancy-vulnerability-in-metaswap-swap
+  - defihacklabs:20231222:PineProtocol
+  incidents:
+  - uid: defihacklabs:20231222:PineProtocol
+    note: >-
+      The attacker flash-borrowed WETH from the old pool (funded by the shared Safe) and used it to repay
+      his NFT loan on the new pool; the repayment landed in the same Safe, so the old pool's balance check
+      passed and the loan was cleared for free (~$90k).
 - id: REE-06
   name: Protocol callback to the caller before state is finalised
   severity: high
@@ -956,12 +988,30 @@ variants:
   - IERC721(collection).safeTransferFrom with collection from user input
   - factory.create...() without access control, adding new agents/routers
   - empty or unvalidated callbackParams/gauge addresses
+  - >-
+    Rebalancer.open(bookKeyA, bookKeyB, salt, strategy) with caller-supplied strategy/hooks and arbitrary
+    base token; burn() calls strategy.burnHook(...) before reducing pool reserves/LP supply
+  - a single shared contract holding reserves for all permissionlessly created pools
+  - >-
+    claimReward(address pair, uint256[] ids) on a smart-loan account where `pair` is caller-supplied and
+    called without whitelist, executed outside/after the solvency check
+  - >-
+    swapDebtParaSwap(..., bytes4 selector, bytes data) forwarding caller-built aggregator calldata from
+    the loan account
   questions:
   - Which addresses called in this function come from arguments or permissionless registries?
   - >-
     Assuming that address is attacker code, at which point does it receive control and what state is stale
     then?
   - Is there a whitelist or registry check binding the address to a vetted implementation?
+  - >-
+    When anyone can create a pool with their own token and their own strategy/hook, which callbacks run
+    inside burn/mint before reserves and totalSupply are updated?
+  - >-
+    Are per-pool reserves enforced as hard caps on what a pool's burn can withdraw from the shared balance?
+  - >-
+    For every user-facing function on a smart account that takes an address (pair, router, adapter), is
+    the address whitelisted, and is the solvency check performed after any call into it?
   invariant: 'Unvetted contract addresses cannot execute code while protocol state is inconsistent.
 
     '
@@ -969,6 +1019,7 @@ variants:
   - >-
     Addresses are checked against an admin-managed whitelist or factory registry of known-good implementations.
   - The call happens after all state updates and under a guard.
+  - burn is nonReentrant across all pools (global lock) and updates reserves before calling hooks.
   exploit_scenario: >
     A bridge factory lets anyone create a root bridge agent with attacker-supplied routers. The attacker's
     router re-enters retrySettlement(), which has no lock, and replays the same settlement repeatedly,
@@ -993,3 +1044,15 @@ variants:
   - x23:x23:1085:22:if-operatorflag-false-attacker-can-steal-all-nfts-within-the-contract
   - code4rena:2023-05-particle-findings:0:3:H-04
   - code4rena:2021-12-defiprotocol-findings:0:4:M-04
+  - defihacklabs:20241210:CloberDEX
+  - defihacklabs:20241111:DeltaPrime
+  incidents:
+  - uid: defihacklabs:20241210:CloberDEX
+    note: >-
+      A permissionless pool with an attacker strategy re-entered burn() from burnHook before the pool's
+      reserves were decremented, withdrawing the same WETH twice from the shared Rebalancer (~$500k).
+  - uid: defihacklabs:20241111:DeltaPrime
+    note: >-
+      The loan account called a caller-supplied 'pair' in claimReward, handing the attacker control flow
+      inside an account that had flash-borrowed funds; combined with unvalidated paraswap calldata this
+      let the attacker leave with borrowed assets (this replay: ~$12.9k).
