@@ -1,1114 +1,1201 @@
 family: time-locks-vesting
 version: 1
 summary: >
-  Bugs in code whose correctness depends on time: vesting schedules (cliff,
-  linear or stepped release, revocation, streams), token and vote-escrow
-  locks (creation, extension, transfer, unlock), governance timelocks,
-  epochs and period boundaries, and claim, airdrop and sale windows. The
-  recurring failures are a release formula that does not match the
-  schedule, a lock that someone else can extend or that the owner can
-  sidestep, a boundary comparison or epoch index that is off by one period,
-  units that are not seconds, and windows that close with funds still
-  inside.
+  Bugs in code whose correctness depends on time: vesting schedules (cliff, linear or stepped release,
+  revocation, streams), token and vote-escrow locks (creation, extension, transfer, unlock), governance
+  timelocks, epochs and period boundaries, and claim, airdrop and sale windows. The recurring failures
+  are a release formula that does not match the schedule, a lock that someone else can extend or that
+  the owner can sidestep, a boundary comparison or epoch index that is off by one period, units that are
+  not seconds, and windows that close with funds still inside.
 specialist_brief: >
-  Start by building a time map: every storage field holding a timestamp,
-  duration, epoch number or block number (start, cliff, end, unlockTime,
-  lockedUntil, lastClaim, expiry, epochStart, nextEpoch, delay, claimEnd),
-  where each is written and where it is compared with block.timestamp or
-  block.number. For each comparison write down the operator (<, <=) and
-  check what happens at exactly t == boundary from both sides (the function
-  that closes the window and the function that is still allowed). For every
-  vesting or stream formula, re-derive vested(t) at t = start, cliff - 1,
-  cliff, mid, end, end + 1 and after a partial claim, and check that
-  released + releasable never exceeds total and that revoke/cancel splits
-  exactly vested vs unvested. For every lock, list who can create, extend,
-  top up, transfer, split/merge or unlock it, and whether a third party can
-  push someone else's unlock time out or an owner can reach the funds early
-  through a different path (zero-amount call, transfer, bridge, mint hook,
-  staking). Check units of every duration constant and parameter (days vs
-  seconds, ms vs s, blocks vs seconds, L1 vs L2 clocks). Check that schedule
-  parameters are validated at creation (start in the past, zero duration,
-  end before start) and that every window that can expire has a recovery
-  path for unclaimed funds. Reward accrual clamping to a reward period
-  belongs to rewards-staking (RWD-10) and staking cooldown/unstake windows
-  to RWD-19; slippage deadlines (deadline = block.timestamp) belong to
-  slippage-swaps. Ignore generic "miners can manipulate block.timestamp by
-  a few seconds" remarks unless the logic needs second-level precision.
+  Start by building a time map: every storage field holding a timestamp, duration, epoch number or block
+  number (start, cliff, end, unlockTime, lockedUntil, lastClaim, expiry, epochStart, nextEpoch, delay,
+  claimEnd), where each is written and where it is compared with block.timestamp or block.number. For
+  each comparison write down the operator (<, <=) and check what happens at exactly t == boundary from
+  both sides (the function that closes the window and the function that is still allowed). For every vesting
+  or stream formula, re-derive vested(t) at t = start, cliff - 1, cliff, mid, end, end + 1 and after a
+  partial claim, and check that released + releasable never exceeds total and that revoke/cancel splits
+  exactly vested vs unvested. For every lock, list who can create, extend, top up, transfer, split/merge
+  or unlock it, and whether a third party can push someone else's unlock time out or an owner can reach
+  the funds early through a different path (zero-amount call, transfer, bridge, mint hook, staking). Check
+  units of every duration constant and parameter (days vs seconds, ms vs s, blocks vs seconds, L1 vs L2
+  clocks). Check that schedule parameters are validated at creation (start in the past, zero duration,
+  end before start) and that every window that can expire has a recovery path for unclaimed funds. Reward
+  accrual clamping to a reward period belongs to rewards-staking (RWD-10) and staking cooldown/unstake
+  windows to RWD-19; slippage deadlines (deadline = block.timestamp) belong to slippage-swaps. Ignore
+  generic "miners can manipulate block.timestamp by a few seconds" remarks unless the logic needs second-level
+  precision.
 triggers:
-  - "vesting / VestingWallet / vestedAmount / releasable / release("
-  - "cliff / cliffDuration / startTimestamp / endTimestamp / duration"
-  - "lock( / createLock / create_lock_for / lockOnBehalf / depositWithLock / increase_unlock_time / extendLock"
-  - "unlockTime / lockedUntil / lockEnd / locked.end / MAXTIME"
-  - "TimelockController / Timelock / setDelay / queueTransaction / timeLockPeriod"
-  - "epoch / currentEpoch / nextEpoch / EPOCH_DURATION / epochStart / WEEK"
-  - "airdrop / claimStart / claimEnd / MerkleDistributor / withdrawalWindow"
-  - "presale / saleStart / finishTimestamp / publicSaleTime"
-  - "stream / cancelStream / Sablier / withdrawableAmountOf"
-  - "1 days / 30 days / SECONDS_PER_MONTH / 365 days constants"
-  - "block.timestamp compared with a stored timestamp"
+- vesting / VestingWallet / vestedAmount / releasable / release(
+- cliff / cliffDuration / startTimestamp / endTimestamp / duration
+- >-
+  lock( / createLock / create_lock_for / lockOnBehalf / depositWithLock / increase_unlock_time / extendLock
+- unlockTime / lockedUntil / lockEnd / locked.end / MAXTIME
+- TimelockController / Timelock / setDelay / queueTransaction / timeLockPeriod
+- epoch / currentEpoch / nextEpoch / EPOCH_DURATION / epochStart / WEEK
+- airdrop / claimStart / claimEnd / MerkleDistributor / withdrawalWindow
+- presale / saleStart / finishTimestamp / publicSaleTime
+- stream / cancelStream / Sablier / withdrawableAmountOf
+- 1 days / 30 days / SECONDS_PER_MONTH / 365 days constants
+- block.timestamp compared with a stored timestamp
 variants:
-  - id: TIM-01
-    name: Vested/releasable formula does not match the schedule (cliff, offset, already-claimed handling)
-    severity: high
-    root_cause: >
-      The function that computes how much is vested at time t is wrong for
-      some part of the schedule: it applies the elapsed-time fraction to the
-      remaining (total - released) amount instead of the total, returns the
-      initial/cliff release without subtracting what was already claimed,
-      uses a denominator that shrinks with the cliff so the percentage
-      exceeds 100%, applies an initial-unlock offset in one branch but not
-      the fully-vested check, reads an uninitialised lastClaim, or has a
-      special case (frequency 0, step 0) that never releases the remainder.
-      Users either drain more than their allocation by claiming repeatedly
-      or cannot claim until the very end.
-    preconditions:
-      - A vesting, unlock or stream contract computes claimable = f(now, schedule) - claimed.
-      - The schedule has more than one phase (initial release, cliff, linear part, steps) or a per-claim cursor (lastClaim).
-    code_signals:
-      - "(total - released) * (block.timestamp - start) / duration"
-      - "if (block.timestamp < cliff) return initialRelease; (no - claimed)"
-      - "elapsedPeriods / (TOTAL_PERIODS - cliffPeriods)"
-      - "_start = _start - initialUnlockOffset applied after the 'fully vested' early return"
-      - "lastClaim / lastReleased never set in the create function"
-      - "if (vestingFrequency == 0) branch returning only the TGE amount"
-      - "(timeFromStart / SLICE_PERIOD) * SLICE_PERIOD with no cliff"
-    questions:
-      - For t at start, cliff - 1, cliff, mid, end and end + 1, what does vested(t) return, and is it monotonic and capped at the total?
-      - Is the elapsed fraction multiplied by the total allocation or by the remaining unclaimed balance?
-      - In each early-return branch (before cliff, initial release, fully vested), is the already-claimed amount subtracted exactly once?
-      - Are all per-schedule cursors (lastClaim, startedAt, released) initialised when the schedule is created or transferred?
-      - Does every parameter combination allowed at creation (zero frequency, zero cliff, one step) eventually release 100%?
-    invariant: >
-      For every schedule and every sequence of claims, the sum of all amounts
-      released equals vested(now) <= total, and equals total once now >= end.
-    false_positive_guards:
-      - The formula is vested(total, t) - released with vested computed from the total, so repeated claims are idempotent.
-      - The early-return branch is guarded by a claimed flag or subtracts released.
-      - Stepwise rounding down is the documented behaviour and the remainder is released at the end.
-    exploit_scenario: >
-      A vesting contract returns initialRelease for any t between start and
-      cliff without subtracting claimed. A beneficiary calls claim() in a
-      loop during that window and receives initialRelease each time,
-      draining tokens reserved for every other beneficiary.
-    poc_recipe:
-      - Create a schedule with a non-zero initial release, cliff and linear duration.
-      - Warp to each phase boundary and call claim() twice in the same phase.
-      - Assert total received never exceeds vested(t) and never exceeds the allocation; assert full allocation is claimable after end.
-    fix: >
-      Compute vested(t) from the total allocation with one formula that
-      handles each phase, clamp it to the total, and always return
-      vested(t) - released; initialise every cursor at creation and transfer.
-    protocol_types: [vesting, token-launch, staking, any]
-    examples:
-      - "x23:x23:1262:5:multiple-unstake-at-once-possible-due-to-releasableamount-incorrect-calculations"
-      - "sherlock:2023-12-truflation-judging:0:0:H-1"
-      - "code4rena:2024-02-tapioca-findings:0:4:H-05"
-      - "x23:x23:1389:9:invalid-vesting-distributions-due-to-invalid-calculations"
-      - "pashov:team/md/g8keep-security-review.md:0:0:H-01"
-      - "x23:x23:2840:5:h04-funds-lock-when-vestingfrequency-is-zero"
-      - "pashov:solo/md/Protectorate-security-review.md:0:3:M-01"
-      - "code4rena:2022-09-vtvl-findings:0:3:M-02"
+- id: TIM-01
+  name: Vested/releasable formula does not match the schedule (cliff, offset, already-claimed handling)
+  severity: high
+  root_cause: >
+    The function that computes how much is vested at time t is wrong for some part of the schedule: it
+    applies the elapsed-time fraction to the remaining (total - released) amount instead of the total,
+    returns the initial/cliff release without subtracting what was already claimed, uses a denominator
+    that shrinks with the cliff so the percentage exceeds 100%, applies an initial-unlock offset in one
+    branch but not the fully-vested check, reads an uninitialised lastClaim, or has a special case (frequency
+    0, step 0) that never releases the remainder. Users either drain more than their allocation by claiming
+    repeatedly or cannot claim until the very end.
+  preconditions:
+  - A vesting, unlock or stream contract computes claimable = f(now, schedule) - claimed.
+  - >-
+    The schedule has more than one phase (initial release, cliff, linear part, steps) or a per-claim cursor
+    (lastClaim).
+  code_signals:
+  - (total - released) * (block.timestamp - start) / duration
+  - if (block.timestamp < cliff) return initialRelease; (no - claimed)
+  - elapsedPeriods / (TOTAL_PERIODS - cliffPeriods)
+  - _start = _start - initialUnlockOffset applied after the 'fully vested' early return
+  - lastClaim / lastReleased never set in the create function
+  - if (vestingFrequency == 0) branch returning only the TGE amount
+  - (timeFromStart / SLICE_PERIOD) * SLICE_PERIOD with no cliff
+  questions:
+  - >-
+    For t at start, cliff - 1, cliff, mid, end and end + 1, what does vested(t) return, and is it monotonic
+    and capped at the total?
+  - Is the elapsed fraction multiplied by the total allocation or by the remaining unclaimed balance?
+  - >-
+    In each early-return branch (before cliff, initial release, fully vested), is the already-claimed
+    amount subtracted exactly once?
+  - >-
+    Are all per-schedule cursors (lastClaim, startedAt, released) initialised when the schedule is created
+    or transferred?
+  - >-
+    Does every parameter combination allowed at creation (zero frequency, zero cliff, one step) eventually
+    release 100%?
+  invariant: >
+    For every schedule and every sequence of claims, the sum of all amounts released equals vested(now)
+    <= total, and equals total once now >= end.
+  false_positive_guards:
+  - >-
+    The formula is vested(total, t) - released with vested computed from the total, so repeated claims
+    are idempotent.
+  - The early-return branch is guarded by a claimed flag or subtracts released.
+  - Stepwise rounding down is the documented behaviour and the remainder is released at the end.
+  exploit_scenario: >
+    A vesting contract returns initialRelease for any t between start and cliff without subtracting claimed.
+    A beneficiary calls claim() in a loop during that window and receives initialRelease each time, draining
+    tokens reserved for every other beneficiary.
+  poc_recipe:
+  - Create a schedule with a non-zero initial release, cliff and linear duration.
+  - Warp to each phase boundary and call claim() twice in the same phase.
+  - >-
+    Assert total received never exceeds vested(t) and never exceeds the allocation; assert full allocation
+    is claimable after end.
+  fix: >
+    Compute vested(t) from the total allocation with one formula that handles each phase, clamp it to
+    the total, and always return vested(t) - released; initialise every cursor at creation and transfer.
+  protocol_types:
+  - vesting
+  - token-launch
+  - staking
+  - any
+  examples:
+  - x23:x23:1262:5:multiple-unstake-at-once-possible-due-to-releasableamount-incorrect-calculations
+  - sherlock:2023-12-truflation-judging:0:0:H-1
+  - code4rena:2024-02-tapioca-findings:0:4:H-05
+  - x23:x23:1389:9:invalid-vesting-distributions-due-to-invalid-calculations
+  - pashov:team/md/g8keep-security-review.md:0:0:H-01
+  - x23:x23:2840:5:h04-funds-lock-when-vestingfrequency-is-zero
+  - pashov:solo/md/Protectorate-security-review.md:0:3:M-01
+  - code4rena:2022-09-vtvl-findings:0:3:M-02
+- id: TIM-02
+  name: Revoke/cancel of a vesting schedule or stream mis-splits vested and unvested amounts
+  severity: high
+  root_cause: >
+    When an admin revokes a grant or a sender cancels a stream, the code must pay the beneficiary exactly
+    what vested up to that moment and return the rest. Implementations instead zero the whole claim (forfeiting
+    vested tokens), block withdraw for inactive grants, compute the sender refund from a value that already
+    subtracts withdrawn amounts (double counting), reset amounts racing a pending claim, check the wrong
+    end time so active schedules cannot be cancelled, or fail to unwind side positions (staking, votes)
+    tied to the schedule.
+  preconditions:
+  - Schedules or streams are revocable/cancellable or resettable by an admin or sender.
+  - The revoke path computes refund and beneficiary entitlement separately or deletes state.
+  code_signals:
+  - revokeClaim sets isActive = false and withdraw has hasActiveGrant modifier
+  - returnAmount = total - canClaim where canClaim = vested - claimed
+  - senderBalance = deposited - recipientBalance where recipientBalance already subtracts withdrawn
+  - resetVestingPlans / resetAmount sets claimedAmount = 0
+  - >-
+    cancelVesting checks startTime + period <= now while the schedule also has initialReleasePeriod +
+    cliff
+  - onStreamCanceled / onLockupStreamCanceled hook passing msg.sender instead of the stream owner
+  questions:
+  - >-
+    After revoke at time t, can the beneficiary still withdraw exactly vested(t) - claimed, and does the
+    owner receive exactly total - vested(t)?
+  - >-
+    Is any refund computed from a quantity that already has withdrawn/claimed subtracted, so the subtraction
+    happens twice?
+  - >-
+    Can a user front-run an admin reset or revoke with a claim or penalty withdrawal and then claim again
+    after it?
+  - >-
+    Does the 'already finished' check use the full schedule end (initial release period + cliff + linear
+    period)?
+  - >-
+    Are side effects of the schedule (staked balance, voting units, points) reduced on revoke, and does
+    a silently caught hook revert leave them in place?
+  invariant: >
+    At revoke time t, beneficiaryPayout + ownerRefund == total - claimed, and beneficiaryPayout == vested(t)
+    - claimed.
+  false_positive_guards:
+  - >-
+    Revoke first settles vested(t) - claimed to the beneficiary (or snapshots it for later withdrawal)
+    and then refunds the rest.
+  - Non-revocable schedules by design, with revoke reverting for them.
+  exploit_scenario: >
+    An employee has 1,000 tokens vesting over 4 years and has 500 vested but unclaimed after 2 years.
+    The admin revokes; revokeClaim marks the claim inactive and withdraw() now reverts, so the 500 vested
+    tokens are either stuck or returned to the admin instead of the employee.
+  poc_recipe:
+  - Create a schedule, warp to the middle, optionally claim part of it.
+  - Call revoke/cancel as admin/sender.
+  - >-
+    Assert beneficiary can obtain vested(t) - claimed and the refund equals total - vested(t); check total
+    token conservation.
+  fix: >
+    On revoke, snapshot the vested amount at the revoke time, let the beneficiary withdraw up to it, refund
+    total - vested to the owner, and compute both sides from one vested value; unwind any dependent positions
+    explicitly.
+  protocol_types:
+  - vesting
+  - streaming
+  - payroll
+  - any
+  examples:
+  - code4rena:2022-09-vtvl-findings:0:0:H-01
+  - x23:x23:1014:4:vested-unclaimed-tokens-become-frozen-once-admin-revokes-the-grant
+  - x23:x23:1172:11:miscalculation-of-the-returnable-amount-of-tokens
+  - x23:x23:1172:10:miscalculation-of-amount-returnable-to-sender
+  - sherlock:2025-03-symm-io-stacking-judging:0:5:M-5
+  - sherlock:2023-12-truflation-judging:0:2:M-1
+  - sherlock:2024-03-zivoe-judging:0:3:H-4
+  - >-
+    x23:x23:1339:6:owner-of-a-cancelled-sablier-stream-will-be-elegible-for-a-full-amount-reward-claim-due-to-a-revert-in-fjordstaking-onstreamcanceled
+- id: TIM-03
+  name: Overflow or underflow in time/vesting arithmetic freezes claims
+  severity: high
+  root_cause: >
+    Time and amount fields are packed into narrow types (uint32/uint40 timestamps, uint112 amounts) or
+    user-supplied expirations are added to timestamps, and Solidity 0.8 checked arithmetic reverts: amount
+    * elapsed overflows the narrow type, depositTime + expiration overflows, the last cycle computes cap
+    - totalUnlocked with totalUnlocked > cap, a uint32 timestamp delta meant to wrap now reverts, or end
+    - last underflows once last passes end. Because the reverting function is on the claim/refund path,
+    every user is frozen.
+  preconditions:
+  - Vesting, lock or TWAP math uses narrow integer types or user-chosen durations.
+  - The reverting computation runs on a path required to withdraw (claim, refund, totalSupply, update).
+  code_signals:
+  - uint112 linearVestAmount = claim.linearVestAmount * elapsed / duration (product in uint112)
+  - depositTime[id] + expiration[id] with expiration user supplied
+  - toUnlock = EFFECTIVE_SUPPLY - totalToUnlock in the final cycle
+  - uint32 timeElapsed = blockTimestamp - lastTimestamp outside unchecked
+  - stream.end - stream.last after stream.last = block.timestamp
+  - bit packing amount | (expiration << 96) without truncating inputs
+  questions:
+  - >-
+    For the largest realistic allocation and full duration, does every intermediate product fit in the
+    type it is computed in?
+  - >-
+    Can any user-provided duration or expiration make a timestamp sum overflow, and is that sum read in
+    a function other users depend on?
+  - In the final period/cycle, can a cumulative counter exceed the cap so a subtraction underflows?
+  - Is any 'last update' timestamp allowed to move past an end timestamp that is later subtracted from?
+  invariant: 'For all valid schedules and all t, the claim/refund path does not revert for arithmetic
+    reasons.
 
-  - id: TIM-02
-    name: Revoke/cancel of a vesting schedule or stream mis-splits vested and unvested amounts
-    severity: high
-    root_cause: >
-      When an admin revokes a grant or a sender cancels a stream, the code
-      must pay the beneficiary exactly what vested up to that moment and
-      return the rest. Implementations instead zero the whole claim
-      (forfeiting vested tokens), block withdraw for inactive grants, compute
-      the sender refund from a value that already subtracts withdrawn
-      amounts (double counting), reset amounts racing a pending claim, check
-      the wrong end time so active schedules cannot be cancelled, or fail to
-      unwind side positions (staking, votes) tied to the schedule.
-    preconditions:
-      - Schedules or streams are revocable/cancellable or resettable by an admin or sender.
-      - The revoke path computes refund and beneficiary entitlement separately or deletes state.
-    code_signals:
-      - "revokeClaim sets isActive = false and withdraw has hasActiveGrant modifier"
-      - "returnAmount = total - canClaim where canClaim = vested - claimed"
-      - "senderBalance = deposited - recipientBalance where recipientBalance already subtracts withdrawn"
-      - "resetVestingPlans / resetAmount sets claimedAmount = 0"
-      - "cancelVesting checks startTime + period <= now while the schedule also has initialReleasePeriod + cliff"
-      - "onStreamCanceled / onLockupStreamCanceled hook passing msg.sender instead of the stream owner"
-    questions:
-      - After revoke at time t, can the beneficiary still withdraw exactly vested(t) - claimed, and does the owner receive exactly total - vested(t)?
-      - Is any refund computed from a quantity that already has withdrawn/claimed subtracted, so the subtraction happens twice?
-      - Can a user front-run an admin reset or revoke with a claim or penalty withdrawal and then claim again after it?
-      - Does the 'already finished' check use the full schedule end (initial release period + cliff + linear period)?
-      - Are side effects of the schedule (staked balance, voting units, points) reduced on revoke, and does a silently caught hook revert leave them in place?
-    invariant: >
-      At revoke time t, beneficiaryPayout + ownerRefund == total - claimed,
-      and beneficiaryPayout == vested(t) - claimed.
-    false_positive_guards:
-      - Revoke first settles vested(t) - claimed to the beneficiary (or snapshots it for later withdrawal) and then refunds the rest.
-      - Non-revocable schedules by design, with revoke reverting for them.
-    exploit_scenario: >
-      An employee has 1,000 tokens vesting over 4 years and has 500 vested but
-      unclaimed after 2 years. The admin revokes; revokeClaim marks the claim
-      inactive and withdraw() now reverts, so the 500 vested tokens are
-      either stuck or returned to the admin instead of the employee.
-    poc_recipe:
-      - Create a schedule, warp to the middle, optionally claim part of it.
-      - Call revoke/cancel as admin/sender.
-      - Assert beneficiary can obtain vested(t) - claimed and the refund equals total - vested(t); check total token conservation.
-    fix: >
-      On revoke, snapshot the vested amount at the revoke time, let the
-      beneficiary withdraw up to it, refund total - vested to the owner, and
-      compute both sides from one vested value; unwind any dependent
-      positions explicitly.
-    protocol_types: [vesting, streaming, payroll, any]
-    examples:
-      - "code4rena:2022-09-vtvl-findings:0:0:H-01"
-      - "x23:x23:1014:4:vested-unclaimed-tokens-become-frozen-once-admin-revokes-the-grant"
-      - "x23:x23:1172:11:miscalculation-of-the-returnable-amount-of-tokens"
-      - "x23:x23:1172:10:miscalculation-of-amount-returnable-to-sender"
-      - "sherlock:2025-03-symm-io-stacking-judging:0:5:M-5"
-      - "sherlock:2023-12-truflation-judging:0:2:M-1"
-      - "sherlock:2024-03-zivoe-judging:0:3:H-4"
-      - "x23:x23:1339:6:owner-of-a-cancelled-sablier-stream-will-be-elegible-for-a-full-amount-reward-claim-due-to-a-revert-in-fjordstaking-onstreamcanceled"
+    '
+  false_positive_guards:
+  - Intermediate math is upcast to uint256 before multiplication.
+  - User-supplied durations are bounded (e.g. <= type(uint128).max or a MAX_LOCK) at entry.
+  - Wrapping subtraction is intentionally inside unchecked.
+  exploit_scenario: >
+    A bounty contract lets depositors pick an expiration. An attacker funds a 1-wei deposit with expiration
+    = type(uint256).max; getLockedFunds sums depositTime + expiration over all deposits and overflows,
+    so every refund for every depositor reverts forever.
+  poc_recipe:
+  - Create a schedule/deposit with the maximum allowed amount or duration (or a malicious expiration).
+  - Warp to mid-schedule or the final cycle and call the claim/refund function.
+  - Assert it reverts with an arithmetic panic (0x11) and that honest users are blocked.
+  fix: >
+    Upcast before multiplying, bound user-provided durations, cap cumulative counters with min(), and
+    clamp last-update timestamps to the end.
+  protocol_types:
+  - vesting
+  - escrow
+  - bounty
+  - any
+  examples:
+  - code4rena:2022-09-vtvl-findings:0:1:H-02
+  - sherlock:2023-02-openq-judging:0:0:H-1
+  - >-
+    x23:x23:2767:4:incorrect-handling-of-final-vesting-cycle-causes-underflow-and-dos-in-release-function
+  - code4rena:2022-06-nibbl-findings:0:1:M-02
+  - x23:x23:624:8:invalid-calculations-stream-last-over-end
+  - code4rena:2022-02-foundation-findings:0:12:M-10
+- id: TIM-04
+  name: Time unit, constant or clock-source mismatch
+  severity: high
+  root_cause: >
+    A duration is compared with or added to block.timestamp in a different unit: a value in days used
+    as seconds, a 'month' constant set to an hour, a minute or seven months, a comment saying 2 days on
+    a literal 200, a millisecond timestamp from an off-chain SDK, block.timestamp passed where a block
+    number is expected (blockhash, ADL block), or an L2 block.number that is actually the L1 number. Schedules
+    finish in hours instead of years, delays become seconds, or checks never pass.
+  preconditions:
+  - Durations or timestamps come from constants, admin parameters or off-chain data.
+  - At least one value is not in seconds of the same chain clock as block.timestamp.
+  code_signals:
+  - startTime + initialLock where initialLock is documented in days
+  - SECONDS_PER_MONTH = 1 minutes / releaseInterval = 3600
+  - MONTH_IN_SECONDS = (3600 * 24 * 7) * 30
+  - constant DELAY = 3; // days
+  - attestation.timestamp / 1000 or timestamps in ms
+  - Math.sqrt(540 * SCALER) where the other operand is in seconds
+  - blockhash(block.timestamp - 1) / setLatestBlock(block.timestamp)
+  - block.number on Arbitrum or Optimism used as a time proxy
+  questions:
+  - For every duration constant, what is its value in seconds and does it match the comment/spec?
+  - >-
+    Is every parameter documented in days/months converted with `days` before being compared with block.timestamp?
+  - Do any externally supplied timestamps use milliseconds?
+  - >-
+    Is block.number used for timing on an L2 where it is the L1 number or has a different cadence, or
+    is block.timestamp passed where a block number is expected?
+  invariant: >
+    Every time comparison and every time-based formula operates on seconds of the same clock as block.timestamp,
+    and each constant equals its documented duration.
+  false_positive_guards:
+  - The constant is in seconds and the documentation/comment agrees.
+  - >-
+    The L2 chain's block.number semantics match how it is used (e.g. chain-specific block number precompile
+    is used).
+  exploit_scenario: >
+    A token vesting contract defines releaseInterval = 3600 as a 'month'. A 36-month team allocation fully
+    vests 36 hours after TGE, and the team sells the entire allocation into the launch liquidity.
+  poc_recipe:
+  - Deploy with production constants and create a schedule.
+  - Warp by the intended duration expressed in the suspected wrong unit (e.g. 36 hours).
+  - >-
+    Assert that the full or an excessive amount is claimable (or that a delay-protected action executes).
+  fix: >
+    Express all durations with Solidity time units, normalise external timestamps to seconds, use the
+    chain's correct block-number source, and add tests asserting each constant's value.
+  protocol_types:
+  - vesting
+  - governance
+  - token-launch
+  - perps
+  - any
+  examples:
+  - x23:x23:511:4:critical-3-operation-between-different-time-units
+  - x23:x23:1294:18:tokens-vesting-period-shortened-due-to-incorrect-base-unit-calculation
+  - x23:x23:1788:5:incorrect-seconds_per_month-constant-used-in-vesting-calculations
+  - code4rena:2022-12-forgeries-findings:0:4:M-03
+  - sherlock:2022-11-isomorph-judging:0:12:M-4
+  - sherlock:2024-11-superfluid-locking-contract-judging:0:1:H-2
+  - >-
+    x23:x23:2570:1:basefeediscounthook-checkattestations-incorrect-expiry-check-for-attestation-validation
+  - sherlock:2023-02-gmx-judging:0:3:H-4
+  - pashov:team/md/ForgottenPlayland-security-review.md:0:4:M-01
+- id: TIM-05
+  name: Third party can create, top up or extend a lock on a victim's behalf
+  severity: high
+  root_cause: >
+    A deposit-for / lock-on-behalf / vest-for path lets any caller add to another user's lock and, in
+    doing so, resets the victim's unlock time to now + duration (or the caller-chosen max duration), appends
+    to an unbounded per-user array, or fills a per-user lock-count cap. With dust amounts an attacker
+    keeps the victim's funds locked indefinitely or blocks them from creating their own lock.
+  preconditions:
+  - A function credits a lock/vesting entry to an arbitrary recipient address.
+  - >-
+    The credit changes the recipient's unlock time, entry count or lock parameters, with no minimum amount
+    or consent.
+  code_signals:
+  - lockOnBehalf(token, amount, onBehalfOf) setting unlockTime = block.timestamp + duration
+  - create_lock_for(value, MAXTIME, to) with a MAX_DELEGATES / max tokenIds limit
+  - depositWithLock(account, ...) reachable via an option/router contract exercising for others
+  - vest(beneficiary, amount) pushing to timelocks[beneficiary]
+  - depositAndLock modifier comparing owner() with Ownable(msg.sender).owner()
+  - deposit(receiver) resetting depositTimestamp[receiver]
+  questions:
+  - >-
+    Which functions can add to or create a lock for an address other than msg.sender, including via routers,
+    option exercise, migration or modifiers that trust a caller-reported owner()?
+  - >-
+    When they do, is the recipient's unlock time max(existing, new) or reset, and who chooses the duration?
+  - Is there a minimum amount, or can 1 wei repeat the effect?
+  - >-
+    Do per-user arrays or counts grow with third-party calls, and are they iterated or capped on the victim's
+    own actions?
+  invariant: >
+    No action by an address other than the lock owner (or a trusted contract) can delay the owner's earliest
+    withdrawal time or prevent the owner from locking.
+  false_positive_guards:
+  - >-
+    On-behalf deposits do not change unlock time (they adopt the existing end or are kept as separate
+    entries the victim can ignore).
+  - Only whitelisted contracts can deposit for others.
+  - The extension only applies if the recipient opted in (approval/signature).
+  exploit_scenario: >
+    Just before Bob's unlock time, Mallory calls lockOnBehalf(Bob, 0) with the max lock duration. Bob's
+    unlockTime becomes now + duration and his prior deposit stays locked; Mallory repeats before every
+    expiry at only gas cost.
+  poc_recipe:
+  - Victim locks tokens; warp to just before unlock.
+  - Attacker calls the on-behalf path with a dust amount (or via the router/option path).
+  - >-
+    Warp past the original unlock time and assert victim's withdraw reverts; assert the new unlock time
+    moved.
+  fix: >
+    Restrict on-behalf locking to trusted callers or require recipient consent; never move an existing
+    unlock time due to third-party deposits; enforce minimum amounts and bound per-user entries.
+  protocol_types:
+  - vote-escrow
+  - staking
+  - vesting
+  - gaming
+  examples:
+  - code4rena:2024-05-munchables-findings:0:0:H-01
+  - sherlock:2024-06-velocimeter-judging:0:0:H-1
+  - pashov:team/md/Interpol-security-review.md:0:0:C-01
+  - pashov:team/md/Hyperstable-security-review_2025-03-19.md:0:8:M-05
+  - code4rena:2021-11-vader-findings:0:26:H-27
+  - code4rena:2021-11-bootfinance-findings:0:7:H-08
+  - x23:x23:2895:1:depositvault-deposit-lock-timer-resets-enables-griefing
+- id: TIM-06
+  name: Lockup bypassed through reset, transfer, bridge or alternate entry path
+  severity: high
+  root_cause: >
+    The lock is enforced on one path but the protected value can leave or be unlocked through another:
+    a second call with amount 0 resets the unlock timestamp to now, a weighted deposit date lets a matured
+    holder launder fresh deposits, shares minted inside a transfer hook skip the lock check, a bridge/receive
+    path mints shares without setting lockedUntil, transferring a lock leaves startedAt = 0, staked vesting
+    tokens are not counted when claiming, a restake path forgets to extend the lock while granting voting
+    power, or delegation/blocking lets a user keep long-lock power without the lock.
+  preconditions:
+  - Assets, shares or voting power are subject to a time lock.
+  - There is more than one way to move, mint, unlock or account for the locked value.
+  code_signals:
+  - unlockTimestamps[user] = now + lockDuration(amount) where amount can be 0
+  - depositDate updated as a weighted average on transfer
+  - _update(from, to) calling claimShares/mint before the transfer, after the lock check
+  - _lzReceive / receiveBridgeMessage calling vault.enter without _afterPublicDeposit
+  - transferLock copying amount but not startedAt
+  - restake / compound minting voting power without extending lock end
+  - forceUndelegate leaving the delegator with an earlier end
+  questions:
+  - >-
+    For each path that mints, transfers, bridges or unlocks the locked asset, which line enforces the
+    lock and is it the same check?
+  - Can calling the lock function again (with 0 or a small amount) shorten the existing unlock time?
+  - When a lock or locked shares change hands, is the recipient's unlock time at least the sender's?
+  - >-
+    Are amounts that left the vesting/lock contract (staked, delegated) still counted when deciding what
+    is claimable?
+  invariant: >
+    No sequence of calls lets an owner withdraw, transfer or use locked value before its unlock time,
+    and new deposits are locked for the full duration.
+  false_positive_guards:
+  - The unlock time is max(existing, new) on every update.
+  - Transfers of locked positions are disabled or carry the original unlock time.
+  - The alternate path calls the same lock-setting hook.
+  exploit_scenario: >
+    A prize pool locks withdrawals for lockDuration. A user calls withdrawWithTimelock(all), then withdrawWithTimelock(0);
+    the zero call sets unlockTimestamp = now and sweeps the full balance immediately, letting the user
+    enter before draws and leave without penalty.
+  poc_recipe:
+  - Deposit/lock as the attacker.
+  - >-
+    Execute the alternate path (zero-amount call, transfer to matured account, bridge, transfer hook mint).
+  - Assert assets/shares are withdrawable or transferable before the intended unlock time.
+  fix: >
+    Make unlock time monotonic (max), enforce the same lock check on every mint/transfer/bridge path,
+    carry lock metadata with transfers, and account for externally used locked tokens.
+  protocol_types:
+  - vault
+  - vote-escrow
+  - vesting
+  - bridge
+  - any
+  examples:
+  - code4rena:2021-06-pooltogether-findings:0:3:H-04
+  - code4rena:2021-04-maple-findings:0:2:M-03
+  - sherlock:2025-07-mellow-flexible-vaults-judging:0:11:M-6
+  - pashov:team/md/IonProtocol-security-review-July.md:0:0:H-01
+  - x23:x23:1051:107:vester-transferlock-premature-unlock
+  - sherlock:2024-05-andromeda-ado-judging:0:14:M-14
+  - x23:x23:2463:0:legacy-0001-c23baab44942
+  - code4rena:2022-08-fiatdao-findings:0:1:H-02
+- id: TIM-07
+  name: Lock extension or modification re-prices rewards and multipliers incorrectly
+  severity: high
+  root_cause: >
+    Extending or increasing a lock recomputes the position's boost/shares from the new remaining duration
+    and the current parameters, rather than preserving what was already earned. A user can open a minimal
+    lock, wait, then extend just before expiry and be paid as if locked for the whole elapsed time; can
+    benefit from parameters raised after opening; or, conversely, an extension burns shares and lowers
+    total rewards. Related: the function reads the wrong depositor's record, or curve metadata (unit/length)
+    is not recomputed when the multiplier curve changes.
+  preconditions:
+  - Rewards or voting weight depend on lock duration through a multiplier or curve.
+  - extendLock/increaseLock/increaseAmount recomputes the multiplier.
+  code_signals:
+  - extendLockTime(newLock) recomputing yield from startTime with the new lock
+  - multiplier = getMultiplier(newEnd - block.timestamp) then burn/mint shares
+  - depositsOf[_msgSender()][id] in a function that operates on _receiver
+  - setCurvePoint changing curve length without recomputing unit
+  - rewards read maxPr / boostFactor from storage at claim time rather than a snapshot
+  questions:
+  - >-
+    After extending at time t, are rewards for [start, t] computed with the original lock terms and only
+    [t, newEnd] with the new terms?
+  - >-
+    Can extending ever reduce a position's total reward (shares burned), or increase rewards for time
+    already passed?
+  - >-
+    Are reward parameters snapshotted at lock creation, or can later admin changes be captured by an extension?
+  - Does every helper derived from the curve get recomputed when the curve changes?
+  invariant: >
+    Total reward for a position equals the integral over time of its multiplier at each moment's committed
+    lock; extending never changes rewards for elapsed time.
+  false_positive_guards:
+  - >-
+    Extension is only allowed while the original lock is active and the multiplier is applied only going
+    forward.
+  - Parameters are snapshotted per position.
+  exploit_scenario: >
+    A farm pays yield proportional to lock duration. A user opens a 1-day lock, waits 300 days without
+    being locked in, then calls extendLockTime to 1 day remaining and withdraws, receiving yield for 300
+    days of commitment.
+  poc_recipe:
+  - Open two positions, one with a long lock, one with a short lock that is extended late.
+  - Warp and extend the short one at the end.
+  - >-
+    Compare rewards; assert the extended one earned as much as the honest long lock, or that an extension
+    reduced rewards.
+  fix: >
+    Settle rewards before modifying the lock, snapshot parameters per position, apply new multipliers
+    only from the extension time, and only allow extension within the active lock window.
+  protocol_types:
+  - staking
+  - vote-escrow
+  - liquidity-mining
+  examples:
+  - x23:x23:969:5:f-2023-0286-exploitable-extendlocktime-function-in-farming-contract
+  - x23:x23:969:6:f-2023-0287-exploitable-parameter-adjustment-via-extendlocktime-in-yield-calculation
+  - sherlock:2022-10-merit-circle-judging:0:0:H-1
+  - sherlock:2022-10-merit-circle-judging:0:1:H-2
+  - sherlock:2022-10-merit-circle-judging:0:2:H-3
+- id: TIM-08
+  name: Lock end not aligned to the epoch grid, or lock-end comparisons inconsistent
+  severity: medium
+  root_cause: >
+    Vote-escrow and epoch-based lockers round lock ends to a week/epoch in some paths but not others (increaseAmount
+    sets block.timestamp + LOCKTIME), compute 'next epoch + duration' so a user locking late is locked
+    a whole extra epoch without a max-unlock parameter, round an option/claim expiry down so it ends before
+    its epoch, or use strict vs non-strict comparisons between lock ends that make undelegating or merging
+    impossible without extending far into the future.
+  preconditions:
+  - Locks are tied to epochs/weeks (checkpoints, slope changes, epoch-based unlock).
+  - Lock ends are computed in more than one function or compared between positions.
+  code_signals:
+  - _floorToWeek used in createLock but not in increaseAmount
+  - nextUnlockTime() = nextEpoch() + lockDuration with no user-supplied deadline
+  - expiry rounded down to 00:00 UTC while epochEnd = epochStart + duration
+  - require(toLocked.end > locked_.end) where >= is needed to return to self
+  questions:
+  - >-
+    Is every assignment of lock end rounded with the same function as the checkpoint/slope bookkeeping
+    uses?
+  - Can the user bound the latest unlock time they accept when the end depends on when the tx is mined?
+  - Can a derived expiry (option, claim) end before the epoch it belongs to finishes?
+  - >-
+    Do comparisons between lock ends allow the equal case where the protocol intends it (e.g. undelegate
+    to self)?
+  invariant: >
+    All lock ends lie on the epoch grid used by the checkpoint logic, and a user is never locked longer
+    than the duration they requested plus one epoch they could foresee.
+  false_positive_guards:
+  - >-
+    The protocol documents and the UI enforces the extra epoch, and slope accounting does not depend on
+    alignment.
+  exploit_scenario: >
+    In a vote-escrow, createLock floors ends to weeks but increaseAmount uses block.timestamp + LOCKTIME.
+    Slope changes are scheduled at a non-week timestamp that the weekly checkpoint loop never visits,
+    so total voting power never decays for that lock, inflating the user's share of gauge votes.
+  poc_recipe:
+  - Create a lock, then call the unaligned path (increaseAmount / lock near epoch end).
+  - Read locked.end and assert end % WEEK != 0 or end exceeds expected epoch.
+  - Advance through checkpoints and assert total power or unlock time differs from the aligned case.
+  fix: >
+    Use a single rounding helper for every lock-end assignment, let users pass a maximum acceptable unlock
+    time, round derived expiries up, and allow equality where returning to an equal lock is intended.
+  protocol_types:
+  - vote-escrow
+  - staking
+  - options
+  examples:
+  - code4rena:2023-08-verwa-findings:0:9:M-02
+  - sherlock:2023-11-convergence-judging:0:4:M-2
+  - code4rena:2024-03-abracadabra-money-findings:0:8:M-05
+  - sherlock:2023-06-bond-judging:0:3:M-2
+  - code4rena:2023-08-verwa-findings:0:5:H-06
+- id: TIM-09
+  name: Epoch or period index computed wrongly (offset, step, rounding, index maintenance)
+  severity: high
+  root_cause: >
+    The function that maps a time to an epoch number, epoch start or count of elapsed periods is wrong:
+    next epoch computed as i + EPOCH instead of the next boundary, an offset ignored when dividing, (now
+    - start / interval) operator mistakes, elapsed periods floored and the cursor set to now so the remainder
+    is lost each update, parameter setters advancing the epoch as a side effect, or a global list of epoch
+    ends edited by one user while others still have balances there.
+  preconditions:
+  - Accounting is bucketed per epoch/period (rewards per epoch, unlocks per epoch, expansion count).
+  - The epoch index or period count is derived arithmetically from timestamps or block numbers.
+  code_signals:
+  - nextEpoch = i + BLOCK_EPOCH (instead of epoch + BLOCK_EPOCH)
+  - ((block.timestamp / EPOCH_LENGTH) * EPOCH_LENGTH) + OFFSET
+  - block.timestamp - startTime / interval (precedence)
+  - n = (now - last) / freq; last = block.timestamp
+  - setEpochParams calling _epochTransition()
+  - globalEpochEnds.pop() after subtracting one user's amount
+  questions:
+  - >-
+    For a timestamp just before, at and after a boundary, which epoch does the helper return, and is it
+    consistent with how epochs are written?
+  - >-
+    When elapsed periods are floored, is the cursor advanced by n * period (keeping the remainder) or
+    set to now?
+  - Does any admin/parameter function advance or reset the epoch cursor?
+  - When a shared per-epoch index is modified, is removal conditioned on the aggregate reaching zero?
+  invariant: >
+    Each second belongs to exactly one epoch, every epoch's accrual uses that epoch's parameters, and
+    no elapsed time is dropped or counted twice across updates.
+  false_positive_guards:
+  - Cursor advances by whole periods (last += n * period).
+  - The epoch helper is the only source of epoch numbers and is tested at boundaries.
+  exploit_scenario: >
+    A rewards market iterates blocks with nextEpoch = i + BLOCK_EPOCH. If lastRewardBlock is just before
+    a boundary, the loop applies the old epoch's high reward rate to a full BLOCK_EPOCH span instead of
+    stopping at the boundary, overpaying rewards and draining the pool.
+  poc_recipe:
+  - Configure two epochs with different rates; set last update just before the boundary.
+  - Warp/roll across the boundary and trigger the update.
+  - Compare accrued amount with a reference computed per epoch and assert mismatch.
+  fix: >
+    Compute epoch boundaries as epochIndex * length + offset, iterate to min(nextBoundary, now), advance
+    cursors by whole periods, and decouple parameter updates from epoch transitions.
+  protocol_types:
+  - rewards
+  - stablecoin
+  - vote-escrow
+  - dex
+  - any
+  examples:
+  - code4rena:2024-01-canto-findings:0:1:H-02
+  - x23:x23:620:4:incorrect-reward-epoch-start-date-calculation
+  - x23:x23:1254:4:rph-05-incorrect-computation-of-claimintervalspassed
+  - sherlock:2024-10-mento-update-judging:0:4:M-5
+  - code4rena:2023-02-ethos-findings:0:16:M-14
+  - x23:x23:765:30:h01-invalid-calculations
+  - pashov:team/md/RegnumAurum-security-review_2026-03-21.md:0:2:H-03
+  - x23:x23:1357:16:oracle-periodcumulativesinside-can-return-a-wrong-result
+- id: TIM-10
+  name: Off-by-one at a window boundary (t == start/end handled by two phases or by none)
+  severity: medium
+  root_cause: >
+    Two functions that should be mutually exclusive use non-complementary comparisons on the same boundary
+    (deposit allowed while block.timestamp <= begin, null-epoch trigger allowed when block.timestamp >=
+    begin; exercise allowed at expiry while newEpoch is also allowed), or a window closes with a strict
+    comparison that leaves no moment to complete the action (withdraw only while unlock is ongoing, so
+    once 100% is unlocked nobody can withdraw). A daily expiry formula can also resolve to a future time
+    at the exact boundary.
+  preconditions:
+  - Phases or windows are defined by comparing block.timestamp with stored boundaries.
+  - Different functions guard the same boundary independently.
+  code_signals:
+  - >-
+    if (block.timestamp > epochBegin) revert in one function and if (block.timestamp < epochBegin) revert
+    in another
+  - if (expiry < block.timestamp) revert while newEpoch requires block.timestamp >= last + DURATION
+  - 'modifier ongoingWithdrawals: claimEnd + withdrawalWindow < block.timestamp reverts'
+  - block.timestamp - block.timestamp % 86400 + 28800
+  - if (t == roundedTimestamp) special case in fee distributors
+  questions:
+  - >-
+    At exactly t == boundary, which functions are callable, and is that set consistent with the intended
+    phase?
+  - >-
+    After a window closes, is there still a way to perform the action that the window was gating (e.g.
+    withdraw fully vested tokens)?
+  - Can a computed expiry/settlement time be in the future relative to block.timestamp at the boundary?
+  invariant: >
+    For every timestamp, exactly one phase is active, and every entitlement earned inside a window remains
+    withdrawable after the window ends.
+  false_positive_guards:
+  - All phase checks are derived from one helper returning the current phase.
+  - The boundary timestamp case cannot change state ordering (no value depends on it).
+  exploit_scenario: >
+    An airdrop unlocks linearly during [claimEnd, claimEnd + window] and withdraw() is gated by a modifier
+    that reverts after the window. A user who waits until fully unlocked can never withdraw the last portion,
+    and anyone who withdrew partially loses the rest.
+  poc_recipe:
+  - Warp to exactly the boundary timestamp (vm.warp(boundary)).
+  - >-
+    Call both functions guarding that boundary in the same block (or the gated function just after the
+    window).
+  - >-
+    Assert inconsistent state (deposit after TVL snapshot, exercise in the next epoch) or that entitled
+    funds are stuck.
+  fix: >
+    Define phases with half-open intervals [start, end) via a single helper, and keep withdrawal of earned
+    entitlements open after the unlock window ends.
+  protocol_types:
+  - airdrop
+  - insurance
+  - options
+  - any
+  examples:
+  - sherlock:2023-03-Y2K-judging:0:18:M-14
+  - code4rena:2024-02-tapioca-findings:0:41:M-30
+  - code4rena:2024-03-taiko-findings:0:2:H-03
+  - x23:x23:1248:13:oracle-expiry-calculations-can-resolve-to-future-timestamps
+  - x23:x23:967:16:incorrect-reward-distribution-at-epoch-start
+- id: TIM-11
+  name: Per-epoch claim or settlement not gated (current-epoch claim, repeat claim, stale eligibility)
+  severity: high
+  root_cause: >
+    Claims are tied to epochs or phases, but the code does not check that the epoch is settled before
+    converting, does not record that a user already claimed for that epoch, or does not clear eligibility
+    mappings when moving to the next phase, so users claim for unsettled epochs (losing or wiping funds),
+    claim the same epoch repeatedly, or reuse eligibility in later sub-phases.
+  preconditions:
+  - Users request/earn something in epoch N and claim it later.
+  - Claim state is keyed by user only, not by (epoch, user), or settlement status is not checked.
+  code_signals:
+  - claimDeposit using lastRequestId without require(lastRequestId < currentEpoch)
+  - claim() checks timing but no mapping(epoch => mapping(user => bool)) claimed
+  - phaseUsers mapping not deleted in newEpoch()
+  - claimAndRequestDeposit(owner) callable for any owner
+  questions:
+  - Before converting a request, does the code check the request's epoch is settled (has a price/rate)?
+  - Which storage write prevents a second claim for the same epoch, and is it keyed by epoch?
+  - When the phase or epoch advances, are eligibility maps for the previous phase invalidated?
+  invariant: >
+    Each user can claim each settled epoch exactly once, and no claim reads an unsettled epoch's conversion
+    rate.
+  false_positive_guards:
+  - Conversion of an unsettled epoch reverts because its rate is zero and the request is not deleted.
+  - Eligibility is consumed (set to zero) on first claim and is per-epoch by construction.
+  exploit_scenario: >
+    An async vault lets anyone call claimAndRequestDeposit for an owner. The attacker calls it for a victim
+    whose request is in the current, unsettled epoch; the request balance is zeroed and the victim receives
+    zero shares.
+  poc_recipe:
+  - Make a request in the current epoch as the victim.
+  - >-
+    Call the claim function (as the victim or a third party) before settlement, or call it twice in a
+    settled epoch.
+  - Assert victim lost the request or attacker received a double payout.
+  fix: >
+    Require the request epoch be settled, track claims per (epoch, user), and reset eligibility when phases
+    advance.
+  protocol_types:
+  - vault
+  - airdrop
+  - staking
+  - options
+  examples:
+  - sherlock:2024-03-amphor-judging:0:0:H-1
+  - x23:x23:639:33:requirements-violation-multiple-claims-per-epoch
+  - code4rena:2024-02-tapioca-findings:0:40:M-29
+- id: TIM-12
+  name: Schedule, promotion or epoch parameters not validated at creation
+  severity: medium
+  root_cause: >
+    Creation functions accept start, end, cliff, duration, epoch length or cadence without sanity checks:
+    start in the past (instant full vesting or a promotion that can never be claimed or cancelled), zero
+    epoch duration (division by zero freezes funds), first epoch end in the past (repeated rebases skip
+    warm-up/cool-down), stop before start, or a declared total inconsistent with cadence * amount. Vesting
+    started in the past by a hook can also revert creation entirely.
+  preconditions:
+  - Schedules/promotions/streams/epochs are created with caller-supplied timing parameters.
+  - Funds are escrowed at creation and recoverable only through time-based paths.
+  code_signals:
+  - createPromotion(startTimestamp, epochDuration, numberOfEpochs) with no require on either
+  - _createClaimUnchecked(startTimestamp, endTimestamp) without start >= block.timestamp
+  - vestTokens(beneficiary, amount, _startDate) with owner-chosen start
+  - constructor(_firstEpochEndTime) not checked against block.timestamp
+  - createPlan(_totalSupply, _cadenceSeconds, _cadenceAmount) without consistency check
+  - createVesting reverting when start < block.timestamp
+  questions:
+  - >-
+    What happens if start is in the past, end <= start, duration or epoch length is 0, or cliff > duration?
+  - If a parameter makes claims impossible, can the creator cancel and recover escrowed funds?
+  - Is the declared total derived from or checked against the cadence parameters?
+  - Can a schedule created by a hook (sale claim, deployment) revert because its start passed?
+  invariant: >
+    Every successfully created schedule is claimable as specified and its escrow can always be fully distributed
+    or refunded.
+  false_positive_guards:
+  - >-
+    Backdating is an explicit, documented admin feature for migrating existing grants, and the admin is
+    trusted.
+  - Zero values are rejected elsewhere before escrow.
+  exploit_scenario: >
+    A promotion creator passes epochDuration = 0. Claims divide by the duration and revert, cancelPromotion
+    also computes the current epoch and reverts, and the escrowed reward tokens are frozen forever.
+  poc_recipe:
+  - Call the create function with the edge parameter (start in the past, duration 0, end < start).
+  - Try claim, cancel and refund paths.
+  - Assert funds are stuck or fully claimable immediately.
+  fix: >
+    Validate start >= now (or an explicit backdating flag), end > start, durations > 0, cliff <= duration,
+    and derive totals from cadence; give creators a refund path for unusable schedules.
+  protocol_types:
+  - vesting
+  - rewards
+  - streaming
+  - staking
+  examples:
+  - code4rena:2021-12-pooltogether-findings:0:0:H-01
+  - code4rena:2021-12-pooltogether-findings:0:1:H-02
+  - code4rena:2022-09-vtvl-findings:0:8:M-07
+  - x23:x23:718:0:data-consistency
+  - code4rena:2022-06-yieldy-findings:0:28:M-25
+  - x23:x23:426:9:linearmodule-createplan-missing-input-validation
+  - pashov:team/md/DefiApp-security-review_2025-01-08.md:0:2:M-02
+  - sherlock:2022-11-nounsdao-judging:0:1:M-2
+- id: TIM-13
+  name: Per-beneficiary schedule overwritten, re-initialised or not cleared
+  severity: high
+  root_cause: >
+    Schedules are keyed only by beneficiary address. Adding a second schedule overwrites the first while
+    the reserved total still counts it (tokens stuck), re-adding a holder burns their existing lock, re-validating
+    after the amount reaches zero resets claimed to 0 (claim again), or a completed schedule is never
+    deleted so a new one cannot be created. A spoofable update function lets anyone add to their own vested
+    amount.
+  preconditions:
+  - mapping(address => Schedule) or similar single-slot storage per user.
+  - Create/add/validate functions do not check for an existing record.
+  code_signals:
+  - schedules[_beneficiary] = Schedule(...) with schedulesTotalAmount += amount
+  - addLockHolder burning existing locked balance when holder exists
+  - validate() allowed when airdrop[msg.sender].amount == 0
+  - locks[user] not deleted after final tranche
+  - updateVestedTokens(_user, amount) with only require(_user == beneficiary)
+  questions:
+  - What happens if the create/add function is called twice for the same address?
+  - >-
+    Is the 'exists' check based on a field that becomes zero after full claim, so re-initialisation is
+    possible?
+  - Are aggregate reserved totals adjusted when a record is overwritten?
+  - >-
+    Who can call functions that increase a beneficiary's vested amount, and is the caller authenticated
+    rather than a parameter?
+  invariant: >
+    Every allocated token belongs to exactly one live schedule, and the sum of live schedules equals the
+    reserved total.
+  false_positive_guards:
+  - Schedules are keyed by an incrementing id.
+  - Create reverts if a record exists (explicit exists flag that is never cleared by claiming).
+  exploit_scenario: >
+    An airdrop user claims their full allocation with claimExact, leaving amount = 0, then calls validate()
+    again; the record is recreated with claimed = 0 and they claim the full airdrop a second time.
+  poc_recipe:
+  - Create a schedule/claim fully for a user.
+  - Call the create/validate/add function again for the same user.
+  - Assert double claim, burned tokens, or reserved total exceeding live schedules.
+  fix: >
+    Key schedules by id or reject duplicates with a persistent flag, never burn on re-add, delete completed
+    schedules, and authenticate update callers.
+  protocol_types:
+  - vesting
+  - airdrop
+  - token-launch
+  examples:
+  - pashov:solo/md/Protectorate-security-review.md:0:1:H-01
+  - code4rena:2021-11-bootfinance-findings:0:4:H-05
+  - x23:x23:3007:7:lock-contract-existing-holder-burns-funds
+  - x23:x23:2653:2:lock-contracts-addlockholder-burns-existing-funds
+  - x23:x23:534:0:a-new-vesting-period-may-not-be-created
+  - code4rena:2021-11-fairside-findings:0:0:H-01
+- id: TIM-14
+  name: Vesting obligations not backed by tracked balance (unfunded schedules, balanceOf-based vesting)
+  severity: medium
+  root_cause: >
+    The contract creates schedules without checking that aggregate obligations are covered by tokens held
+    for vesting, or derives the vesting base from token.balanceOf(this), which changes when the beneficiary
+    stakes/uses tokens, when fee-on-transfer or rebasing tokens are used, or when tokens are donated.
+    releasable = vested - released can then underflow and revert, or the last claimants find the contract
+    empty.
+  preconditions:
+  - Multiple schedules share one token balance, or the vested base is read from balanceOf.
+  - Tokens can leave or enter the contract outside the release function.
+  code_signals:
+  - createVestingSchedule from constructor before funding
+  - require(balanceOf(this) >= amount) per schedule, not against totalReserved + amount
+  - vestedAmount uses token.balanceOf(address(this)) + released()
+  - vesting wallet allowed to stake/delegate its balance
+  questions:
+  - Is there a stored totalReserved that is checked against the balance when creating each schedule?
+  - >-
+    If the vesting base is balanceOf-based, what happens to releasable after tokens are moved out for
+    staking or after a negative rebase?
+  - Can a donation or a fee-on-transfer token desynchronise the base from the intended allocation?
+  invariant: 'tokensHeld >= sum over schedules of (total - released) at all times, and releasable never
+    reverts.
 
-  - id: TIM-03
-    name: Overflow or underflow in time/vesting arithmetic freezes claims
-    severity: high
-    root_cause: >
-      Time and amount fields are packed into narrow types (uint32/uint40
-      timestamps, uint112 amounts) or user-supplied expirations are added to
-      timestamps, and Solidity 0.8 checked arithmetic reverts: amount *
-      elapsed overflows the narrow type, depositTime + expiration overflows,
-      the last cycle computes cap - totalUnlocked with totalUnlocked > cap,
-      a uint32 timestamp delta meant to wrap now reverts, or end - last
-      underflows once last passes end. Because the reverting function is on
-      the claim/refund path, every user is frozen.
-    preconditions:
-      - Vesting, lock or TWAP math uses narrow integer types or user-chosen durations.
-      - The reverting computation runs on a path required to withdraw (claim, refund, totalSupply, update).
-    code_signals:
-      - "uint112 linearVestAmount = claim.linearVestAmount * elapsed / duration (product in uint112)"
-      - "depositTime[id] + expiration[id] with expiration user supplied"
-      - "toUnlock = EFFECTIVE_SUPPLY - totalToUnlock in the final cycle"
-      - "uint32 timeElapsed = blockTimestamp - lastTimestamp outside unchecked"
-      - "stream.end - stream.last after stream.last = block.timestamp"
-      - "bit packing amount | (expiration << 96) without truncating inputs"
-    questions:
-      - For the largest realistic allocation and full duration, does every intermediate product fit in the type it is computed in?
-      - Can any user-provided duration or expiration make a timestamp sum overflow, and is that sum read in a function other users depend on?
-      - In the final period/cycle, can a cumulative counter exceed the cap so a subtraction underflows?
-      - Is any 'last update' timestamp allowed to move past an end timestamp that is later subtracted from?
-    invariant: >
-      For all valid schedules and all t, the claim/refund path does not revert
-      for arithmetic reasons.
-    false_positive_guards:
-      - Intermediate math is upcast to uint256 before multiplication.
-      - User-supplied durations are bounded (e.g. <= type(uint128).max or a MAX_LOCK) at entry.
-      - Wrapping subtraction is intentionally inside unchecked.
-    exploit_scenario: >
-      A bounty contract lets depositors pick an expiration. An attacker funds
-      a 1-wei deposit with expiration = type(uint256).max; getLockedFunds sums
-      depositTime + expiration over all deposits and overflows, so every
-      refund for every depositor reverts forever.
-    poc_recipe:
-      - Create a schedule/deposit with the maximum allowed amount or duration (or a malicious expiration).
-      - Warp to mid-schedule or the final cycle and call the claim/refund function.
-      - Assert it reverts with an arithmetic panic (0x11) and that honest users are blocked.
-    fix: >
-      Upcast before multiplying, bound user-provided durations, cap cumulative
-      counters with min(), and clamp last-update timestamps to the end.
-    protocol_types: [vesting, escrow, bounty, any]
-    examples:
-      - "code4rena:2022-09-vtvl-findings:0:1:H-02"
-      - "sherlock:2023-02-openq-judging:0:0:H-1"
-      - "x23:x23:2767:4:incorrect-handling-of-final-vesting-cycle-causes-underflow-and-dos-in-release-function"
-      - "code4rena:2022-06-nibbl-findings:0:1:M-02"
-      - "x23:x23:624:8:invalid-calculations-stream-last-over-end"
-      - "code4rena:2022-02-foundation-findings:0:12:M-10"
-
-  - id: TIM-04
-    name: Time unit, constant or clock-source mismatch
-    severity: high
-    root_cause: >
-      A duration is compared with or added to block.timestamp in a different
-      unit: a value in days used as seconds, a 'month' constant set to an
-      hour, a minute or seven months, a comment saying 2 days on a literal
-      200, a millisecond timestamp from an off-chain SDK, block.timestamp
-      passed where a block number is expected (blockhash, ADL block), or an
-      L2 block.number that is actually the L1 number. Schedules finish in
-      hours instead of years, delays become seconds, or checks never pass.
-    preconditions:
-      - Durations or timestamps come from constants, admin parameters or off-chain data.
-      - At least one value is not in seconds of the same chain clock as block.timestamp.
-    code_signals:
-      - "startTime + initialLock where initialLock is documented in days"
-      - "SECONDS_PER_MONTH = 1 minutes / releaseInterval = 3600"
-      - "MONTH_IN_SECONDS = (3600 * 24 * 7) * 30"
-      - "constant DELAY = 3; // days"
-      - "attestation.timestamp / 1000 or timestamps in ms"
-      - "Math.sqrt(540 * SCALER) where the other operand is in seconds"
-      - "blockhash(block.timestamp - 1) / setLatestBlock(block.timestamp)"
-      - "block.number on Arbitrum or Optimism used as a time proxy"
-    questions:
-      - For every duration constant, what is its value in seconds and does it match the comment/spec?
-      - Is every parameter documented in days/months converted with `days` before being compared with block.timestamp?
-      - Do any externally supplied timestamps use milliseconds?
-      - Is block.number used for timing on an L2 where it is the L1 number or has a different cadence, or is block.timestamp passed where a block number is expected?
-    invariant: >
-      Every time comparison and every time-based formula operates on seconds
-      of the same clock as block.timestamp, and each constant equals its
-      documented duration.
-    false_positive_guards:
-      - The constant is in seconds and the documentation/comment agrees.
-      - The L2 chain's block.number semantics match how it is used (e.g. chain-specific block number precompile is used).
-    exploit_scenario: >
-      A token vesting contract defines releaseInterval = 3600 as a 'month'.
-      A 36-month team allocation fully vests 36 hours after TGE, and the team
-      sells the entire allocation into the launch liquidity.
-    poc_recipe:
-      - Deploy with production constants and create a schedule.
-      - Warp by the intended duration expressed in the suspected wrong unit (e.g. 36 hours).
-      - Assert that the full or an excessive amount is claimable (or that a delay-protected action executes).
-    fix: >
-      Express all durations with Solidity time units, normalise external
-      timestamps to seconds, use the chain's correct block-number source, and
-      add tests asserting each constant's value.
-    protocol_types: [vesting, governance, token-launch, perps, any]
-    examples:
-      - "x23:x23:511:4:critical-3-operation-between-different-time-units"
-      - "x23:x23:1294:18:tokens-vesting-period-shortened-due-to-incorrect-base-unit-calculation"
-      - "x23:x23:1788:5:incorrect-seconds_per_month-constant-used-in-vesting-calculations"
-      - "code4rena:2022-12-forgeries-findings:0:4:M-03"
-      - "sherlock:2022-11-isomorph-judging:0:12:M-4"
-      - "sherlock:2024-11-superfluid-locking-contract-judging:0:1:H-2"
-      - "x23:x23:2570:1:basefeediscounthook-checkattestations-incorrect-expiry-check-for-attestation-validation"
-      - "sherlock:2023-02-gmx-judging:0:3:H-4"
-      - "pashov:team/md/ForgottenPlayland-security-review.md:0:4:M-01"
-
-  - id: TIM-05
-    name: Third party can create, top up or extend a lock on a victim's behalf
-    severity: high
-    root_cause: >
-      A deposit-for / lock-on-behalf / vest-for path lets any caller add to
-      another user's lock and, in doing so, resets the victim's unlock time
-      to now + duration (or the caller-chosen max duration), appends to an
-      unbounded per-user array, or fills a per-user lock-count cap. With dust
-      amounts an attacker keeps the victim's funds locked indefinitely or
-      blocks them from creating their own lock.
-    preconditions:
-      - A function credits a lock/vesting entry to an arbitrary recipient address.
-      - The credit changes the recipient's unlock time, entry count or lock parameters, with no minimum amount or consent.
-    code_signals:
-      - "lockOnBehalf(token, amount, onBehalfOf) setting unlockTime = block.timestamp + duration"
-      - "create_lock_for(value, MAXTIME, to) with a MAX_DELEGATES / max tokenIds limit"
-      - "depositWithLock(account, ...) reachable via an option/router contract exercising for others"
-      - "vest(beneficiary, amount) pushing to timelocks[beneficiary]"
-      - "depositAndLock modifier comparing owner() with Ownable(msg.sender).owner()"
-      - "deposit(receiver) resetting depositTimestamp[receiver]"
-    questions:
-      - Which functions can add to or create a lock for an address other than msg.sender, including via routers, option exercise, migration or modifiers that trust a caller-reported owner()?
-      - When they do, is the recipient's unlock time max(existing, new) or reset, and who chooses the duration?
-      - Is there a minimum amount, or can 1 wei repeat the effect?
-      - Do per-user arrays or counts grow with third-party calls, and are they iterated or capped on the victim's own actions?
-    invariant: >
-      No action by an address other than the lock owner (or a trusted
-      contract) can delay the owner's earliest withdrawal time or prevent the
-      owner from locking.
-    false_positive_guards:
-      - On-behalf deposits do not change unlock time (they adopt the existing end or are kept as separate entries the victim can ignore).
-      - Only whitelisted contracts can deposit for others.
-      - The extension only applies if the recipient opted in (approval/signature).
-    exploit_scenario: >
-      Just before Bob's unlock time, Mallory calls lockOnBehalf(Bob, 0) with
-      the max lock duration. Bob's unlockTime becomes now + duration and his
-      prior deposit stays locked; Mallory repeats before every expiry at only
-      gas cost.
-    poc_recipe:
-      - Victim locks tokens; warp to just before unlock.
-      - Attacker calls the on-behalf path with a dust amount (or via the router/option path).
-      - Warp past the original unlock time and assert victim's withdraw reverts; assert the new unlock time moved.
-    fix: >
-      Restrict on-behalf locking to trusted callers or require recipient
-      consent; never move an existing unlock time due to third-party deposits;
-      enforce minimum amounts and bound per-user entries.
-    protocol_types: [vote-escrow, staking, vesting, gaming]
-    examples:
-      - "code4rena:2024-05-munchables-findings:0:0:H-01"
-      - "sherlock:2024-06-velocimeter-judging:0:0:H-1"
-      - "pashov:team/md/Interpol-security-review.md:0:0:C-01"
-      - "pashov:team/md/Hyperstable-security-review_2025-03-19.md:0:8:M-05"
-      - "code4rena:2021-11-vader-findings:0:26:H-27"
-      - "code4rena:2021-11-bootfinance-findings:0:7:H-08"
-      - "x23:x23:2895:1:depositvault-deposit-lock-timer-resets-enables-griefing"
-
-  - id: TIM-06
-    name: Lockup bypassed through reset, transfer, bridge or alternate entry path
-    severity: high
-    root_cause: >
-      The lock is enforced on one path but the protected value can leave or
-      be unlocked through another: a second call with amount 0 resets the
-      unlock timestamp to now, a weighted deposit date lets a matured holder
-      launder fresh deposits, shares minted inside a transfer hook skip the
-      lock check, a bridge/receive path mints shares without setting
-      lockedUntil, transferring a lock leaves startedAt = 0, staked vesting
-      tokens are not counted when claiming, a restake path forgets to extend
-      the lock while granting voting power, or delegation/blocking lets a
-      user keep long-lock power without the lock.
-    preconditions:
-      - Assets, shares or voting power are subject to a time lock.
-      - There is more than one way to move, mint, unlock or account for the locked value.
-    code_signals:
-      - "unlockTimestamps[user] = now + lockDuration(amount) where amount can be 0"
-      - "depositDate updated as a weighted average on transfer"
-      - "_update(from, to) calling claimShares/mint before the transfer, after the lock check"
-      - "_lzReceive / receiveBridgeMessage calling vault.enter without _afterPublicDeposit"
-      - "transferLock copying amount but not startedAt"
-      - "restake / compound minting voting power without extending lock end"
-      - "forceUndelegate leaving the delegator with an earlier end"
-    questions:
-      - For each path that mints, transfers, bridges or unlocks the locked asset, which line enforces the lock and is it the same check?
-      - Can calling the lock function again (with 0 or a small amount) shorten the existing unlock time?
-      - When a lock or locked shares change hands, is the recipient's unlock time at least the sender's?
-      - Are amounts that left the vesting/lock contract (staked, delegated) still counted when deciding what is claimable?
-    invariant: >
-      No sequence of calls lets an owner withdraw, transfer or use locked
-      value before its unlock time, and new deposits are locked for the full
-      duration.
-    false_positive_guards:
-      - The unlock time is max(existing, new) on every update.
-      - Transfers of locked positions are disabled or carry the original unlock time.
-      - The alternate path calls the same lock-setting hook.
-    exploit_scenario: >
-      A prize pool locks withdrawals for lockDuration. A user calls
-      withdrawWithTimelock(all), then withdrawWithTimelock(0); the zero call
-      sets unlockTimestamp = now and sweeps the full balance immediately,
-      letting the user enter before draws and leave without penalty.
-    poc_recipe:
-      - Deposit/lock as the attacker.
-      - Execute the alternate path (zero-amount call, transfer to matured account, bridge, transfer hook mint).
-      - Assert assets/shares are withdrawable or transferable before the intended unlock time.
-    fix: >
-      Make unlock time monotonic (max), enforce the same lock check on every
-      mint/transfer/bridge path, carry lock metadata with transfers, and
-      account for externally used locked tokens.
-    protocol_types: [vault, vote-escrow, vesting, bridge, any]
-    examples:
-      - "code4rena:2021-06-pooltogether-findings:0:3:H-04"
-      - "code4rena:2021-04-maple-findings:0:2:M-03"
-      - "sherlock:2025-07-mellow-flexible-vaults-judging:0:11:M-6"
-      - "pashov:team/md/IonProtocol-security-review-July.md:0:0:H-01"
-      - "x23:x23:1051:107:vester-transferlock-premature-unlock"
-      - "sherlock:2024-05-andromeda-ado-judging:0:14:M-14"
-      - "x23:x23:2463:0:legacy-0001-c23baab44942"
-      - "code4rena:2022-08-fiatdao-findings:0:1:H-02"
-
-  - id: TIM-07
-    name: Lock extension or modification re-prices rewards and multipliers incorrectly
-    severity: high
-    root_cause: >
-      Extending or increasing a lock recomputes the position's boost/shares
-      from the new remaining duration and the current parameters, rather than
-      preserving what was already earned. A user can open a minimal lock,
-      wait, then extend just before expiry and be paid as if locked for the
-      whole elapsed time; can benefit from parameters raised after opening;
-      or, conversely, an extension burns shares and lowers total rewards.
-      Related: the function reads the wrong depositor's record, or curve
-      metadata (unit/length) is not recomputed when the multiplier curve
-      changes.
-    preconditions:
-      - Rewards or voting weight depend on lock duration through a multiplier or curve.
-      - extendLock/increaseLock/increaseAmount recomputes the multiplier.
-    code_signals:
-      - "extendLockTime(newLock) recomputing yield from startTime with the new lock"
-      - "multiplier = getMultiplier(newEnd - block.timestamp) then burn/mint shares"
-      - "depositsOf[_msgSender()][id] in a function that operates on _receiver"
-      - "setCurvePoint changing curve length without recomputing unit"
-      - "rewards read maxPr / boostFactor from storage at claim time rather than a snapshot"
-    questions:
-      - After extending at time t, are rewards for [start, t] computed with the original lock terms and only [t, newEnd] with the new terms?
-      - Can extending ever reduce a position's total reward (shares burned), or increase rewards for time already passed?
-      - Are reward parameters snapshotted at lock creation, or can later admin changes be captured by an extension?
-      - Does every helper derived from the curve get recomputed when the curve changes?
-    invariant: >
-      Total reward for a position equals the integral over time of its
-      multiplier at each moment's committed lock; extending never changes
-      rewards for elapsed time.
-    false_positive_guards:
-      - Extension is only allowed while the original lock is active and the multiplier is applied only going forward.
-      - Parameters are snapshotted per position.
-    exploit_scenario: >
-      A farm pays yield proportional to lock duration. A user opens a 1-day
-      lock, waits 300 days without being locked in, then calls
-      extendLockTime to 1 day remaining and withdraws, receiving yield for
-      300 days of commitment.
-    poc_recipe:
-      - Open two positions, one with a long lock, one with a short lock that is extended late.
-      - Warp and extend the short one at the end.
-      - Compare rewards; assert the extended one earned as much as the honest long lock, or that an extension reduced rewards.
-    fix: >
-      Settle rewards before modifying the lock, snapshot parameters per
-      position, apply new multipliers only from the extension time, and only
-      allow extension within the active lock window.
-    protocol_types: [staking, vote-escrow, liquidity-mining]
-    examples:
-      - "x23:x23:969:5:f-2023-0286-exploitable-extendlocktime-function-in-farming-contract"
-      - "x23:x23:969:6:f-2023-0287-exploitable-parameter-adjustment-via-extendlocktime-in-yield-calculation"
-      - "sherlock:2022-10-merit-circle-judging:0:0:H-1"
-      - "sherlock:2022-10-merit-circle-judging:0:1:H-2"
-      - "sherlock:2022-10-merit-circle-judging:0:2:H-3"
-
-  - id: TIM-08
-    name: Lock end not aligned to the epoch grid, or lock-end comparisons inconsistent
-    severity: medium
-    root_cause: >
-      Vote-escrow and epoch-based lockers round lock ends to a week/epoch in
-      some paths but not others (increaseAmount sets block.timestamp +
-      LOCKTIME), compute 'next epoch + duration' so a user locking late is
-      locked a whole extra epoch without a max-unlock parameter, round an
-      option/claim expiry down so it ends before its epoch, or use strict vs
-      non-strict comparisons between lock ends that make undelegating or
-      merging impossible without extending far into the future.
-    preconditions:
-      - Locks are tied to epochs/weeks (checkpoints, slope changes, epoch-based unlock).
-      - Lock ends are computed in more than one function or compared between positions.
-    code_signals:
-      - "_floorToWeek used in createLock but not in increaseAmount"
-      - "nextUnlockTime() = nextEpoch() + lockDuration with no user-supplied deadline"
-      - "expiry rounded down to 00:00 UTC while epochEnd = epochStart + duration"
-      - "require(toLocked.end > locked_.end) where >= is needed to return to self"
-    questions:
-      - Is every assignment of lock end rounded with the same function as the checkpoint/slope bookkeeping uses?
-      - Can the user bound the latest unlock time they accept when the end depends on when the tx is mined?
-      - Can a derived expiry (option, claim) end before the epoch it belongs to finishes?
-      - Do comparisons between lock ends allow the equal case where the protocol intends it (e.g. undelegate to self)?
-    invariant: >
-      All lock ends lie on the epoch grid used by the checkpoint logic, and a
-      user is never locked longer than the duration they requested plus one
-      epoch they could foresee.
-    false_positive_guards:
-      - The protocol documents and the UI enforces the extra epoch, and slope accounting does not depend on alignment.
-    exploit_scenario: >
-      In a vote-escrow, createLock floors ends to weeks but increaseAmount
-      uses block.timestamp + LOCKTIME. Slope changes are scheduled at a
-      non-week timestamp that the weekly checkpoint loop never visits, so
-      total voting power never decays for that lock, inflating the user's
-      share of gauge votes.
-    poc_recipe:
-      - Create a lock, then call the unaligned path (increaseAmount / lock near epoch end).
-      - Read locked.end and assert end % WEEK != 0 or end exceeds expected epoch.
-      - Advance through checkpoints and assert total power or unlock time differs from the aligned case.
-    fix: >
-      Use a single rounding helper for every lock-end assignment, let users
-      pass a maximum acceptable unlock time, round derived expiries up, and
-      allow equality where returning to an equal lock is intended.
-    protocol_types: [vote-escrow, staking, options]
-    examples:
-      - "code4rena:2023-08-verwa-findings:0:9:M-02"
-      - "sherlock:2023-11-convergence-judging:0:4:M-2"
-      - "code4rena:2024-03-abracadabra-money-findings:0:8:M-05"
-      - "sherlock:2023-06-bond-judging:0:3:M-2"
-      - "code4rena:2023-08-verwa-findings:0:5:H-06"
-
-  - id: TIM-09
-    name: Epoch or period index computed wrongly (offset, step, rounding, index maintenance)
-    severity: high
-    root_cause: >
-      The function that maps a time to an epoch number, epoch start or count
-      of elapsed periods is wrong: next epoch computed as i + EPOCH instead
-      of the next boundary, an offset ignored when dividing, (now - start /
-      interval) operator mistakes, elapsed periods floored and the cursor set
-      to now so the remainder is lost each update, parameter setters
-      advancing the epoch as a side effect, or a global list of epoch ends
-      edited by one user while others still have balances there.
-    preconditions:
-      - Accounting is bucketed per epoch/period (rewards per epoch, unlocks per epoch, expansion count).
-      - The epoch index or period count is derived arithmetically from timestamps or block numbers.
-    code_signals:
-      - "nextEpoch = i + BLOCK_EPOCH (instead of epoch + BLOCK_EPOCH)"
-      - "((block.timestamp / EPOCH_LENGTH) * EPOCH_LENGTH) + OFFSET"
-      - "block.timestamp - startTime / interval (precedence)"
-      - "n = (now - last) / freq; last = block.timestamp"
-      - "setEpochParams calling _epochTransition()"
-      - "globalEpochEnds.pop() after subtracting one user's amount"
-    questions:
-      - For a timestamp just before, at and after a boundary, which epoch does the helper return, and is it consistent with how epochs are written?
-      - When elapsed periods are floored, is the cursor advanced by n * period (keeping the remainder) or set to now?
-      - Does any admin/parameter function advance or reset the epoch cursor?
-      - When a shared per-epoch index is modified, is removal conditioned on the aggregate reaching zero?
-    invariant: >
-      Each second belongs to exactly one epoch, every epoch's accrual uses
-      that epoch's parameters, and no elapsed time is dropped or counted
-      twice across updates.
-    false_positive_guards:
-      - Cursor advances by whole periods (last += n * period).
-      - The epoch helper is the only source of epoch numbers and is tested at boundaries.
-    exploit_scenario: >
-      A rewards market iterates blocks with nextEpoch = i + BLOCK_EPOCH. If
-      lastRewardBlock is just before a boundary, the loop applies the old
-      epoch's high reward rate to a full BLOCK_EPOCH span instead of stopping
-      at the boundary, overpaying rewards and draining the pool.
-    poc_recipe:
-      - Configure two epochs with different rates; set last update just before the boundary.
-      - Warp/roll across the boundary and trigger the update.
-      - Compare accrued amount with a reference computed per epoch and assert mismatch.
-    fix: >
-      Compute epoch boundaries as epochIndex * length + offset, iterate to
-      min(nextBoundary, now), advance cursors by whole periods, and decouple
-      parameter updates from epoch transitions.
-    protocol_types: [rewards, stablecoin, vote-escrow, dex, any]
-    examples:
-      - "code4rena:2024-01-canto-findings:0:1:H-02"
-      - "x23:x23:620:4:incorrect-reward-epoch-start-date-calculation"
-      - "x23:x23:1254:4:rph-05-incorrect-computation-of-claimintervalspassed"
-      - "sherlock:2024-10-mento-update-judging:0:4:M-5"
-      - "code4rena:2023-02-ethos-findings:0:16:M-14"
-      - "x23:x23:765:30:h01-invalid-calculations"
-      - "pashov:team/md/RegnumAurum-security-review_2026-03-21.md:0:2:H-03"
-      - "x23:x23:1357:16:oracle-periodcumulativesinside-can-return-a-wrong-result"
-
-  - id: TIM-10
-    name: Off-by-one at a window boundary (t == start/end handled by two phases or by none)
-    severity: medium
-    root_cause: >
-      Two functions that should be mutually exclusive use non-complementary
-      comparisons on the same boundary (deposit allowed while
-      block.timestamp <= begin, null-epoch trigger allowed when
-      block.timestamp >= begin; exercise allowed at expiry while newEpoch is
-      also allowed), or a window closes with a strict comparison that leaves
-      no moment to complete the action (withdraw only while unlock is
-      ongoing, so once 100% is unlocked nobody can withdraw). A daily expiry
-      formula can also resolve to a future time at the exact boundary.
-    preconditions:
-      - Phases or windows are defined by comparing block.timestamp with stored boundaries.
-      - Different functions guard the same boundary independently.
-    code_signals:
-      - "if (block.timestamp > epochBegin) revert in one function and if (block.timestamp < epochBegin) revert in another"
-      - "if (expiry < block.timestamp) revert while newEpoch requires block.timestamp >= last + DURATION"
-      - "modifier ongoingWithdrawals: claimEnd + withdrawalWindow < block.timestamp reverts"
-      - "block.timestamp - block.timestamp % 86400 + 28800"
-      - "if (t == roundedTimestamp) special case in fee distributors"
-    questions:
-      - At exactly t == boundary, which functions are callable, and is that set consistent with the intended phase?
-      - After a window closes, is there still a way to perform the action that the window was gating (e.g. withdraw fully vested tokens)?
-      - Can a computed expiry/settlement time be in the future relative to block.timestamp at the boundary?
-    invariant: >
-      For every timestamp, exactly one phase is active, and every entitlement
-      earned inside a window remains withdrawable after the window ends.
-    false_positive_guards:
-      - All phase checks are derived from one helper returning the current phase.
-      - The boundary timestamp case cannot change state ordering (no value depends on it).
-    exploit_scenario: >
-      An airdrop unlocks linearly during [claimEnd, claimEnd + window] and
-      withdraw() is gated by a modifier that reverts after the window. A user
-      who waits until fully unlocked can never withdraw the last portion,
-      and anyone who withdrew partially loses the rest.
-    poc_recipe:
-      - Warp to exactly the boundary timestamp (vm.warp(boundary)).
-      - Call both functions guarding that boundary in the same block (or the gated function just after the window).
-      - Assert inconsistent state (deposit after TVL snapshot, exercise in the next epoch) or that entitled funds are stuck.
-    fix: >
-      Define phases with half-open intervals [start, end) via a single
-      helper, and keep withdrawal of earned entitlements open after the
-      unlock window ends.
-    protocol_types: [airdrop, insurance, options, any]
-    examples:
-      - "sherlock:2023-03-Y2K-judging:0:18:M-14"
-      - "code4rena:2024-02-tapioca-findings:0:41:M-30"
-      - "code4rena:2024-03-taiko-findings:0:2:H-03"
-      - "x23:x23:1248:13:oracle-expiry-calculations-can-resolve-to-future-timestamps"
-      - "x23:x23:967:16:incorrect-reward-distribution-at-epoch-start"
-
-  - id: TIM-11
-    name: Per-epoch claim or settlement not gated (current-epoch claim, repeat claim, stale eligibility)
-    severity: high
-    root_cause: >
-      Claims are tied to epochs or phases, but the code does not check that
-      the epoch is settled before converting, does not record that a user
-      already claimed for that epoch, or does not clear eligibility mappings
-      when moving to the next phase, so users claim for unsettled epochs
-      (losing or wiping funds), claim the same epoch repeatedly, or reuse
-      eligibility in later sub-phases.
-    preconditions:
-      - Users request/earn something in epoch N and claim it later.
-      - Claim state is keyed by user only, not by (epoch, user), or settlement status is not checked.
-    code_signals:
-      - "claimDeposit using lastRequestId without require(lastRequestId < currentEpoch)"
-      - "claim() checks timing but no mapping(epoch => mapping(user => bool)) claimed"
-      - "phaseUsers mapping not deleted in newEpoch()"
-      - "claimAndRequestDeposit(owner) callable for any owner"
-    questions:
-      - Before converting a request, does the code check the request's epoch is settled (has a price/rate)?
-      - Which storage write prevents a second claim for the same epoch, and is it keyed by epoch?
-      - When the phase or epoch advances, are eligibility maps for the previous phase invalidated?
-    invariant: >
-      Each user can claim each settled epoch exactly once, and no claim reads
-      an unsettled epoch's conversion rate.
-    false_positive_guards:
-      - Conversion of an unsettled epoch reverts because its rate is zero and the request is not deleted.
-      - Eligibility is consumed (set to zero) on first claim and is per-epoch by construction.
-    exploit_scenario: >
-      An async vault lets anyone call claimAndRequestDeposit for an owner.
-      The attacker calls it for a victim whose request is in the current,
-      unsettled epoch; the request balance is zeroed and the victim receives
-      zero shares.
-    poc_recipe:
-      - Make a request in the current epoch as the victim.
-      - Call the claim function (as the victim or a third party) before settlement, or call it twice in a settled epoch.
-      - Assert victim lost the request or attacker received a double payout.
-    fix: >
-      Require the request epoch be settled, track claims per (epoch, user),
-      and reset eligibility when phases advance.
-    protocol_types: [vault, airdrop, staking, options]
-    examples:
-      - "sherlock:2024-03-amphor-judging:0:0:H-1"
-      - "x23:x23:639:33:requirements-violation-multiple-claims-per-epoch"
-      - "code4rena:2024-02-tapioca-findings:0:40:M-29"
-
-  - id: TIM-12
-    name: Schedule, promotion or epoch parameters not validated at creation
-    severity: medium
-    root_cause: >
-      Creation functions accept start, end, cliff, duration, epoch length or
-      cadence without sanity checks: start in the past (instant full
-      vesting or a promotion that can never be claimed or cancelled), zero
-      epoch duration (division by zero freezes funds), first epoch end in the
-      past (repeated rebases skip warm-up/cool-down), stop before start, or a
-      declared total inconsistent with cadence * amount. Vesting started in
-      the past by a hook can also revert creation entirely.
-    preconditions:
-      - Schedules/promotions/streams/epochs are created with caller-supplied timing parameters.
-      - Funds are escrowed at creation and recoverable only through time-based paths.
-    code_signals:
-      - "createPromotion(startTimestamp, epochDuration, numberOfEpochs) with no require on either"
-      - "_createClaimUnchecked(startTimestamp, endTimestamp) without start >= block.timestamp"
-      - "vestTokens(beneficiary, amount, _startDate) with owner-chosen start"
-      - "constructor(_firstEpochEndTime) not checked against block.timestamp"
-      - "createPlan(_totalSupply, _cadenceSeconds, _cadenceAmount) without consistency check"
-      - "createVesting reverting when start < block.timestamp"
-    questions:
-      - What happens if start is in the past, end <= start, duration or epoch length is 0, or cliff > duration?
-      - If a parameter makes claims impossible, can the creator cancel and recover escrowed funds?
-      - Is the declared total derived from or checked against the cadence parameters?
-      - Can a schedule created by a hook (sale claim, deployment) revert because its start passed?
-    invariant: >
-      Every successfully created schedule is claimable as specified and its
-      escrow can always be fully distributed or refunded.
-    false_positive_guards:
-      - Backdating is an explicit, documented admin feature for migrating existing grants, and the admin is trusted.
-      - Zero values are rejected elsewhere before escrow.
-    exploit_scenario: >
-      A promotion creator passes epochDuration = 0. Claims divide by the
-      duration and revert, cancelPromotion also computes the current epoch
-      and reverts, and the escrowed reward tokens are frozen forever.
-    poc_recipe:
-      - Call the create function with the edge parameter (start in the past, duration 0, end < start).
-      - Try claim, cancel and refund paths.
-      - Assert funds are stuck or fully claimable immediately.
-    fix: >
-      Validate start >= now (or an explicit backdating flag), end > start,
-      durations > 0, cliff <= duration, and derive totals from cadence; give
-      creators a refund path for unusable schedules.
-    protocol_types: [vesting, rewards, streaming, staking]
-    examples:
-      - "code4rena:2021-12-pooltogether-findings:0:0:H-01"
-      - "code4rena:2021-12-pooltogether-findings:0:1:H-02"
-      - "code4rena:2022-09-vtvl-findings:0:8:M-07"
-      - "x23:x23:718:0:data-consistency"
-      - "code4rena:2022-06-yieldy-findings:0:28:M-25"
-      - "x23:x23:426:9:linearmodule-createplan-missing-input-validation"
-      - "pashov:team/md/DefiApp-security-review_2025-01-08.md:0:2:M-02"
-      - "sherlock:2022-11-nounsdao-judging:0:1:M-2"
-
-  - id: TIM-13
-    name: Per-beneficiary schedule overwritten, re-initialised or not cleared
-    severity: high
-    root_cause: >
-      Schedules are keyed only by beneficiary address. Adding a second
-      schedule overwrites the first while the reserved total still counts it
-      (tokens stuck), re-adding a holder burns their existing lock,
-      re-validating after the amount reaches zero resets claimed to 0 (claim
-      again), or a completed schedule is never deleted so a new one cannot be
-      created. A spoofable update function lets anyone add to their own
-      vested amount.
-    preconditions:
-      - mapping(address => Schedule) or similar single-slot storage per user.
-      - Create/add/validate functions do not check for an existing record.
-    code_signals:
-      - "schedules[_beneficiary] = Schedule(...) with schedulesTotalAmount += amount"
-      - "addLockHolder burning existing locked balance when holder exists"
-      - "validate() allowed when airdrop[msg.sender].amount == 0"
-      - "locks[user] not deleted after final tranche"
-      - "updateVestedTokens(_user, amount) with only require(_user == beneficiary)"
-    questions:
-      - What happens if the create/add function is called twice for the same address?
-      - Is the 'exists' check based on a field that becomes zero after full claim, so re-initialisation is possible?
-      - Are aggregate reserved totals adjusted when a record is overwritten?
-      - Who can call functions that increase a beneficiary's vested amount, and is the caller authenticated rather than a parameter?
-    invariant: >
-      Every allocated token belongs to exactly one live schedule, and the sum
-      of live schedules equals the reserved total.
-    false_positive_guards:
-      - Schedules are keyed by an incrementing id.
-      - Create reverts if a record exists (explicit exists flag that is never cleared by claiming).
-    exploit_scenario: >
-      An airdrop user claims their full allocation with claimExact, leaving
-      amount = 0, then calls validate() again; the record is recreated with
-      claimed = 0 and they claim the full airdrop a second time.
-    poc_recipe:
-      - Create a schedule/claim fully for a user.
-      - Call the create/validate/add function again for the same user.
-      - Assert double claim, burned tokens, or reserved total exceeding live schedules.
-    fix: >
-      Key schedules by id or reject duplicates with a persistent flag, never
-      burn on re-add, delete completed schedules, and authenticate update
-      callers.
-    protocol_types: [vesting, airdrop, token-launch]
-    examples:
-      - "pashov:solo/md/Protectorate-security-review.md:0:1:H-01"
-      - "code4rena:2021-11-bootfinance-findings:0:4:H-05"
-      - "x23:x23:3007:7:lock-contract-existing-holder-burns-funds"
-      - "x23:x23:2653:2:lock-contracts-addlockholder-burns-existing-funds"
-      - "x23:x23:534:0:a-new-vesting-period-may-not-be-created"
-      - "code4rena:2021-11-fairside-findings:0:0:H-01"
-
-  - id: TIM-14
-    name: Vesting obligations not backed by tracked balance (unfunded schedules, balanceOf-based vesting)
-    severity: medium
-    root_cause: >
-      The contract creates schedules without checking that aggregate
-      obligations are covered by tokens held for vesting, or derives the
-      vesting base from token.balanceOf(this), which changes when the
-      beneficiary stakes/uses tokens, when fee-on-transfer or rebasing tokens
-      are used, or when tokens are donated. releasable = vested - released
-      can then underflow and revert, or the last claimants find the contract
-      empty.
-    preconditions:
-      - Multiple schedules share one token balance, or the vested base is read from balanceOf.
-      - Tokens can leave or enter the contract outside the release function.
-    code_signals:
-      - "createVestingSchedule from constructor before funding"
-      - "require(balanceOf(this) >= amount) per schedule, not against totalReserved + amount"
-      - "vestedAmount uses token.balanceOf(address(this)) + released()"
-      - "vesting wallet allowed to stake/delegate its balance"
-    questions:
-      - Is there a stored totalReserved that is checked against the balance when creating each schedule?
-      - If the vesting base is balanceOf-based, what happens to releasable after tokens are moved out for staking or after a negative rebase?
-      - Can a donation or a fee-on-transfer token desynchronise the base from the intended allocation?
-    invariant: >
-      tokensHeld >= sum over schedules of (total - released) at all times,
-      and releasable never reverts.
-    false_positive_guards:
-      - Schedules are funded by transferFrom in the create function with balance-delta accounting.
-      - The vested base is a stored allocation, not balanceOf.
-    exploit_scenario: >
-      A vesting wallet built on VestingWallet lets the beneficiary stake part
-      of the balance. After releasing half, the beneficiary stakes 4 of the
-      remaining tokens; vestedAmount drops below released and release()
-      reverts on underflow until tokens are returned.
-    poc_recipe:
-      - Create schedules whose sum exceeds the balance, or fund a balanceOf-based vesting wallet.
-      - Move tokens out via the allowed side path (stake) or create an over-commit.
-      - Assert release reverts or late beneficiaries receive less than allocated.
-    fix: >
-      Track an explicit reserved total and allocation base in storage, fund
-      on creation, and compute vesting from stored amounts.
-    protocol_types: [vesting, staking, token-launch]
-    examples:
-      - "pashov:team/md/Subsquid-security-review.md:0:9:M-05"
-      - "x23:x23:483:8:vesting-funds-not-guaranteed"
-      - "x23:x23:479:4:insufficient-vesting-balance"
-      - "code4rena:2022-09-vtvl-findings:0:7:M-06"
-
-  - id: TIM-15
-    name: Governance timelock bypassable or effectively zero
-    severity: high
-    root_cause: >
-      The timelock that should delay privileged actions can be skipped: the
-      delay/admin setters are callable directly by the governor instead of
-      only through the timelock itself, a zero default delay is treated as
-      'no timelock' and never configured, the delay has no minimum despite
-      the spec, the documented timelock is never wired up, or a forwarder
-      executing arbitrary scripts lets a single lock cover many actions or
-      move the locked tokens. Some variants make the timelock unusable
-      instead (same call cannot be queued twice, ETH sent to it is stuck).
-    preconditions:
-      - A timelock/delay is part of the trust model for privileged operations.
-      - Its parameters or roles are mutable or have defaults.
-    code_signals:
-      - "setDelay / setGovernor guarded by onlyRole(GOVERNOR) rather than msg.sender == address(this)"
-      - "modifier timeLockUpgrade() { if (timeLockPeriod == 0) { _; return; } ... }"
-      - "setTimeLock never called in deployment scripts"
-      - "_setupDelayForRenouncingOwnership never invoked"
-      - "txHash = keccak256(targets, data) without eta"
-      - "forward(evmScript) on a lock-based forwarder"
-    questions:
-      - Which roles can change the delay, the admin or the governor, and must those calls themselves pass through the delay?
-      - What is the deployed value of the delay, and does zero disable the protection?
-      - Does the code enforce the documented minimum delay?
-      - Can an action executed through the timelock reach the timelock or its lock token to undo the protection?
-    invariant: >
-      Every privileged state change, including changes to the delay and the
-      timelock's own roles, takes effect no earlier than minDelay after being
-      publicly queued.
-    false_positive_guards:
-      - Setters require msg.sender == address(this) (self-call via queued proposal).
-      - Deployment sets a non-zero delay and the zero-delay path is unreachable after init.
-    exploit_scenario: >
-      A compromised governor key calls Timelock.setGovernor(attacker) and
-      then setDelay(0), both effective immediately; the attacker grants
-      itself the minter role and mints unlimited tokens with no delay for
-      users to exit.
-    poc_recipe:
-      - As the governor/admin, call the delay or role setter directly.
-      - Immediately execute a privileged action.
-      - Assert it succeeded without waiting the original delay.
-    fix: >
-      Make the timelock its own admin (setters callable only by
-      address(this)), enforce a non-zero minimum delay, include eta in the
-      tx hash, and restrict script forwarders from calling the timelock or
-      its lock token.
-    protocol_types: [governance, dao, any]
-    examples:
-      - "code4rena:2021-11-malt-findings:0:0:H-01"
-      - "x23:x23:13:3:TOB-SP-004"
-      - "x23:x23:27:17:specification-code-mismatch-for-assetproxyowner-timelock-period"
-      - "x23:x23:53:1:governance-delay-bypass-insufficient-access-controls"
-      - "x23:x23:33:10:timelock-spam-prevention-can-be-bypassed"
-      - "code4rena:2022-11-looksrare-findings:0:2:M-03"
-      - "code4rena:2021-08-yield-findings:0:6:M-02"
-
-  - id: TIM-16
-    name: Admin can change timing of an active lock, vesting or sale
-    severity: medium
-    root_cause: >
-      Owner setters for lock times, cliffs, sale finish or claim start, or
-      unlock functions that ignore expiry, remain callable after the schedule
-      or sale has started. The owner can end a sale early and sweep unsold
-      tokens, unlock/lock arbitrary users, change cliffs promised in the
-      tokenomics, or shorten a public sale. This is centralization, but the
-      dossier shows it rated high when it breaks published guarantees.
-    preconditions:
-      - Timing parameters of user-facing schedules are mutable by a privileged role.
-      - No restriction that changes only apply before start or only in the user's favour.
-    code_signals:
-      - "setFinishTimestamp / changeSaleTimes / setStartClaimTimestamp onlyOwner"
-      - "setCliffTime(round, time) onlyOwner"
-      - "extendLockTime / reduceLockTime / unlockToken(account) onlyOwner"
-      - "setStartTime callable after private sale end"
-    questions:
-      - Which time parameters can a privileged role change after users have committed funds?
-      - Can a change shorten a lock or sale, or lengthen a lock, against users' interest?
-      - Are changes restricted to before start, or gated by a governance timelock?
-    invariant: >
-      Once a user commits funds under a schedule, the schedule's timing can
-      only change in ways the user agreed to.
-    false_positive_guards:
-      - Setters revert once the sale/schedule has started.
-      - Setters are behind a governance timelock with an exit window and documented as such.
-    exploit_scenario: >
-      During a token sale the owner calls setFinishTimestamp(now), ends the
-      sale, withdraws unsold tokens and leaves buyers waiting on a claim
-      start the owner can also move.
-    poc_recipe:
-      - Start a sale/lock and commit funds as a user.
-      - As owner, call the timing setter to shorten or extend.
-      - Assert the user's expected unlock/claim is altered or unsold tokens are withdrawable early.
-    fix: >
-      Make timing immutable after start, or only allow changes in the user's
-      favour, and route remaining changes through a timelock.
-    protocol_types: [token-sale, vesting, token]
-    examples:
-      - "x23:x23:111:0:owner-can-change-finishtimestamp"
-      - "x23:x23:458:1:owners-can-change-lock-time-after-creation"
-      - "x23:x23:458:5:owners-can-unlock-tokens-anytime"
-      - "x23:x23:622:12:highly-permissive-role-access-setclifftime"
-      - "x23:x23:1232:1:centralization-risks"
-      - "x23:x23:280:14:public-presale-period-can-be-shortened"
-
-  - id: TIM-17
-    name: Sale or claim phase window not enforced (missing end, precedence, wrong comparison)
-    severity: medium
-    root_cause: >
-      Phase checks for presale, public sale, claim or distribution do not
-      implement the intended window: the presale has no finish time and runs
-      forever, a boolean expression without parentheses keeps the presale
-      active after the public sale starts, claims are gated only by start,
-      reward vesting can be started after endTime, or a start-time setter's
-      require can never be satisfied.
-    preconditions:
-      - Access or pricing depends on which sale/claim phase is active.
-      - Phase activity is computed from stored timestamps in a boolean expression.
-    code_signals:
-      - "presaleActive() returning block.timestamp >= presaleStart with no end"
-      - "a || b && c in isPreSaleActive"
-      - "claim gated by distributionStartBlock only"
-      - "fund/vest functions without require(block.timestamp <= endTime)"
-      - "require(_tradingStartTime > block.timestamp) on an uninitialised field"
-    questions:
-      - For each phase, are both the start and end checked?
-      - Is every compound time condition parenthesised as intended?
-      - Can an action from an earlier phase (presale price, allowlist) still execute in a later phase?
-    invariant: >
-      At any time at most one sale/claim phase is active and its actions are
-      only callable inside [start, end).
-    false_positive_guards:
-      - Perpetual claiming is documented and intended.
-      - The end is enforced by a separate state flag flipped atomically when the next phase starts.
-    exploit_scenario: >
-      A mint contract has no presale finish. After the public sale begins,
-      allowlisted users keep minting at the discounted presale price
-      (and presale signatures never expire), undercutting the public price.
-    poc_recipe:
-      - Warp past the intended end of the phase.
-      - Call the phase-gated function.
-      - Assert it still succeeds (or a valid start time cannot be set).
-    fix: >
-      Store explicit start and end per phase, use a single phase helper with
-      half-open intervals, and parenthesise compound conditions.
-    protocol_types: [nft-mint, token-sale, airdrop]
-    examples:
-      - "x23:x23:572:14:high-2-data-consistency-presale-finish-missing"
-      - "x23:x23:490:4:wrong-pre-sale-detection-algorithm"
-      - "x23:x23:536:3:incorrect-allowlist-functionality"
-      - "x23:x23:97:24:rgt-claimable-after-distribution-ends"
-      - "code4rena:2022-05-aura-findings:0:9:M-09"
-      - "x23:x23:473:17:wrong-control-mechanism"
-
-  - id: TIM-18
-    name: Caller-supplied or stale timestamp used as the current time
-    severity: high
-    root_cause: >
-      A function takes the reference time from calldata (actualTimestamp,
-      listing.created, a signature's timestamp) instead of block.timestamp,
-      or only bounds it from one side. Callers pass a future time to unlock
-      vested tokens early, a past creation time to manipulate time-based
-      fees/tax, or an old signed price within the allowed bound.
-    preconditions:
-      - A time-dependent computation uses a timestamp parameter or struct field written from user input.
-      - The value is not forced to block.timestamp or bounded on both sides.
-    code_signals:
-      - "releasable(id, actualTimestamp) public with user-provided time"
-      - "relist(CreateListing calldata) storing listing.created from input"
-      - "require(sig.timestamp <= deadline) with no lower bound"
-    questions:
-      - Does every 'now' used in time-based math come from block.timestamp, or can any of it come from user input?
-      - If a timestamp is accepted from input or a signature, is it bounded both below and above?
-      - Is a creation/start timestamp stored from input instead of block.timestamp on create/relist?
-    invariant: >
-      Time-dependent entitlements are computed only from block.timestamp or
-      from timestamps validated within a tight window around it.
-    false_positive_guards:
-      - The parameter is only used in a view function for off-chain previews and never in state-changing paths.
-      - The supplied timestamp is clamped to <= block.timestamp and >= the relevant start.
-    exploit_scenario: >
-      An NFT vesting contract exposes releasePerNFT(id, actualTimestamp). A
-      holder passes a timestamp years in the future and releases the whole
-      allocation immediately.
-    poc_recipe:
-      - Create a schedule/listing.
-      - Call the function with a far-future or far-past timestamp argument.
-      - Assert released amount or fee differs from the block.timestamp-based value.
-    fix: >
-      Remove time parameters from state-changing functions and use
-      block.timestamp; bound signed timestamps on both sides.
-    protocol_types: [vesting, nft-marketplace, perps]
-    examples:
-      - "x23:x23:955:18:time-manipulation-vulnerability-in-nft-release-function"
-      - "sherlock:2024-08-flayer-judging:0:3:H-4"
-      - "sherlock:2023-06-symmetrical-judging:0:0:H-1"
-
-  - id: TIM-19
-    name: Third party can trigger a claim/release that forfeits or misroutes the recipient's vesting
-    severity: high
-    root_cause: >
-      A claim, release or initialisation function for time-dependent
-      entitlements is permissionless, and calling it at a bad time harms the
-      beneficiary: an early claim in a variable-claim airdrop forfeits the
-      unvested remainder, initialising an allocation snapshot before the
-      user finished accruing locks it low, a vesting wallet's beneficiary is
-      an intermediate contract so anyone's release sends funds where they are
-      mis-accounted, or a sender withdraws to a recipient contract that cannot
-      account for it.
-    preconditions:
-      - The outcome of the claim depends on when it is called (forfeiture, snapshot, routing).
-      - The function accepts the beneficiary as a parameter or lacks msg.sender checks.
-    code_signals:
-      - "claim(index, recipient, amount, proof) in a VCA/forfeiting airdrop"
-      - "initializeAllocation(user) public, one-time"
-      - "VestingWallet(beneficiary = upkeep contract)"
-      - "withdraw(streamId, to) callable by sender"
-    questions:
-      - Does the amount the beneficiary ends up with depend on when claim/initialise is called?
-      - Who can call it for a given beneficiary?
-      - Where do released funds go, and does that address account for unsolicited inflows?
-    invariant: >
-      No third party can reduce a beneficiary's eventual entitlement by
-      choosing when to trigger a time-dependent claim.
-    false_positive_guards:
-      - The claim is pure transfer of already-vested amounts with no forfeiture and funds go to the beneficiary.
-      - Only the beneficiary or an approved operator can call it.
-    exploit_scenario: >
-      In a variable-claim airdrop, claiming before vesting end pays only the
-      unlocked percentage and forfeits the rest. An attacker calls claim()
-      for every recipient right after start, forfeiting most of each
-      allocation.
-    poc_recipe:
-      - Set up the airdrop/vesting with a recipient.
-      - From an unrelated address, call claim/initialise for the recipient early.
-      - Assert recipient's final total is lower than if they had claimed at end.
-    fix: >
-      Require msg.sender == recipient (or approval) for any claim whose
-      outcome depends on timing, and set the true beneficiary in vesting
-      wallets.
-    protocol_types: [airdrop, vesting, streaming]
-    examples:
-      - "x23:x23:1766:0:anyone-can-prematurely-force-claim-merklevca-airdrops-for-all-recipients-causing-forfeiture-of-significant-airdrop-funds"
-      - "x23:x23:1520:7:premature-and-unauthorized-initialization-of-allocation-points"
-      - "code4rena:2024-01-salty-findings:0:0:H-01"
-      - "x23:x23:680:42:sender-withdraw-on-behalf-can-lead-to-lost-funds-when-nft-in-defi"
-
-  - id: TIM-20
-    name: Funds locked forever after a time window lapses (no expiry fallback)
-    severity: high
-    root_cause: >
-      Value is reserved for an action that is only possible inside a time
-      window (exercise window, claim window, promotion period, lock until a
-      condition), and no code path releases it if the window passes without
-      the action: unexercised or zero-payoff options keep pool liquidity
-      locked, unclaimed airdrop tokens cannot be recovered, a backdated
-      promotion can neither be claimed nor cancelled, and the creator's
-      escrow is lost.
-    preconditions:
-      - Liquidity or tokens are reserved at creation for a time-windowed action.
-      - Release happens only inside the action's success path.
-    code_signals:
-      - "lockedToken += size on open, decreased only in exercise/payoff"
-      - "isPayoffAvailable requires payoff > 0 && now <= maturity + window"
-      - "recoverWrongToken excludes the airdrop token with no sweep after claim end"
-      - "cancelPromotion requires promotion not ended"
-    questions:
-      - For every reservation (locked liquidity, escrow), what releases it if the window expires unused or the action is unprofitable?
-      - Is there a sweep/recovery for unclaimed tokens after the claim window, and who receives it?
-      - Can a creation parameter put the window entirely in the past?
-    invariant: >
-      Every reserved amount is eventually either paid out or released back,
-      regardless of whether the time-windowed action happens.
-    false_positive_guards:
-      - An expiry/settle function anyone can call releases reservations after the window.
-      - The protocol intentionally burns unclaimed tokens and documents it.
-    exploit_scenario: >
-      An options pool locks LP liquidity when an option is bought and only
-      unlocks it in payoff(), which requires a positive payoff inside the
-      exercise window. Out-of-the-money options expire and the liquidity is
-      permanently locked, gradually freezing the whole pool.
-    poc_recipe:
-      - Create the reservation (buy an option, fund an airdrop, create a promotion).
-      - Warp past the window without performing the action (or with zero payoff).
-      - Assert no function can release the reserved amount.
-    fix: >
-      Add an expiry/settlement path that releases reservations after the
-      window and a post-window sweep of unclaimed funds to a defined
-      recipient.
-    protocol_types: [options, airdrop, rewards, any]
-    examples:
-      - "pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:0:C-01"
-      - "pashov:team/md/Bio-security-review_2025-12-15.md:0:0:M-01"
-      - "code4rena:2021-12-pooltogether-findings:0:1:H-02"
-      - "x23:x23:232:4:qsp-5-tokens-can-potentially-get-locked-in-the-airdrop-contract"
+    '
+  false_positive_guards:
+  - Schedules are funded by transferFrom in the create function with balance-delta accounting.
+  - The vested base is a stored allocation, not balanceOf.
+  exploit_scenario: >
+    A vesting wallet built on VestingWallet lets the beneficiary stake part of the balance. After releasing
+    half, the beneficiary stakes 4 of the remaining tokens; vestedAmount drops below released and release()
+    reverts on underflow until tokens are returned.
+  poc_recipe:
+  - Create schedules whose sum exceeds the balance, or fund a balanceOf-based vesting wallet.
+  - Move tokens out via the allowed side path (stake) or create an over-commit.
+  - Assert release reverts or late beneficiaries receive less than allocated.
+  fix: >
+    Track an explicit reserved total and allocation base in storage, fund on creation, and compute vesting
+    from stored amounts.
+  protocol_types:
+  - vesting
+  - staking
+  - token-launch
+  examples:
+  - pashov:team/md/Subsquid-security-review.md:0:9:M-05
+  - x23:x23:483:8:vesting-funds-not-guaranteed
+  - x23:x23:479:4:insufficient-vesting-balance
+  - code4rena:2022-09-vtvl-findings:0:7:M-06
+- id: TIM-15
+  name: Governance timelock bypassable or effectively zero
+  severity: high
+  root_cause: >
+    The timelock that should delay privileged actions can be skipped: the delay/admin setters are callable
+    directly by the governor instead of only through the timelock itself, a zero default delay is treated
+    as 'no timelock' and never configured, the delay has no minimum despite the spec, the documented timelock
+    is never wired up, or a forwarder executing arbitrary scripts lets a single lock cover many actions
+    or move the locked tokens. Some variants make the timelock unusable instead (same call cannot be queued
+    twice, ETH sent to it is stuck).
+  preconditions:
+  - A timelock/delay is part of the trust model for privileged operations.
+  - Its parameters or roles are mutable or have defaults.
+  code_signals:
+  - setDelay / setGovernor guarded by onlyRole(GOVERNOR) rather than msg.sender == address(this)
+  - modifier timeLockUpgrade() { if (timeLockPeriod == 0) { _; return; } ... }
+  - setTimeLock never called in deployment scripts
+  - _setupDelayForRenouncingOwnership never invoked
+  - txHash = keccak256(targets, data) without eta
+  - forward(evmScript) on a lock-based forwarder
+  questions:
+  - >-
+    Which roles can change the delay, the admin or the governor, and must those calls themselves pass
+    through the delay?
+  - What is the deployed value of the delay, and does zero disable the protection?
+  - Does the code enforce the documented minimum delay?
+  - >-
+    Can an action executed through the timelock reach the timelock or its lock token to undo the protection?
+  invariant: >
+    Every privileged state change, including changes to the delay and the timelock's own roles, takes
+    effect no earlier than minDelay after being publicly queued.
+  false_positive_guards:
+  - Setters require msg.sender == address(this) (self-call via queued proposal).
+  - Deployment sets a non-zero delay and the zero-delay path is unreachable after init.
+  exploit_scenario: >
+    A compromised governor key calls Timelock.setGovernor(attacker) and then setDelay(0), both effective
+    immediately; the attacker grants itself the minter role and mints unlimited tokens with no delay for
+    users to exit.
+  poc_recipe:
+  - As the governor/admin, call the delay or role setter directly.
+  - Immediately execute a privileged action.
+  - Assert it succeeded without waiting the original delay.
+  fix: >
+    Make the timelock its own admin (setters callable only by address(this)), enforce a non-zero minimum
+    delay, include eta in the tx hash, and restrict script forwarders from calling the timelock or its
+    lock token.
+  protocol_types:
+  - governance
+  - dao
+  - any
+  examples:
+  - code4rena:2021-11-malt-findings:0:0:H-01
+  - x23:x23:13:3:TOB-SP-004
+  - x23:x23:27:17:specification-code-mismatch-for-assetproxyowner-timelock-period
+  - x23:x23:53:1:governance-delay-bypass-insufficient-access-controls
+  - x23:x23:33:10:timelock-spam-prevention-can-be-bypassed
+  - code4rena:2022-11-looksrare-findings:0:2:M-03
+  - code4rena:2021-08-yield-findings:0:6:M-02
+- id: TIM-16
+  name: Admin can change timing of an active lock, vesting or sale
+  severity: medium
+  root_cause: >
+    Owner setters for lock times, cliffs, sale finish or claim start, or unlock functions that ignore
+    expiry, remain callable after the schedule or sale has started. The owner can end a sale early and
+    sweep unsold tokens, unlock/lock arbitrary users, change cliffs promised in the tokenomics, or shorten
+    a public sale. This is centralization, but the dossier shows it rated high when it breaks published
+    guarantees.
+  preconditions:
+  - Timing parameters of user-facing schedules are mutable by a privileged role.
+  - No restriction that changes only apply before start or only in the user's favour.
+  code_signals:
+  - setFinishTimestamp / changeSaleTimes / setStartClaimTimestamp onlyOwner
+  - setCliffTime(round, time) onlyOwner
+  - extendLockTime / reduceLockTime / unlockToken(account) onlyOwner
+  - setStartTime callable after private sale end
+  questions:
+  - Which time parameters can a privileged role change after users have committed funds?
+  - Can a change shorten a lock or sale, or lengthen a lock, against users' interest?
+  - Are changes restricted to before start, or gated by a governance timelock?
+  invariant: >
+    Once a user commits funds under a schedule, the schedule's timing can only change in ways the user
+    agreed to.
+  false_positive_guards:
+  - Setters revert once the sale/schedule has started.
+  - Setters are behind a governance timelock with an exit window and documented as such.
+  exploit_scenario: >
+    During a token sale the owner calls setFinishTimestamp(now), ends the sale, withdraws unsold tokens
+    and leaves buyers waiting on a claim start the owner can also move.
+  poc_recipe:
+  - Start a sale/lock and commit funds as a user.
+  - As owner, call the timing setter to shorten or extend.
+  - Assert the user's expected unlock/claim is altered or unsold tokens are withdrawable early.
+  fix: >
+    Make timing immutable after start, or only allow changes in the user's favour, and route remaining
+    changes through a timelock.
+  protocol_types:
+  - token-sale
+  - vesting
+  - token
+  examples:
+  - x23:x23:111:0:owner-can-change-finishtimestamp
+  - x23:x23:458:1:owners-can-change-lock-time-after-creation
+  - x23:x23:458:5:owners-can-unlock-tokens-anytime
+  - x23:x23:622:12:highly-permissive-role-access-setclifftime
+  - x23:x23:1232:1:centralization-risks
+  - x23:x23:280:14:public-presale-period-can-be-shortened
+- id: TIM-17
+  name: Sale or claim phase window not enforced (missing end, precedence, wrong comparison)
+  severity: medium
+  root_cause: >
+    Phase checks for presale, public sale, claim or distribution do not implement the intended window:
+    the presale has no finish time and runs forever, a boolean expression without parentheses keeps the
+    presale active after the public sale starts, claims are gated only by start, reward vesting can be
+    started after endTime, or a start-time setter's require can never be satisfied.
+  preconditions:
+  - Access or pricing depends on which sale/claim phase is active.
+  - Phase activity is computed from stored timestamps in a boolean expression.
+  code_signals:
+  - presaleActive() returning block.timestamp >= presaleStart with no end
+  - a || b && c in isPreSaleActive
+  - claim gated by distributionStartBlock only
+  - fund/vest functions without require(block.timestamp <= endTime)
+  - require(_tradingStartTime > block.timestamp) on an uninitialised field
+  - >-
+    presale buy() credits tokens claimable immediately with no claim start / lock after the token is trading
+  questions:
+  - For each phase, are both the start and end checked?
+  - Is every compound time condition parenthesised as intended?
+  - Can an action from an earlier phase (presale price, allowlist) still execute in a later phase?
+  - >-
+    Once the token trades above the presale price, can anyone still buy at the fixed price and claim in
+    the same transaction?
+  invariant: >
+    At any time at most one sale/claim phase is active and its actions are only callable inside [start,
+    end).
+  false_positive_guards:
+  - Perpetual claiming is documented and intended.
+  - The end is enforced by a separate state flag flipped atomically when the next phase starts.
+  - presale closed or claim locked until after the sale ends
+  exploit_scenario: >
+    A mint contract has no presale finish. After the public sale begins, allowlisted users keep minting
+    at the discounted presale price (and presale signatures never expire), undercutting the public price.
+  poc_recipe:
+  - Warp past the intended end of the phase.
+  - Call the phase-gated function.
+  - Assert it still succeeds (or a valid start time cannot be set).
+  fix: >
+    Store explicit start and end per phase, use a single phase helper with half-open intervals, and parenthesise
+    compound conditions.
+  protocol_types:
+  - nft-mint
+  - token-sale
+  - airdrop
+  examples:
+  - x23:x23:572:14:high-2-data-consistency-presale-finish-missing
+  - x23:x23:490:4:wrong-pre-sale-detection-algorithm
+  - x23:x23:536:3:incorrect-allowlist-functionality
+  - x23:x23:97:24:rgt-claimable-after-distribution-ends
+  - code4rena:2022-05-aura-findings:0:9:M-09
+  - x23:x23:473:17:wrong-control-mechanism
+  - defihacklabs:20260605:AISOTHPresale
+  incidents:
+  - uid: defihacklabs:20260605:AISOTHPresale
+    note: >-
+      AISOTH presale remained open at a fixed price below market with instant claim, so a flash-swapped
+      buy-claim-sell drained ~30K USDT.
+- id: TIM-18
+  name: Caller-supplied or stale timestamp used as the current time
+  severity: high
+  root_cause: >
+    A function takes the reference time from calldata (actualTimestamp, listing.created, a signature's
+    timestamp) instead of block.timestamp, or only bounds it from one side. Callers pass a future time
+    to unlock vested tokens early, a past creation time to manipulate time-based fees/tax, or an old signed
+    price within the allowed bound.
+  preconditions:
+  - A time-dependent computation uses a timestamp parameter or struct field written from user input.
+  - The value is not forced to block.timestamp or bounded on both sides.
+  code_signals:
+  - releasable(id, actualTimestamp) public with user-provided time
+  - relist(CreateListing calldata) storing listing.created from input
+  - require(sig.timestamp <= deadline) with no lower bound
+  questions:
+  - >-
+    Does every 'now' used in time-based math come from block.timestamp, or can any of it come from user
+    input?
+  - If a timestamp is accepted from input or a signature, is it bounded both below and above?
+  - Is a creation/start timestamp stored from input instead of block.timestamp on create/relist?
+  invariant: >
+    Time-dependent entitlements are computed only from block.timestamp or from timestamps validated within
+    a tight window around it.
+  false_positive_guards:
+  - >-
+    The parameter is only used in a view function for off-chain previews and never in state-changing paths.
+  - The supplied timestamp is clamped to <= block.timestamp and >= the relevant start.
+  exploit_scenario: >
+    An NFT vesting contract exposes releasePerNFT(id, actualTimestamp). A holder passes a timestamp years
+    in the future and releases the whole allocation immediately.
+  poc_recipe:
+  - Create a schedule/listing.
+  - Call the function with a far-future or far-past timestamp argument.
+  - Assert released amount or fee differs from the block.timestamp-based value.
+  fix: >
+    Remove time parameters from state-changing functions and use block.timestamp; bound signed timestamps
+    on both sides.
+  protocol_types:
+  - vesting
+  - nft-marketplace
+  - perps
+  examples:
+  - x23:x23:955:18:time-manipulation-vulnerability-in-nft-release-function
+  - sherlock:2024-08-flayer-judging:0:3:H-4
+  - sherlock:2023-06-symmetrical-judging:0:0:H-1
+- id: TIM-19
+  name: Third party can trigger a claim/release that forfeits or misroutes the recipient's vesting
+  severity: high
+  root_cause: >
+    A claim, release or initialisation function for time-dependent entitlements is permissionless, and
+    calling it at a bad time harms the beneficiary: an early claim in a variable-claim airdrop forfeits
+    the unvested remainder, initialising an allocation snapshot before the user finished accruing locks
+    it low, a vesting wallet's beneficiary is an intermediate contract so anyone's release sends funds
+    where they are mis-accounted, or a sender withdraws to a recipient contract that cannot account for
+    it.
+  preconditions:
+  - The outcome of the claim depends on when it is called (forfeiture, snapshot, routing).
+  - The function accepts the beneficiary as a parameter or lacks msg.sender checks.
+  code_signals:
+  - claim(index, recipient, amount, proof) in a VCA/forfeiting airdrop
+  - initializeAllocation(user) public, one-time
+  - VestingWallet(beneficiary = upkeep contract)
+  - withdraw(streamId, to) callable by sender
+  questions:
+  - Does the amount the beneficiary ends up with depend on when claim/initialise is called?
+  - Who can call it for a given beneficiary?
+  - Where do released funds go, and does that address account for unsolicited inflows?
+  invariant: >
+    No third party can reduce a beneficiary's eventual entitlement by choosing when to trigger a time-dependent
+    claim.
+  false_positive_guards:
+  - >-
+    The claim is pure transfer of already-vested amounts with no forfeiture and funds go to the beneficiary.
+  - Only the beneficiary or an approved operator can call it.
+  exploit_scenario: >
+    In a variable-claim airdrop, claiming before vesting end pays only the unlocked percentage and forfeits
+    the rest. An attacker calls claim() for every recipient right after start, forfeiting most of each
+    allocation.
+  poc_recipe:
+  - Set up the airdrop/vesting with a recipient.
+  - From an unrelated address, call claim/initialise for the recipient early.
+  - Assert recipient's final total is lower than if they had claimed at end.
+  fix: >
+    Require msg.sender == recipient (or approval) for any claim whose outcome depends on timing, and set
+    the true beneficiary in vesting wallets.
+  protocol_types:
+  - airdrop
+  - vesting
+  - streaming
+  examples:
+  - >-
+    x23:x23:1766:0:anyone-can-prematurely-force-claim-merklevca-airdrops-for-all-recipients-causing-forfeiture-of-significant-airdrop-funds
+  - x23:x23:1520:7:premature-and-unauthorized-initialization-of-allocation-points
+  - code4rena:2024-01-salty-findings:0:0:H-01
+  - x23:x23:680:42:sender-withdraw-on-behalf-can-lead-to-lost-funds-when-nft-in-defi
+- id: TIM-20
+  name: Funds locked forever after a time window lapses (no expiry fallback)
+  severity: high
+  root_cause: >
+    Value is reserved for an action that is only possible inside a time window (exercise window, claim
+    window, promotion period, lock until a condition), and no code path releases it if the window passes
+    without the action: unexercised or zero-payoff options keep pool liquidity locked, unclaimed airdrop
+    tokens cannot be recovered, a backdated promotion can neither be claimed nor cancelled, and the creator's
+    escrow is lost.
+  preconditions:
+  - Liquidity or tokens are reserved at creation for a time-windowed action.
+  - Release happens only inside the action's success path.
+  code_signals:
+  - lockedToken += size on open, decreased only in exercise/payoff
+  - isPayoffAvailable requires payoff > 0 && now <= maturity + window
+  - recoverWrongToken excludes the airdrop token with no sweep after claim end
+  - cancelPromotion requires promotion not ended
+  questions:
+  - >-
+    For every reservation (locked liquidity, escrow), what releases it if the window expires unused or
+    the action is unprofitable?
+  - Is there a sweep/recovery for unclaimed tokens after the claim window, and who receives it?
+  - Can a creation parameter put the window entirely in the past?
+  invariant: >
+    Every reserved amount is eventually either paid out or released back, regardless of whether the time-windowed
+    action happens.
+  false_positive_guards:
+  - An expiry/settle function anyone can call releases reservations after the window.
+  - The protocol intentionally burns unclaimed tokens and documents it.
+  exploit_scenario: >
+    An options pool locks LP liquidity when an option is bought and only unlocks it in payoff(), which
+    requires a positive payoff inside the exercise window. Out-of-the-money options expire and the liquidity
+    is permanently locked, gradually freezing the whole pool.
+  poc_recipe:
+  - Create the reservation (buy an option, fund an airdrop, create a promotion).
+  - Warp past the window without performing the action (or with zero payoff).
+  - Assert no function can release the reserved amount.
+  fix: >
+    Add an expiry/settlement path that releases reservations after the window and a post-window sweep
+    of unclaimed funds to a defined recipient.
+  protocol_types:
+  - options
+  - airdrop
+  - rewards
+  - any
+  examples:
+  - pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:0:C-01
+  - pashov:team/md/Bio-security-review_2025-12-15.md:0:0:M-01
+  - code4rena:2021-12-pooltogether-findings:0:1:H-02
+  - x23:x23:232:4:qsp-5-tokens-can-potentially-get-locked-in-the-airdrop-contract

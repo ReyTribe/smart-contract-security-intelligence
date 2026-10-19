@@ -1,971 +1,1113 @@
 family: initialization-upgradeability
 version: 1
 summary: >
-  Bugs in how proxied, cloned or factory-deployed contracts get their initial
-  state and how they are upgraded: initializers that anyone can call (first or
-  again), implementations that can be taken over and destroyed, parent
-  initializers or constructor-only state that never reaches proxy storage,
-  storage layouts that shift between versions, and upgrade entry points that
-  are unauthorised, under-specified, unreachable or unvalidated. The recurring
-  failure is that the state the proxy actually runs on, or the code it
-  delegates to, is not what the deployer believes it is.
+  Bugs in how proxied, cloned or factory-deployed contracts get their initial state and how they are upgraded:
+  initializers that anyone can call (first or again), implementations that can be taken over and destroyed,
+  parent initializers or constructor-only state that never reaches proxy storage, storage layouts that
+  shift between versions, and upgrade entry points that are unauthorised, under-specified, unreachable
+  or unvalidated. The recurring failure is that the state the proxy actually runs on, or the code it delegates
+  to, is not what the deployer believes it is.
 specialist_brief: >
-  First build a deployment map: every proxy type in use (ERC1967/UUPS,
-  Transparent + ProxyAdmin, Beacon, ERC-1167 clones, clones-with-immutable-args,
-  Diamond/EIP-2535, custom delegatecall routers, plugin proxies), which
-  factory or script creates each instance, and whether deploy and initialize
-  happen in one transaction with fixed calldata. For every implementation,
-  list (1) its initializer(s) and their guard (initializer, reinitializer(n),
-  custom flag, sentinel value), who may call them, and whether the
-  implementation itself is locked (_disableInitializers / constructor
-  initializer); (2) every constructor and immutable assignment and whether
-  that state is supposed to live in proxy storage; (3) every inherited
-  upgradeable base and whether its __X_init is called, with onlyInitializing
-  rather than initializer on parent init functions; (4) the upgrade entry
-  point (_authorizeUpgrade, upgradeTo, diamondCut, ProxyAdmin, beacon
-  upgrade, module/plugin registration) and its access control, timelock
-  binding and target validation; (5) for upgrades of live systems, diff the
-  old and new storage layout (forge inspect storageLayout) including
-  namespaced slots and struct members, and list new variables that need a
-  migration/reinitializer. Then look for delegatecall paths an implementation
-  owner or attacker can reach (selfdestruct before Cancun, arbitrary execute).
-  Ignore bare "add __gap" / "use _disableInitializers" / "use upgradeable
-  imports" advice unless you can show a concrete broken state, takeover or
-  collision; report those at low severity. Business-logic bugs in functions
-  merely named init/upgrade (tier upgrades, card upgrades, strategy swaps)
-  belong to other specialists.
+  First build a deployment map: every proxy type in use (ERC1967/UUPS, Transparent + ProxyAdmin, Beacon,
+  ERC-1167 clones, clones-with-immutable-args, Diamond/EIP-2535, custom delegatecall routers, plugin proxies),
+  which factory or script creates each instance, and whether deploy and initialize happen in one transaction
+  with fixed calldata. For every implementation, list (1) its initializer(s) and their guard (initializer,
+  reinitializer(n), custom flag, sentinel value), who may call them, and whether the implementation itself
+  is locked (_disableInitializers / constructor initializer); (2) every constructor and immutable assignment
+  and whether that state is supposed to live in proxy storage; (3) every inherited upgradeable base and
+  whether its __X_init is called, with onlyInitializing rather than initializer on parent init functions;
+  (4) the upgrade entry point (_authorizeUpgrade, upgradeTo, diamondCut, ProxyAdmin, beacon upgrade, module/plugin
+  registration) and its access control, timelock binding and target validation; (5) for upgrades of live
+  systems, diff the old and new storage layout (forge inspect storageLayout) including namespaced slots
+  and struct members, and list new variables that need a migration/reinitializer. Then look for delegatecall
+  paths an implementation owner or attacker can reach (selfdestruct before Cancun, arbitrary execute).
+  Ignore bare "add __gap" / "use _disableInitializers" / "use upgradeable imports" advice unless you can
+  show a concrete broken state, takeover or collision; report those at low severity. Business-logic bugs
+  in functions merely named init/upgrade (tier upgrades, card upgrades, strategy swaps) belong to other
+  specialists.
 triggers:
-  - "initialize( / init( / initializer / reinitializer("
-  - "Initializable / _disableInitializers / onlyInitializing"
-  - "UUPSUpgradeable / _authorizeUpgrade / upgradeTo / upgradeToAndCall"
-  - "TransparentUpgradeableProxy / ProxyAdmin / ERC1967Proxy / BeaconProxy / UpgradeableBeacon"
-  - "Clones.clone / cloneDeterministic / LibClone / ClonesWithImmutableArgs"
-  - "diamondCut / IDiamondCut / LibDiamond / facet / selector => address"
-  - "delegatecall("
-  - "__gap / ERC7201 / keccak256(\"...storage...\") slot constants / StorageSlot"
-  - "@openzeppelin/contracts-upgradeable"
-  - "constructor in a contract that also has initialize()"
-  - "migrate( / initializeV2 / upgrade(uint256 toVersion"
+- initialize( / init( / initializer / reinitializer(
+- Initializable / _disableInitializers / onlyInitializing
+- UUPSUpgradeable / _authorizeUpgrade / upgradeTo / upgradeToAndCall
+- TransparentUpgradeableProxy / ProxyAdmin / ERC1967Proxy / BeaconProxy / UpgradeableBeacon
+- Clones.clone / cloneDeterministic / LibClone / ClonesWithImmutableArgs
+- diamondCut / IDiamondCut / LibDiamond / facet / selector => address
+- delegatecall(
+- __gap / ERC7201 / keccak256("...storage...") slot constants / StorageSlot
+- '@openzeppelin/contracts-upgradeable'
+- constructor in a contract that also has initialize()
+- migrate( / initializeV2 / upgrade(uint256 toVersion
 variants:
-  - id: UPG-01
-    name: Initializer callable by anyone or not executed atomically with deployment
-    severity: high
-    root_cause: >
-      The initialize/init function (or a first-caller-wins setter such as
-      setDependencies) has no caller restriction and is invoked in a separate
-      transaction from the proxy/clone deployment, or a factory forwards
-      caller-supplied initializer calldata. Whoever calls first sets owner,
-      admins, oracles, routers or token addresses; an attacker can front-run
-      the deployer, or a factory user can initialize with arbitrary values.
-    preconditions:
-      - The contract is deployed behind a proxy or as a clone and relies on initialize() for privileged state.
-      - Deployment and initialization are separate transactions (scripts, two-step factory functions), or the factory forwards untrusted init calldata.
-      - initialize() does not check msg.sender against a deployer/factory fixed at construction.
-    code_signals:
-      - "function initialize(...) external initializer with no onlyOwner/onlyFactory and parameters like owner/admin/_governance"
-      - "deploy scripts: new ERC1967Proxy(impl, \"\") followed by a separate proxy.initialize(...)"
-      - "factory createX() that clones but does not call initialize in the same function"
-      - "factory.call(accountAddress, userSuppliedInitializer)"
-      - "modifier that sets injector/owner on first call (if (injector == address(0)) injector = msg.sender)"
-      - "AccessControl grants DEFAULT_ADMIN_ROLE to msg.sender inside initialize"
-    questions:
-      - In the deployment script or factory, is initialize called in the same transaction as the proxy/clone creation, with calldata the attacker cannot influence?
-      - Does initialize() or any first-call setter assign roles to msg.sender or to a parameter without checking who is calling?
-      - If an attacker initializes first, can they keep a role (e.g. grant themselves, upgrade, then hand back ownership) while the deployer's later call still appears to succeed or is silently skipped?
-      - Can a factory user pass arbitrary initializer calldata that bypasses checks the intended initialize path performs?
-    invariant: >
-      Every deployed instance's privileged state is set exactly once, by the
-      intended deployer/factory, in the deployment transaction.
-    false_positive_guards:
-      - Proxy constructor receives initializer calldata (ERC1967Proxy(impl, data)) or the factory clones and initializes in one call with fixed arguments.
-      - initialize checks msg.sender == immutable deployer/factory set in the implementation constructor.
-      - A front-run only causes a revert/redeploy with no retained privilege (lower to low/medium griefing).
-    exploit_scenario: >
-      A wallet factory deploys a UUPS wallet proxy in one transaction and the
-      script calls initialize(owner) in the next. An attacker watching the
-      mempool calls initialize(attacker), upgrades the wallet to a malicious
-      implementation, then sets the controller back to the victim. The victim
-      uses the wallet normally; later the attacker calls a hidden function and
-      drains it.
-    poc_recipe:
-      - Reproduce the deployment flow (script or factory) in a Foundry test, deploying the proxy without init calldata.
-      - Before the deployer's initialize, vm.prank(attacker) and call initialize with attacker-chosen roles.
-      - Show the deployer's initialize then reverts or is skipped, and the attacker holds owner/admin (or upgraded the implementation).
-      - Use the privilege to move funds or change critical config and assert the effect.
-    fix: >
-      Pass initializer calldata to the proxy constructor or initialize inside
-      the factory function with fixed arguments; restrict initialize to the
-      deployer/factory; never let first-caller-wins logic assign privileges.
-    protocol_types: [any, account-abstraction, bridge, governance]
-    examples:
-      - "pashov:team/md/HYTOPIAWallet-security-review.md:0:2:H-03"
-      - "code4rena:2021-08-notional-findings:0:7:H-08"
-      - "x23:x23:90:9:initialization-functions-can-be-front-run"
-      - "x23:x23:280:7:initialization-with-multiple-owners-can-be-front-run"
-      - "x23:x23:516:9:qsp-3-anyone-can-call-initialize"
-      - "shieldify:Lido-CSM-Security-Review.md:0:0:M-01"
-      - "pashov:solo/md/veTenet-security-review.md:0:0:C-01"
-      - "pashov:team/md/Clave-security-review_2024-11-02.md:0:5:M-05"
-      - "x23:x23:774:23:f-2023-0449-access-control-violation-race-conditions-high"
-      - "x23:x23:1167:39:unprotected-storage-allows-compromise-during-deployment"
+- id: UPG-01
+  name: Initializer callable by anyone or not executed atomically with deployment
+  severity: high
+  root_cause: >
+    The initialize/init function (or a first-caller-wins setter such as setDependencies) has no caller
+    restriction and is invoked in a separate transaction from the proxy/clone deployment, or a factory
+    forwards caller-supplied initializer calldata. Whoever calls first sets owner, admins, oracles, routers
+    or token addresses; an attacker can front-run the deployer, or a factory user can initialize with
+    arbitrary values.
+  preconditions:
+  - >-
+    The contract is deployed behind a proxy or as a clone and relies on initialize() for privileged state.
+  - >-
+    Deployment and initialization are separate transactions (scripts, two-step factory functions), or
+    the factory forwards untrusted init calldata.
+  - initialize() does not check msg.sender against a deployer/factory fixed at construction.
+  code_signals:
+  - >-
+    function initialize(...) external initializer with no onlyOwner/onlyFactory and parameters like owner/admin/_governance
+  - 'deploy scripts: new ERC1967Proxy(impl, "") followed by a separate proxy.initialize(...)'
+  - factory createX() that clones but does not call initialize in the same function
+  - factory.call(accountAddress, userSuppliedInitializer)
+  - modifier that sets injector/owner on first call (if (injector == address(0)) injector = msg.sender)
+  - AccessControl grants DEFAULT_ADMIN_ROLE to msg.sender inside initialize
+  - >-
+    proxy whose implementation is a non-EVM (Arbitrum Stylus/Rust) contract with an initialize(...) entry
+    point that stores module/logic addresses
+  - >-
+    initialize(address injectedLogic, verifier, hasher, transferExecutor, ..., owner) where later entry
+    points delegatecall the stored logic addresses
+  questions:
+  - >-
+    In the deployment script or factory, is initialize called in the same transaction as the proxy/clone
+    creation, with calldata the attacker cannot influence?
+  - >-
+    Does initialize() or any first-call setter assign roles to msg.sender or to a parameter without checking
+    who is calling?
+  - >-
+    If an attacker initializes first, can they keep a role (e.g. grant themselves, upgrade, then hand
+    back ownership) while the deployer's later call still appears to succeed or is silently skipped?
+  - >-
+    Can a factory user pass arbitrary initializer calldata that bypasses checks the intended initialize
+    path performs?
+  - >-
+    Was initialize called in the same transaction as proxy deployment or upgrade, and does the initializer
+    guard live in proxy storage (not implementation storage) for Stylus/Vyper/custom implementations?
+  - >-
+    Which stored addresses set by the initializer are later delegatecalled, so that re-initialisation
+    equals arbitrary code execution in the proxy's storage context?
+  invariant: >
+    Every deployed instance's privileged state is set exactly once, by the intended deployer/factory,
+    in the deployment transaction.
+  false_positive_guards:
+  - >-
+    Proxy constructor receives initializer calldata (ERC1967Proxy(impl, data)) or the factory clones and
+    initializes in one call with fixed arguments.
+  - initialize checks msg.sender == immutable deployer/factory set in the implementation constructor.
+  - A front-run only causes a revert/redeploy with no retained privilege (lower to low/medium griefing).
+  exploit_scenario: >
+    A wallet factory deploys a UUPS wallet proxy in one transaction and the script calls initialize(owner)
+    in the next. An attacker watching the mempool calls initialize(attacker), upgrades the wallet to a
+    malicious implementation, then sets the controller back to the victim. The victim uses the wallet
+    normally; later the attacker calls a hidden function and drains it.
+  poc_recipe:
+  - >-
+    Reproduce the deployment flow (script or factory) in a Foundry test, deploying the proxy without init
+    calldata.
+  - Before the deployer's initialize, vm.prank(attacker) and call initialize with attacker-chosen roles.
+  - >-
+    Show the deployer's initialize then reverts or is skipped, and the attacker holds owner/admin (or
+    upgraded the implementation).
+  - Use the privilege to move funds or change critical config and assert the effect.
+  fix: >
+    Pass initializer calldata to the proxy constructor or initialize inside the factory function with
+    fixed arguments; restrict initialize to the deployer/factory; never let first-caller-wins logic assign
+    privileges.
+  protocol_types:
+  - any
+  - account-abstraction
+  - bridge
+  - governance
+  examples:
+  - pashov:team/md/HYTOPIAWallet-security-review.md:0:2:H-03
+  - code4rena:2021-08-notional-findings:0:7:H-08
+  - x23:x23:90:9:initialization-functions-can-be-front-run
+  - x23:x23:280:7:initialization-with-multiple-owners-can-be-front-run
+  - x23:x23:516:9:qsp-3-anyone-can-call-initialize
+  - shieldify:Lido-CSM-Security-Review.md:0:0:M-01
+  - pashov:solo/md/veTenet-security-review.md:0:0:C-01
+  - pashov:team/md/Clave-security-review_2024-11-02.md:0:5:M-05
+  - x23:x23:774:23:f-2023-0449-access-control-violation-race-conditions-high
+  - x23:x23:1167:39:unprotected-storage-allows-compromise-during-deployment
+  - defihacklabs:20260510:Renegade
+  incidents:
+  - uid: defihacklabs:20260510:Renegade
+    note: >-
+      The proxy's initializer was still callable, and the addresses it stores are later delegatecalled,
+      so re-initialisation gave arbitrary code execution in the proxy context and all held tokens were
+      lost (~$209k).
+- id: UPG-02
+  name: Initializer can be re-run (missing or bypassable one-time guard)
+  severity: high
+  root_cause: >
+    The initializer has no one-time guard, sets a flag but never checks it, or uses a sentinel that a
+    caller can keep in its "uninitialized" state (a parameter that may be zero, a counter that stays below
+    a limit, an address that may be passed as 0). A second call overwrites owner, routers, tokens or config,
+    typically by anyone.
+  preconditions:
+  - initialize/init is external/public and writes privileged or economic state.
+  - The guard is absent, or derived from a value the initializer itself sets from caller input.
+  code_signals:
+  - initialize() without initializer modifier and without require(!initialized)
+  - initialized = true; written but never read
+  - 'guard on a parameter: if (_store != address(0)) / require(startBoost == 0)'
+  - require(total <= N) where total is incremented per call
+  - init_if_needed (Anchor) on a config account
+  - initLPP/init-style per-id function that does not check the id already exists
+  - >-
+    initializeAccount() gates external callers only on a transient Initializable flag (tload(INIT_SLOT))
+    with NO 'already initialized' guard; it delegatecalls a caller-supplied bootstrap
+  - >-
+    the flag is set via tstore in the AccountProxy constructor; EIP-1153 transient storage is tx-scoped,
+    not frame-scoped, so it persists after CREATE returns
+  questions:
+  - >-
+    What storage read makes the second call to the initializer revert, and is it written unconditionally
+    on the first call?
+  - >-
+    Can the first caller pass a value (0, address(0), empty array) that leaves the guard unset while still
+    configuring the contract?
+  - Which privileged values does a second call overwrite, and who can make it?
+  - >-
+    For per-item init functions (proposal, market, clone), does init check the item does not already exist?
+  - >-
+    Is a one-time init guard stored in transient storage set during construction, so it stays set for
+    the rest of the transaction after the CREATE frame returns?
+  - Can init be re-called within the same tx with a malicious bootstrap/delegatecall target?
+  invariant: >
+    After the first successful initialization, no call can change the values set by the initializer except
+    via the dedicated access-controlled setters.
+  false_positive_guards:
+  - >-
+    OpenZeppelin initializer modifier is used on the outermost initializer and the proxy storage is not
+    shared with another Initializable layout.
+  - >-
+    The only caller is a trusted owner and re-running is documented and harmless (still report low if
+    it can reset funds-relevant config).
+  - A persistent (non-transient) initialized flag is also set and checked, so the second call reverts.
+  exploit_scenario: >
+    A swap helper proxy's initialize sets router and permit2 and approves them for max WETH, but has no
+    guard. After deployment an attacker calls initialize again with a malicious router, which the contract
+    approves; all ETH/WETH later routed through the helper is pulled by the attacker.
+  poc_recipe:
+  - Deploy and initialize the contract as the protocol does.
+  - >-
+    From an attacker address, call initialize again with attacker-controlled addresses (or with the sentinel
+    value left unset first).
+  - Assert the call succeeds and privileged state now points to the attacker.
+  - Exercise a funds flow and assert assets reach the attacker.
+  fix: >
+    Use OpenZeppelin initializer (or a dedicated bool written first and checked), never derive the guard
+    from caller-controlled parameters, and check existence in per-item init functions.
+  protocol_types:
+  - any
+  examples:
+  - pashov:team/md/WishWish-security-review_2025-11-04.md:0:0:C-01
+  - x23:x23:624:23:requirements-violation-liquidator-initialize
+  - code4rena:2022-03-joyn-findings:0:3:H-04
+  - x23:x23:94:0:qsp-1-cloneable-wallet-can-be-re-initialized
+  - code4rena:2022-10-juicebox-findings:0:5:M-01
+  - code4rena:2022-05-backd-findings:0:17:M-16
+  - x23:x23:768:21:f-2023-0998
+  - code4rena:2024-07-optimism-findings:0:2:H-03
+  - code4rena:2022-10-holograph-findings:0:17:M-10
+  - code4rena:2022-06-canto-v2-findings:0:9:M-02
+  - defihacklabs:20260916:Startale
+  incidents:
+  - uid: defihacklabs:20260916:Startale
+    note: >-
+      In one tx, let the factory deploy and legitimately init a counterfactual account users pre-funded,
+      then call initializeAccount() a second time on it with a malicious bootstrap; the transient flag
+      is still set so the guard passes and the bootstrap delegatecall sweeps the account's tokens.
+- id: UPG-03
+  name: Unprotected reinitializer or migration entry point
+  severity: high
+  root_cause: >
+    A reinitializer(n), initializeV2, migrate(fromVersion) or initializeImplementation function exists
+    for a future or past upgrade but has no access control. Because the version counter is below n (fresh
+    deployment, or before the upgrade is executed), anyone can call it and run role assignment or legacy
+    migration branches.
+  preconditions:
+  - A function guarded only by reinitializer(n) or a version comparison is externally callable.
+  - >-
+    _initialized on the live proxy (or on a fresh deployment) is lower than n, or legacy fromVersion branches
+    still execute.
+  code_signals:
+  - function initializeV2(...) external reinitializer(2) with no onlyOwner/onlyRole
+  - reinitialize(uint64 fromVersion) public that dispatches to _migrate(fromVersion)
+  - VERSION constant different from the version written by initialize on fresh deployments
+  - initializeImplementation / completeUpgrade callable by anyone
+  - >-
+    contract registry exposes an UNPROTECTED initialize(uint256) (no access control) that can be re-run
+    to seize the manager role (acceptManager)
+  - >-
+    as manager, updateContract(impl, 'stealNFT(...)') registers attacker code as the body clones delegatecall
+    into
+  questions:
+  - >-
+    For each reinitializer(n), what is _getInitializedVersion() on every live proxy and on a freshly deployed
+    one, and who can call it?
+  - Do migration branches for old versions still run on contracts that never had those versions?
+  - Does the reinitializer grant roles or set addresses that control funds?
+  - >-
+    Is initialize()/a migration entry callable again by anyone to reset ownership/manager of a live contract?
+  - >-
+    Does becoming manager let the attacker register the delegate implementation that clones execute, with
+    no owner/approval checks in that body?
+  invariant: >
+    Only the upgrade authority can run version-n initialization, and only once, on proxies that are actually
+    being upgraded to version n.
+  false_positive_guards:
+  - >-
+    The reinitializer is called atomically via upgradeToAndCall by the authorised upgrader and the implementation
+    is never deployed standalone as a proxy target before that.
+  - The reinitializer has an onlyOwner/role check in addition to the version guard.
+  exploit_scenario: >
+    A vault's next version adds initializeRolesAndStorageVariables marked reinitializer(2) without a role
+    check. Once the new implementation is set (or on a fresh proxy at version 1), an attacker calls it,
+    grants themselves DEFAULT_ADMIN_ROLE and withdraws the vault's revenue.
+  poc_recipe:
+  - Deploy the proxy at the current version (or the new implementation via a fresh proxy).
+  - As an arbitrary address, call the reinitializer/migrate function.
+  - Assert attacker roles were granted or sensitive state mutated.
+  fix: >
+    Add access control to every reinitializer and migration function, call them via upgradeToAndCall,
+    and delete legacy migration branches that cannot apply.
+  protocol_types:
+  - any
+  examples:
+  - x23:x23:1910:2:unprotected-reinitializer-function
+  - x23:x23:1756:1:F-2025-9408
+  - x23:x23:44:41:unpredictable-behavior-due-to-front-running-or-bad-timing
+  - x23:x23:1629:9:fix-review-admin-can-reinitialize-config
+  - defihacklabs:20260826:EnjinCryptoItems
+  incidents:
+  - uid: defihacklabs:20260826:EnjinCryptoItems
+    note: >-
+      Call registry.initialize(1) then acceptManager() to become the registry manager, updateContract()
+      to install a malicious adapter body with no approval check, then drive the platform's item-transfer
+      and melt paths to pull arbitrary holders' items and melt them for their ENJ backing.
+- id: UPG-04
+  name: Implementation contract left initializable and destroyable via delegatecall
+  severity: high
+  root_cause: >
+    The logic contract behind proxies (UUPS, beacon, minimal proxies) is deployed without locking its
+    initializer. Anyone initializes it directly, becomes owner, and uses an upgradeToAndCall, execute
+    or module path that delegatecalls into a selfdestructing contract, deleting the implementation code
+    that every proxy depends on (pre-Cancun chains or contracts created in the same tx). Without a destructive
+    path the issue is only takeover of an unused instance (low).
+  preconditions:
+  - The implementation's initializer is callable on the implementation address itself.
+  - >-
+    The implementation exposes a delegatecall reachable by its owner (UUPS upgradeToAndCall, execute(delegatecall),
+    fallback handler, module) and SELFDESTRUCT still deletes code on the target chain.
+  code_signals:
+  - contract X is UUPSUpgradeable/Initializable with no constructor calling _disableInitializers()
+  - implementation used by Clones.clone or a beacon, with init() that sets owner
+  - execute(target, data, Operation.DelegateCall) / upgradeToAndCall reachable by owner
+  - constructor that grants privileges on the implementation (privileges[addr] = 1)
+  questions:
+  - >-
+    Can anyone call initialize (or does the constructor grant someone privileges) on the implementation
+    address?
+  - Once owner of the implementation, is there any path to delegatecall arbitrary code from it?
+  - Does the target chain still delete code on SELFDESTRUCT (pre-Dencun, or non-Ethereum EVMs)?
+  - >-
+    How many proxies or clones point to this single implementation, and are funds stuck if it disappears?
+  invariant: >
+    The implementation's code exists and is unchanged for the lifetime of every proxy pointing to it;
+    no account can gain privileges on the implementation itself.
+  false_positive_guards:
+  - >-
+    Constructor calls _disableInitializers() (or `constructor() initializer {}`) or sets owner to a burn
+    value.
+  - >-
+    No delegatecall/selfdestruct path exists from the implementation, and the chain has EIP-6780 semantics,
+    so report as low hygiene only.
+  - Transparent proxies with no upgrade logic in the implementation and no delegatecall (low).
+  exploit_scenario: >
+    A smart-account implementation shared by all wallet proxies has an unguarded init(). An attacker calls
+    init on the implementation, then execTransaction with a delegatecall to a contract whose fallback
+    selfdestructs. The implementation's code is deleted and every wallet proxy now delegates to an empty
+    address, freezing all user funds.
+  poc_recipe:
+  - >-
+    Fork or deploy the implementation and at least one proxy/clone as in production (use a pre-Cancun
+    EVM version if needed).
+  - Call initialize on the implementation address from the attacker.
+  - Delegatecall into a Destructor contract via the owner-only path and end the transaction.
+  - >-
+    In a later call, assert address(impl).code.length == 0 and that proxy calls revert or silently no-op.
+  fix: >
+    Lock implementations with _disableInitializers() in the constructor, avoid privileged constructors
+    in shared implementations, and enforce onlyProxy/notDelegated where appropriate.
+  protocol_types:
+  - account-abstraction
+  - vault
+  - any
+  examples:
+  - code4rena:2021-08-notional-findings:0:8:H-09
+  - code4rena:2023-01-biconomy-findings:0:0:H-01
+  - code4rena:2023-06-stader-findings:0:0:H-01
+  - code4rena:2022-07-fractional-findings:0:0:H-01
+  - x23:x23:545:0:anyone-can-destroy-morphos-implementation
+  - code4rena:2023-01-popcorn-findings:0:16:M-05
+  - code4rena:2023-05-ambire-findings:0:4:M-05
+  - x23:x23:1687:18:legacy-0017-72737145d93a
+  - x23:x23:1169:12:operatorrewardscollector-missing-call-to-oz-_disableinitializers
+- id: UPG-05
+  name: >-
+    Delegatecall target forgeable or arbitrary in a proxy/clone, enabling self-destruction or storage
+    hijack
+  severity: high
+  root_cause: >
+    A proxy or clone delegatecalls to an address taken from forgeable data (clones-with-immutable-args
+    read from calldata appended by the proxy, a user-supplied script/target) or to code that is not checked
+    to exist. An attacker calls the implementation directly with forged trailing args, or a user script
+    runs in the proxy context, and selfdestructs or rewrites storage; a delegatecall to an address without
+    code returns success and silently skips logic.
+  preconditions:
+  - >-
+    A delegatecall target is derived from calldata, immutable-args, or user input, or the target may lack
+    code.
+  - >-
+    The implementation can be invoked directly (not only through the proxy), or users can delegatecall
+    arbitrary scripts.
+  code_signals:
+  - _getArgAddress(...) / clone-with-immutable-args then .delegatecall(
+  - execute(address target, bytes data) payable -> target.delegatecall
+  - Proxy _delegate(impl) without impl.code.length check
+  - registry check currentProxy.owner() on a possibly destroyed proxy
+  questions:
+  - >-
+    Can the implementation be called directly with attacker-appended immutable args that change the delegatecall
+    target?
+  - >-
+    Which addresses can a user make the proxy delegatecall into, and can they selfdestruct or overwrite
+    the owner/implementation slot?
+  - >-
+    Is code existence checked before delegatecall, and what happens to callers if the target has no code?
+  - If a proxy is destroyed, can its owner deploy a new one, or does the registry brick them?
+  invariant: >
+    Delegatecall only reaches vetted code that exists, and no input can make shared implementation code
+    delegatecall into attacker code.
+  false_positive_guards:
+  - >-
+    The implementation reverts unless address(this) != __self (onlyDelegated) and the immutable args cannot
+    be forged through the proxy.
+  - Targets are restricted to an allowlist and checked for code.
+  exploit_scenario: >
+    Escrow clones delegatecall to a voting adaptor whose address is an immutable arg appended by the clone.
+    An attacker calls the shared implementation directly with forged trailing calldata naming a contract
+    that selfdestructs; the implementation is deleted and every escrow clone, with all vested tokens,
+    becomes unusable.
+  poc_recipe:
+  - Deploy the implementation and a clone as the factory does.
+  - >-
+    Call the implementation address directly with calldata plus forged appended args pointing to a Destructor.
+  - Assert the implementation code is gone and clone calls revert or no-op.
+  fix: >
+    Make implementation entry points onlyDelegated, never delegatecall to addresses derived from forgeable
+    data, allowlist script targets and check extcodesize before delegatecall.
+  protocol_types:
+  - vesting
+  - account-abstraction
+  - any
+  examples:
+  - sherlock:2024-01-rio-vesting-escrow-judging:0:0:H-1
+  - x23:x23:125:3:dsproxy-delegatecall-allows-proxy-self-destruction
+  - x23:x23:125:0:delegatecall-enables-arbitrary-code-execution-leading-to-fund-loss
+  - x23:x23:303:10:lack-of-contract-existence-check-on-delegatecall-will-result-in-unexpected-behavior
+  - code4rena:2022-08-mimo-findings:0:11:M-08
+- id: UPG-06
+  name: Upgrade entry point lacks access control (UUPS _authorizeUpgrade, diamondCut)
+  severity: critical
+  root_cause: >
+    In UUPS the implementation's _authorizeUpgrade is the only gate on upgradeTo/upgradeToAndCall; if
+    it is overridden without an owner/role check (or left empty), anyone can point the proxy at malicious
+    code. The same applies to a diamond that registers diamondCut without an owner check, or a custom
+    upgrade function without a modifier.
+  preconditions:
+  - The proxy is UUPS, a diamond, or has a custom upgrade function.
+  - The authorisation hook has no caller check, or the check can be satisfied by anyone.
+  code_signals:
+  - function _authorizeUpgrade(address) internal override {} (empty)
+  - _authorizeUpgrade with custom checks but no onlyOwner / onlyRole
+  - DiamondCutFacet.diamondCut.selector registered without LibDiamond.enforceIsContractOwner()
+  - upgradeTo / setImplementation external without modifier
+  questions:
+  - Which modifier or require restricts _authorizeUpgrade / diamondCut, and who satisfies it?
+  - Can an arbitrary account call upgradeToAndCall on the proxy in a test?
+  - >-
+    After an unauthorised upgrade, what can the attacker do (drain balances, selfdestruct the proxy, change
+    owner)?
+  invariant: 'Only the designated upgrade authority can change the implementation or facet set of a proxy.
 
-  - id: UPG-02
-    name: Initializer can be re-run (missing or bypassable one-time guard)
-    severity: high
-    root_cause: >
-      The initializer has no one-time guard, sets a flag but never checks it,
-      or uses a sentinel that a caller can keep in its "uninitialized" state
-      (a parameter that may be zero, a counter that stays below a limit, an
-      address that may be passed as 0). A second call overwrites owner,
-      routers, tokens or config, typically by anyone.
-    preconditions:
-      - initialize/init is external/public and writes privileged or economic state.
-      - The guard is absent, or derived from a value the initializer itself sets from caller input.
-    code_signals:
-      - "initialize() without initializer modifier and without require(!initialized)"
-      - "initialized = true; written but never read"
-      - "guard on a parameter: if (_store != address(0)) / require(startBoost == 0)"
-      - "require(total <= N) where total is incremented per call"
-      - "init_if_needed (Anchor) on a config account"
-      - "initLPP/init-style per-id function that does not check the id already exists"
-    questions:
-      - What storage read makes the second call to the initializer revert, and is it written unconditionally on the first call?
-      - Can the first caller pass a value (0, address(0), empty array) that leaves the guard unset while still configuring the contract?
-      - Which privileged values does a second call overwrite, and who can make it?
-      - For per-item init functions (proposal, market, clone), does init check the item does not already exist?
-    invariant: >
-      After the first successful initialization, no call can change the
-      values set by the initializer except via the dedicated access-controlled setters.
-    false_positive_guards:
-      - OpenZeppelin initializer modifier is used on the outermost initializer and the proxy storage is not shared with another Initializable layout.
-      - The only caller is a trusted owner and re-running is documented and harmless (still report low if it can reset funds-relevant config).
-    exploit_scenario: >
-      A swap helper proxy's initialize sets router and permit2 and approves
-      them for max WETH, but has no guard. After deployment an attacker calls
-      initialize again with a malicious router, which the contract approves;
-      all ETH/WETH later routed through the helper is pulled by the attacker.
-    poc_recipe:
-      - Deploy and initialize the contract as the protocol does.
-      - From an attacker address, call initialize again with attacker-controlled addresses (or with the sentinel value left unset first).
-      - Assert the call succeeds and privileged state now points to the attacker.
-      - Exercise a funds flow and assert assets reach the attacker.
-    fix: >
-      Use OpenZeppelin initializer (or a dedicated bool written first and
-      checked), never derive the guard from caller-controlled parameters, and
-      check existence in per-item init functions.
-    protocol_types: [any]
-    examples:
-      - "pashov:team/md/WishWish-security-review_2025-11-04.md:0:0:C-01"
-      - "x23:x23:624:23:requirements-violation-liquidator-initialize"
-      - "code4rena:2022-03-joyn-findings:0:3:H-04"
-      - "x23:x23:94:0:qsp-1-cloneable-wallet-can-be-re-initialized"
-      - "code4rena:2022-10-juicebox-findings:0:5:M-01"
-      - "code4rena:2022-05-backd-findings:0:17:M-16"
-      - "x23:x23:768:21:f-2023-0998"
-      - "code4rena:2024-07-optimism-findings:0:2:H-03"
-      - "code4rena:2022-10-holograph-findings:0:17:M-10"
-      - "code4rena:2022-06-canto-v2-findings:0:9:M-02"
+    '
+  false_positive_guards:
+  - _authorizeUpgrade carries onlyOwner/onlyRole and that owner is correctly initialized in the proxy.
+  - diamondCut is not registered as a selector (upgrades disabled) or is owner-gated in LibDiamond.
+  exploit_scenario: >
+    A UUPS pool overrides _authorizeUpgrade to verify only that the call is via delegatecall from a registered
+    proxy. Any user calls upgradeToAndCall(maliciousImpl, drain()) and transfers all pool reserves to
+    themselves.
+  poc_recipe:
+  - Deploy the proxy and implementation as in production.
+  - Deploy a malicious implementation with a drain function (and proxiableUUID if needed).
+  - From a random address call upgradeToAndCall(malicious, drainCalldata).
+  - Assert the implementation slot changed and funds moved to the attacker.
+  fix: 'Add onlyOwner/role checks to _authorizeUpgrade and diamondCut and test that non-admins revert.
 
-  - id: UPG-03
-    name: Unprotected reinitializer or migration entry point
-    severity: high
-    root_cause: >
-      A reinitializer(n), initializeV2, migrate(fromVersion) or
-      initializeImplementation function exists for a future or past upgrade
-      but has no access control. Because the version counter is below n
-      (fresh deployment, or before the upgrade is executed), anyone can call
-      it and run role assignment or legacy migration branches.
-    preconditions:
-      - A function guarded only by reinitializer(n) or a version comparison is externally callable.
-      - _initialized on the live proxy (or on a fresh deployment) is lower than n, or legacy fromVersion branches still execute.
-    code_signals:
-      - "function initializeV2(...) external reinitializer(2) with no onlyOwner/onlyRole"
-      - "reinitialize(uint64 fromVersion) public that dispatches to _migrate(fromVersion)"
-      - "VERSION constant different from the version written by initialize on fresh deployments"
-      - "initializeImplementation / completeUpgrade callable by anyone"
-    questions:
-      - For each reinitializer(n), what is _getInitializedVersion() on every live proxy and on a freshly deployed one, and who can call it?
-      - Do migration branches for old versions still run on contracts that never had those versions?
-      - Does the reinitializer grant roles or set addresses that control funds?
-    invariant: >
-      Only the upgrade authority can run version-n initialization, and only
-      once, on proxies that are actually being upgraded to version n.
-    false_positive_guards:
-      - The reinitializer is called atomically via upgradeToAndCall by the authorised upgrader and the implementation is never deployed standalone as a proxy target before that.
-      - The reinitializer has an onlyOwner/role check in addition to the version guard.
-    exploit_scenario: >
-      A vault's next version adds initializeRolesAndStorageVariables marked
-      reinitializer(2) without a role check. Once the new implementation is
-      set (or on a fresh proxy at version 1), an attacker calls it, grants
-      themselves DEFAULT_ADMIN_ROLE and withdraws the vault's revenue.
-    poc_recipe:
-      - Deploy the proxy at the current version (or the new implementation via a fresh proxy).
-      - As an arbitrary address, call the reinitializer/migrate function.
-      - Assert attacker roles were granted or sensitive state mutated.
-    fix: >
-      Add access control to every reinitializer and migration function, call
-      them via upgradeToAndCall, and delete legacy migration branches that
-      cannot apply.
-    protocol_types: [any]
-    examples:
-      - "x23:x23:1910:2:unprotected-reinitializer-function"
-      - "x23:x23:1756:1:F-2025-9408"
-      - "x23:x23:44:41:unpredictable-behavior-due-to-front-running-or-bad-timing"
-      - "x23:x23:1629:9:fix-review-admin-can-reinitialize-config"
+    '
+  protocol_types:
+  - any
+  examples:
+  - code4rena:2024-07-basin-findings:0:0:H-01
+  - x23:x23:1011:15:unprotected-upgrade-at-registry
+  - x23:x23:875:5:missing-access-control-in-uups-upgradable-pattern-leads-to-sockaccount-takeover
+  - x23:x23:992:24:legacy-0002-19d0f20bfe1c
+  - pashov:team/md/Burve-security-review_2025-01-29.md:0:2:C-03
+- id: UPG-07
+  name: Upgrade authorisation does not bind the full upgrade payload or leaks the upgrade authority
+  severity: high
+  root_cause: >
+    The upgrade is authorised (timelock proposal, approved hash, version choice) over only part of what
+    executes: the diamond cut but not the _init/_calldata delegatecall, the version but not caller-supplied
+    migration arguments. Or a forwarding function lets a less-privileged account call ProxyAdmin/owner
+    functions such as transferOwnership. The party executing the upgrade can run arbitrary code or seize
+    the admin.
+  preconditions:
+  - Upgrades go through a proposal/approval step or a forwarding helper.
+  - >-
+    Part of the executed payload (init address, calldata, migration args, called selector) is not covered
+    by the approval or by an allowlist.
+  code_signals:
+  - >-
+    proposal key = keccak256(abi.encode(_diamondCut)) while diamondCut(_diamondCut, _init, _calldata)
+    executes
+  - upgrade(uint256 toVersion, bytes calldata arguments) callable by a user/borrower
+  - walletAdminCall / adminCall forwarding arbitrary calldata to ProxyAdmin
+  questions:
+  - >-
+    Which fields of the upgrade call are hashed into the approved proposal, and which are chosen at execution
+    time?
+  - >-
+    Who can call the upgrade-with-arguments function, and can they pass migration arguments that change
+    balances, rates or owners?
+  - Can any forwarding helper reach ProxyAdmin.transferOwnership or changeProxyAdmin?
+  invariant: >
+    The code executed during an upgrade is exactly the code that was approved, and the upgrade authority
+    cannot be obtained through a forwarding path.
+  false_positive_guards:
+  - The approval hash covers cut, init and calldata, and the executor is the same multisig/timelock.
+  - Migration arguments are hardcoded or validated by the migrator.
+  exploit_scenario: >
+    A diamond's timelocked upgrade only hashes the facet cut. After the delay, the owner executes the
+    approved cut with an _init contract that delegatecalls a function transferring all ERC20 balances
+    held by the diamond to themselves, bypassing the community review window.
+  poc_recipe:
+  - Propose an innocuous cut and warp past the delay.
+  - Execute with the same cut but a malicious _init/_calldata (or attacker-chosen migration args).
+  - Assert arbitrary state changes or fund transfers occurred.
+  fix: >
+    Hash every execution parameter into the approval; hardcode or validate migration arguments; restrict
+    forwarded admin calls to an allowlist.
+  protocol_types:
+  - governance
+  - lending
+  - account-abstraction
+  - any
+  examples:
+  - code4rena:2022-06-connext-findings:0:7:M-02
+  - x23:x23:732:3:arbitrary-actions-can-be-executed-when-upgrading-the-diamond-pattern
+  - x23:x23:3094:2:borrower-can-choose-loan-migration-arguments-or-perform-a-noop-migration
+  - x23:x23:1131:7:ownership-of-proxyadmin-may-be-transferred-to-any-wallet
+- id: UPG-08
+  name: Upgrade path unreachable (wrong admin/owner wiring, clones, notDelegated, missing hook)
+  severity: medium
+  root_cause: >
+    The contract is meant to be upgradeable but no account can actually upgrade it: the owner is a contract
+    with no code path to call upgradeToAndCall, the factory's ProxyAdmin is not the proxy's real admin
+    (OZ v5 TransparentUpgradeableProxy creates its own ProxyAdmin), the instance is an ERC-1167 clone
+    or a directly constructed contract rather than a proxy, _authorizeUpgrade/initialize carry notDelegated,
+    the required hook is not implemented, or the intended force-upgrade authority has no function to do
+    it.
+  preconditions:
+  - The system relies on future upgrades (for fixes, emergency response or planned migrations).
+  - The admin/owner chain or proxy type does not permit calling the upgrade function.
+  code_signals:
+  - >-
+    new TransparentUpgradeableProxy(impl, address(proxyAdmin), data) with OZ >= 5 (creates a nested ProxyAdmin)
+  - initialize sets owner = address(moduleCore) and moduleCore has no upgrade call
+  - _authorizeUpgrade(...) internal override notDelegated / onlyProxy misuse
+  - Clones.clone(upgradeableImpl) for a UUPS/PluginUUPSUpgradeable contract
+  - upgradeable contract instantiated with new X(...) instead of behind a proxy
+  - abstract UUPS base without _authorizeUpgrade implemented in a vault
+  questions:
+  - >-
+    Trace the upgrade from the intended admin to the implementation slot write; does every hop exist and
+    succeed?
+  - Is the deployed instance actually a proxy whose implementation slot can change?
+  - If a privileged contract is the owner, which of its functions calls upgradeTo/upgradeToAndCall?
+  - For emergency/forced upgrades described in docs, is there a function the authority can call?
+  invariant: 'For every upgradeable instance, the designated authority can complete an upgrade in a test.
 
-  - id: UPG-04
-    name: Implementation contract left initializable and destroyable via delegatecall
-    severity: high
-    root_cause: >
-      The logic contract behind proxies (UUPS, beacon, minimal proxies) is
-      deployed without locking its initializer. Anyone initializes it
-      directly, becomes owner, and uses an upgradeToAndCall, execute or module
-      path that delegatecalls into a selfdestructing contract, deleting the
-      implementation code that every proxy depends on (pre-Cancun chains or
-      contracts created in the same tx). Without a destructive path the issue
-      is only takeover of an unused instance (low).
-    preconditions:
-      - The implementation's initializer is callable on the implementation address itself.
-      - The implementation exposes a delegatecall reachable by its owner (UUPS upgradeToAndCall, execute(delegatecall), fallback handler, module) and SELFDESTRUCT still deletes code on the target chain.
-    code_signals:
-      - "contract X is UUPSUpgradeable/Initializable with no constructor calling _disableInitializers()"
-      - "implementation used by Clones.clone or a beacon, with init() that sets owner"
-      - "execute(target, data, Operation.DelegateCall) / upgradeToAndCall reachable by owner"
-      - "constructor that grants privileges on the implementation (privileges[addr] = 1)"
-    questions:
-      - Can anyone call initialize (or does the constructor grant someone privileges) on the implementation address?
-      - Once owner of the implementation, is there any path to delegatecall arbitrary code from it?
-      - Does the target chain still delete code on SELFDESTRUCT (pre-Dencun, or non-Ethereum EVMs)?
-      - How many proxies or clones point to this single implementation, and are funds stuck if it disappears?
-    invariant: >
-      The implementation's code exists and is unchanged for the lifetime of
-      every proxy pointing to it; no account can gain privileges on the
-      implementation itself.
-    false_positive_guards:
-      - Constructor calls _disableInitializers() (or `constructor() initializer {}`) or sets owner to a burn value.
-      - No delegatecall/selfdestruct path exists from the implementation, and the chain has EIP-6780 semantics, so report as low hygiene only.
-      - Transparent proxies with no upgrade logic in the implementation and no delegatecall (low).
-    exploit_scenario: >
-      A smart-account implementation shared by all wallet proxies has an
-      unguarded init(). An attacker calls init on the implementation, then
-      execTransaction with a delegatecall to a contract whose fallback
-      selfdestructs. The implementation's code is deleted and every wallet
-      proxy now delegates to an empty address, freezing all user funds.
-    poc_recipe:
-      - Fork or deploy the implementation and at least one proxy/clone as in production (use a pre-Cancun EVM version if needed).
-      - Call initialize on the implementation address from the attacker.
-      - Delegatecall into a Destructor contract via the owner-only path and end the transaction.
-      - In a later call, assert address(impl).code.length == 0 and that proxy calls revert or silently no-op.
-    fix: >
-      Lock implementations with _disableInitializers() in the constructor,
-      avoid privileged constructors in shared implementations, and enforce
-      onlyProxy/notDelegated where appropriate.
-    protocol_types: [account-abstraction, vault, any]
-    examples:
-      - "code4rena:2021-08-notional-findings:0:8:H-09"
-      - "code4rena:2023-01-biconomy-findings:0:0:H-01"
-      - "code4rena:2023-06-stader-findings:0:0:H-01"
-      - "code4rena:2022-07-fractional-findings:0:0:H-01"
-      - "x23:x23:545:0:anyone-can-destroy-morphos-implementation"
-      - "code4rena:2023-01-popcorn-findings:0:16:M-05"
-      - "code4rena:2023-05-ambire-findings:0:4:M-05"
-      - "x23:x23:1687:18:legacy-0017-72737145d93a"
-      - "x23:x23:1169:12:operatorrewardscollector-missing-call-to-oz-_disableinitializers"
+    '
+  false_positive_guards:
+  - The protocol explicitly intends the contract to be immutable (then it is design, not a bug).
+  - A separate documented path (e.g. governance executor) can call the upgrade.
+  exploit_scenario: >
+    A factory deploys each membership token as an OZ v5 TransparentUpgradeableProxy passing its own ProxyAdmin
+    as initialOwner. The proxy creates a fresh ProxyAdmin owned by that ProxyAdmin; the factory's upgrade
+    calls are forwarded to the implementation and revert. When a bug is found, no membership contract
+    can be patched.
+  poc_recipe:
+  - Deploy via the production factory/script.
+  - >-
+    Attempt the upgrade from the intended admin account and assert it reverts or has no effect on the
+    ERC1967 implementation slot.
+  - Show there is no other account able to upgrade.
+  fix: >
+    Wire the real admin (EOA/multisig) as initialOwner, deploy ERC1967 proxies instead of clones, remove
+    notDelegated from proxy-context functions, and add the missing upgrade paths.
+  protocol_types:
+  - any
+  examples:
+  - sherlock:2024-08-cork-protocol-judging:0:11:M-1
+  - sherlock:2024-08-cork-protocol-judging:0:13:M-3
+  - x23:x23:1448:2:h-01-membershiperc1155-proxy-cannot-be-upgraded
+  - code4rena:2023-03-aragon-findings:0:1:M-02
+  - pashov:team/md/HypurrFi-security-review_2025-02-12.md:0:3:M-01
+  - sherlock:2022-09-notional-judging:0:19:M-15
+  - sherlock:2024-04-titles-judging:0:16:M-14
+  - code4rena:2024-03-zksync-findings:0:3:M-03
+- id: UPG-09
+  name: Constructor, immutable or non-upgradeable base state never reaches proxy storage
+  severity: high
+  root_cause: >
+    State is set in the implementation's constructor (directly or via non-upgradeable OZ bases such as
+    Ownable(msg.sender), AccessControlDefaultAdminRules, ERC20(name, symbol)), so it lives in the implementation's
+    storage, not the proxy's. Through the proxy, owner and governance are zero, onlyOwner functions are
+    unreachable and config is empty. Immutables instead are baked into code and shared by every proxy,
+    so per-instance values cannot differ and cannot be changed on upgrade.
+  preconditions:
+  - The contract is used behind a proxy/clone.
+  - >-
+    The constructor writes storage, or imports non-upgradeable bases with constructor logic, or uses immutables
+    that should be per-instance.
+  code_signals:
+  - contract X is Initializable, Ownable (from @openzeppelin/contracts, not -upgradeable)
+  - constructor(...) { governance = _gov; owner = msg.sender; }
+  - ERC20("Name","SYM") constructor in a proxied token
+  - >-
+    address public immutable registrar set in constructor of an upgradeable contract meant to be per-proxy
+  - initialize() present alongside a constructor that writes storage
+  questions:
+  - >-
+    For each storage write in a constructor (including inherited constructors), is that value read through
+    the proxy?
+  - Through the proxy, what does owner()/governance() return right after initialize?
+  - Are immutables meant to be per-instance or changeable on upgrade?
+  invariant: 'Every state variable the logic relies on is initialized in proxy storage by the initializer.
 
-  - id: UPG-05
-    name: Delegatecall target forgeable or arbitrary in a proxy/clone, enabling self-destruction or storage hijack
-    severity: high
-    root_cause: >
-      A proxy or clone delegatecalls to an address taken from forgeable data
-      (clones-with-immutable-args read from calldata appended by the proxy,
-      a user-supplied script/target) or to code that is not checked to exist.
-      An attacker calls the implementation directly with forged trailing
-      args, or a user script runs in the proxy context, and selfdestructs or
-      rewrites storage; a delegatecall to an address without code returns
-      success and silently skips logic.
-    preconditions:
-      - A delegatecall target is derived from calldata, immutable-args, or user input, or the target may lack code.
-      - The implementation can be invoked directly (not only through the proxy), or users can delegatecall arbitrary scripts.
-    code_signals:
-      - "_getArgAddress(...) / clone-with-immutable-args then .delegatecall("
-      - "execute(address target, bytes data) payable -> target.delegatecall"
-      - "Proxy _delegate(impl) without impl.code.length check"
-      - "registry check currentProxy.owner() on a possibly destroyed proxy"
-    questions:
-      - Can the implementation be called directly with attacker-appended immutable args that change the delegatecall target?
-      - Which addresses can a user make the proxy delegatecall into, and can they selfdestruct or overwrite the owner/implementation slot?
-      - Is code existence checked before delegatecall, and what happens to callers if the target has no code?
-      - If a proxy is destroyed, can its owner deploy a new one, or does the registry brick them?
-    invariant: >
-      Delegatecall only reaches vetted code that exists, and no input can
-      make shared implementation code delegatecall into attacker code.
-    false_positive_guards:
-      - The implementation reverts unless address(this) != __self (onlyDelegated) and the immutable args cannot be forged through the proxy.
-      - Targets are restricted to an allowlist and checked for code.
-    exploit_scenario: >
-      Escrow clones delegatecall to a voting adaptor whose address is an
-      immutable arg appended by the clone. An attacker calls the shared
-      implementation directly with forged trailing calldata naming a
-      contract that selfdestructs; the implementation is deleted and every
-      escrow clone, with all vested tokens, becomes unusable.
-    poc_recipe:
-      - Deploy the implementation and a clone as the factory does.
-      - Call the implementation address directly with calldata plus forged appended args pointing to a Destructor.
-      - Assert the implementation code is gone and clone calls revert or no-op.
-    fix: >
-      Make implementation entry points onlyDelegated, never delegatecall to
-      addresses derived from forgeable data, allowlist script targets and
-      check extcodesize before delegatecall.
-    protocol_types: [vesting, account-abstraction, any]
-    examples:
-      - "sherlock:2024-01-rio-vesting-escrow-judging:0:0:H-1"
-      - "x23:x23:125:3:dsproxy-delegatecall-allows-proxy-self-destruction"
-      - "x23:x23:125:0:delegatecall-enables-arbitrary-code-execution-leading-to-fund-loss"
-      - "x23:x23:303:10:lack-of-contract-existence-check-on-delegatecall-will-result-in-unexpected-behavior"
-      - "code4rena:2022-08-mimo-findings:0:11:M-08"
+    '
+  false_positive_guards:
+  - >-
+    The constructor only sets immutables that are truly global constants (or calls _disableInitializers()).
+  - The contract is not actually deployed behind a proxy.
+  exploit_scenario: >
+    A configurator deployed behind a proxy sets governance and the curve pool in its constructor. Through
+    the proxy both are zero; every governance-gated setter reverts and functions calling curvePool revert,
+    bricking the protocol until redeployment.
+  poc_recipe:
+  - Deploy the implementation and proxy exactly as the scripts do.
+  - Read owner/governance/config through the proxy and assert they are zero.
+  - Call an admin function as the intended admin and assert it reverts.
+  fix: >
+    Move constructor writes into initialize(), use the -upgradeable OZ variants with their __X_init calls,
+    and keep only true constants immutable.
+  protocol_types:
+  - any
+  examples:
+  - code4rena:2021-10-covalent-findings:0:0:H-01
+  - code4rena:2023-06-lybra-findings:0:3:H-04
+  - x23:x23:1153:3:inadequate-proxy-implementation-preventing-contract-upgrades
+  - x23:x23:1704:12:storage-variables-are-set-in-constructor-instead-of-in-initializer
+  - x23:x23:1761:3:use-of-constructor-in-upgradeable-contract
+  - x23:x23:2975:0:incorrect-implementation-of-upgradability-design
+  - x23:x23:2791:1:f-2023-1543-upgradeability-errors-high
+  - x23:x23:510:1:incompatible-with-proxies
+- id: UPG-10
+  name: Inherited upgradeable parent initializers not called
+  severity: medium
+  root_cause: >
+    The child initializer omits __Ownable_init, __AccessControl_init, __ReentrancyGuard_init, __EIP712_init/__Governor_init,
+    __ERC20Permit_init, __UUPSUpgradeable_init and similar, so the parent's storage keeps defaults: no
+    owner (onlyOwner bricked), empty EIP712 name/domain (signatures invalid or cross-domain), reentrancy
+    status 0, governor name unset.
+  preconditions:
+  - The contract inherits an upgradeable base with non-trivial init logic.
+  - The concrete initializer does not call that base's init (directly or through another parent).
+  code_signals:
+  - is OwnableUpgradeable but initialize() lacks __Ownable_init
+  - is ERC20PermitUpgradeable / EIP712Upgradeable but no __ERC20Permit_init / __EIP712_init
+  - GovernorUpgradeable without __Governor_init(name)
+  - ReentrancyGuardUpgradeable without __ReentrancyGuard_init
+  questions:
+  - For each upgradeable base in the linearised inheritance, where is its __X_init called?
+  - >-
+    What does the base's storage hold if init is skipped, and which functions depend on it (onlyOwner,
+    permit, castVoteBySig)?
+  - In OZ v5, does Ownable's zero owner make any admin path unreachable?
+  invariant: >
+    After initialize, every inherited base reports the same state as if it had been constructed normally
+    (owner set, domain separator correct).
+  false_positive_guards:
+  - >-
+    The base's init only sets values whose zero default is correct (e.g. ReentrancyGuard in OZ >= 4.9
+    treats 0 as not-entered; Pausable false). Report low.
+  - Ownership is set by _transferOwnership directly in the initializer.
+  exploit_scenario: >
+    A pool initializer forgets __Ownable_init; owner() is address(0). Every onlyOwner function (fee updates,
+    pausing, upgrades through an onlyOwner _authorizeUpgrade) is permanently unreachable, so a later bug
+    cannot be fixed and funds stay at risk.
+  poc_recipe:
+  - Deploy via proxy and call initialize as production does.
+  - Assert owner()/name()/DOMAIN_SEPARATOR or other base state is default.
+  - >-
+    Call the dependent function (admin setter, permit, signature vote) and assert it fails or validates
+    against the wrong domain.
+  fix: >
+    Call every parent __X_init (or __X_init_unchained) in the initializer and add a test asserting post-initialization
+    state of each base.
+  protocol_types:
+  - any
+  - governance
+  examples:
+  - code4rena:2023-08-arbitrum-findings:0:3:M-03
+  - sherlock:2024-04-teller-finance-judging:0:13:M-2
+  - pashov:team/md/Cove-security-review_2024-12-30.md:0:2:M-01
+  - x23:x23:746:44:upgradeability-issues-uninitialized-parents
+  - x23:x23:2916:19:m-04-fundsstoragelogic-initialize-missing-reentrancyguardupgradeable-initialization
+  - x23:x23:788:24:uninitialized-inheritance
+  - >-
+    x23:x23:1023:3:inconsistent-use-of-upgradeable-contracts-and-incomplete-initialization-in-marketplacepool
+  - x23:x23:152:23:qsp-30-uninitialized-inherited-contracts-and-state
+- id: UPG-11
+  name: Initializer modifier misused in the inheritance chain or vulnerable Initializable version
+  severity: medium
+  root_cause: >
+    A parent/base init function uses `initializer` instead of `onlyInitializing`, so the child's initializer
+    (also `initializer`) reverts when calling it (or, in some OZ versions, only one runs), making the
+    contract impossible to initialize or forcing an insecure workaround. Old OZ Initializable/UUPS versions
+    (< 4.4.1 / 4.3.2 UUPS) also allow reentrant initialization or implementation takeover.
+  preconditions:
+  - >-
+    An abstract/base contract exposes an init function marked initializer that is called from a child
+    initializer.
+  - Or the project pins an OZ upgradeable version with a known Initializable/UUPS advisory.
+  code_signals:
+  - function __Base_init(...) public initializer called from initialize() initializer
+  - parent initialize() public initializer, child initialize() initializer that calls super/parent init
+  - '@openzeppelin/contracts(-upgradeable) < 4.4.1 with Initializable; UUPSUpgradeable 4.1.0-4.3.1'
+  questions:
+  - Does any function marked initializer get called from inside another initializer?
+  - >-
+    Is the base init function public (callable separately by anyone) rather than internal onlyInitializing?
+  - >-
+    Which OZ version is installed (package.json/lib), and does it fall into a known Initializable/UUPS
+    advisory range?
+  invariant: >
+    The full initializer chain executes exactly once in one call and no piece of it can be called separately
+    afterwards.
+  false_positive_guards:
+  - >-
+    OZ 4.x before 4.4.1 nested initializer calls are allowed during construction only; verify behaviour
+    in a test before reporting.
+  - Base init is internal onlyInitializing.
+  exploit_scenario: >
+    A vesting base contract's __vesting_init is public initializer; the child's initialize (initializer)
+    calls it and reverts with InvalidInitialization, so the staking-vesting system cannot be deployed
+    through its proxy as designed.
+  poc_recipe:
+  - Deploy the child via a proxy and call its initialize.
+  - Assert it reverts (or that the base init can later be called directly by anyone).
+  fix: 'Mark base init functions internal onlyInitializing and upgrade OZ to a patched version.
 
-  - id: UPG-06
-    name: Upgrade entry point lacks access control (UUPS _authorizeUpgrade, diamondCut)
-    severity: critical
-    root_cause: >
-      In UUPS the implementation's _authorizeUpgrade is the only gate on
-      upgradeTo/upgradeToAndCall; if it is overridden without an owner/role
-      check (or left empty), anyone can point the proxy at malicious code. The
-      same applies to a diamond that registers diamondCut without an owner
-      check, or a custom upgrade function without a modifier.
-    preconditions:
-      - The proxy is UUPS, a diamond, or has a custom upgrade function.
-      - The authorisation hook has no caller check, or the check can be satisfied by anyone.
-    code_signals:
-      - "function _authorizeUpgrade(address) internal override {} (empty)"
-      - "_authorizeUpgrade with custom checks but no onlyOwner / onlyRole"
-      - "DiamondCutFacet.diamondCut.selector registered without LibDiamond.enforceIsContractOwner()"
-      - "upgradeTo / setImplementation external without modifier"
-    questions:
-      - Which modifier or require restricts _authorizeUpgrade / diamondCut, and who satisfies it?
-      - Can an arbitrary account call upgradeToAndCall on the proxy in a test?
-      - After an unauthorised upgrade, what can the attacker do (drain balances, selfdestruct the proxy, change owner)?
-    invariant: >
-      Only the designated upgrade authority can change the implementation or
-      facet set of a proxy.
-    false_positive_guards:
-      - _authorizeUpgrade carries onlyOwner/onlyRole and that owner is correctly initialized in the proxy.
-      - diamondCut is not registered as a selector (upgrades disabled) or is owner-gated in LibDiamond.
-    exploit_scenario: >
-      A UUPS pool overrides _authorizeUpgrade to verify only that the call is
-      via delegatecall from a registered proxy. Any user calls
-      upgradeToAndCall(maliciousImpl, drain()) and transfers all pool
-      reserves to themselves.
-    poc_recipe:
-      - Deploy the proxy and implementation as in production.
-      - Deploy a malicious implementation with a drain function (and proxiableUUID if needed).
-      - From a random address call upgradeToAndCall(malicious, drainCalldata).
-      - Assert the implementation slot changed and funds moved to the attacker.
-    fix: >
-      Add onlyOwner/role checks to _authorizeUpgrade and diamondCut and test
-      that non-admins revert.
-    protocol_types: [any]
-    examples:
-      - "code4rena:2024-07-basin-findings:0:0:H-01"
-      - "x23:x23:1011:15:unprotected-upgrade-at-registry"
-      - "x23:x23:875:5:missing-access-control-in-uups-upgradable-pattern-leads-to-sockaccount-takeover"
-      - "x23:x23:992:24:legacy-0002-19d0f20bfe1c"
-      - "pashov:team/md/Burve-security-review_2025-01-29.md:0:2:C-03"
+    '
+  protocol_types:
+  - any
+  examples:
+  - code4rena:2022-03-rolla-findings:0:2:H-03
+  - sherlock:2025-03-symm-io-stacking-judging:0:1:M-1
+  - sherlock:2024-10-axion-judging:0:8:M-5
+  - code4rena:2022-02-hubble-findings:0:0:H-01
+  - code4rena:2022-04-jpegd-findings:0:2:H-03
+  - sherlock:2023-07-kyber-swap-judging:0:0:M-1
+- id: UPG-12
+  name: Storage layout changed between implementation versions
+  severity: high
+  root_cause: >
+    The new implementation inserts, removes, reorders or resizes state variables or struct members ahead
+    of existing ones (or in a struct that sits before other storage, or in nested structs inside mappings),
+    so existing data is read from the wrong slots: roles disappear, mappings point to empty slots, and
+    new variables alias stale data. Migration helpers meant to convert layouts may not actually change
+    read/write paths, and repurposed gap slots may hold leftover values.
+  preconditions:
+  - A live proxy is being upgraded (or the protocol plans in-place upgrades of structs).
+  - >-
+    The variable/struct order or size in the new version differs from the old one before the end of used
+    storage.
+  code_signals:
+  - new state variable added between existing ones (not appended)
+  - struct with new fields inserted before a mapping in a storage struct
+  - storage struct containing nested structs that may grow
+  - removed variable without leaving a placeholder
+  - legacy variables replaced by __gap without zeroing them
+  - migrate() that writes a new layout while read()/store() still use the old one
+  questions:
+  - >-
+    Running forge inspect <Old> storageLayout and <New> storageLayout, do any existing labels change slot/offset/type?
+  - Do any new variables or __gap slots overlap slots that hold non-zero values on the live proxy?
+  - If a migration converts layout, do all readers and writers use the new layout after migration?
+  - Can any nested struct grow in future without shifting later members?
+  invariant: >
+    For every variable present in both versions, its slot, offset and type are identical, and newly used
+    slots are zero on the live proxy.
+  false_positive_guards:
+  - >-
+    Variables are only appended at the end (or inside ERC-7201 namespaces) and gap sizes were reduced
+    correspondingly.
+  - The change is in a contract with no deployed instance yet.
+  exploit_scenario: >
+    A diamond's AddressStore struct gains two address fields before the accessControl mapping. After the
+    upgrade, hasRole computes keys from the new slot and all existing roles read false; admin, keeper
+    and governance functions are locked until a corrective upgrade.
+  poc_recipe:
+  - Fork the live proxy (or deploy old impl and populate state).
+  - Upgrade to the new implementation via the real upgrade path.
+  - Read previously-set values (roles, balances, addresses) and assert they changed or became zero.
+  fix: >
+    Append-only layout changes, ERC-7201 namespaced storage, placeholders for removed variables, mappings
+    instead of nested structs, zero reclaimed slots in the reinitializer, and storage-layout diffing in
+    CI.
+  protocol_types:
+  - any
+  - derivatives
+  examples:
+  - pashov:team/md/GainsNetwork-security-review-February.md:0:2:H-01
+  - sherlock:2024-08-perennial-v2-update-3-judging:0:14:M-8
+  - x23:x23:2032:15:staking2-sol-storage-collision-in-updated-contracts-breaks-functions
+  - x23:x23:1765:16:potential-storage-collision-in-new-infraredberawithdrawor-contract
+  - sherlock:2024-08-perennial-v2-update-3-judging:0:16:M-10
+  - sherlock:2024-05-elfi-protocol-judging:0:50:M-18
+- id: UPG-13
+  name: Custom or namespaced storage slot miscomputed or colliding with proxy storage
+  severity: high
+  root_cause: >
+    Storage is placed manually: proxy admin/implementation variables in normal slots instead of EIP-1967
+    slots, hard-coded ERC-7201 constants that do not match the documented formula, hand-computed offsets
+    for packed structs (bytes32[2] counted as 64 bits), or raw sstore/sload of untyped keys. Two logical
+    variables share a slot and overwrite each other.
+  preconditions:
+  - >-
+    The code uses hard-coded slot constants, manual struct packing assumptions, or a proxy with its own
+    state variables.
+  code_signals:
+  - >-
+    bytes32 constant X_STORAGE_LOCATION = 0x... (verify against keccak256(abi.encode(uint256(keccak256("ns"))
+    - 1)) & ~0xff)
+  - proxy contract declaring address implementation; address admin; as normal state
+  - comments like '// 64 bits' next to bytes32[2]
+  - assembly { sstore(slot, v) } with string-derived keys of different types
+  - StorageUtils constants mapping storage structs to slot numbers
+  questions:
+  - Does each hard-coded slot constant equal the value computed from its documented formula?
+  - Do proxy-level variables occupy slots also used by the implementation's layout?
+  - Do manual slot/size calculations for structs match forge inspect output?
+  - Can the same raw key be written with one type and read as another?
+  invariant: 'Each logical variable owns a unique, correctly derived storage location.
 
-  - id: UPG-07
-    name: Upgrade authorisation does not bind the full upgrade payload or leaks the upgrade authority
-    severity: high
-    root_cause: >
-      The upgrade is authorised (timelock proposal, approved hash, version
-      choice) over only part of what executes: the diamond cut but not the
-      _init/_calldata delegatecall, the version but not caller-supplied
-      migration arguments. Or a forwarding function lets a less-privileged
-      account call ProxyAdmin/owner functions such as transferOwnership. The
-      party executing the upgrade can run arbitrary code or seize the admin.
-    preconditions:
-      - Upgrades go through a proposal/approval step or a forwarding helper.
-      - Part of the executed payload (init address, calldata, migration args, called selector) is not covered by the approval or by an allowlist.
-    code_signals:
-      - "proposal key = keccak256(abi.encode(_diamondCut)) while diamondCut(_diamondCut, _init, _calldata) executes"
-      - "upgrade(uint256 toVersion, bytes calldata arguments) callable by a user/borrower"
-      - "walletAdminCall / adminCall forwarding arbitrary calldata to ProxyAdmin"
-    questions:
-      - Which fields of the upgrade call are hashed into the approved proposal, and which are chosen at execution time?
-      - Who can call the upgrade-with-arguments function, and can they pass migration arguments that change balances, rates or owners?
-      - Can any forwarding helper reach ProxyAdmin.transferOwnership or changeProxyAdmin?
-    invariant: >
-      The code executed during an upgrade is exactly the code that was
-      approved, and the upgrade authority cannot be obtained through a
-      forwarding path.
-    false_positive_guards:
-      - The approval hash covers cut, init and calldata, and the executor is the same multisig/timelock.
-      - Migration arguments are hardcoded or validated by the migrator.
-    exploit_scenario: >
-      A diamond's timelocked upgrade only hashes the facet cut. After the
-      delay, the owner executes the approved cut with an _init contract that
-      delegatecalls a function transferring all ERC20 balances held by the
-      diamond to themselves, bypassing the community review window.
-    poc_recipe:
-      - Propose an innocuous cut and warp past the delay.
-      - Execute with the same cut but a malicious _init/_calldata (or attacker-chosen migration args).
-      - Assert arbitrary state changes or fund transfers occurred.
-    fix: >
-      Hash every execution parameter into the approval; hardcode or validate
-      migration arguments; restrict forwarded admin calls to an allowlist.
-    protocol_types: [governance, lending, account-abstraction, any]
-    examples:
-      - "code4rena:2022-06-connext-findings:0:7:M-02"
-      - "x23:x23:732:3:arbitrary-actions-can-be-executed-when-upgrading-the-diamond-pattern"
-      - "x23:x23:3094:2:borrower-can-choose-loan-migration-arguments-or-perform-a-noop-migration"
-      - "x23:x23:1131:7:ownership-of-proxyadmin-may-be-transferred-to-any-wallet"
+    '
+  false_positive_guards:
+  - >-
+    The proxy is OZ ERC1967/Transparent and the namespace constant matches the formula (verify with chisel).
+  exploit_scenario: >
+    A price-aggregator storage struct's size was computed assuming bytes32[2] takes 64 bits. Its real
+    end overlaps the next namespace used for OTC storage; writing job ids overwrites OTC configuration
+    and vice versa, corrupting trade settlement.
+  poc_recipe:
+  - Compute the expected slot with chisel or forge inspect and compare with the constant.
+  - Write a value through one variable and read the colliding one in a test, asserting it changed.
+  fix: >
+    Use EIP-1967 slots for proxy variables and ERC-7201 with constants generated and asserted in tests;
+    derive struct layouts from compiler output.
+  protocol_types:
+  - any
+  examples:
+  - pashov:team/md/GainsNetwork-security-review-July.md:0:0:H-01
+  - pashov:team/md/GainsNetwork-security-review-February.md:0:11:M-02
+  - x23:x23:1914:2:incorrect-storage-slot-hash-for-native_lbtc_storage_location
+  - code4rena:2022-03-joyn-findings:0:5:H-06
+  - x23:x23:235:1:TOB-ROCKET-002
+- id: UPG-14
+  name: Missing or mis-sized __gap in stateful upgradeable base contracts
+  severity: low
+  root_cause: >
+    In a multi-level inheritance tree behind a proxy, a base contract that declares state has no __gap
+    (or an inconsistently sized one). Adding a variable to that base in a future version shifts every
+    child variable. This is a latent risk, not a present exploit; it becomes real only when the planned
+    upgrade adds state to that base.
+  preconditions:
+  - The contract is upgradeable and has stateful parents that are expected to evolve.
+  - >-
+    At least one stateful parent lacks a gap while others in the tree have them, or gaps do not sum to
+    the documented budget.
+  code_signals:
+  - abstract contract Base { mapping(...) x; } with no uint256[N] private __gap in an upgradeable tree
+  - __gap sizes that do not account for packed variables or for variables removed/added
+  questions:
+  - >-
+    Which stateful parents lack a gap, and is there a pending or documented upgrade that adds state to
+    them?
+  - Do the gap sizes plus used slots equal the intended budget per contract?
+  - Is the project using ERC-7201 namespaces instead (which makes gaps unnecessary)?
+  invariant: >
+    Adding a variable to any base in a future version does not change the slot of any existing variable.
+  false_positive_guards:
+  - Bases are stateless, use ERC-7201 namespaced storage, or the contract will never be upgraded.
+  - No concrete upgrade adding state exists, so keep at low.
+  exploit_scenario: >
+    A vault inherits Pausable, Greenlistable and Blacklistable bases without gaps. A later version adds
+    a flag to Greenlistable; all vault variables after it shift by one slot and fee/receiver addresses
+    read garbage after the upgrade.
+  poc_recipe:
+  - Create V2 of the gap-less base with one extra variable.
+  - >-
+    Compare storageLayout of child V1 vs V2 and show existing variables moved; optionally upgrade a proxy
+    and read corrupted values.
+  fix: >
+    Add correctly sized __gap arrays to each stateful base or migrate to ERC-7201 namespaced storage;
+    validate with OZ upgrades plugin.
+  protocol_types:
+  - any
+  examples:
+  - sherlock:2024-08-midas-minter-redeemer-judging:0:3:M-4
+  - code4rena:2022-05-alchemix-findings:0:4:M-05
+  - code4rena:2022-05-rubicon-findings:0:16:M-07
+  - x23:x23:2733:2:TOB-MES-6
+  - x23:x23:620:9:storage-gap-variables-slightly-off-from-intended-size
+  - x23:x23:1782:10:inconsistent-use-of-the-gap-variable
+  - x23:x23:690:10:f-2023-0821-standard-violation
+- id: UPG-15
+  name: >-
+    Upgrade breaks continuity of live state (new state never initialized, changed keys, orphaned modules)
+  severity: high
+  root_cause: >
+    An upgrade assumes state that the live proxy does not have: new variables that only initialize() sets
+    (already consumed, so they stay zero), changed derivation of storage keys (hashes, ids) so pre-upgrade
+    records are not found, modules/policies replaced while old instances keep running or hold user positions,
+    or components upgraded asynchronously and talking across incompatible versions.
+  preconditions:
+  - >-
+    The system is live and the new version adds/moves variables, changes key derivation, or swaps modules.
+  - No reinitializer/migration sets the new state or translates old records.
+  code_signals:
+  - new variable assigned only in initialize() of an already-initialized proxy
+  - variable moved from contract A to contract B in an upgrade
+  - changed keccak256(...) input for a mapping key (relay hash, order id, position key)
+  - kernel/module replacement (executeAction upgrade) without migrating existing positions
+  - version-dependent cross-contract calls without version checks
+  questions:
+  - >-
+    For each variable introduced or moved by the upgrade, which function sets it on the live proxy, and
+    is it callable after initialization?
+  - >-
+    Does any mapping key derivation change, and can records written before the upgrade be found (or replayed)
+    after it?
+  - >-
+    When a module/policy is replaced, can positions created under the old one still be closed, and is
+    the old one deactivated?
+  - >-
+    Are cross-chain/cross-contract components upgraded atomically, and what happens while they run different
+    versions?
+  invariant: >
+    Every invariant that held over existing records before the upgrade still holds after it, and every
+    new variable has its intended value on live proxies.
+  false_positive_guards:
+  - A reinitializer called in upgradeToAndCall sets the new state.
+  - Keys are versioned and the new code checks both the old and new key.
+  exploit_scenario: >
+    A bridge changes its relay hash from hashing the whole relay struct to hashing only one field. Spoke
+    pools upgrade at different times, so the same deposit has two valid hashes; a relayer fills it once
+    on the old pool and once on the upgraded pool, and only one deposit backs both payouts.
+  poc_recipe:
+  - Create state under the old implementation (deposit, rental, withdrawal delay unset).
+  - Upgrade via the real path, including any reinitializer.
+  - >-
+    Show the new variable is zero / the old record is not found / the old position cannot be closed, and
+    exploit it (duplicate fill, no delay).
+  fix: >
+    Add access-controlled reinitializers or setters for new variables, keep key derivation stable (or
+    check both), migrate or wind down positions before module swaps, and enforce version compatibility.
+  protocol_types:
+  - bridge
+  - restaking
+  - nft
+  - any
+  examples:
+  - x23:x23:1656:6:withdrawaldelayblocks-cannot-be-initialised-after-m2-upgrade
+  - x23:x23:1727:2:duplicate-fill-execution
+  - code4rena:2024-01-renft-findings:0:13:M-07
+  - code4rena:2024-01-renft-findings:0:16:M-10
+  - x23:x23:530:38:upgradeable-contracts-can-be-working-with-older-versions
+  - x23:x23:152:23:qsp-30-uninitialized-inherited-contracts-and-state
+- id: UPG-16
+  name: Function selector clash or silent overwrite in diamond/plugin/router registries
+  severity: high
+  root_cause: >
+    Diamonds, plugin proxies and registries map 4-byte selectors (or resource selectors) to implementations.
+    Installing a facet/plugin without checking that a selector is unused lets a malicious or careless
+    addition override an existing function (including access-control or ownership functions); conversely
+    missing selectors leave functions unreachable.
+  preconditions:
+  - A selector => implementation mapping is written by install/register/cut functions.
+  - >-
+    The writer does not revert when the selector is already mapped, or registration is open to untrusted
+    parties.
+  code_signals:
+  - plugins[selector] = plugin inside a loop over plugin.methodList() without existence check
+  - register(selector, system) without checking registry[selector] == 0
+  - Replace action in diamondCut used by untrusted callers
+  - >-
+    selectors derived from a generic signature (keccak256("payload(...)")) shared by different behaviours
+  - facet selector arrays built by hand (missing a function)
+  questions:
+  - When a facet/plugin/system is registered, what happens if one of its selectors is already mapped?
+  - >-
+    Can an untrusted party register a component whose selector collides with an owner/admin function or
+    another namespace's resource?
+  - Are all external functions of each facet (and ERC-165 supportsInterface) included in the cut?
+  invariant: >
+    Every selector routes to exactly the implementation intended by the authority that registered it;
+    registration never silently replaces another component's selector.
+  false_positive_guards:
+  - Registration reverts on existing selectors and only the owner can replace.
+  - Collisions are only possible between components the same trusted owner installs and reviews.
+  exploit_scenario: >
+    A proxy allows the owner to install plugins listed by their methodList(). A malicious plugin, suggested
+    to users, declares a function whose selector collides with an existing plugin's onStreamWithdrawn
+    callback; once installed it silently replaces that handler and redirects withdrawn funds.
+  poc_recipe:
+  - >-
+    Find or brute-force a function signature colliding with a target selector (cast sig / selector mining).
+  - Install a plugin/facet containing it through the normal path.
+  - Call the original function and assert it now executes the attacker's code.
+  fix: >
+    Revert when a selector is already registered unless an explicit replace by the owner; derive resource
+    selectors from name and namespace; verify facet selector lists against the compiled ABI.
+  protocol_types:
+  - account-abstraction
+  - diamond
+  - any
+  examples:
+  - x23:x23:757:32:plugins-can-be-maliciously-overridden-by-colliding-signatures
+  - x23:x23:1445:9:resources-can-be-overwritten
+  - pashov:team/md/Burve-security-review_2025-01-29.md:0:10:M-04
+  - x23:x23:1915:25:potential-selector-clash-in-the-future
+- id: UPG-17
+  name: Upgrade target not validated (zero, EOA or codeless implementation)
+  severity: medium
+  root_cause: >
+    A custom upgradeTo/setImplementation/beacon upgrade accepts any address, including address(0), EOAs
+    or addresses without code. Because delegatecall to a codeless address succeeds, the proxy silently
+    stops executing logic (calls "succeed" without effect) or bricks, and funds held by the proxy become
+    stuck.
+  preconditions:
+  - >-
+    The project uses a custom proxy or upgrade function rather than OZ ERC1967Utils (which checks code.length).
+  code_signals:
+  - _upgradeTo(address newImpl) { require(newImpl != _implementation); _setImplementation(newImpl); }
+  - beacon/registry setImplementation without Address.isContract / code.length check
+  - missing proxiableUUID check when upgrading a UUPS proxy through a custom path
+  questions:
+  - Does the upgrade function check newImplementation.code.length > 0 (and proxiableUUID for UUPS)?
+  - >-
+    If upgraded to a codeless address, do calls revert or silently succeed, and can the proxy be recovered?
+  - >-
+    Is the same unvalidated address also used as a delegatecall target elsewhere (modules, beacons, fallback
+    handlers)?
+  invariant: 'The implementation address of every proxy always contains contract code that is upgrade-compatible.
 
-  - id: UPG-08
-    name: Upgrade path unreachable (wrong admin/owner wiring, clones, notDelegated, missing hook)
-    severity: medium
-    root_cause: >
-      The contract is meant to be upgradeable but no account can actually
-      upgrade it: the owner is a contract with no code path to call
-      upgradeToAndCall, the factory's ProxyAdmin is not the proxy's real admin
-      (OZ v5 TransparentUpgradeableProxy creates its own ProxyAdmin), the
-      instance is an ERC-1167 clone or a directly constructed contract rather
-      than a proxy, _authorizeUpgrade/initialize carry notDelegated, the
-      required hook is not implemented, or the intended force-upgrade
-      authority has no function to do it.
-    preconditions:
-      - The system relies on future upgrades (for fixes, emergency response or planned migrations).
-      - The admin/owner chain or proxy type does not permit calling the upgrade function.
-    code_signals:
-      - "new TransparentUpgradeableProxy(impl, address(proxyAdmin), data) with OZ >= 5 (creates a nested ProxyAdmin)"
-      - "initialize sets owner = address(moduleCore) and moduleCore has no upgrade call"
-      - "_authorizeUpgrade(...) internal override notDelegated / onlyProxy misuse"
-      - "Clones.clone(upgradeableImpl) for a UUPS/PluginUUPSUpgradeable contract"
-      - "upgradeable contract instantiated with new X(...) instead of behind a proxy"
-      - "abstract UUPS base without _authorizeUpgrade implemented in a vault"
-    questions:
-      - Trace the upgrade from the intended admin to the implementation slot write; does every hop exist and succeed?
-      - Is the deployed instance actually a proxy whose implementation slot can change?
-      - If a privileged contract is the owner, which of its functions calls upgradeTo/upgradeToAndCall?
-      - For emergency/forced upgrades described in docs, is there a function the authority can call?
-    invariant: >
-      For every upgradeable instance, the designated authority can complete
-      an upgrade in a test.
-    false_positive_guards:
-      - The protocol explicitly intends the contract to be immutable (then it is design, not a bug).
-      - A separate documented path (e.g. governance executor) can call the upgrade.
-    exploit_scenario: >
-      A factory deploys each membership token as an OZ v5
-      TransparentUpgradeableProxy passing its own ProxyAdmin as initialOwner.
-      The proxy creates a fresh ProxyAdmin owned by that ProxyAdmin; the
-      factory's upgrade calls are forwarded to the implementation and revert.
-      When a bug is found, no membership contract can be patched.
-    poc_recipe:
-      - Deploy via the production factory/script.
-      - Attempt the upgrade from the intended admin account and assert it reverts or has no effect on the ERC1967 implementation slot.
-      - Show there is no other account able to upgrade.
-    fix: >
-      Wire the real admin (EOA/multisig) as initialOwner, deploy ERC1967 proxies
-      instead of clones, remove notDelegated from proxy-context functions, and
-      add the missing upgrade paths.
-    protocol_types: [any]
-    examples:
-      - "sherlock:2024-08-cork-protocol-judging:0:11:M-1"
-      - "sherlock:2024-08-cork-protocol-judging:0:13:M-3"
-      - "x23:x23:1448:2:h-01-membershiperc1155-proxy-cannot-be-upgraded"
-      - "code4rena:2023-03-aragon-findings:0:1:M-02"
-      - "pashov:team/md/HypurrFi-security-review_2025-02-12.md:0:3:M-01"
-      - "sherlock:2022-09-notional-judging:0:19:M-15"
-      - "sherlock:2024-04-titles-judging:0:16:M-14"
-      - "code4rena:2024-03-zksync-findings:0:3:M-03"
-
-  - id: UPG-09
-    name: Constructor, immutable or non-upgradeable base state never reaches proxy storage
-    severity: high
-    root_cause: >
-      State is set in the implementation's constructor (directly or via
-      non-upgradeable OZ bases such as Ownable(msg.sender),
-      AccessControlDefaultAdminRules, ERC20(name, symbol)), so it lives in the
-      implementation's storage, not the proxy's. Through the proxy, owner and
-      governance are zero, onlyOwner functions are unreachable and config is
-      empty. Immutables instead are baked into code and shared by every proxy,
-      so per-instance values cannot differ and cannot be changed on upgrade.
-    preconditions:
-      - The contract is used behind a proxy/clone.
-      - The constructor writes storage, or imports non-upgradeable bases with constructor logic, or uses immutables that should be per-instance.
-    code_signals:
-      - "contract X is Initializable, Ownable (from @openzeppelin/contracts, not -upgradeable)"
-      - "constructor(...) { governance = _gov; owner = msg.sender; }"
-      - "ERC20(\"Name\",\"SYM\") constructor in a proxied token"
-      - "address public immutable registrar set in constructor of an upgradeable contract meant to be per-proxy"
-      - "initialize() present alongside a constructor that writes storage"
-    questions:
-      - For each storage write in a constructor (including inherited constructors), is that value read through the proxy?
-      - Through the proxy, what does owner()/governance() return right after initialize?
-      - Are immutables meant to be per-instance or changeable on upgrade?
-    invariant: >
-      Every state variable the logic relies on is initialized in proxy
-      storage by the initializer.
-    false_positive_guards:
-      - The constructor only sets immutables that are truly global constants (or calls _disableInitializers()).
-      - The contract is not actually deployed behind a proxy.
-    exploit_scenario: >
-      A configurator deployed behind a proxy sets governance and the curve
-      pool in its constructor. Through the proxy both are zero; every
-      governance-gated setter reverts and functions calling curvePool revert,
-      bricking the protocol until redeployment.
-    poc_recipe:
-      - Deploy the implementation and proxy exactly as the scripts do.
-      - Read owner/governance/config through the proxy and assert they are zero.
-      - Call an admin function as the intended admin and assert it reverts.
-    fix: >
-      Move constructor writes into initialize(), use the -upgradeable OZ
-      variants with their __X_init calls, and keep only true constants immutable.
-    protocol_types: [any]
-    examples:
-      - "code4rena:2021-10-covalent-findings:0:0:H-01"
-      - "code4rena:2023-06-lybra-findings:0:3:H-04"
-      - "x23:x23:1153:3:inadequate-proxy-implementation-preventing-contract-upgrades"
-      - "x23:x23:1704:12:storage-variables-are-set-in-constructor-instead-of-in-initializer"
-      - "x23:x23:1761:3:use-of-constructor-in-upgradeable-contract"
-      - "x23:x23:2975:0:incorrect-implementation-of-upgradability-design"
-      - "x23:x23:2791:1:f-2023-1543-upgradeability-errors-high"
-      - "x23:x23:510:1:incompatible-with-proxies"
-
-  - id: UPG-10
-    name: Inherited upgradeable parent initializers not called
-    severity: medium
-    root_cause: >
-      The child initializer omits __Ownable_init, __AccessControl_init,
-      __ReentrancyGuard_init, __EIP712_init/__Governor_init,
-      __ERC20Permit_init, __UUPSUpgradeable_init and similar, so the parent's
-      storage keeps defaults: no owner (onlyOwner bricked), empty EIP712
-      name/domain (signatures invalid or cross-domain), reentrancy status 0,
-      governor name unset.
-    preconditions:
-      - The contract inherits an upgradeable base with non-trivial init logic.
-      - The concrete initializer does not call that base's init (directly or through another parent).
-    code_signals:
-      - "is OwnableUpgradeable but initialize() lacks __Ownable_init"
-      - "is ERC20PermitUpgradeable / EIP712Upgradeable but no __ERC20Permit_init / __EIP712_init"
-      - "GovernorUpgradeable without __Governor_init(name)"
-      - "ReentrancyGuardUpgradeable without __ReentrancyGuard_init"
-    questions:
-      - For each upgradeable base in the linearised inheritance, where is its __X_init called?
-      - What does the base's storage hold if init is skipped, and which functions depend on it (onlyOwner, permit, castVoteBySig)?
-      - In OZ v5, does Ownable's zero owner make any admin path unreachable?
-    invariant: >
-      After initialize, every inherited base reports the same state as if it
-      had been constructed normally (owner set, domain separator correct).
-    false_positive_guards:
-      - The base's init only sets values whose zero default is correct (e.g. ReentrancyGuard in OZ >= 4.9 treats 0 as not-entered; Pausable false). Report low.
-      - Ownership is set by _transferOwnership directly in the initializer.
-    exploit_scenario: >
-      A pool initializer forgets __Ownable_init; owner() is address(0).
-      Every onlyOwner function (fee updates, pausing, upgrades through an
-      onlyOwner _authorizeUpgrade) is permanently unreachable, so a later bug
-      cannot be fixed and funds stay at risk.
-    poc_recipe:
-      - Deploy via proxy and call initialize as production does.
-      - Assert owner()/name()/DOMAIN_SEPARATOR or other base state is default.
-      - Call the dependent function (admin setter, permit, signature vote) and assert it fails or validates against the wrong domain.
-    fix: >
-      Call every parent __X_init (or __X_init_unchained) in the initializer and
-      add a test asserting post-initialization state of each base.
-    protocol_types: [any, governance]
-    examples:
-      - "code4rena:2023-08-arbitrum-findings:0:3:M-03"
-      - "sherlock:2024-04-teller-finance-judging:0:13:M-2"
-      - "pashov:team/md/Cove-security-review_2024-12-30.md:0:2:M-01"
-      - "x23:x23:746:44:upgradeability-issues-uninitialized-parents"
-      - "x23:x23:2916:19:m-04-fundsstoragelogic-initialize-missing-reentrancyguardupgradeable-initialization"
-      - "x23:x23:788:24:uninitialized-inheritance"
-      - "x23:x23:1023:3:inconsistent-use-of-upgradeable-contracts-and-incomplete-initialization-in-marketplacepool"
-      - "x23:x23:152:23:qsp-30-uninitialized-inherited-contracts-and-state"
-
-  - id: UPG-11
-    name: Initializer modifier misused in the inheritance chain or vulnerable Initializable version
-    severity: medium
-    root_cause: >
-      A parent/base init function uses `initializer` instead of
-      `onlyInitializing`, so the child's initializer (also `initializer`)
-      reverts when calling it (or, in some OZ versions, only one runs),
-      making the contract impossible to initialize or forcing an
-      insecure workaround. Old OZ Initializable/UUPS versions (< 4.4.1 /
-      4.3.2 UUPS) also allow reentrant initialization or implementation
-      takeover.
-    preconditions:
-      - An abstract/base contract exposes an init function marked initializer that is called from a child initializer.
-      - Or the project pins an OZ upgradeable version with a known Initializable/UUPS advisory.
-    code_signals:
-      - "function __Base_init(...) public initializer called from initialize() initializer"
-      - "parent initialize() public initializer, child initialize() initializer that calls super/parent init"
-      - "@openzeppelin/contracts(-upgradeable) < 4.4.1 with Initializable; UUPSUpgradeable 4.1.0-4.3.1"
-    questions:
-      - Does any function marked initializer get called from inside another initializer?
-      - Is the base init function public (callable separately by anyone) rather than internal onlyInitializing?
-      - Which OZ version is installed (package.json/lib), and does it fall into a known Initializable/UUPS advisory range?
-    invariant: >
-      The full initializer chain executes exactly once in one call and no
-      piece of it can be called separately afterwards.
-    false_positive_guards:
-      - OZ 4.x before 4.4.1 nested initializer calls are allowed during construction only; verify behaviour in a test before reporting.
-      - Base init is internal onlyInitializing.
-    exploit_scenario: >
-      A vesting base contract's __vesting_init is public initializer; the
-      child's initialize (initializer) calls it and reverts with
-      InvalidInitialization, so the staking-vesting system cannot be deployed
-      through its proxy as designed.
-    poc_recipe:
-      - Deploy the child via a proxy and call its initialize.
-      - Assert it reverts (or that the base init can later be called directly by anyone).
-    fix: >
-      Mark base init functions internal onlyInitializing and upgrade OZ to a
-      patched version.
-    protocol_types: [any]
-    examples:
-      - "code4rena:2022-03-rolla-findings:0:2:H-03"
-      - "sherlock:2025-03-symm-io-stacking-judging:0:1:M-1"
-      - "sherlock:2024-10-axion-judging:0:8:M-5"
-      - "code4rena:2022-02-hubble-findings:0:0:H-01"
-      - "code4rena:2022-04-jpegd-findings:0:2:H-03"
-      - "sherlock:2023-07-kyber-swap-judging:0:0:M-1"
-
-  - id: UPG-12
-    name: Storage layout changed between implementation versions
-    severity: high
-    root_cause: >
-      The new implementation inserts, removes, reorders or resizes state
-      variables or struct members ahead of existing ones (or in a struct that
-      sits before other storage, or in nested structs inside mappings), so
-      existing data is read from the wrong slots: roles disappear, mappings
-      point to empty slots, and new variables alias stale data. Migration
-      helpers meant to convert layouts may not actually change read/write
-      paths, and repurposed gap slots may hold leftover values.
-    preconditions:
-      - A live proxy is being upgraded (or the protocol plans in-place upgrades of structs).
-      - The variable/struct order or size in the new version differs from the old one before the end of used storage.
-    code_signals:
-      - "new state variable added between existing ones (not appended)"
-      - "struct with new fields inserted before a mapping in a storage struct"
-      - "storage struct containing nested structs that may grow"
-      - "removed variable without leaving a placeholder"
-      - "legacy variables replaced by __gap without zeroing them"
-      - "migrate() that writes a new layout while read()/store() still use the old one"
-    questions:
-      - Running forge inspect <Old> storageLayout and <New> storageLayout, do any existing labels change slot/offset/type?
-      - Do any new variables or __gap slots overlap slots that hold non-zero values on the live proxy?
-      - If a migration converts layout, do all readers and writers use the new layout after migration?
-      - Can any nested struct grow in future without shifting later members?
-    invariant: >
-      For every variable present in both versions, its slot, offset and type
-      are identical, and newly used slots are zero on the live proxy.
-    false_positive_guards:
-      - Variables are only appended at the end (or inside ERC-7201 namespaces) and gap sizes were reduced correspondingly.
-      - The change is in a contract with no deployed instance yet.
-    exploit_scenario: >
-      A diamond's AddressStore struct gains two address fields before the
-      accessControl mapping. After the upgrade, hasRole computes keys from
-      the new slot and all existing roles read false; admin, keeper and
-      governance functions are locked until a corrective upgrade.
-    poc_recipe:
-      - Fork the live proxy (or deploy old impl and populate state).
-      - Upgrade to the new implementation via the real upgrade path.
-      - Read previously-set values (roles, balances, addresses) and assert they changed or became zero.
-    fix: >
-      Append-only layout changes, ERC-7201 namespaced storage, placeholders
-      for removed variables, mappings instead of nested structs, zero
-      reclaimed slots in the reinitializer, and storage-layout diffing in CI.
-    protocol_types: [any, derivatives]
-    examples:
-      - "pashov:team/md/GainsNetwork-security-review-February.md:0:2:H-01"
-      - "sherlock:2024-08-perennial-v2-update-3-judging:0:14:M-8"
-      - "x23:x23:2032:15:staking2-sol-storage-collision-in-updated-contracts-breaks-functions"
-      - "x23:x23:1765:16:potential-storage-collision-in-new-infraredberawithdrawor-contract"
-      - "sherlock:2024-08-perennial-v2-update-3-judging:0:16:M-10"
-      - "sherlock:2024-05-elfi-protocol-judging:0:50:M-18"
-
-  - id: UPG-13
-    name: Custom or namespaced storage slot miscomputed or colliding with proxy storage
-    severity: high
-    root_cause: >
-      Storage is placed manually: proxy admin/implementation variables in
-      normal slots instead of EIP-1967 slots, hard-coded ERC-7201 constants
-      that do not match the documented formula, hand-computed offsets for
-      packed structs (bytes32[2] counted as 64 bits), or raw sstore/sload of
-      untyped keys. Two logical variables share a slot and overwrite each
-      other.
-    preconditions:
-      - The code uses hard-coded slot constants, manual struct packing assumptions, or a proxy with its own state variables.
-    code_signals:
-      - "bytes32 constant X_STORAGE_LOCATION = 0x... (verify against keccak256(abi.encode(uint256(keccak256(\"ns\")) - 1)) & ~0xff)"
-      - "proxy contract declaring address implementation; address admin; as normal state"
-      - "comments like '// 64 bits' next to bytes32[2]"
-      - "assembly { sstore(slot, v) } with string-derived keys of different types"
-      - "StorageUtils constants mapping storage structs to slot numbers"
-    questions:
-      - Does each hard-coded slot constant equal the value computed from its documented formula?
-      - Do proxy-level variables occupy slots also used by the implementation's layout?
-      - Do manual slot/size calculations for structs match forge inspect output?
-      - Can the same raw key be written with one type and read as another?
-    invariant: >
-      Each logical variable owns a unique, correctly derived storage location.
-    false_positive_guards:
-      - The proxy is OZ ERC1967/Transparent and the namespace constant matches the formula (verify with chisel).
-    exploit_scenario: >
-      A price-aggregator storage struct's size was computed assuming
-      bytes32[2] takes 64 bits. Its real end overlaps the next namespace used
-      for OTC storage; writing job ids overwrites OTC configuration and vice
-      versa, corrupting trade settlement.
-    poc_recipe:
-      - Compute the expected slot with chisel or forge inspect and compare with the constant.
-      - Write a value through one variable and read the colliding one in a test, asserting it changed.
-    fix: >
-      Use EIP-1967 slots for proxy variables and ERC-7201 with constants
-      generated and asserted in tests; derive struct layouts from compiler output.
-    protocol_types: [any]
-    examples:
-      - "pashov:team/md/GainsNetwork-security-review-July.md:0:0:H-01"
-      - "pashov:team/md/GainsNetwork-security-review-February.md:0:11:M-02"
-      - "x23:x23:1914:2:incorrect-storage-slot-hash-for-native_lbtc_storage_location"
-      - "code4rena:2022-03-joyn-findings:0:5:H-06"
-      - "x23:x23:235:1:TOB-ROCKET-002"
-
-  - id: UPG-14
-    name: Missing or mis-sized __gap in stateful upgradeable base contracts
-    severity: low
-    root_cause: >
-      In a multi-level inheritance tree behind a proxy, a base contract that
-      declares state has no __gap (or an inconsistently sized one). Adding a
-      variable to that base in a future version shifts every child variable.
-      This is a latent risk, not a present exploit; it becomes real only when
-      the planned upgrade adds state to that base.
-    preconditions:
-      - The contract is upgradeable and has stateful parents that are expected to evolve.
-      - At least one stateful parent lacks a gap while others in the tree have them, or gaps do not sum to the documented budget.
-    code_signals:
-      - "abstract contract Base { mapping(...) x; } with no uint256[N] private __gap in an upgradeable tree"
-      - "__gap sizes that do not account for packed variables or for variables removed/added"
-    questions:
-      - Which stateful parents lack a gap, and is there a pending or documented upgrade that adds state to them?
-      - Do the gap sizes plus used slots equal the intended budget per contract?
-      - Is the project using ERC-7201 namespaces instead (which makes gaps unnecessary)?
-    invariant: >
-      Adding a variable to any base in a future version does not change the
-      slot of any existing variable.
-    false_positive_guards:
-      - Bases are stateless, use ERC-7201 namespaced storage, or the contract will never be upgraded.
-      - No concrete upgrade adding state exists, so keep at low.
-    exploit_scenario: >
-      A vault inherits Pausable, Greenlistable and Blacklistable bases without
-      gaps. A later version adds a flag to Greenlistable; all vault variables
-      after it shift by one slot and fee/receiver addresses read garbage after
-      the upgrade.
-    poc_recipe:
-      - Create V2 of the gap-less base with one extra variable.
-      - Compare storageLayout of child V1 vs V2 and show existing variables moved; optionally upgrade a proxy and read corrupted values.
-    fix: >
-      Add correctly sized __gap arrays to each stateful base or migrate to
-      ERC-7201 namespaced storage; validate with OZ upgrades plugin.
-    protocol_types: [any]
-    examples:
-      - "sherlock:2024-08-midas-minter-redeemer-judging:0:3:M-4"
-      - "code4rena:2022-05-alchemix-findings:0:4:M-05"
-      - "code4rena:2022-05-rubicon-findings:0:16:M-07"
-      - "x23:x23:2733:2:TOB-MES-6"
-      - "x23:x23:620:9:storage-gap-variables-slightly-off-from-intended-size"
-      - "x23:x23:1782:10:inconsistent-use-of-the-gap-variable"
-      - "x23:x23:690:10:f-2023-0821-standard-violation"
-
-  - id: UPG-15
-    name: Upgrade breaks continuity of live state (new state never initialized, changed keys, orphaned modules)
-    severity: high
-    root_cause: >
-      An upgrade assumes state that the live proxy does not have: new
-      variables that only initialize() sets (already consumed, so they stay
-      zero), changed derivation of storage keys (hashes, ids) so pre-upgrade
-      records are not found, modules/policies replaced while old instances
-      keep running or hold user positions, or components upgraded
-      asynchronously and talking across incompatible versions.
-    preconditions:
-      - The system is live and the new version adds/moves variables, changes key derivation, or swaps modules.
-      - No reinitializer/migration sets the new state or translates old records.
-    code_signals:
-      - "new variable assigned only in initialize() of an already-initialized proxy"
-      - "variable moved from contract A to contract B in an upgrade"
-      - "changed keccak256(...) input for a mapping key (relay hash, order id, position key)"
-      - "kernel/module replacement (executeAction upgrade) without migrating existing positions"
-      - "version-dependent cross-contract calls without version checks"
-    questions:
-      - For each variable introduced or moved by the upgrade, which function sets it on the live proxy, and is it callable after initialization?
-      - Does any mapping key derivation change, and can records written before the upgrade be found (or replayed) after it?
-      - When a module/policy is replaced, can positions created under the old one still be closed, and is the old one deactivated?
-      - Are cross-chain/cross-contract components upgraded atomically, and what happens while they run different versions?
-    invariant: >
-      Every invariant that held over existing records before the upgrade still
-      holds after it, and every new variable has its intended value on live proxies.
-    false_positive_guards:
-      - A reinitializer called in upgradeToAndCall sets the new state.
-      - Keys are versioned and the new code checks both the old and new key.
-    exploit_scenario: >
-      A bridge changes its relay hash from hashing the whole relay struct to
-      hashing only one field. Spoke pools upgrade at different times, so the
-      same deposit has two valid hashes; a relayer fills it once on the old
-      pool and once on the upgraded pool, and only one deposit backs both payouts.
-    poc_recipe:
-      - Create state under the old implementation (deposit, rental, withdrawal delay unset).
-      - Upgrade via the real path, including any reinitializer.
-      - Show the new variable is zero / the old record is not found / the old position cannot be closed, and exploit it (duplicate fill, no delay).
-    fix: >
-      Add access-controlled reinitializers or setters for new variables,
-      keep key derivation stable (or check both), migrate or wind down
-      positions before module swaps, and enforce version compatibility.
-    protocol_types: [bridge, restaking, nft, any]
-    examples:
-      - "x23:x23:1656:6:withdrawaldelayblocks-cannot-be-initialised-after-m2-upgrade"
-      - "x23:x23:1727:2:duplicate-fill-execution"
-      - "code4rena:2024-01-renft-findings:0:13:M-07"
-      - "code4rena:2024-01-renft-findings:0:16:M-10"
-      - "x23:x23:530:38:upgradeable-contracts-can-be-working-with-older-versions"
-      - "x23:x23:152:23:qsp-30-uninitialized-inherited-contracts-and-state"
-
-  - id: UPG-16
-    name: Function selector clash or silent overwrite in diamond/plugin/router registries
-    severity: high
-    root_cause: >
-      Diamonds, plugin proxies and registries map 4-byte selectors (or
-      resource selectors) to implementations. Installing a facet/plugin
-      without checking that a selector is unused lets a malicious or careless
-      addition override an existing function (including access-control or
-      ownership functions); conversely missing selectors leave functions
-      unreachable.
-    preconditions:
-      - A selector => implementation mapping is written by install/register/cut functions.
-      - The writer does not revert when the selector is already mapped, or registration is open to untrusted parties.
-    code_signals:
-      - "plugins[selector] = plugin inside a loop over plugin.methodList() without existence check"
-      - "register(selector, system) without checking registry[selector] == 0"
-      - "Replace action in diamondCut used by untrusted callers"
-      - "selectors derived from a generic signature (keccak256(\"payload(...)\")) shared by different behaviours"
-      - "facet selector arrays built by hand (missing a function)"
-    questions:
-      - When a facet/plugin/system is registered, what happens if one of its selectors is already mapped?
-      - Can an untrusted party register a component whose selector collides with an owner/admin function or another namespace's resource?
-      - Are all external functions of each facet (and ERC-165 supportsInterface) included in the cut?
-    invariant: >
-      Every selector routes to exactly the implementation intended by the
-      authority that registered it; registration never silently replaces
-      another component's selector.
-    false_positive_guards:
-      - Registration reverts on existing selectors and only the owner can replace.
-      - Collisions are only possible between components the same trusted owner installs and reviews.
-    exploit_scenario: >
-      A proxy allows the owner to install plugins listed by their
-      methodList(). A malicious plugin, suggested to users, declares a
-      function whose selector collides with an existing plugin's
-      onStreamWithdrawn callback; once installed it silently replaces that
-      handler and redirects withdrawn funds.
-    poc_recipe:
-      - Find or brute-force a function signature colliding with a target selector (cast sig / selector mining).
-      - Install a plugin/facet containing it through the normal path.
-      - Call the original function and assert it now executes the attacker's code.
-    fix: >
-      Revert when a selector is already registered unless an explicit replace
-      by the owner; derive resource selectors from name and namespace; verify
-      facet selector lists against the compiled ABI.
-    protocol_types: [account-abstraction, diamond, any]
-    examples:
-      - "x23:x23:757:32:plugins-can-be-maliciously-overridden-by-colliding-signatures"
-      - "x23:x23:1445:9:resources-can-be-overwritten"
-      - "pashov:team/md/Burve-security-review_2025-01-29.md:0:10:M-04"
-      - "x23:x23:1915:25:potential-selector-clash-in-the-future"
-
-  - id: UPG-17
-    name: Upgrade target not validated (zero, EOA or codeless implementation)
-    severity: medium
-    root_cause: >
-      A custom upgradeTo/setImplementation/beacon upgrade accepts any address,
-      including address(0), EOAs or addresses without code. Because
-      delegatecall to a codeless address succeeds, the proxy silently stops
-      executing logic (calls "succeed" without effect) or bricks, and funds
-      held by the proxy become stuck.
-    preconditions:
-      - The project uses a custom proxy or upgrade function rather than OZ ERC1967Utils (which checks code.length).
-    code_signals:
-      - "_upgradeTo(address newImpl) { require(newImpl != _implementation); _setImplementation(newImpl); }"
-      - "beacon/registry setImplementation without Address.isContract / code.length check"
-      - "missing proxiableUUID check when upgrading a UUPS proxy through a custom path"
-    questions:
-      - Does the upgrade function check newImplementation.code.length > 0 (and proxiableUUID for UUPS)?
-      - If upgraded to a codeless address, do calls revert or silently succeed, and can the proxy be recovered?
-      - Is the same unvalidated address also used as a delegatecall target elsewhere (modules, beacons, fallback handlers)?
-    invariant: >
-      The implementation address of every proxy always contains contract code
-      that is upgrade-compatible.
-    false_positive_guards:
-      - Uses OZ ERC1967Utils/UpgradeableBeacon which revert on non-contracts.
-      - Upgrade is behind a timelock that verifies code off-chain (low).
-    exploit_scenario: >
-      An admin script mistakenly passes an EOA as new implementation. Every
-      user call to the proxy now returns success without running logic;
-      deposits sent with ETH are accepted and locked, and if the admin key is
-      lost the proxy cannot be repaired.
-    poc_recipe:
-      - Call the upgrade function with an EOA or address(0) as the authorised admin.
-      - Call a state-changing function through the proxy and assert it returns success but state is unchanged (or reverts permanently).
-    fix: >
-      Require code at the new implementation (and a matching proxiableUUID
-      for UUPS) before writing the implementation slot.
-    protocol_types: [any]
-    examples:
-      - "x23:x23:2458:8:ownedupgradeabilityproxy-sol-upgradeto-missing-implementation-validation"
-      - "x23:x23:303:10:lack-of-contract-existence-check-on-delegatecall-will-result-in-unexpected-behavior"
-      - "code4rena:2022-08-mimo-findings:0:11:M-08"
-
-  - id: UPG-18
-    name: Critical state never set during initialization (zero owner, fee recipient or config)
-    severity: medium
-    root_cause: >
-      The initializer or constructor omits a variable that later logic depends
-      on and no setter exists, or the initializer's own precondition can
-      never be satisfied. The variable stays at its zero default: owner
-      address(0) makes onlyOwner revert forever, fees go to address(0), a
-      per-generation/per-market config of 0 blocks minting, or the contract
-      cannot be initialized at all.
-    preconditions:
-      - A storage variable read in core flows is not written by initialize/constructor.
-      - No setter exists, or the setter is gated by a role that was also never set.
-    code_signals:
-      - "state variable read in modifiers or transfers but with no assignment (grep for '<var> =')"
-      - "_mint(protocolFeeAddress, fee) where protocolFeeAddress is never assigned"
-      - "onlyOwner functions in a contract whose initializer never sets owner"
-      - "initialize() require that can never be true (e.g. balanceOf(msg.sender) == totalSupply before tokens are sent)"
-      - "mapping only initialized for key 0 in the constructor"
-    questions:
-      - For each state variable, where is it written, and is that path reachable after deployment?
-      - If a value is left at zero, what does each consumer do (revert, send to address(0), skip a check)?
-      - Can the initializer's require conditions be satisfied in the documented deployment sequence?
-    invariant: >
-      After deployment and initialization, every variable that core functions
-      depend on holds a valid non-default value or has a reachable setter.
-    false_positive_guards:
-      - Zero is a valid documented default (e.g. fee disabled) and consumers handle it.
-      - The contract is a delegatecall-only logic contract whose variables live in the caller's storage.
-    exploit_scenario: >
-      A staking contract mints deposit fees to protocolFeeAddress, which is
-      never initialized and has no setter. Every deposit permanently burns
-      the fee portion of shares to address(0), and the protocol never
-      collects revenue.
-    poc_recipe:
-      - Deploy and initialize as in production.
-      - Read the variable and assert it is zero; show no setter path exists.
-      - Execute the dependent flow and assert funds are lost or the call reverts.
-    fix: >
-      Initialize every dependent variable in initialize with validation, and
-      provide access-controlled setters for values that may need to change.
-    protocol_types: [any]
-    examples:
-      - "pashov:team/md/Lucidly-security-review-June.md:0:0:C-01"
-      - "x23:x23:1532:5:lack-of-critical-variables-setup-result-in-denial-of-service"
-      - "code4rena:2024-02-ai-arena-findings:0:6:H-07"
-      - "code4rena:2022-06-canto-findings:0:5:H-06"
-      - "x23:x23:193:9:uninitialized-state-variable"
-      - "code4rena:2021-08-realitycards-findings:0:2:M-01"
+    '
+  false_positive_guards:
+  - Uses OZ ERC1967Utils/UpgradeableBeacon which revert on non-contracts.
+  - Upgrade is behind a timelock that verifies code off-chain (low).
+  exploit_scenario: >
+    An admin script mistakenly passes an EOA as new implementation. Every user call to the proxy now returns
+    success without running logic; deposits sent with ETH are accepted and locked, and if the admin key
+    is lost the proxy cannot be repaired.
+  poc_recipe:
+  - Call the upgrade function with an EOA or address(0) as the authorised admin.
+  - >-
+    Call a state-changing function through the proxy and assert it returns success but state is unchanged
+    (or reverts permanently).
+  fix: >
+    Require code at the new implementation (and a matching proxiableUUID for UUPS) before writing the
+    implementation slot.
+  protocol_types:
+  - any
+  examples:
+  - x23:x23:2458:8:ownedupgradeabilityproxy-sol-upgradeto-missing-implementation-validation
+  - x23:x23:303:10:lack-of-contract-existence-check-on-delegatecall-will-result-in-unexpected-behavior
+  - code4rena:2022-08-mimo-findings:0:11:M-08
+- id: UPG-18
+  name: Critical state never set during initialization (zero owner, fee recipient or config)
+  severity: medium
+  root_cause: >
+    The initializer or constructor omits a variable that later logic depends on and no setter exists,
+    or the initializer's own precondition can never be satisfied. The variable stays at its zero default:
+    owner address(0) makes onlyOwner revert forever, fees go to address(0), a per-generation/per-market
+    config of 0 blocks minting, or the contract cannot be initialized at all.
+  preconditions:
+  - A storage variable read in core flows is not written by initialize/constructor.
+  - No setter exists, or the setter is gated by a role that was also never set.
+  code_signals:
+  - state variable read in modifiers or transfers but with no assignment (grep for '<var> =')
+  - _mint(protocolFeeAddress, fee) where protocolFeeAddress is never assigned
+  - onlyOwner functions in a contract whose initializer never sets owner
+  - >-
+    initialize() require that can never be true (e.g. balanceOf(msg.sender) == totalSupply before tokens
+    are sent)
+  - mapping only initialized for key 0 in the constructor
+  questions:
+  - For each state variable, where is it written, and is that path reachable after deployment?
+  - If a value is left at zero, what does each consumer do (revert, send to address(0), skip a check)?
+  - Can the initializer's require conditions be satisfied in the documented deployment sequence?
+  invariant: >
+    After deployment and initialization, every variable that core functions depend on holds a valid non-default
+    value or has a reachable setter.
+  false_positive_guards:
+  - Zero is a valid documented default (e.g. fee disabled) and consumers handle it.
+  - The contract is a delegatecall-only logic contract whose variables live in the caller's storage.
+  exploit_scenario: >
+    A staking contract mints deposit fees to protocolFeeAddress, which is never initialized and has no
+    setter. Every deposit permanently burns the fee portion of shares to address(0), and the protocol
+    never collects revenue.
+  poc_recipe:
+  - Deploy and initialize as in production.
+  - Read the variable and assert it is zero; show no setter path exists.
+  - Execute the dependent flow and assert funds are lost or the call reverts.
+  fix: >
+    Initialize every dependent variable in initialize with validation, and provide access-controlled setters
+    for values that may need to change.
+  protocol_types:
+  - any
+  examples:
+  - pashov:team/md/Lucidly-security-review-June.md:0:0:C-01
+  - x23:x23:1532:5:lack-of-critical-variables-setup-result-in-denial-of-service
+  - code4rena:2024-02-ai-arena-findings:0:6:H-07
+  - code4rena:2022-06-canto-findings:0:5:H-06
+  - x23:x23:193:9:uninitialized-state-variable
+  - code4rena:2021-08-realitycards-findings:0:2:M-01

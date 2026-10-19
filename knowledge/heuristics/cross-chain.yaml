@@ -1,1124 +1,1267 @@
 family: cross-chain
 version: 1
 summary: >
-  Bugs in contracts that send or receive messages and value across chains:
-  LayerZero OApps/OFTs (lzReceive, lzCompose), CCIP receivers, CCTP, Axelar
-  and Wormhole integrations, native rollup bridges (Optimism/Arbitrum
-  messengers, retryable tickets, mailboxes) and bespoke validator bridges.
-  The recurring failure is that the two halves of a cross-chain operation
-  disagree: the receiver trusts a message it should not, a message runs more
-  than once or never, the destination fails without a path back, gas or fees
-  are miscounted, the payload is decoded differently than it was encoded, or
-  the token supply on all chains no longer matches what is locked.
+  Bugs in contracts that send or receive messages and value across chains: LayerZero OApps/OFTs (lzReceive,
+  lzCompose), CCIP receivers, CCTP, Axelar and Wormhole integrations, native rollup bridges (Optimism/Arbitrum
+  messengers, retryable tickets, mailboxes) and bespoke validator bridges. The recurring failure is that
+  the two halves of a cross-chain operation disagree: the receiver trusts a message it should not, a message
+  runs more than once or never, the destination fails without a path back, gas or fees are miscounted,
+  the payload is decoded differently than it was encoded, or the token supply on all chains no longer
+  matches what is locked.
 specialist_brief: >
-  First draw the message map: for every outbound call (endpoint.send, _lzSend,
-  ccipSend, depositForBurn, callContract, sendMessage, createRetryableTicket,
-  depositTransaction, bridge()/xcall) write down the payload encoding, the
-  destination chain and receiver, the gas limit and who chooses it, the
-  native fee and refund address, and what was locked/burned on the source.
-  For every inbound handler (lzReceive/_lzReceive, lzCompose, ccipReceive,
-  _execute, handle, onMessageInvocation, finalize*/relay*, onTokenBridged,
-  xReceive, receiveMessage) write down (1) how msg.sender is authenticated
-  as the transport, (2) how the remote chain and remote sender are checked,
-  (3) which storage write makes the message single-use, (4) the decoding,
-  which must mirror the encoding byte for byte, (5) what happens on revert
-  or out-of-gas, and whether there is a retry or refund that can actually
-  run. Then check the cross-chain invariants: total minted on all chains
-  <= total locked, in-flight amounts cleared on settlement, amounts converted
-  between local and shared decimals in every nested field, and recipients
-  that are explicitly provided rather than assumed to be msg.sender on the
-  other chain. Plain chain-id-less signature replay belongs to
-  signatures-and-proofs (SIG-05); a whole ordered channel jammed by one bad
-  message belongs to dos-griefing (DOS-07); report here only the
-  integration-specific root causes. Ignore generic "bridge is a trusted
-  third party" and "relayer may be offline" remarks.
+  First draw the message map: for every outbound call (endpoint.send, _lzSend, ccipSend, depositForBurn,
+  callContract, sendMessage, createRetryableTicket, depositTransaction, bridge()/xcall) write down the
+  payload encoding, the destination chain and receiver, the gas limit and who chooses it, the native fee
+  and refund address, and what was locked/burned on the source. For every inbound handler (lzReceive/_lzReceive,
+  lzCompose, ccipReceive, _execute, handle, onMessageInvocation, finalize*/relay*, onTokenBridged, xReceive,
+  receiveMessage) write down (1) how msg.sender is authenticated as the transport, (2) how the remote
+  chain and remote sender are checked, (3) which storage write makes the message single-use, (4) the decoding,
+  which must mirror the encoding byte for byte, (5) what happens on revert or out-of-gas, and whether
+  there is a retry or refund that can actually run. Then check the cross-chain invariants: total minted
+  on all chains <= total locked, in-flight amounts cleared on settlement, amounts converted between local
+  and shared decimals in every nested field, and recipients that are explicitly provided rather than assumed
+  to be msg.sender on the other chain. Plain chain-id-less signature replay belongs to signatures-and-proofs
+  (SIG-05); a whole ordered channel jammed by one bad message belongs to dos-griefing (DOS-07); report
+  here only the integration-specific root causes. Ignore generic "bridge is a trusted third party" and
+  "relayer may be offline" remarks.
 triggers:
-  - "lzReceive / _lzReceive / lzCompose / _lzSend / OApp / OFT / NonblockingLzApp"
-  - "ccipReceive / ccipSend / Client.Any2EVMMessage / EVMExtraArgs"
-  - "depositForBurn / receiveMessage / MessageTransmitter (CCTP)"
-  - "AxelarExecutable / _execute(sourceChain, sourceAddress / validateContractCall"
-  - "parseAndVerifyVM / IWormhole / VAA"
-  - "xDomainMessageSender / CrossDomainMessenger / sendMessage(_target, _message, _minGasLimit)"
-  - "AddressAliasHelper / applyL1ToL2Alias / undoL1ToL2Alias"
-  - "createRetryableTicket / depositTransaction / outboundTransfer / finalizeInboundTransfer"
-  - "xcall / xReceive (Connext) / anyCall / anyExecute"
-  - "srcChainId / srcEid / sourceChain / trustedRemote / peers[ / allowedSenders"
-  - "bridge( / bridgeToken / sendToChain / claimFromChain / receive_cross_chain_msg"
-  - "gasLimit / adapterParams / extraOptions / _minGasLimit / msgGasLimit"
-  - "refundAddress / refundAccount / excessFeeRefundAddress"
-  - "sharedDecimals / ld2sd / sd2ld / decimalConversionRate"
+- lzReceive / _lzReceive / lzCompose / _lzSend / OApp / OFT / NonblockingLzApp
+- ccipReceive / ccipSend / Client.Any2EVMMessage / EVMExtraArgs
+- depositForBurn / receiveMessage / MessageTransmitter (CCTP)
+- AxelarExecutable / _execute(sourceChain, sourceAddress / validateContractCall
+- parseAndVerifyVM / IWormhole / VAA
+- xDomainMessageSender / CrossDomainMessenger / sendMessage(_target, _message, _minGasLimit)
+- AddressAliasHelper / applyL1ToL2Alias / undoL1ToL2Alias
+- createRetryableTicket / depositTransaction / outboundTransfer / finalizeInboundTransfer
+- xcall / xReceive (Connext) / anyCall / anyExecute
+- srcChainId / srcEid / sourceChain / trustedRemote / peers[ / allowedSenders
+- bridge( / bridgeToken / sendToChain / claimFromChain / receive_cross_chain_msg
+- gasLimit / adapterParams / extraOptions / _minGasLimit / msgGasLimit
+- refundAddress / refundAccount / excessFeeRefundAddress
+- sharedDecimals / ld2sd / sd2ld / decimalConversionRate
 variants:
-  - id: XCH-01
-    name: Inbound message handler does not authenticate the transport and the remote sender
-    severity: high
-    root_cause: >
-      The function that executes cross-chain messages checks only part of the
-      origin: it does not require msg.sender to be the canonical endpoint /
-      messenger / gateway, or it trusts a messenger-like contract's
-      xDomainMessageSender() without checking that msg.sender is the real
-      messenger, or it does not compare the source chain and source sender
-      against the configured peer (or ignores a per-chain allow flag, or still
-      accepts a peer that was removed). Anyone can then deliver a forged
-      payload that mints, unlocks or rewrites accounting.
-    preconditions:
-      - A public/external receive function decodes a payload that moves value or changes privileged state.
-      - At least one of (transport msg.sender, source chain id, source sender address) is not checked against configuration.
-    code_signals:
-      - "ICrossDomainMessenger(msg.sender).xDomainMessageSender() == X with no prior msg.sender == MESSENGER check"
-      - "_lzReceive / ccipReceive / _execute that never reads _origin.sender / message.sender / sourceAddress"
-      - "onTokenBridged / onMessageInvocation / xReceive callbacks with no originSender check"
-      - "allowMessagesFrom / isActive / toggled-off flags stored per chain but not read on receive"
-      - "custom lzReceive override that bypasses OApp's onlyPeer logic"
-    questions:
-      - For each inbound entry point, which line enforces msg.sender == endpoint/messenger/gateway, and can that check be satisfied by an attacker-deployed contract?
-      - Which line compares the source chain id and the source sender (peer/trustedRemote/xDomainMessageSender) to configured values, and is it on every inbound path including callbacks such as onTokenBridged and lzCompose?
-      - If a peer or chain is disabled/removed, which check on the receive side rejects its messages?
-      - Can a token bridge callback carry attacker-chosen data while the bridge does not expose the original sender?
-    invariant: >
-      Every state change triggered by an inbound message is attributable to
-      the canonical transport delivering a payload originated by the
-      configured contract on an allowed source chain.
-    false_positive_guards:
-      - The contract inherits an unmodified OApp/CCIPReceiver/AxelarExecutable base whose modifier already checks endpoint and peer, and the override does not bypass it.
-      - The handler is only callable by a trusted router that itself performs the full origin check.
-      - The payload only performs actions any user could perform directly with their own funds.
-    exploit_scenario: >
-      An L2 dispenser processes staking incentives in onTokenBridged() but
-      cannot see the L1 sender. An attacker bridges a worthless token with a
-      payload listing their own staking target and a huge incentive amount;
-      the L2 contract records it as legitimate and later pays out real OLAS.
-    poc_recipe:
-      - Deploy the receiver with mock endpoint/messenger and configure a legitimate peer.
-      - From an attacker contract (or a fake messenger returning the expected xDomainMessageSender), call the receive function with a crafted payload.
-      - Assert the call succeeds and the forged mint/unlock/state update happened.
-    fix: >
-      Require msg.sender to be the canonical transport, then check the
-      source chain and remote sender against an explicit per-chain peer
-      mapping (including enable flags); never trust callbacks that cannot
-      expose the origin to carry privileged data.
-    protocol_types: [bridge, any]
-    examples:
-      - "code4rena:2024-05-olas-findings:0:1:H-02"
-      - "sherlock:2024-08-flayer-judging:0:12:H-13"
-      - "pashov:team/md/IonProtocol-security-review-July.md:0:2:M-02"
-      - "code4rena:2023-09-maia-findings:0:7:M-05"
-      - "code4rena:2022-02-anchor-findings:0:2:H-03"
-
-  - id: XCH-02
-    name: L1-to-L2 sender aliasing applied wrongly, evaded or not accounted for
-    severity: high
-    root_cause: >
-      On rollups that alias contract senders (Arbitrum, OP stack), the
-      receiving contract compares msg.sender to the wrong address: the
-      unaliased L1 address, the aliased address when the call actually comes
-      via the messenger/relayer, or the reverse. Alternatively the bridge
-      decides whether to alias with a bypassable condition, letting an L1
-      contract impersonate the same address on L2, or applies aliasing to EOAs.
-      Legitimate messages revert (funds stuck) or illegitimate ones pass.
-    preconditions:
-      - Messages travel through a rollup portal/inbox/messenger that changes msg.sender on L2.
-      - Access control on L2 compares msg.sender with a hardcoded or derived L1 address.
-    code_signals:
-      - "uint160(L1_ADDR) + uint160(0x1111000000000000000000000000000000001111)"
-      - "AddressAliasHelper.applyL1ToL2Alias( used for messages sent via L1CrossDomainMessenger (where msg.sender is the L2 messenger)"
-      - "PORTAL.depositTransaction used on L1 but receiver expects messenger semantics (or vice versa)"
-      - "alias skipped when _sender == tx.origin or some flag such as isOnApproveTrigger"
-      - "onlyOwner / role checks on L2 functions meant to be called from L1 governance"
-    questions:
-      - On the L1 side, which exact API sends the message (portal deposit, inbox retryable, messenger sendMessage), and therefore what msg.sender will the L2 receiver observe?
-      - Does the L2 check match that sender (aliased L1 contract, messenger plus xDomainMessageSender, or the relayer)?
-      - Is there any path where the bridge skips aliasing for a contract caller (flags, tx.origin comparisons, callbacks)?
-      - Do L2 admin functions that L1 governance must reach accept the aliased timelock address?
-    invariant: >
-      An L2 function restricted to an L1 contract X is callable exactly by
-      messages initiated by X, and by no other L1 or L2 account.
-    false_positive_guards:
-      - The receiver uses the standard CrossDomainOwnable / messenger + xDomainMessageSender pattern consistent with the sending API.
-      - The target chain does not alias (e.g. it is L1, or a sidechain bridge with explicit sender fields).
-    exploit_scenario: >
-      An L2 NFT bridge checks msg.sender == alias(L1Bridge) but the L1 side
-      sends through depositTransaction from a relayer path, so every
-      legitimate threshold-cross message reverts and the locked NFTs on L1 are
-      never released. Conversely, a portal that skips aliasing when called via
-      onApprove lets any L1 contract act as the same-address L2 account.
-    poc_recipe:
-      - Fork or mock the portal/messenger; send the message through the exact L1 API used by the protocol.
-      - On L2, prank as the sender the rollup would produce (aliased or messenger) and call the receiver.
-      - Assert legitimate delivery reverts, or that an unrelated L1 contract's message passes the check.
-    fix: >
-      Derive the expected L2 caller from the sending API: messenger plus
-      xDomainMessageSender for messenger sends, applyL1ToL2Alias for direct
-      inbox/portal sends from contracts; never skip aliasing for contract
-      callers; grant L1 governance's aliased address the L2 roles it needs.
-    protocol_types: [bridge, rollup, governance]
-    examples:
-      - "sherlock:2024-08-tokamak-network-judging:0:0:H-1"
-      - "sherlock:2024-08-flayer-judging:0:11:H-12"
-      - "x23:x23:900:21:vmc-29-address-aliasing-may-affect-cross-chain-access-control"
-      - "code4rena:2024-09-kakarot-findings:0:7:M-02"
-      - "code4rena:2022-10-thegraph-findings:0:3:M-04"
-      - "code4rena:2023-09-centrifuge-findings:0:0:M-01"
-
-  - id: XCH-03
-    name: Recipient, owner or refund address on the other chain assumed to equal msg.sender
-    severity: high
-    root_cause: >
-      The source contract uses msg.sender (or the source-chain owner, or an
-      intermediate contract such as a dispenser or LayerZero deployer) as the
-      recipient, owner, fee receiver or refund address on another chain.
-      Smart-contract wallets, Safes and AA accounts do not control the same
-      address on every chain, and intermediate contracts are not users, so
-      funds and refunds go to an address nobody controls.
-    preconditions:
-      - A cross-chain send encodes an address for the destination chain that is derived rather than supplied by the user.
-      - Callers may be contracts (multisigs, AA wallets, routers, deployers).
-    code_signals:
-      - "receiver: msg.sender / inputs.owner / _from passed into bridge() or the payload"
-      - "refundAccount == address(0) ? msg.sender"
-      - "ownerAddress: msg.sender in a function only callable by the endpoint/deployer"
-      - "abi.encodeWithSignature(\"mint(address,...)\", msg.sender, ...) instead of the _to parameter"
-      - "fallback/refund path that bridges back to the destination-side owner"
-    questions:
-      - For each address embedded in an outbound payload, where does it come from and can the user choose it explicitly?
-      - In fallback/refund flows, is funds' return address the original source-chain sender (encoded in the payload) or an address only meaningful on the destination chain?
-      - When the function is reached through a router or endpoint, is msg.sender the user or the intermediary?
-    invariant: >
-      Every destination-chain recipient or refund address is an address the
-      initiating user explicitly specified (or provably controls) on that chain.
-    false_positive_guards:
-      - The protocol restricts callers to EOAs and documents same-address semantics, and the transfer is to an EOA.
-      - The user supplies an explicit recipient parameter that is used everywhere, including fallbacks and refunds.
-    exploit_scenario: >
-      A Safe on Ethereum deposits through a fallback-enabled cross-chain
-      deposit. The destination deposit reverts and the fallback bridges USDC
-      back to inputs.owner on the source chain, but that Safe address does not
-      exist there (or is deployed by someone else), so the funds are lost.
-    poc_recipe:
-      - Call the bridging function from a contract wallet (or through the router/dispenser) with an explicit intended recipient.
-      - Capture the encoded payload / bridge call and decode the recipient and refund fields.
-      - Assert they equal msg.sender or the intermediary rather than the intended recipient.
-    fix: >
-      Take the destination recipient and refund address as explicit
-      parameters, encode them in the payload, and use them in every success,
-      fallback and refund path.
-    protocol_types: [bridge, any]
-    examples:
-      - "pashov:team/md/ReyaNetwork-security-review.md:0:3:H-01"
-      - "x23:x23:2369:5:bridgetokenmiddleware-bridgetoken-aa-wallets-can-lose-funds-during-bridging"
-      - "code4rena:2024-05-olas-findings:0:20:M-19"
-      - "pashov:team/md/StationX-security-review.md:0:0:C-01"
-      - "pashov:team/md/Hytopia-security-review.md:0:2:M-02"
-      - "code4rena:2024-01-decent-findings:0:2:H-03"
-
-  - id: XCH-04
-    name: Inbound message not marked consumed or its identifier is not unique (destination replay)
-    severity: high
-    root_cause: >
-      The destination does not durably record that a specific message was
-      executed before (or atomically with) acting on it, or the key used to
-      record it is not unique: it omits the source chain/sender, packs fields
-      that overlap, or can be reset by reentrancy, migration or a second
-      bridge path. The same message, or a different message colliding on the
-      key, can then be executed twice or overwrite another's approval state.
-    preconditions:
-      - The destination applies value-moving effects from a message id, nonce or payload hash.
-      - The processed flag is missing, written after an external call, or keyed on a non-unique value.
-    code_signals:
-      - "receive_cross_chain_msg without assert(status == UNKNOWN)"
-      - "incomingMessageCounter += n after a loop of external receiver calls"
-      - "txnHash = keccak256(payload) where payload lacks srcChain/srcAddress"
-      - "nonceAndID = (uint64(depositNonce) << 8) | originDomainID with a wide domain id"
-      - "finalizedWithdrawals / processed mapping keyed by a hash that changes across migrations or versions"
-    questions:
-      - Which storage write makes the second execution of the same message revert, and does it happen before any external call?
-      - Does the uniqueness key include source chain, source sender and nonce, and are the packed fields non-overlapping?
-      - Can the same logical withdrawal be executed through two routes (legacy and new messenger, two bridges, snapshot vs proof)?
-      - Is the receive function reentrant through the receiver callback?
-    invariant: >
-      Each message originated on a source chain produces its destination
-      effect at most once, and distinct messages never share a processed key.
-    false_positive_guards:
-      - The underlying transport (e.g. LayerZero endpoint nonce, CCIP offRamp, Wormhole VAA hash consumed in the core bridge) already guarantees single delivery and the app does not expose another entry point.
-      - The effect is idempotent.
-    exploit_scenario: >
-      A Starknet settlement contract does not check that a cross-chain message
-      id is still UNKNOWN. An attacker resubmits an already processed message
-      with the original valid validator signatures and the handler mints the
-      bridged amount to the recipient again.
-    poc_recipe:
-      - Deliver a valid message through the real/mock transport and record balances.
-      - Call the receive function again with identical arguments (or a colliding message, or re-enter from the receiver).
-      - Assert the second execution succeeds and minted/unlocked value doubles.
-    fix: >
-      Mark messages processed before external calls, keyed by a hash that
-      includes source chain, source sender, destination and nonce; guard
-      receive functions against reentrancy; share processed state across
-      migrated or parallel bridge paths.
-    protocol_types: [bridge]
-    examples:
-      - "code4rena:2024-08-chakra-findings:0:1:H-02"
-      - "code4rena:2022-02-skale-findings:0:0:H-01"
-      - "sherlock:2023-03-optimism-judging:0:1:H-2"
-      - "code4rena:2023-09-ondo-findings:0:2:M-03"
-      - "x23:x23:881:6:proposals-mapping-key-collision"
-      - "x23:x23:1443:14:withdrawal-by-snapshot-can-be-double-spent-across-different-bridges"
-      - "code4rena:2024-03-zksync-findings:0:4:M-04"
-
-  - id: XCH-05
-    name: Destination failure recorded or acknowledged as success
-    severity: high
-    root_cause: >
-      The bridge records a message as processed/settled, emits a success
-      event, or acknowledges success to the source chain regardless of the
-      actual outcome: the callback status is ignored, the handler's return
-      value is not checked, a try/catch swallows the error, or the message is
-      marked processed even though the handler reverted. The source then
-      burns or releases funds as if delivery succeeded, and no retry exists.
-    preconditions:
-      - Delivery and execution are separate steps whose outcome is reported via a status, return value, event or callback.
-      - Funds on one side are finalised (burned, released) based on that report.
-    code_signals:
-      - "receive_cross_chain_callback ignoring the cross_chain_msg_status argument"
-      - "state = SUCCESS if handler call returned, regardless of the handler's bool"
-      - "processed[msgHash] = true; then handler.call(...) with success unchecked"
-      - "event TransferOut emitted before/regardless of a failed send()"
-      - "_performCall that drops the (success, result) returned by anyExecute"
-    questions:
-      - For each delivery path, what exact value determines the recorded status, and can it be SUCCESS when the handler reverted or returned false?
-      - When the destination reports failure back, does the source restore (unlock/re-mint) instead of burning?
-      - Do off-chain observers read an event that is emitted even on failure?
-    invariant: >
-      A message is marked successful, and the source side finalised, only if
-      the destination effect actually happened.
-    false_positive_guards:
-      - Failure is recorded separately and a retry/refund function can consume it.
-      - The handler is guaranteed not to fail (no external calls, no user-controlled inputs).
-    exploit_scenario: >
-      A MintBurn handler's callback always burns the locked source tokens and
-      sets SETTLED, even when the destination reported FAILED. A user whose
-      destination mint failed loses their tokens on both chains.
-    poc_recipe:
-      - Make the destination handler fail (bad recipient, paused target, insufficient liquidity).
-      - Deliver the message and then the callback/acknowledgement with FAILED status.
-      - Assert the source recorded SUCCESS/SETTLED and the user's tokens were burned or not refundable.
-    fix: >
-      Propagate the real outcome: check return values, record FAILED distinctly,
-      act on the reported status in callbacks, emit events only on success, and
-      couple FAILED with a refund/retry path.
-    protocol_types: [bridge]
-    examples:
-      - "code4rena:2024-08-chakra-findings:0:11:H-12"
-      - "code4rena:2024-08-chakra-findings:0:4:H-05"
-      - "code4rena:2024-08-chakra-findings:0:3:H-04"
-      - "x23:x23:530:35:transactions-are-marked-as-processed-even-if-they-fail"
-      - "code4rena:2024-06-thorchain-findings:0:1:H-02"
-      - "code4rena:2023-05-maia-findings:0:26:H-27"
-
-  - id: XCH-06
-    name: No working retry, cancel or refund path for failed or stalled transfers
-    severity: high
-    root_cause: >
-      Value is locked or burned on the source before the destination is known
-      to succeed, but the protocol has no way to recover it when the
-      destination reverts or the transfer stalls: there is no cancel/refund
-      function, the refund pushes to an address that can revert, the recovery
-      function always reverts (unset parameter, wrong mint vs transfer, missing
-      wrap of native value, wrong nonce), or the retry is gated by state that
-      later changes (pause, minter role revoked, ban list). Funds returned by
-      an external bridge to the integrating contract have no rescue path.
-    preconditions:
-      - Source funds are escrowed or burned when the message is sent.
-      - Destination execution can fail for reasons outside the user's control.
-    code_signals:
-      - "lock/burn then claim() with no cancel/expire/reclaim function"
-      - "failedMessages stored but retryMessage/refund pushes funds and can revert"
-      - "onDropMessage / anyFallback / retrySettlement / retrieveDeposit implementations"
-      - "restore/recover function requiring a config address that has no setter"
-      - "external bridge (Across, Everclear, Stargate) refunding to the integrating contract with no sweep"
-      - "whenNotPaused on relayMessage while sendMessage stays open"
-    questions:
-      - If the destination call reverts, which function returns the user's source-chain funds, and can it actually execute (permissions, required config, mint vs transfer, native wrapping)?
-      - Is failure state stored so a later retry or refund is possible, or is the message consumed on first failure?
-      - Can the conditions for retry change (pause, role revocation, migration, banning) after the failure, and what happens then?
-      - When a third-party bridge refunds to this contract, how do the funds get back to their owner?
-    invariant: >
-      For every escrowed or burned transfer, either the destination effect
-      eventually happens or the sender can recover the funds.
-    false_positive_guards:
-      - The transport guarantees eventual retryable delivery (e.g. Arbitrum retryables, LZ stored payload) and the receiver can always succeed once retried.
-      - An admin recovery function exists with documented, non-reverting flow and it is in scope of the trust model.
-    exploit_scenario: >
-      A reverse-custom gateway burns tokens on deposit. When the L2 message is
-      dropped, onDropMessage tries to safeTransfer the tokens back from the
-      gateway, but the gateway holds none because they were burned, so the
-      refund always reverts and the user's deposit is lost.
-    poc_recipe:
-      - Send a cross-chain transfer and force the destination to fail (revert in receiver, pause, out of gas).
-      - Invoke every available retry/refund/cancel path as the user and admin.
-      - Assert each path reverts or returns nothing while the source escrow still holds the funds.
-    fix: >
-      Store failed messages with their value, provide a pull-based refund or
-      cancel-after-timeout that mirrors the source operation (mint if burned,
-      transfer if locked), keep retry independent of mutable gates, and add
-      sweep functions for external bridge refunds.
-    protocol_types: [bridge, any]
-    examples:
-      - "x23:x23:1976:5:users-cannot-cancel-their-transfer"
-      - "code4rena:2023-07-tapioca-findings:0:22:H-23"
-      - "sherlock:2024-06-symmetrical-update-2-judging:0:1:H-2"
-      - "sherlock:2024-08-morphl2-judging:0:0:H-1"
-      - "code4rena:2023-05-maia-findings:0:21:H-22"
-      - "sherlock:2023-01-optimism-judging:0:14:M-12"
-      - "sherlock:2025-07-malda-judging:0:15:M-15"
-      - "x23:x23:1295:49:temporary-failed-l1-to-l2-token-transfers-might-lock-tokens-in-l1-if-replayed-after-migrating-to-native-usdc"
-
-  - id: XCH-07
-    name: Destination gas limit user-controlled, zero or hardcoded without a safe minimum
-    severity: medium
-    root_cause: >
-      The gas forwarded to the destination is chosen by the caller (or a
-      third party processing someone else's transfer) without a lower bound,
-      is hardcoded to zero, or is a fixed constant that does not scale with
-      payload size or destination chain. The message is delivered but its
-      execution runs out of gas; depending on the transport it becomes
-      unreplayable, needs manual intervention, or loses the user's funds.
-    preconditions:
-      - The source chooses the destination gas (adapterParams, extraOptions, _minGasLimit, gasLimit, msgGasLimit).
-      - Destination execution cost depends on the payload (arrays, compose calls, storage of large payloads).
-    code_signals:
-      - "_dstGasForCall / _gaslimit / gasLimit function parameters passed straight into options"
-      - "_minGasLimit() returning 0 / sendMessage(..., 0)"
-      - "abi.encodePacked(uint16(1), uint256(600000)) hardcoded adapter params"
-      - "no enforcedOptions / setMinDstGas / MIN_GAS_LIMIT"
-      - "destination stores full payload bytes in storage"
-      - "baseGas/gasPerByte taken from source-chain config"
-    questions:
-      - Who chooses the destination gas, and what is the minimum that the contract enforces?
-      - What is the worst-case destination gas for the largest payload this source allows (array lengths, compose data, stored bytes)?
-      - Can a third party trigger someone else's pending bridge with a tiny gas value?
-      - If the destination runs out of gas, is the message retryable with more gas, or is it consumed?
-    invariant: >
-      Any message the source accepts carries enough destination gas to
-      execute (or to reach a retryable failure state) on its destination chain.
-    false_positive_guards:
-      - LayerZero enforcedOptions/minDstGas or equivalent is configured on-chain for every message type and covers the worst case.
-      - The transport makes out-of-gas messages retryable by anyone with more gas, and nothing else depends on timely execution.
-    exploit_scenario: >
-      A bridge lets anyone call release() for a pending deposit with an
-      arbitrary _gaslimit. An attacker releases a victim's deposit with 1
-      gas unit worth of destination execution; the destination OFT credit
-      fails and the user must manually re-execute, or loses funds if the
-      flow is not retryable.
-    poc_recipe:
-      - Call the send function with the minimum allowed gas parameter (or the hardcoded value) and the maximum allowed payload size.
-      - Execute the destination handler in a test with exactly that gas (vm call with {gas:}).
-      - Assert it runs out of gas and the message is marked delivered/consumed or funds are not recoverable.
-    fix: >
-      Enforce a per-message-type minimum destination gas (enforcedOptions),
-      bound payload sizes on the source, compute gas from destination-chain
-      parameters, and store payload hashes instead of payload bytes.
-    protocol_types: [bridge]
-    examples:
-      - "code4rena:2024-01-decent-findings:0:1:H-02"
-      - "x23:x23:1871:0:CAMP-1"
-      - "shieldify:Dinero-SuperETH-Security-Review.md:0:1:M-02"
-      - "pashov:team/md/StationX-security-review.md:0:15:M-01"
-      - "code4rena:2023-11-zetachain-findings:0:27:M-14"
-      - "code4rena:2022-10-holograph-findings:0:2:H-03"
-      - "x23:x23:1577:24:xchain-deposits-long-payloadbody-bricked"
-
-  - id: XCH-08
-    name: Gas forwarding and minimum-gas checks ignore the 63/64 rule and caller overhead
-    severity: medium
-    root_cause: >
-      A relayer, messenger or executor verifies "enough gas" with gasleft()
-      before a call, but the check does not account for the 1/64 retained by
-      EIP-150, the gas spent between the check and the call, memory expansion
-      for long payloads, or the gas needed after the call to record failure.
-      A relayer can pick a gas amount that makes the inner call fail while the
-      outer transaction completes (consuming the message), or the failure-path
-      bookkeeping itself runs out of gas. Hardcoded overhead constants that
-      are too small make legitimate executions always revert.
-    preconditions:
-      - Execution and its accounting happen in one transaction submitted by a third party who chooses gas.
-      - The outer function finalises state (processed flag, slashing, settlement) even when the inner call fails.
-    code_signals:
-      - "require(gasleft() >= gasLimit) immediately followed by call{gas: gasLimit}"
-      - "callWithMinGas / SafeCall / excessivelySafeCall(gasleft(), ...)"
-      - "try target.callback{...}() catch {} after which payment is settled"
-      - "MIN_EXECUTION_OVERHEAD / TRANSFER_OVERHEAD / FINALIZE_GAS_BUFFER / reserveGas constants"
-      - "baseGas(message, minGasLimit) without data-length-dependent memory cost"
-    questions:
-      - Between the gas check and the call, how much gas is spent, and does the check multiply by 64/63?
-      - After the inner call fails with all forwarded gas consumed, is 1/64 of the remaining gas enough to write the failure record?
-      - Does a third party gain anything (slashing reward, fee, bypassed callback) by choosing a gas amount that makes only the inner call fail?
-      - Are overhead constants measured against the actual code path, and configurable?
-    invariant: >
-      If the target call fails for lack of gas, the whole relay transaction
-      reverts or records a retryable failure; a relayer cannot select gas to
-      make the inner call fail while the outer one succeeds.
-    false_positive_guards:
-      - The check is gasleft() * 63 / 64 >= required + post-call overhead and post-call writes are bounded.
-      - The inner call's failure leaves the message retryable and no reward depends on it.
-    exploit_scenario: >
-      An operator executes a bridged job with just enough gas that the inner
-      bridgeInRequest call runs out of gas while executeJob finishes; the job
-      is marked done, the operator collects the fee, and the user's bridged
-      NFT is never minted.
-    poc_recipe:
-      - Compute the gas at which the inner call receives less than the user's gasLimit but the outer function still completes (binary search in a loop of calls with {gas:}).
-      - Call the relay/execute function with that gas.
-      - Assert the outer call succeeded, the message is marked processed/finalised, and the target effect did not happen.
-    fix: >
-      Check gasleft() against (required + overhead) * 64 / 63 immediately
-      before the call, reserve explicit gas for failure bookkeeping, forward
-      only the requested gas, and revert the whole relay if the inner call
-      fails with insufficient gas.
-    protocol_types: [bridge, rollup, any]
-    examples:
-      - "code4rena:2022-10-holograph-findings:0:7:H-08"
-      - "sherlock:2023-03-optimism-judging:0:3:M-1"
-      - "sherlock:2023-03-optimism-judging:0:6:M-4"
-      - "sherlock:2023-03-optimism-judging:0:8:M-6"
-      - "sherlock:2023-03-optimism-judging:0:0:H-1"
-      - "x23:x23:1874:0:OMNB-01"
-      - "pashov:team/md/SXT-security-review_2025-03-31.md:0:1:M-01"
-      - "code4rena:2023-05-maia-findings:0:14:H-15"
-
-  - id: XCH-09
-    name: Messaging fee or bridged native value mis-computed or paid from pooled funds
-    severity: high
-    root_cause: >
-      The value attached to a bridge/endpoint call is computed incorrectly:
-      it uses address(this).balance (which includes msg.value or protocol
-      fees), msg.value minus only part of what was consumed, a token amount
-      passed as ETH value, user-controlled fee inputs (payload size, gas) that
-      the protocol pays from its own balance, or ETH sent where the bridge
-      charges by burning gas. Either the protocol's pooled ETH is drained, the
-      call always reverts, or users overpay and the excess is lost or
-      claimable by others.
-    preconditions:
-      - The contract holds native balance (fees, deposits, other users' funds) or pays bridge fees on behalf of users.
-      - The value or fee for a cross-chain call is derived from balances or user parameters.
-    code_signals:
-      - "send{value: address(this).balance} / donationAmount = address(this).balance"
-      - "sendMsg{value: msg.value - fees} with other native deposits in the same call"
-      - "getMinFees(connector, gasLimit, payloadSize) with user-supplied payloadSize paid by the contract"
-      - "sendMsg{value: amount_} in an ERC20 withdraw"
-      - "require(msg.value >= amount) for native bridging (excess stays in contract)"
-      - "createRetryableTicket{value: msg.value} where the withdrawn amount should be added"
-    questions:
-      - For each cross-chain call with {value:}, list every component (fee, bridged native, refunds) and check it equals exactly what was received or budgeted in this transaction?
-      - Which fee inputs does the user control, and who pays for them?
-      - Does the bridge charge fees in ETH or via gas burn, and what happens to ETH sent unnecessarily?
-      - Is there ETH in the contract from other users or fees that the computed value could include?
-    invariant: >
-      A cross-chain call never spends native value that belongs to the
-      protocol or other users, and the user's msg.value is either consumed by
-      the bridge or refunded to them.
-    false_positive_guards:
-      - The contract never holds native balance between transactions and value is exactly msg.value.
-      - User-controlled fee parameters are paid by the user (msg.value checked against quote).
-    exploit_scenario: >
-      A withdrawal path pays the Socket bridge fee from the periphery's ETH
-      balance using getMinFees(connector, gasLimit, payloadSize) with a
-      user-supplied payloadSize. An attacker withdraws dust with a huge
-      payloadSize repeatedly and drains the periphery's ETH into bridge fees.
-    poc_recipe:
-      - Fund the contract with protocol ETH (fees or other users' deposits).
-      - Call the bridging function with crafted fee parameters or msg.value.
-      - Assert the contract's native balance decreased by more than the attacker's msg.value, or that the call always reverts for an honest user.
-    fix: >
-      Compute the bridged value from per-transaction accounting, quote fees and
-      require msg.value to cover them, never let users set fee inputs paid by
-      the protocol, send zero value for ERC20 messages, and require exact
-      native amounts.
-    protocol_types: [bridge, any]
-    examples:
-      - "pashov:team/md/ReyaNetwork-security-review.md:0:1:C-02"
-      - "pashov:team/md/StationX-security-review.md:0:2:C-03"
-      - "pashov:team/md/LayerZeroZROClaim-security-review.md:0:1:C-02"
-      - "code4rena:2022-01-livepeer-findings:0:0:H-01"
-      - "x23:x23:1892:8:incorrect-use-of-erc-20-amount-as-eth-value-in-l2-erc-20-bridge-withdraw"
-      - "code4rena:2024-05-olas-findings:0:18:M-17"
-      - "code4rena:2022-03-lifinance-findings:0:10:M-09"
-      - "x23:x23:2739:12:invalid-overall-ether-accounting-within-the-system"
-
-  - id: XCH-10
-    name: Native value cannot be received or is unvalidated at a cross-chain hop
-    severity: high
-    root_cause: >
-      A contract in the cross-chain flow must receive native value (fee
-      refunds from the endpoint, bridged ETH, refunds to a sender) but has no
-      payable receive/fallback, or the destination unconditionally pushes ETH
-      (even zero) to a recipient contract that cannot accept it. Conversely,
-      lzReceive accepts any msg.value from a permissionless executor without
-      checking it matches what the source requested. Sends or receipts revert
-      and the bridge path is bricked, or native-dependent logic is under-funded.
-    preconditions:
-      - Native value flows through the contract as fee refunds, bridged ETH or execution value.
-      - Recipients may be contracts, or the receiving contract was assembled from modules/proxies.
-    code_signals:
-      - "refund address = address(this) on endpoint.send / IOFT.send but no receive()"
-      - "router/proxy composed of modules where no module declares receive() payable"
-      - "to.sendEther(msg.value) called even when msg.value == 0"
-      - "_lzReceive that uses msg.value without comparing it to an encoded expected value"
-    questions:
-      - Which contracts in the flow are the refund address or recipient of native value, and does each have a payable receive/fallback?
-      - Does the destination push ETH to arbitrary recipients, and does it skip zero-value pushes?
-      - Does the receiver verify that msg.value equals the native amount the source encoded?
-    invariant: >
-      Every native transfer the cross-chain flow requires can be received,
-      and every native amount the receiver relies on is validated.
-    false_positive_guards:
-      - Refunds go to the user EOA, not to the contract.
-      - The receiver does not use msg.value and native drop is purely optional.
-    exploit_scenario: >
-      A claim contract calls OFT.send with itself as refund address inside
-      _lzReceive. The endpoint refunds excess fee via a low-level call, which
-      reverts because the contract has no receive(), so every remote claim
-      message reverts and users cannot claim on remote chains.
-    poc_recipe:
-      - Execute the send path with msg.value above the quoted fee (or deliver a message carrying ETH to a contract recipient without receive).
-      - Assert the call reverts on the refund/push.
-      - For the validation case, execute lzReceive via a permissionless executor with msg.value lower than encoded and assert the receiver proceeds.
-    fix: >
-      Add receive() where refunds land or route refunds to the user, skip
-      zero-value pushes and use pull payments for contract recipients, and
-      encode and verify expected native value in the payload.
-    protocol_types: [bridge, any]
-    examples:
-      - "pashov:team/md/LayerZeroZROClaim-security-review.md:0:3:H-02"
-      - "pashov:team/md/ReyaNetwork-security-review.md:0:0:C-01"
-      - "code4rena:2024-03-taiko-findings:0:12:M-08"
-      - "shieldify:OnchainHeroes-GenesisBridge-Security-Review.md:0:1:M-02"
-
-  - id: XCH-11
-    name: Cross-chain supply invariant broken (minted/released exceeds locked/burned)
-    severity: high
-    root_cause: >
-      The sum of tokens circulating on all chains is no longer backed by what
-      is locked or burned: the destination mints using a different exchange
-      rate than the source used, a lock/release bridge releases from a pool
-      that was never funded by the matching lock, admins can withdraw locked
-      collateral outside the fulfilment flow, a self-transfer counts as a
-      deposit, a partial underlying withdrawal is accounted as full, or a burn
-      on one chain is not reflected in the reported total supply.
-    preconditions:
-      - The bridge uses lock/mint, burn/mint or lock/release semantics across two or more chains.
-      - Minting or releasing on one side does not consume an exactly equal, verified amount on the other.
-    code_signals:
-      - "L2 mints xToken at the current rate; L1 later deposits underlying at a different rate"
-      - "sendToChain transferFrom (lock) paired with claimFromChain transfer from destination balance"
-      - "adminWithdraw / emergencyWithdraw / withdraw(token) on the bridge escrow"
-      - "mint after transfer to _bridgeAddress where caller == _bridgeAddress"
-      - "IAavePool.withdraw return value ignored"
-    questions:
-      - "Write the invariant minted_on_all_chains <= locked; which functions change each side, and are they always paired one-to-one with the same amount?"
-      - If an exchange rate is involved, is the rate fixed at source and carried in the payload?
-      - Which privileged functions can move escrowed tokens outside the bridge flow?
-      - Are returned amounts (from withdraw/redeem) used instead of requested amounts?
-    invariant: >
-      Total supply of the bridged representation across all chains is always
-      <= the amount locked (or burned) at the origin.
-    false_positive_guards:
-      - The minted amount is derived from an amount verified as locked in the same message, and admin withdrawals are limited to surplus.
-      - Rate differences are reconciled by an explicit, bounded mechanism.
-    exploit_scenario: >
-      Users mint xezETH on L2 at the current rate; the sweeper bridges the
-      ETH to L1 where it is deposited at a later rate. When ezETH appreciated
-      in between, the L1 deposit mints fewer ezETH than xezETH already
-      circulating, leaving the lockbox undercollateralised and late
-      redeemers unable to exit.
-    poc_recipe:
-      - Model both chains in one test (two contract sets with a mock messenger).
-      - Run a lock/mint or mint/sweep sequence with a parameter changing in between (rate, admin withdrawal, partial withdraw).
-      - Assert minted supply on the destination exceeds locked collateral on the source.
-    fix: >
-      Carry the exact amount (and rate) in the message, mint only what was
-      verifiably locked or burned, restrict privileged withdrawals to surplus,
-      and use actual returned amounts.
-    protocol_types: [bridge, liquid-staking, stablecoin]
-    examples:
-      - "code4rena:2024-04-renzo-findings:0:5:H-06"
-      - "x23:x23:1737:10:missing-cross-chain-token-transfer-mechanism-in-hellobridge"
-      - "x23:x23:766:29:token-supply-manipulation"
-      - "x23:x23:641:0:F-2023-1226"
-      - "x23:x23:881:1:highly-permissive-role-access-in-adminwithdraw-and-emergencywithdraw"
-      - "code4rena:2022-06-connext-findings:0:20:M-15"
-      - "x23:x23:1825:1:burning-on-l2-not-reflected-in-total-supply"
-
-  - id: XCH-12
-    name: In-flight, cumulative or per-chain bridge balances mis-tracked
-    severity: high
-    root_cause: >
-      Bridges track amounts in transit or cumulative totals per chain/user so
-      that claims can be computed as deposited - withdrawn. These ledgers go
-      wrong when in-flight amounts are not cleared on settlement, an internal
-      balance is not decremented on one mint branch, per-user claims advance
-      an aggregate counter (or vice versa), claims are assumed to arrive in
-      creation order, or balances for a chain are initialised by a path that
-      should not (e.g. remote deployment to the origin chain). Results are
-      inflated TVL, reverting claims or users locked out.
-    preconditions:
-      - The contract stores running totals (inFlight, totalDeposited, totalWithdrawn, per-chain balance) used in claim or valuation math.
-      - Updates to those totals are spread across several paths or chains.
-    code_signals:
-      - "inFlightBridgeAmounts[asset] += amount with no decrement on settlement"
-      - "_balances[token] not reduced in one branch of a mint/transfer"
-      - "totalDepositedOnOtherChain - totalCrossChainWithdrawals(...) computed for an adapter shared by many users"
-      - "update_token_balance / chain balance initialised on deploy of a remote token"
-    questions:
-      - For each running total, list every increment and decrement path; is there a path that increments without a matching decrement?
-      - Is the total keyed by the entity whose claim it limits (user vs adapter vs chain)?
-      - If two claims are processed in the opposite order to their creation, does the math still give each user their amount?
-      - Is any of these totals used for share price/TVL, and how stale can it be?
-    invariant: >
-      For every ledger, the stored value equals the sum of unsettled
-      operations it is meant to represent, independent of claim order.
-    false_positive_guards:
-      - Totals are recomputed from authoritative per-message records at settlement.
-      - Claims carry absolute per-user amounts verified by signature, not differences of aggregates.
-    exploit_scenario: >
-      An adapter claims from the bridge with the global cumulative deposit
-      total; the bridge advances its withdrawn ledger to that total but only
-      transfers the first user's amount. Every later user's claim computes
-      zero withdrawable and reverts, locking their funds.
-    poc_recipe:
-      - Create deposits for two users (or two assets) and settle/claim them in an order different from creation.
-      - Read the ledgers and claimable amounts after each step.
-      - Assert a stale in-flight amount remains, TVL is inflated, or the second claim reverts/underpays.
-    fix: >
-      Clear in-flight entries on settlement keyed by a unique transfer id,
-      maintain per-user and aggregate ledgers separately, make claims
-      order-independent, and initialise per-chain balances only for valid
-      remote deployments.
-    protocol_types: [bridge, vault]
-    examples:
-      - "pashov:team/md/Blueberry-security-review_2025-04-30.md:0:4:H-04"
-      - "x23:x23:1411:18:wmbreceive-mint-does-not-update-balances-array"
-      - "x23:x23:2789:11:withdrawal-calculations-mismatch-in-withdrawfromsolana"
-      - "x23:x23:2789:13:unpredictable-claiming-order-leading-to-funds-lock"
-      - "x23:x23:1737:5:incorrect-global-deposit-handling-in-claimfrombridge-causes-dos-and-accounting-inconsistencies"
-      - "code4rena:2024-08-axelar-network-findings:0:0:H-01"
-
-  - id: XCH-13
-    name: Amount precision not converted consistently across chains (decimals, shared decimals, dust)
-    severity: medium
-    root_cause: >
-      Token amounts cross chains in a normalised precision (OFT shared
-      decimals, an 18-decimal internal ledger, extra EVM wei decimals) but the
-      conversion is applied to some fields and not others (nested amounts in
-      compose payloads), the conversion rate can change after deployment
-      (mutable mint decimals on Solana), dust removed by normalisation is not
-      returned or accounted, or an amount in native token decimals is added to
-      an 18-decimal ledger.
-    preconditions:
-      - The token has different decimals on different chains, or the bridge normalises to shared/internal decimals.
-      - Amounts appear in more than one place in the message or ledger.
-    code_signals:
-      - "_ld2sd / _sd2ld / _removeDust / decimalConversionRate"
-      - "sharedDecimals chosen without considering the smallest-decimals chain"
-      - "nested struct amounts (deposit/lock/lend amounts) not passed through _toLD"
-      - "balances[x] += bridgeTransaction.amount where balances are 1e18-scaled"
-      - "amount % 10**extraEvmWeiDecimals not rounded before bridging"
-    questions:
-      - For every amount field in the payload, where is it converted between local and shared decimals on each side?
-      - Can the conversion rate change after deployment (mutable decimals, admin setter)?
-      - When dust is removed, is the user's accounting debited by the cleaned amount or the original amount?
-      - When bridged amounts are credited to an internal ledger, is the ledger's precision applied?
-    invariant: >
-      The economic amount a user sends equals the economic amount credited on
-      the destination, up to explicitly refunded dust.
-    false_positive_guards:
-      - The token has identical decimals everywhere and no normalisation occurs.
-      - Dust is cleaned before debit and only the cleaned amount is taken from the user.
-    exploit_scenario: >
-      A compose message converts the top-level amount from shared to local
-      decimals but not the nested lock amount. On a chain where the token has
-      18 decimals and shared decimals are 6, the lock amount is 1e12 times too
-      small and the operation silently locks almost nothing (or reverts).
-    poc_recipe:
-      - Deploy the token with different decimals on two mocked chains (or a shared-decimals OFT).
-      - Send a message with non-round amounts and nested amount fields.
-      - Assert destination credits differ from source debits by more than refundable dust.
-    fix: >
-      Convert every amount field with the same helper on both sides, freeze the
-      conversion rate at initialisation, debit only the dust-cleaned amount,
-      and scale into ledger precision on credit.
-    protocol_types: [bridge, any]
-    examples:
-      - "sherlock:2024-02-tapioca-judging:0:6:H-7"
-      - "pashov:team/md/LZOrbit-security-review.md:0:0:M-01"
-      - "pashov:team/md/LayerZero-security-review-September.md:0:0:M-01"
-      - "shieldify:KanpaiPandas-LzAppONFT-Security-Review.md:0:0:C-01"
-      - "sherlock:2024-11-autonomint-judging:0:56:M-20"
-      - "pashov:team/md/Blueberry-security-review_2025-04-30.md:0:6:M-02"
-      - "sherlock:2024-06-symmetrical-update-2-judging:0:0:H-1"
-
-  - id: XCH-14
-    name: Payload encoding and decoding disagree (offsets, address formats, dropped fields)
-    severity: high
-    root_cause: >
-      The destination decodes the payload with a different layout than the
-      source encoded: wrong byte offsets in manual slicing, a non-EVM address
-      (bytes, bech32, base58, 32-byte) truncated to 20 bytes or rejected only
-      on the destination, a bit-packed field read with the wrong mask, a
-      user-specified field overwritten with empty data, or metadata read from
-      the wrong contract on the current chain. The message executes with
-      wrong values or fails irrecoverably after the source already burned or
-      locked.
-    preconditions:
-      - Payloads are hand-encoded (abi.encodePacked, assembly, custom codecs) or carry chain-specific address formats.
-      - Validation of the decoded fields happens only on the destination.
-    code_signals:
-      - "bytes4(data[22:26]) / calldata slicing with literal offsets"
-      - "address(uint160(bytes20(walletAddress))) for BTC/Solana recipients"
-      - "IBCUtils.decodeAddress(p.to) returning (address(0), false) on non-20-byte input"
-      - "assembly mload/shr decoding in AccountEncoder-like libraries"
-      - "message: \"\" overwriting user-provided message bytes"
-      - "hook data expected via a callback that the transport (e.g. CCTP) never makes"
-    questions:
-      - Write encoder and decoder side by side; do the field order, widths, and offsets match exactly for every message type/flag?
-      - Which recipient formats are possible for each destination chain, and is length/format validated on the source before value is taken?
-      - Does any branch replace a user-provided field (message, receiver, hook data) with a default?
-      - Does the integration rely on a transport behaviour (callback, hook execution) that the transport documents?
-    invariant: >
-      decode(encode(x)) == x for every message type, and any payload that the
-      destination would reject is rejected on the source before funds move.
-    false_positive_guards:
-      - Both sides use abi.encode/abi.decode of the same struct type.
-      - Malformed payloads trigger a refund path that returns the source funds.
-    exploit_scenario: >
-      A bridge accepts any non-empty `to` up to 1 KB and burns the user's
-      tokens. On the destination, decodeAddress fails for a 32-byte recipient,
-      the packet is marked unrecoverable, and the burned tokens are never
-      minted or refunded.
-    poc_recipe:
-      - Encode a message on the source with a boundary input (non-20-byte recipient, flag-specific layout, packed field max values).
-      - Feed the exact bytes to the destination decoder/handler.
-      - Assert the decoded values differ from the encoded ones or the handler drops the message after source funds were taken.
-    fix: >
-      Use typed abi.encode/abi.decode of shared structs, validate destination
-      address format per chain on the source, test encode/decode round-trips
-      per flag, and never silently default user fields.
-    protocol_types: [bridge]
-    examples:
-      - "code4rena:2023-05-maia-findings:0:25:H-26"
-      - "shieldify:Toki-Bridge-Security-Review.md:0:0:H-01"
-      - "sherlock:2025-05-dodo-cross-chain-dex-judging:0:14:M-10"
-      - "sherlock:2025-05-dodo-cross-chain-dex-judging:0:8:M-4"
-      - "code4rena:2023-11-zetachain-findings:0:5:H-06"
-      - "x23:x23:1441:34:permanent-failure-to-bridge-wrapped-erc721-using-bridge-senderc721usingnative"
-      - "x23:x23:1925:0:bundle-transactions-never-execute-due-to-incorrect-implementation"
-
-  - id: XCH-15
-    name: Message fields used on the destination are not covered by the attested hash or proof
-    severity: high
-    root_cause: >
-      Validators, guardians or a Merkle/state proof attest to a hash of only
-      some message fields, while the executing function also reads fields
-      outside the hash (payload type, destination proof, liveness flag,
-      caller/recipient, block data, order hash supplied separately). Whoever
-      submits the message can set those fields freely: redirect funds,
-      front-run a signed provision, confuse off-chain systems, or make the
-      destination leg fail after the source leg succeeds.
-    preconditions:
-      - A message is authorised by signatures or a proof over a digest.
-      - The executor reads at least one input that is not part of the digest or not derived from it.
-    code_signals:
-      - "message_hash = hash(from_chain, id, to_chain, from_handler, to_handler) while payload_type is a separate argument"
-      - "approve(keccak256(abi.encode(_meta, _tran))) then proveBlock(..., _proof)"
-      - "verify(proofSrc) but proofDst only carried in the signature blob"
-      - "user-supplied order_hash stored without recomputing keccak256(order)"
-      - "rlpEncodedBlockData not tied to the verified block hash"
-    questions:
-      - List every parameter of the executing function; which ones are inside the attested digest/proof, and which are not?
-      - Can a third party submit an attested message first with different unhashed fields (recipient, caller, proof)?
-      - Are identifiers (order hash, message id) recomputed from the content rather than accepted as input?
-    invariant: >
-      Every input that influences the destination effect is either committed
-      to by the attestation/proof or derived deterministically from committed data.
-    false_positive_guards:
-      - Unhashed fields only affect gas or the submitter's own reward and cannot redirect value.
-      - The submitter is restricted to the signer/owner and front-running is irrelevant.
-    exploit_scenario: >
-      An atomic-swap bridge verifies a signature over the secret and hash but
-      not over msg.sender. An attacker copies a pending provisionHTLC call
-      from the mempool and submits it first, becoming the recipient of the
-      funded HTLC.
-    poc_recipe:
-      - Produce a valid attestation/proof for a legitimate message.
-      - Submit it with a modified unhashed field (recipient, payload type, proofDst, block data) from an attacker account.
-      - Assert verification passes and the effect uses the attacker's value.
-    fix: >
-      Include every executed field (and the intended caller when relevant) in
-      the attested digest, recompute ids from content, and bind proof data to
-      previously verified roots.
-    protocol_types: [bridge, rollup]
-    examples:
-      - "code4rena:2024-08-chakra-findings:0:7:H-08"
-      - "x23:x23:2973:10:insufficient-merkle-leaf-creation-on-source-chain-may-lead-to-dos-on-destination-chains"
-      - "code4rena:2024-03-taiko-findings:0:14:M-10"
-      - "x23:x23:1293:10:the-provisionhtlc-function-can-be-front-run"
-      - "x23:x23:1475:0:anyone-can-arbitrarily-set-provenstates-chainid-blocknumber-in-proveworldstatecannon-to-prevent-proving-of-all-intents"
-      - "x23:x23:2020:3:dos-in-solana-when-filling-orders"
-
-  - id: XCH-16
-    name: Bridge or compose message executes arbitrary calls with the bridge's or another user's authority
-    severity: critical
-    root_cause: >
-      The messenger or compose receiver lets the message choose the call
-      target and calldata (or the user on whose behalf to act) and executes it
-      from a contract that holds funds, approvals or privileged status:
-      targeting the token held by the messenger to approve the attacker,
-      targeting the signal/proof service to forge messages, or acting on
-      approvals another user gave the receiver because the compose sender is
-      not checked against the owner.
-    preconditions:
-      - The destination executes target.call(data) or a module action using fields from the message.
-      - The executing contract holds tokens, approvals, or is trusted by other system contracts.
-    code_signals:
-      - "relayMessage(_target, _message) with no denylist of token/bridge/system contracts"
-      - "message.to / message.data passed straight to a call from the Bridge"
-      - "lzCompose decoding srcChainSender and then acting for _options.from without owner/approval check"
-      - "recursive _lzCompose / nested compose messages"
-    questions:
-      - Which targets and selectors can a message reach from the executing contract, and what does that contract own or approve?
-      - When a message acts for user X (transfer, exercise, repay), is X required to equal the authenticated source sender or to have approved them?
-      - Can the message target system contracts (signal service, token, vault) to create state that later passes verification?
-    invariant: >
-      A cross-chain message can only spend assets or authority belonging to
-      the authenticated source sender.
-    false_positive_guards:
-      - Calls are executed from a stateless executor that holds no funds and no approvals.
-      - Targets are restricted to an allowlist and the selector to a known receiver hook.
-    exploit_scenario: >
-      An attacker sends an L1 deposit whose relayMessage targets the L2 ETH
-      token with approve(attacker, max). Value stranded in the messenger from
-      earlier failed relays is then pulled by the attacker.
-    poc_recipe:
-      - Leave funds/approvals in the executing contract (failed relay or user approval).
-      - Deliver a message whose target/calldata or compose "from" points at those assets.
-      - Assert the attacker receives the funds or approval.
-    fix: >
-      Execute arbitrary calls only from an isolated executor, deny token,
-      bridge and system targets, restrict selectors to receiver hooks, and
-      require the acted-upon user to equal (or have approved) the source sender.
-    protocol_types: [bridge, omnichain-token]
-    examples:
-      - "x23:x23:2991:6:tko-01-fraudulent-messages-may-be-sent-through-the-bridge"
-      - "x23:x23:1102:3:bvm_eth-and-mnt-deposited-in-messengers-can-be-stolen"
-      - "sherlock:2024-02-tapioca-judging:0:8:H-9"
-      - "sherlock:2024-02-tapioca-judging:0:9:H-10"
-      - "sherlock:2024-02-tapioca-judging:0:10:H-11"
-
-  - id: XCH-17
-    name: Outbound bridge parameters not validated (destination, receiver, fees, route support)
-    severity: medium
-    root_cause: >
-      The function that initiates a cross-chain transfer passes caller-
-      supplied parameters to the bridge without checking them against
-      protocol configuration: destination chain/handler not whitelisted,
-      receiver not a valid market, maxFee/ttl outside required values, zero
-      amounts/tokens, tokens the underlying bridge does not support or that
-      need a different predicate, or one entry path (e.g. native) skipping the
-      policy check that the ERC20 path applies. Funds are sent somewhere that
-      cannot receive them or are lost to fees.
-    preconditions:
-      - A user or semi-trusted operator controls bridge parameters such as destination, receiver, fee or route.
-      - The source does not validate them against the configured peer/handler/fee bounds.
-    code_signals:
-      - "cross_chain_erc20_settlement(to_chain, to_handler, ...) with only != 0 checks"
-      - "decoded IntentParams { receiver, maxFee, ttl } passed to newIntent unchecked"
-      - "hardcoded PREDICATE_ADDRESS / single gateway for all tokens"
-      - "guardian/approval check present in bridgeTokens but missing in bridgeNativeTokens"
-    questions:
-      - Which outbound parameters can the caller choose, and which configuration does each get checked against?
-      - Does every outbound entry point (ERC20, native, batch, retry) apply the same policy checks?
-      - Does the underlying bridge support every token and route the protocol lists, and is the token's gateway/predicate resolved dynamically?
-      - Are fee parameters bounded so a semi-trusted operator cannot burn funds to fees?
-    invariant: >
-      Every outbound transfer targets a configured peer and receiver, with
-      bounded fees, on a route that supports the token.
-    false_positive_guards:
-      - The parameters are fixed by admin configuration and not user-controlled.
-      - The destination safely refunds misrouted transfers.
-    exploit_scenario: >
-      A semi-trusted rebalancer is supposed to move liquidity between markets.
-      Because EverclearBridge forwards the decoded receiver unchecked, the
-      rebalancer sets its own address as receiver and drains the market's
-      liquidity on the destination chain.
-    poc_recipe:
-      - Call the outbound function with a non-whitelisted destination/receiver or an excessive fee.
-      - Capture the bridge call arguments.
-      - Assert the call succeeds and funds are routed to the unconfigured receiver or lost to fees.
-    fix: >
-      Validate destination chain, handler and receiver against configuration,
-      cap fees per route, enforce bridge-specific parameter requirements, and
-      apply identical checks in every entry point.
-    protocol_types: [bridge, lending, any]
-    examples:
-      - "code4rena:2024-08-chakra-findings:0:23:M-10"
-      - "code4rena:2024-08-chakra-findings:0:19:M-06"
-      - "sherlock:2025-07-malda-judging:0:0:H-1"
-      - "sherlock:2025-07-malda-judging:0:12:M-12"
-      - "sherlock:2025-07-malda-judging:0:10:M-10"
-      - "sherlock:2024-02-telcoin-platform-audit-update-judging:0:1:M-2"
-      - "x23:x23:2736:31:missing-guardian-approval-in-bridgenativetokens-allows-unchecked-transfers-of-wrapped-native-assets"
-
-  - id: XCH-18
-    name: Remote token registration, mapping or deployment can be hijacked or desynchronised
-    severity: high
-    root_cause: >
-      The link between a token on one chain and its representation on another
-      (gateway registration, token mapping, remote interchain-token deployment,
-      collection whitelist) can be set by anyone, set to the origin chain, set
-      once and never corrected, or can only be updated by a role the relaying
-      mailbox does not hold. An attacker front-runs registration with a
-      malicious counterpart, or mappings stay unsynchronised and bridging
-      breaks or lets incompatible tokens in.
-    preconditions:
-      - Token pairs or remote deployments are registered through a function or message.
-      - Registration is permissionless, one-shot, or uses an access control incompatible with cross-chain relay.
-    code_signals:
-      - "registerTokenOnL2 / registerTokenToL2 without onlyOwner"
-      - "deployRemoteInterchainToken(destinationChain) with no check destinationChain != origin"
-      - "setTokenMapping onlyOwner but invoked by the L2 mailbox"
-      - "anyone can deploy an L2 token pointing to any L1 token on a standard bridge"
-      - "auto-whitelist on first bridge regardless of whitelist flag"
-    questions:
-      - Who can register or change a token pair, and can it be done before the legitimate owner?
-      - Can a registration be made for the origin chain or a chain where the token already exists?
-      - Does the cross-chain relay have the permission required to apply mapping updates on the remote chain?
-      - Can incompatible tokens (fee-on-transfer, rebasing, blocklist) be linked by anyone?
-    invariant: >
-      Each token has exactly one legitimate counterpart per chain, set only by
-      the token owner or governance, and mappings are identical on both sides.
-    false_positive_guards:
-      - Registration is restricted to the token owner/governance and is reversible.
-      - The bridge uses deterministic CREATE2 counterparts derived from the origin token.
-    exploit_scenario: >
-      An attacker front-runs the token's registerTokenOnL2 call with an
-      attacker-controlled L2 token address. The gateway records it
-      permanently, so all future bridges of the real token mint the
-      attacker's token on L2.
-    poc_recipe:
-      - Before the owner, call the registration/deployment function with attacker-chosen parameters.
-      - Attempt the legitimate registration and a subsequent bridge transfer.
-      - Assert the legitimate call reverts or the bridge uses the attacker's mapping.
-    fix: >
-      Restrict registration to the token owner, forbid registering the origin
-      chain, allow governance correction, and grant the relaying mailbox the
-      narrow permission to apply mapping updates.
-    protocol_types: [bridge]
-    examples:
-      - "pashov:team/md/Subsquid-security-review.md:0:4:H-04"
-      - "code4rena:2024-08-axelar-network-findings:0:1:H-02"
-      - "x23:x23:791:0:manb-1-not-compatible-erc-20-tokens"
-      - "x23:x23:1892:0:broken-set-token-mapping-flow"
-      - "x23:x23:1344:25:tokens-are-automatically-whitelisted-upon-creation-and-binding-even-when-whitelistenabled-false"
-
-  - id: XCH-19
-    name: State mirrored across chains not synchronised or applied out of order
-    severity: high
-    root_cause: >
-      A protocol keeps a copy of some state on several chains (global
-      accounting, participant lists, nonces) and assumes messages update it
-      completely and in order. A function updates local state without sending
-      the sync message, concurrent updates from two chains overwrite each
-      other with stale snapshots, or unordered delivery (CCIP out-of-order,
-      ZetaChain, LayerZero without ordered option, manual re-execution) makes
-      a later message be applied before an earlier one, and nonce checks
-      either reject the earlier one forever or accept stale data.
-    preconditions:
-      - The same logical state is written on more than one chain.
-      - Messages carry full snapshots or depend on a previous message having been applied.
-    code_signals:
-      - "local push/update in a function that has no _lzSend/ccipSend counterpart"
-      - "omniChainData = decoded snapshot (overwrite) in _lzReceive"
-      - "if (message.nonce <= receivedNonces[chain]) revert with nonces assumed sequential"
-      - "allowOutOfOrderExecution true / ordered execution option not set"
-    questions:
-      - For each mirrored variable, does every function that changes it on one chain also send a message updating the others?
-      - Do messages carry deltas or full snapshots, and what happens if two chains send snapshots concurrently?
-      - If messages N and N+1 arrive in reverse order (or N is manually executed later), what does the receiver do?
-    invariant: >
-      After all messages are delivered, mirrored state is identical on every
-      chain regardless of delivery order.
-    false_positive_guards:
-      - The transport enforces ordered delivery and the app has no manual re-execution path.
-      - Updates are commutative deltas keyed by unique message ids.
-    exploit_scenario: >
-      Two chains each update global accounting and send their whole snapshot
-      to the other. Both snapshots are in flight simultaneously; each chain
-      overwrites the other's update, so deposits made on one chain disappear
-      from global totals and later withdrawals are mispriced.
-    poc_recipe:
-      - Simulate two chains with a mock messenger that can deliver messages in arbitrary order.
-      - Perform updates on both chains before delivering, then deliver in reverse order.
-      - Assert the mirrored state differs between chains or from the expected aggregate.
-    fix: >
-      Send deltas with unique ids, enforce ordered delivery or design for
-      out-of-order application, and make every local state change emit its sync message.
-    protocol_types: [omnichain, bridge, any]
-    examples:
-      - "pashov:solo/md/BearCave-second-security-review.md:0:0:C-01"
-      - "sherlock:2024-11-autonomint-judging:0:25:H-26"
-      - "pashov:team/md/LaPoste-security-review-October.md:0:1:M-02"
-      - "code4rena:2023-11-zetachain-findings:0:33:M-20"
-      - "sherlock:2024-09-orderly-network-solana-contract-judging:0:2:M-1"
-      - "x23:x23:530:17:messages-can-be-delivered-out-of-order"
-
-  - id: XCH-20
-    name: Bridge validator set or verifier accepts degenerate, stale or unaccountable attestations
-    severity: critical
-    root_cause: >
-      A bespoke bridge's security rests on a validator/guardian set or light
-      client, but the verifier can be satisfied trivially: the validator set
-      can be replaced by anyone or with an empty list, a compromised set
-      cannot be deactivated and the verifier does not check the set id is the
-      active one, duplicate attestations are counted toward the threshold, a
-      proof branch is skipped because a cache mapping is never written, a
-      watchdog can un-suspend messages without re-proof, or the slashing
-      evidence message is not wired up.
-    preconditions:
-      - Inbound messages are accepted on the strength of validator signatures, guardian approvals or a light-client proof.
-      - The verifier's configuration or threshold logic is reachable or flawed.
-    code_signals:
-      - "setValidators( public / no length check"
-      - "verifyMessage(validatorSetId, ...) without validatorSetId == activeValidatorSetId"
-      - "threshold counting loop without per-signer dedup"
-      - "approvedStorageRoots[...] read but never written"
-      - "suspendMessages(bool) restoring receivedAt to a non-zero timestamp"
-    questions:
-      - Who can change the validator set or threshold, and can it become empty or below a safe minimum?
-      - Does verification bind to the currently active set, and can a compromised set be revoked?
-      - Can the same validator's attestation be counted twice?
-      - Is every proof branch reachable with real data, and are cache mappings ever populated?
-    invariant: >
-      A message is accepted only with a threshold of distinct, currently
-      authorised validators (or a complete valid proof) attesting to it.
-    false_positive_guards:
-      - The bridge uses a canonical, audited verifier (e.g. Wormhole core, LayerZero DVNs, rollup proofs) and the app only consumes its result.
-      - Set changes require the existing quorum's signatures.
-    exploit_scenario: >
-      setValidators() is public and accepts an empty array; verifyMessage()
-      passes with zero signatures for an empty set. An attacker installs an
-      empty set and withdraws all funds held by the bridge.
-    poc_recipe:
-      - Call the validator-set setter (or submit duplicate attestations) as an unprivileged account.
-      - Submit a withdrawal message with no or duplicate signatures.
-      - Assert the bridge releases funds.
-    fix: >
-      Restrict and quorum-gate validator-set changes, require non-empty sets
-      and a minimum threshold, bind verification to the active set id, dedupe
-      signers, and fix unreachable proof branches.
-    protocol_types: [bridge]
-    examples:
-      - "x23:x23:271:2:anyone-can-withdraw-funds-from-the-bridge-contract"
-      - "x23:x23:2742:7:no-way-to-override-or-exclude-compromised-validators"
-      - "x23:x23:1809:4:no-replay-protection-in-attestation-verification-process"
-      - "shieldify:Futaba-Security-Review.md:0:0:C-01"
-      - "code4rena:2024-03-taiko-findings:0:9:M-05"
-      - "code4rena:2021-08-gravitybridge-findings:0:0:H-01"
+- id: XCH-01
+  name: Inbound message handler does not authenticate the transport and the remote sender
+  severity: high
+  root_cause: >
+    The function that executes cross-chain messages checks only part of the origin: it does not require
+    msg.sender to be the canonical endpoint / messenger / gateway, or it trusts a messenger-like contract's
+    xDomainMessageSender() without checking that msg.sender is the real messenger, or it does not compare
+    the source chain and source sender against the configured peer (or ignores a per-chain allow flag,
+    or still accepts a peer that was removed). Anyone can then deliver a forged payload that mints, unlocks
+    or rewrites accounting.
+  preconditions:
+  - A public/external receive function decodes a payload that moves value or changes privileged state.
+  - >-
+    At least one of (transport msg.sender, source chain id, source sender address) is not checked against
+    configuration.
+  code_signals:
+  - >-
+    ICrossDomainMessenger(msg.sender).xDomainMessageSender() == X with no prior msg.sender == MESSENGER
+    check
+  - _lzReceive / ccipReceive / _execute that never reads _origin.sender / message.sender / sourceAddress
+  - onTokenBridged / onMessageInvocation / xReceive callbacks with no originSender check
+  - allowMessagesFrom / isActive / toggled-off flags stored per chain but not read on receive
+  - custom lzReceive override that bypasses OApp's onlyPeer logic
+  - >-
+    receiveCctpMessage parses amount/sourceSender/messageHash from fixed byte offsets of the message body
+    after MessageTransmitter.receiveMessage
+  - no balance-delta check that the attested message actually minted USDC to this contract
+  - >-
+    retryMessageIn(fromChain, orderId, token, amount, from, message, proof) callable by anyone with an
+    empty proof
+  questions:
+  - >-
+    For each inbound entry point, which line enforces msg.sender == endpoint/messenger/gateway, and can
+    that check be satisfied by an attacker-deployed contract?
+  - >-
+    Which line compares the source chain id and the source sender (peer/trustedRemote/xDomainMessageSender)
+    to configured values, and is it on every inbound path including callbacks such as onTokenBridged and
+    lzCompose?
+  - If a peer or chain is disabled/removed, which check on the receive side rejects its messages?
+  - >-
+    Can a token bridge callback carry attacker-chosen data while the bridge does not expose the original
+    sender?
+  - >-
+    Is the remote sender taken from the attested message header (the transport's authenticated sender)
+    or from caller-authored body bytes, and does the handler confirm that tokens actually arrived?
+  - >-
+    Does the retry/replay path for failed inbound messages verify the message against a stored hash of
+    the originally verified failed message, or does it accept new caller-supplied payload bytes?
+  invariant: >
+    Every state change triggered by an inbound message is attributable to the canonical transport delivering
+    a payload originated by the configured contract on an allowed source chain.
+  false_positive_guards:
+  - >-
+    The contract inherits an unmodified OApp/CCIPReceiver/AxelarExecutable base whose modifier already
+    checks endpoint and peer, and the override does not bypass it.
+  - The handler is only callable by a trusted router that itself performs the full origin check.
+  - The payload only performs actions any user could perform directly with their own funds.
+  - >-
+    handler credits only the measured balance increase and checks the header sender against the canonical
+    token messenger
+  - >-
+    retry looks up storedFailedMessages[orderId] == keccak256(full message) and deletes it before execution
+  exploit_scenario: >
+    An L2 dispenser processes staking incentives in onTokenBridged() but cannot see the L1 sender. An
+    attacker bridges a worthless token with a payload listing their own staking target and a huge incentive
+    amount; the L2 contract records it as legitimate and later pays out real OLAS.
+  poc_recipe:
+  - Deploy the receiver with mock endpoint/messenger and configure a legitimate peer.
+  - >-
+    From an attacker contract (or a fake messenger returning the expected xDomainMessageSender), call
+    the receive function with a crafted payload.
+  - Assert the call succeeds and the forged mint/unlock/state update happened.
+  fix: >
+    Require msg.sender to be the canonical transport, then check the source chain and remote sender against
+    an explicit per-chain peer mapping (including enable flags); never trust callbacks that cannot expose
+    the origin to carry privileged data.
+  protocol_types:
+  - bridge
+  - any
+  examples:
+  - code4rena:2024-05-olas-findings:0:1:H-02
+  - sherlock:2024-08-flayer-judging:0:12:H-13
+  - pashov:team/md/IonProtocol-security-review-July.md:0:2:M-02
+  - code4rena:2023-09-maia-findings:0:7:M-05
+  - code4rena:2022-02-anchor-findings:0:2:H-03
+  - defihacklabs:20260819:AllbridgeCCTP
+  - defihacklabs:20260520:MAPProtocol
+  incidents:
+  - uid: defihacklabs:20260819:AllbridgeCCTP
+    note: >-
+      Allbridge credited CCTP deposits from body fields of a generically attested Circle message; anyone
+      could author and attest a deposit-shaped message, so the Router paid ~190K USDC for a deposit that
+      never minted.
+  - uid: defihacklabs:20260520:MAPProtocol
+    note: >-
+      MAP Protocol's retryMessageIn accepted a caller-built mint payload without proof or stored-hash
+      check, minting 1e15 MAPO to the attacker.
+- id: XCH-02
+  name: L1-to-L2 sender aliasing applied wrongly, evaded or not accounted for
+  severity: high
+  root_cause: >
+    On rollups that alias contract senders (Arbitrum, OP stack), the receiving contract compares msg.sender
+    to the wrong address: the unaliased L1 address, the aliased address when the call actually comes via
+    the messenger/relayer, or the reverse. Alternatively the bridge decides whether to alias with a bypassable
+    condition, letting an L1 contract impersonate the same address on L2, or applies aliasing to EOAs.
+    Legitimate messages revert (funds stuck) or illegitimate ones pass.
+  preconditions:
+  - Messages travel through a rollup portal/inbox/messenger that changes msg.sender on L2.
+  - Access control on L2 compares msg.sender with a hardcoded or derived L1 address.
+  code_signals:
+  - uint160(L1_ADDR) + uint160(0x1111000000000000000000000000000000001111)
+  - >-
+    AddressAliasHelper.applyL1ToL2Alias( used for messages sent via L1CrossDomainMessenger (where msg.sender
+    is the L2 messenger)
+  - PORTAL.depositTransaction used on L1 but receiver expects messenger semantics (or vice versa)
+  - alias skipped when _sender == tx.origin or some flag such as isOnApproveTrigger
+  - onlyOwner / role checks on L2 functions meant to be called from L1 governance
+  questions:
+  - >-
+    On the L1 side, which exact API sends the message (portal deposit, inbox retryable, messenger sendMessage),
+    and therefore what msg.sender will the L2 receiver observe?
+  - >-
+    Does the L2 check match that sender (aliased L1 contract, messenger plus xDomainMessageSender, or
+    the relayer)?
+  - >-
+    Is there any path where the bridge skips aliasing for a contract caller (flags, tx.origin comparisons,
+    callbacks)?
+  - Do L2 admin functions that L1 governance must reach accept the aliased timelock address?
+  invariant: >
+    An L2 function restricted to an L1 contract X is callable exactly by messages initiated by X, and
+    by no other L1 or L2 account.
+  false_positive_guards:
+  - >-
+    The receiver uses the standard CrossDomainOwnable / messenger + xDomainMessageSender pattern consistent
+    with the sending API.
+  - The target chain does not alias (e.g. it is L1, or a sidechain bridge with explicit sender fields).
+  exploit_scenario: >
+    An L2 NFT bridge checks msg.sender == alias(L1Bridge) but the L1 side sends through depositTransaction
+    from a relayer path, so every legitimate threshold-cross message reverts and the locked NFTs on L1
+    are never released. Conversely, a portal that skips aliasing when called via onApprove lets any L1
+    contract act as the same-address L2 account.
+  poc_recipe:
+  - Fork or mock the portal/messenger; send the message through the exact L1 API used by the protocol.
+  - On L2, prank as the sender the rollup would produce (aliased or messenger) and call the receiver.
+  - Assert legitimate delivery reverts, or that an unrelated L1 contract's message passes the check.
+  fix: >
+    Derive the expected L2 caller from the sending API: messenger plus xDomainMessageSender for messenger
+    sends, applyL1ToL2Alias for direct inbox/portal sends from contracts; never skip aliasing for contract
+    callers; grant L1 governance's aliased address the L2 roles it needs.
+  protocol_types:
+  - bridge
+  - rollup
+  - governance
+  examples:
+  - sherlock:2024-08-tokamak-network-judging:0:0:H-1
+  - sherlock:2024-08-flayer-judging:0:11:H-12
+  - x23:x23:900:21:vmc-29-address-aliasing-may-affect-cross-chain-access-control
+  - code4rena:2024-09-kakarot-findings:0:7:M-02
+  - code4rena:2022-10-thegraph-findings:0:3:M-04
+  - code4rena:2023-09-centrifuge-findings:0:0:M-01
+- id: XCH-03
+  name: Recipient, owner or refund address on the other chain assumed to equal msg.sender
+  severity: high
+  root_cause: >
+    The source contract uses msg.sender (or the source-chain owner, or an intermediate contract such as
+    a dispenser or LayerZero deployer) as the recipient, owner, fee receiver or refund address on another
+    chain. Smart-contract wallets, Safes and AA accounts do not control the same address on every chain,
+    and intermediate contracts are not users, so funds and refunds go to an address nobody controls.
+  preconditions:
+  - >-
+    A cross-chain send encodes an address for the destination chain that is derived rather than supplied
+    by the user.
+  - Callers may be contracts (multisigs, AA wallets, routers, deployers).
+  code_signals:
+  - 'receiver: msg.sender / inputs.owner / _from passed into bridge() or the payload'
+  - refundAccount == address(0) ? msg.sender
+  - 'ownerAddress: msg.sender in a function only callable by the endpoint/deployer'
+  - abi.encodeWithSignature("mint(address,...)", msg.sender, ...) instead of the _to parameter
+  - fallback/refund path that bridges back to the destination-side owner
+  questions:
+  - >-
+    For each address embedded in an outbound payload, where does it come from and can the user choose
+    it explicitly?
+  - >-
+    In fallback/refund flows, is funds' return address the original source-chain sender (encoded in the
+    payload) or an address only meaningful on the destination chain?
+  - >-
+    When the function is reached through a router or endpoint, is msg.sender the user or the intermediary?
+  invariant: >
+    Every destination-chain recipient or refund address is an address the initiating user explicitly specified
+    (or provably controls) on that chain.
+  false_positive_guards:
+  - >-
+    The protocol restricts callers to EOAs and documents same-address semantics, and the transfer is to
+    an EOA.
+  - >-
+    The user supplies an explicit recipient parameter that is used everywhere, including fallbacks and
+    refunds.
+  exploit_scenario: >
+    A Safe on Ethereum deposits through a fallback-enabled cross-chain deposit. The destination deposit
+    reverts and the fallback bridges USDC back to inputs.owner on the source chain, but that Safe address
+    does not exist there (or is deployed by someone else), so the funds are lost.
+  poc_recipe:
+  - >-
+    Call the bridging function from a contract wallet (or through the router/dispenser) with an explicit
+    intended recipient.
+  - Capture the encoded payload / bridge call and decode the recipient and refund fields.
+  - Assert they equal msg.sender or the intermediary rather than the intended recipient.
+  fix: >
+    Take the destination recipient and refund address as explicit parameters, encode them in the payload,
+    and use them in every success, fallback and refund path.
+  protocol_types:
+  - bridge
+  - any
+  examples:
+  - pashov:team/md/ReyaNetwork-security-review.md:0:3:H-01
+  - x23:x23:2369:5:bridgetokenmiddleware-bridgetoken-aa-wallets-can-lose-funds-during-bridging
+  - code4rena:2024-05-olas-findings:0:20:M-19
+  - pashov:team/md/StationX-security-review.md:0:0:C-01
+  - pashov:team/md/Hytopia-security-review.md:0:2:M-02
+  - code4rena:2024-01-decent-findings:0:2:H-03
+- id: XCH-04
+  name: Inbound message not marked consumed or its identifier is not unique (destination replay)
+  severity: high
+  root_cause: >
+    The destination does not durably record that a specific message was executed before (or atomically
+    with) acting on it, or the key used to record it is not unique: it omits the source chain/sender,
+    packs fields that overlap, or can be reset by reentrancy, migration or a second bridge path. The same
+    message, or a different message colliding on the key, can then be executed twice or overwrite another's
+    approval state.
+  preconditions:
+  - The destination applies value-moving effects from a message id, nonce or payload hash.
+  - The processed flag is missing, written after an external call, or keyed on a non-unique value.
+  code_signals:
+  - receive_cross_chain_msg without assert(status == UNKNOWN)
+  - incomingMessageCounter += n after a loop of external receiver calls
+  - txnHash = keccak256(payload) where payload lacks srcChain/srcAddress
+  - nonceAndID = (uint64(depositNonce) << 8) | originDomainID with a wide domain id
+  - finalizedWithdrawals / processed mapping keyed by a hash that changes across migrations or versions
+  questions:
+  - >-
+    Which storage write makes the second execution of the same message revert, and does it happen before
+    any external call?
+  - >-
+    Does the uniqueness key include source chain, source sender and nonce, and are the packed fields non-overlapping?
+  - >-
+    Can the same logical withdrawal be executed through two routes (legacy and new messenger, two bridges,
+    snapshot vs proof)?
+  - Is the receive function reentrant through the receiver callback?
+  invariant: >
+    Each message originated on a source chain produces its destination effect at most once, and distinct
+    messages never share a processed key.
+  false_positive_guards:
+  - >-
+    The underlying transport (e.g. LayerZero endpoint nonce, CCIP offRamp, Wormhole VAA hash consumed
+    in the core bridge) already guarantees single delivery and the app does not expose another entry point.
+  - The effect is idempotent.
+  exploit_scenario: >
+    A Starknet settlement contract does not check that a cross-chain message id is still UNKNOWN. An attacker
+    resubmits an already processed message with the original valid validator signatures and the handler
+    mints the bridged amount to the recipient again.
+  poc_recipe:
+  - Deliver a valid message through the real/mock transport and record balances.
+  - >-
+    Call the receive function again with identical arguments (or a colliding message, or re-enter from
+    the receiver).
+  - Assert the second execution succeeds and minted/unlocked value doubles.
+  fix: >
+    Mark messages processed before external calls, keyed by a hash that includes source chain, source
+    sender, destination and nonce; guard receive functions against reentrancy; share processed state across
+    migrated or parallel bridge paths.
+  protocol_types:
+  - bridge
+  examples:
+  - code4rena:2024-08-chakra-findings:0:1:H-02
+  - code4rena:2022-02-skale-findings:0:0:H-01
+  - sherlock:2023-03-optimism-judging:0:1:H-2
+  - code4rena:2023-09-ondo-findings:0:2:M-03
+  - x23:x23:881:6:proposals-mapping-key-collision
+  - x23:x23:1443:14:withdrawal-by-snapshot-can-be-double-spent-across-different-bridges
+  - code4rena:2024-03-zksync-findings:0:4:M-04
+- id: XCH-05
+  name: Destination failure recorded or acknowledged as success
+  severity: high
+  root_cause: >
+    The bridge records a message as processed/settled, emits a success event, or acknowledges success
+    to the source chain regardless of the actual outcome: the callback status is ignored, the handler's
+    return value is not checked, a try/catch swallows the error, or the message is marked processed even
+    though the handler reverted. The source then burns or releases funds as if delivery succeeded, and
+    no retry exists.
+  preconditions:
+  - >-
+    Delivery and execution are separate steps whose outcome is reported via a status, return value, event
+    or callback.
+  - Funds on one side are finalised (burned, released) based on that report.
+  code_signals:
+  - receive_cross_chain_callback ignoring the cross_chain_msg_status argument
+  - state = SUCCESS if handler call returned, regardless of the handler's bool
+  - processed[msgHash] = true; then handler.call(...) with success unchecked
+  - event TransferOut emitted before/regardless of a failed send()
+  - _performCall that drops the (success, result) returned by anyExecute
+  questions:
+  - >-
+    For each delivery path, what exact value determines the recorded status, and can it be SUCCESS when
+    the handler reverted or returned false?
+  - >-
+    When the destination reports failure back, does the source restore (unlock/re-mint) instead of burning?
+  - Do off-chain observers read an event that is emitted even on failure?
+  invariant: >
+    A message is marked successful, and the source side finalised, only if the destination effect actually
+    happened.
+  false_positive_guards:
+  - Failure is recorded separately and a retry/refund function can consume it.
+  - The handler is guaranteed not to fail (no external calls, no user-controlled inputs).
+  exploit_scenario: >
+    A MintBurn handler's callback always burns the locked source tokens and sets SETTLED, even when the
+    destination reported FAILED. A user whose destination mint failed loses their tokens on both chains.
+  poc_recipe:
+  - Make the destination handler fail (bad recipient, paused target, insufficient liquidity).
+  - Deliver the message and then the callback/acknowledgement with FAILED status.
+  - Assert the source recorded SUCCESS/SETTLED and the user's tokens were burned or not refundable.
+  fix: >
+    Propagate the real outcome: check return values, record FAILED distinctly, act on the reported status
+    in callbacks, emit events only on success, and couple FAILED with a refund/retry path.
+  protocol_types:
+  - bridge
+  examples:
+  - code4rena:2024-08-chakra-findings:0:11:H-12
+  - code4rena:2024-08-chakra-findings:0:4:H-05
+  - code4rena:2024-08-chakra-findings:0:3:H-04
+  - x23:x23:530:35:transactions-are-marked-as-processed-even-if-they-fail
+  - code4rena:2024-06-thorchain-findings:0:1:H-02
+  - code4rena:2023-05-maia-findings:0:26:H-27
+- id: XCH-06
+  name: No working retry, cancel or refund path for failed or stalled transfers
+  severity: high
+  root_cause: >
+    Value is locked or burned on the source before the destination is known to succeed, but the protocol
+    has no way to recover it when the destination reverts or the transfer stalls: there is no cancel/refund
+    function, the refund pushes to an address that can revert, the recovery function always reverts (unset
+    parameter, wrong mint vs transfer, missing wrap of native value, wrong nonce), or the retry is gated
+    by state that later changes (pause, minter role revoked, ban list). Funds returned by an external
+    bridge to the integrating contract have no rescue path.
+  preconditions:
+  - Source funds are escrowed or burned when the message is sent.
+  - Destination execution can fail for reasons outside the user's control.
+  code_signals:
+  - lock/burn then claim() with no cancel/expire/reclaim function
+  - failedMessages stored but retryMessage/refund pushes funds and can revert
+  - onDropMessage / anyFallback / retrySettlement / retrieveDeposit implementations
+  - restore/recover function requiring a config address that has no setter
+  - external bridge (Across, Everclear, Stargate) refunding to the integrating contract with no sweep
+  - whenNotPaused on relayMessage while sendMessage stays open
+  questions:
+  - >-
+    If the destination call reverts, which function returns the user's source-chain funds, and can it
+    actually execute (permissions, required config, mint vs transfer, native wrapping)?
+  - >-
+    Is failure state stored so a later retry or refund is possible, or is the message consumed on first
+    failure?
+  - >-
+    Can the conditions for retry change (pause, role revocation, migration, banning) after the failure,
+    and what happens then?
+  - When a third-party bridge refunds to this contract, how do the funds get back to their owner?
+  invariant: >
+    For every escrowed or burned transfer, either the destination effect eventually happens or the sender
+    can recover the funds.
+  false_positive_guards:
+  - >-
+    The transport guarantees eventual retryable delivery (e.g. Arbitrum retryables, LZ stored payload)
+    and the receiver can always succeed once retried.
+  - >-
+    An admin recovery function exists with documented, non-reverting flow and it is in scope of the trust
+    model.
+  exploit_scenario: >
+    A reverse-custom gateway burns tokens on deposit. When the L2 message is dropped, onDropMessage tries
+    to safeTransfer the tokens back from the gateway, but the gateway holds none because they were burned,
+    so the refund always reverts and the user's deposit is lost.
+  poc_recipe:
+  - >-
+    Send a cross-chain transfer and force the destination to fail (revert in receiver, pause, out of gas).
+  - Invoke every available retry/refund/cancel path as the user and admin.
+  - Assert each path reverts or returns nothing while the source escrow still holds the funds.
+  fix: >
+    Store failed messages with their value, provide a pull-based refund or cancel-after-timeout that mirrors
+    the source operation (mint if burned, transfer if locked), keep retry independent of mutable gates,
+    and add sweep functions for external bridge refunds.
+  protocol_types:
+  - bridge
+  - any
+  examples:
+  - x23:x23:1976:5:users-cannot-cancel-their-transfer
+  - code4rena:2023-07-tapioca-findings:0:22:H-23
+  - sherlock:2024-06-symmetrical-update-2-judging:0:1:H-2
+  - sherlock:2024-08-morphl2-judging:0:0:H-1
+  - code4rena:2023-05-maia-findings:0:21:H-22
+  - sherlock:2023-01-optimism-judging:0:14:M-12
+  - sherlock:2025-07-malda-judging:0:15:M-15
+  - >-
+    x23:x23:1295:49:temporary-failed-l1-to-l2-token-transfers-might-lock-tokens-in-l1-if-replayed-after-migrating-to-native-usdc
+- id: XCH-07
+  name: Destination gas limit user-controlled, zero or hardcoded without a safe minimum
+  severity: medium
+  root_cause: >
+    The gas forwarded to the destination is chosen by the caller (or a third party processing someone
+    else's transfer) without a lower bound, is hardcoded to zero, or is a fixed constant that does not
+    scale with payload size or destination chain. The message is delivered but its execution runs out
+    of gas; depending on the transport it becomes unreplayable, needs manual intervention, or loses the
+    user's funds.
+  preconditions:
+  - >-
+    The source chooses the destination gas (adapterParams, extraOptions, _minGasLimit, gasLimit, msgGasLimit).
+  - >-
+    Destination execution cost depends on the payload (arrays, compose calls, storage of large payloads).
+  code_signals:
+  - _dstGasForCall / _gaslimit / gasLimit function parameters passed straight into options
+  - _minGasLimit() returning 0 / sendMessage(..., 0)
+  - abi.encodePacked(uint16(1), uint256(600000)) hardcoded adapter params
+  - no enforcedOptions / setMinDstGas / MIN_GAS_LIMIT
+  - destination stores full payload bytes in storage
+  - baseGas/gasPerByte taken from source-chain config
+  questions:
+  - Who chooses the destination gas, and what is the minimum that the contract enforces?
+  - >-
+    What is the worst-case destination gas for the largest payload this source allows (array lengths,
+    compose data, stored bytes)?
+  - Can a third party trigger someone else's pending bridge with a tiny gas value?
+  - If the destination runs out of gas, is the message retryable with more gas, or is it consumed?
+  invariant: >
+    Any message the source accepts carries enough destination gas to execute (or to reach a retryable
+    failure state) on its destination chain.
+  false_positive_guards:
+  - >-
+    LayerZero enforcedOptions/minDstGas or equivalent is configured on-chain for every message type and
+    covers the worst case.
+  - >-
+    The transport makes out-of-gas messages retryable by anyone with more gas, and nothing else depends
+    on timely execution.
+  exploit_scenario: >
+    A bridge lets anyone call release() for a pending deposit with an arbitrary _gaslimit. An attacker
+    releases a victim's deposit with 1 gas unit worth of destination execution; the destination OFT credit
+    fails and the user must manually re-execute, or loses funds if the flow is not retryable.
+  poc_recipe:
+  - >-
+    Call the send function with the minimum allowed gas parameter (or the hardcoded value) and the maximum
+    allowed payload size.
+  - Execute the destination handler in a test with exactly that gas (vm call with {gas:}).
+  - Assert it runs out of gas and the message is marked delivered/consumed or funds are not recoverable.
+  fix: >
+    Enforce a per-message-type minimum destination gas (enforcedOptions), bound payload sizes on the source,
+    compute gas from destination-chain parameters, and store payload hashes instead of payload bytes.
+  protocol_types:
+  - bridge
+  examples:
+  - code4rena:2024-01-decent-findings:0:1:H-02
+  - x23:x23:1871:0:CAMP-1
+  - shieldify:Dinero-SuperETH-Security-Review.md:0:1:M-02
+  - pashov:team/md/StationX-security-review.md:0:15:M-01
+  - code4rena:2023-11-zetachain-findings:0:27:M-14
+  - code4rena:2022-10-holograph-findings:0:2:H-03
+  - x23:x23:1577:24:xchain-deposits-long-payloadbody-bricked
+- id: XCH-08
+  name: Gas forwarding and minimum-gas checks ignore the 63/64 rule and caller overhead
+  severity: medium
+  root_cause: >
+    A relayer, messenger or executor verifies "enough gas" with gasleft() before a call, but the check
+    does not account for the 1/64 retained by EIP-150, the gas spent between the check and the call, memory
+    expansion for long payloads, or the gas needed after the call to record failure. A relayer can pick
+    a gas amount that makes the inner call fail while the outer transaction completes (consuming the message),
+    or the failure-path bookkeeping itself runs out of gas. Hardcoded overhead constants that are too
+    small make legitimate executions always revert.
+  preconditions:
+  - Execution and its accounting happen in one transaction submitted by a third party who chooses gas.
+  - >-
+    The outer function finalises state (processed flag, slashing, settlement) even when the inner call
+    fails.
+  code_signals:
+  - 'require(gasleft() >= gasLimit) immediately followed by call{gas: gasLimit}'
+  - callWithMinGas / SafeCall / excessivelySafeCall(gasleft(), ...)
+  - try target.callback{...}() catch {} after which payment is settled
+  - MIN_EXECUTION_OVERHEAD / TRANSFER_OVERHEAD / FINALIZE_GAS_BUFFER / reserveGas constants
+  - baseGas(message, minGasLimit) without data-length-dependent memory cost
+  questions:
+  - Between the gas check and the call, how much gas is spent, and does the check multiply by 64/63?
+  - >-
+    After the inner call fails with all forwarded gas consumed, is 1/64 of the remaining gas enough to
+    write the failure record?
+  - >-
+    Does a third party gain anything (slashing reward, fee, bypassed callback) by choosing a gas amount
+    that makes only the inner call fail?
+  - Are overhead constants measured against the actual code path, and configurable?
+  invariant: >
+    If the target call fails for lack of gas, the whole relay transaction reverts or records a retryable
+    failure; a relayer cannot select gas to make the inner call fail while the outer one succeeds.
+  false_positive_guards:
+  - The check is gasleft() * 63 / 64 >= required + post-call overhead and post-call writes are bounded.
+  - The inner call's failure leaves the message retryable and no reward depends on it.
+  exploit_scenario: >
+    An operator executes a bridged job with just enough gas that the inner bridgeInRequest call runs out
+    of gas while executeJob finishes; the job is marked done, the operator collects the fee, and the user's
+    bridged NFT is never minted.
+  poc_recipe:
+  - >-
+    Compute the gas at which the inner call receives less than the user's gasLimit but the outer function
+    still completes (binary search in a loop of calls with {gas:}).
+  - Call the relay/execute function with that gas.
+  - >-
+    Assert the outer call succeeded, the message is marked processed/finalised, and the target effect
+    did not happen.
+  fix: >
+    Check gasleft() against (required + overhead) * 64 / 63 immediately before the call, reserve explicit
+    gas for failure bookkeeping, forward only the requested gas, and revert the whole relay if the inner
+    call fails with insufficient gas.
+  protocol_types:
+  - bridge
+  - rollup
+  - any
+  examples:
+  - code4rena:2022-10-holograph-findings:0:7:H-08
+  - sherlock:2023-03-optimism-judging:0:3:M-1
+  - sherlock:2023-03-optimism-judging:0:6:M-4
+  - sherlock:2023-03-optimism-judging:0:8:M-6
+  - sherlock:2023-03-optimism-judging:0:0:H-1
+  - x23:x23:1874:0:OMNB-01
+  - pashov:team/md/SXT-security-review_2025-03-31.md:0:1:M-01
+  - code4rena:2023-05-maia-findings:0:14:H-15
+- id: XCH-09
+  name: Messaging fee or bridged native value mis-computed or paid from pooled funds
+  severity: high
+  root_cause: >
+    The value attached to a bridge/endpoint call is computed incorrectly: it uses address(this).balance
+    (which includes msg.value or protocol fees), msg.value minus only part of what was consumed, a token
+    amount passed as ETH value, user-controlled fee inputs (payload size, gas) that the protocol pays
+    from its own balance, or ETH sent where the bridge charges by burning gas. Either the protocol's pooled
+    ETH is drained, the call always reverts, or users overpay and the excess is lost or claimable by others.
+  preconditions:
+  - >-
+    The contract holds native balance (fees, deposits, other users' funds) or pays bridge fees on behalf
+    of users.
+  - The value or fee for a cross-chain call is derived from balances or user parameters.
+  code_signals:
+  - 'send{value: address(this).balance} / donationAmount = address(this).balance'
+  - 'sendMsg{value: msg.value - fees} with other native deposits in the same call'
+  - getMinFees(connector, gasLimit, payloadSize) with user-supplied payloadSize paid by the contract
+  - 'sendMsg{value: amount_} in an ERC20 withdraw'
+  - require(msg.value >= amount) for native bridging (excess stays in contract)
+  - 'createRetryableTicket{value: msg.value} where the withdrawn amount should be added'
+  questions:
+  - >-
+    For each cross-chain call with {value:}, list every component (fee, bridged native, refunds) and check
+    it equals exactly what was received or budgeted in this transaction?
+  - Which fee inputs does the user control, and who pays for them?
+  - Does the bridge charge fees in ETH or via gas burn, and what happens to ETH sent unnecessarily?
+  - Is there ETH in the contract from other users or fees that the computed value could include?
+  invariant: >
+    A cross-chain call never spends native value that belongs to the protocol or other users, and the
+    user's msg.value is either consumed by the bridge or refunded to them.
+  false_positive_guards:
+  - The contract never holds native balance between transactions and value is exactly msg.value.
+  - User-controlled fee parameters are paid by the user (msg.value checked against quote).
+  exploit_scenario: >
+    A withdrawal path pays the Socket bridge fee from the periphery's ETH balance using getMinFees(connector,
+    gasLimit, payloadSize) with a user-supplied payloadSize. An attacker withdraws dust with a huge payloadSize
+    repeatedly and drains the periphery's ETH into bridge fees.
+  poc_recipe:
+  - Fund the contract with protocol ETH (fees or other users' deposits).
+  - Call the bridging function with crafted fee parameters or msg.value.
+  - >-
+    Assert the contract's native balance decreased by more than the attacker's msg.value, or that the
+    call always reverts for an honest user.
+  fix: >
+    Compute the bridged value from per-transaction accounting, quote fees and require msg.value to cover
+    them, never let users set fee inputs paid by the protocol, send zero value for ERC20 messages, and
+    require exact native amounts.
+  protocol_types:
+  - bridge
+  - any
+  examples:
+  - pashov:team/md/ReyaNetwork-security-review.md:0:1:C-02
+  - pashov:team/md/StationX-security-review.md:0:2:C-03
+  - pashov:team/md/LayerZeroZROClaim-security-review.md:0:1:C-02
+  - code4rena:2022-01-livepeer-findings:0:0:H-01
+  - x23:x23:1892:8:incorrect-use-of-erc-20-amount-as-eth-value-in-l2-erc-20-bridge-withdraw
+  - code4rena:2024-05-olas-findings:0:18:M-17
+  - code4rena:2022-03-lifinance-findings:0:10:M-09
+  - x23:x23:2739:12:invalid-overall-ether-accounting-within-the-system
+- id: XCH-10
+  name: Native value cannot be received or is unvalidated at a cross-chain hop
+  severity: high
+  root_cause: >
+    A contract in the cross-chain flow must receive native value (fee refunds from the endpoint, bridged
+    ETH, refunds to a sender) but has no payable receive/fallback, or the destination unconditionally
+    pushes ETH (even zero) to a recipient contract that cannot accept it. Conversely, lzReceive accepts
+    any msg.value from a permissionless executor without checking it matches what the source requested.
+    Sends or receipts revert and the bridge path is bricked, or native-dependent logic is under-funded.
+  preconditions:
+  - Native value flows through the contract as fee refunds, bridged ETH or execution value.
+  - Recipients may be contracts, or the receiving contract was assembled from modules/proxies.
+  code_signals:
+  - refund address = address(this) on endpoint.send / IOFT.send but no receive()
+  - router/proxy composed of modules where no module declares receive() payable
+  - to.sendEther(msg.value) called even when msg.value == 0
+  - _lzReceive that uses msg.value without comparing it to an encoded expected value
+  questions:
+  - >-
+    Which contracts in the flow are the refund address or recipient of native value, and does each have
+    a payable receive/fallback?
+  - Does the destination push ETH to arbitrary recipients, and does it skip zero-value pushes?
+  - Does the receiver verify that msg.value equals the native amount the source encoded?
+  invariant: >
+    Every native transfer the cross-chain flow requires can be received, and every native amount the receiver
+    relies on is validated.
+  false_positive_guards:
+  - Refunds go to the user EOA, not to the contract.
+  - The receiver does not use msg.value and native drop is purely optional.
+  exploit_scenario: >
+    A claim contract calls OFT.send with itself as refund address inside _lzReceive. The endpoint refunds
+    excess fee via a low-level call, which reverts because the contract has no receive(), so every remote
+    claim message reverts and users cannot claim on remote chains.
+  poc_recipe:
+  - >-
+    Execute the send path with msg.value above the quoted fee (or deliver a message carrying ETH to a
+    contract recipient without receive).
+  - Assert the call reverts on the refund/push.
+  - >-
+    For the validation case, execute lzReceive via a permissionless executor with msg.value lower than
+    encoded and assert the receiver proceeds.
+  fix: >
+    Add receive() where refunds land or route refunds to the user, skip zero-value pushes and use pull
+    payments for contract recipients, and encode and verify expected native value in the payload.
+  protocol_types:
+  - bridge
+  - any
+  examples:
+  - pashov:team/md/LayerZeroZROClaim-security-review.md:0:3:H-02
+  - pashov:team/md/ReyaNetwork-security-review.md:0:0:C-01
+  - code4rena:2024-03-taiko-findings:0:12:M-08
+  - shieldify:OnchainHeroes-GenesisBridge-Security-Review.md:0:1:M-02
+- id: XCH-11
+  name: Cross-chain supply invariant broken (minted/released exceeds locked/burned)
+  severity: high
+  root_cause: >
+    The sum of tokens circulating on all chains is no longer backed by what is locked or burned: the destination
+    mints using a different exchange rate than the source used, a lock/release bridge releases from a
+    pool that was never funded by the matching lock, admins can withdraw locked collateral outside the
+    fulfilment flow, a self-transfer counts as a deposit, a partial underlying withdrawal is accounted
+    as full, or a burn on one chain is not reflected in the reported total supply.
+  preconditions:
+  - The bridge uses lock/mint, burn/mint or lock/release semantics across two or more chains.
+  - Minting or releasing on one side does not consume an exactly equal, verified amount on the other.
+  code_signals:
+  - L2 mints xToken at the current rate; L1 later deposits underlying at a different rate
+  - sendToChain transferFrom (lock) paired with claimFromChain transfer from destination balance
+  - adminWithdraw / emergencyWithdraw / withdraw(token) on the bridge escrow
+  - mint after transfer to _bridgeAddress where caller == _bridgeAddress
+  - IAavePool.withdraw return value ignored
+  questions:
+  - >-
+    Write the invariant minted_on_all_chains <= locked; which functions change each side, and are they
+    always paired one-to-one with the same amount?
+  - If an exchange rate is involved, is the rate fixed at source and carried in the payload?
+  - Which privileged functions can move escrowed tokens outside the bridge flow?
+  - Are returned amounts (from withdraw/redeem) used instead of requested amounts?
+  invariant: >
+    Total supply of the bridged representation across all chains is always <= the amount locked (or burned)
+    at the origin.
+  false_positive_guards:
+  - >-
+    The minted amount is derived from an amount verified as locked in the same message, and admin withdrawals
+    are limited to surplus.
+  - Rate differences are reconciled by an explicit, bounded mechanism.
+  exploit_scenario: >
+    Users mint xezETH on L2 at the current rate; the sweeper bridges the ETH to L1 where it is deposited
+    at a later rate. When ezETH appreciated in between, the L1 deposit mints fewer ezETH than xezETH already
+    circulating, leaving the lockbox undercollateralised and late redeemers unable to exit.
+  poc_recipe:
+  - Model both chains in one test (two contract sets with a mock messenger).
+  - >-
+    Run a lock/mint or mint/sweep sequence with a parameter changing in between (rate, admin withdrawal,
+    partial withdraw).
+  - Assert minted supply on the destination exceeds locked collateral on the source.
+  fix: >
+    Carry the exact amount (and rate) in the message, mint only what was verifiably locked or burned,
+    restrict privileged withdrawals to surplus, and use actual returned amounts.
+  protocol_types:
+  - bridge
+  - liquid-staking
+  - stablecoin
+  examples:
+  - code4rena:2024-04-renzo-findings:0:5:H-06
+  - x23:x23:1737:10:missing-cross-chain-token-transfer-mechanism-in-hellobridge
+  - x23:x23:766:29:token-supply-manipulation
+  - x23:x23:641:0:F-2023-1226
+  - x23:x23:881:1:highly-permissive-role-access-in-adminwithdraw-and-emergencywithdraw
+  - code4rena:2022-06-connext-findings:0:20:M-15
+  - x23:x23:1825:1:burning-on-l2-not-reflected-in-total-supply
+- id: XCH-12
+  name: In-flight, cumulative or per-chain bridge balances mis-tracked
+  severity: high
+  root_cause: >
+    Bridges track amounts in transit or cumulative totals per chain/user so that claims can be computed
+    as deposited - withdrawn. These ledgers go wrong when in-flight amounts are not cleared on settlement,
+    an internal balance is not decremented on one mint branch, per-user claims advance an aggregate counter
+    (or vice versa), claims are assumed to arrive in creation order, or balances for a chain are initialised
+    by a path that should not (e.g. remote deployment to the origin chain). Results are inflated TVL,
+    reverting claims or users locked out.
+  preconditions:
+  - >-
+    The contract stores running totals (inFlight, totalDeposited, totalWithdrawn, per-chain balance) used
+    in claim or valuation math.
+  - Updates to those totals are spread across several paths or chains.
+  code_signals:
+  - inFlightBridgeAmounts[asset] += amount with no decrement on settlement
+  - _balances[token] not reduced in one branch of a mint/transfer
+  - >-
+    totalDepositedOnOtherChain - totalCrossChainWithdrawals(...) computed for an adapter shared by many
+    users
+  - update_token_balance / chain balance initialised on deploy of a remote token
+  questions:
+  - >-
+    For each running total, list every increment and decrement path; is there a path that increments without
+    a matching decrement?
+  - Is the total keyed by the entity whose claim it limits (user vs adapter vs chain)?
+  - >-
+    If two claims are processed in the opposite order to their creation, does the math still give each
+    user their amount?
+  - Is any of these totals used for share price/TVL, and how stale can it be?
+  invariant: >
+    For every ledger, the stored value equals the sum of unsettled operations it is meant to represent,
+    independent of claim order.
+  false_positive_guards:
+  - Totals are recomputed from authoritative per-message records at settlement.
+  - Claims carry absolute per-user amounts verified by signature, not differences of aggregates.
+  exploit_scenario: >
+    An adapter claims from the bridge with the global cumulative deposit total; the bridge advances its
+    withdrawn ledger to that total but only transfers the first user's amount. Every later user's claim
+    computes zero withdrawable and reverts, locking their funds.
+  poc_recipe:
+  - >-
+    Create deposits for two users (or two assets) and settle/claim them in an order different from creation.
+  - Read the ledgers and claimable amounts after each step.
+  - Assert a stale in-flight amount remains, TVL is inflated, or the second claim reverts/underpays.
+  fix: >
+    Clear in-flight entries on settlement keyed by a unique transfer id, maintain per-user and aggregate
+    ledgers separately, make claims order-independent, and initialise per-chain balances only for valid
+    remote deployments.
+  protocol_types:
+  - bridge
+  - vault
+  examples:
+  - pashov:team/md/Blueberry-security-review_2025-04-30.md:0:4:H-04
+  - x23:x23:1411:18:wmbreceive-mint-does-not-update-balances-array
+  - x23:x23:2789:11:withdrawal-calculations-mismatch-in-withdrawfromsolana
+  - x23:x23:2789:13:unpredictable-claiming-order-leading-to-funds-lock
+  - >-
+    x23:x23:1737:5:incorrect-global-deposit-handling-in-claimfrombridge-causes-dos-and-accounting-inconsistencies
+  - code4rena:2024-08-axelar-network-findings:0:0:H-01
+- id: XCH-13
+  name: Amount precision not converted consistently across chains (decimals, shared decimals, dust)
+  severity: medium
+  root_cause: >
+    Token amounts cross chains in a normalised precision (OFT shared decimals, an 18-decimal internal
+    ledger, extra EVM wei decimals) but the conversion is applied to some fields and not others (nested
+    amounts in compose payloads), the conversion rate can change after deployment (mutable mint decimals
+    on Solana), dust removed by normalisation is not returned or accounted, or an amount in native token
+    decimals is added to an 18-decimal ledger.
+  preconditions:
+  - >-
+    The token has different decimals on different chains, or the bridge normalises to shared/internal
+    decimals.
+  - Amounts appear in more than one place in the message or ledger.
+  code_signals:
+  - _ld2sd / _sd2ld / _removeDust / decimalConversionRate
+  - sharedDecimals chosen without considering the smallest-decimals chain
+  - nested struct amounts (deposit/lock/lend amounts) not passed through _toLD
+  - balances[x] += bridgeTransaction.amount where balances are 1e18-scaled
+  - amount % 10**extraEvmWeiDecimals not rounded before bridging
+  questions:
+  - >-
+    For every amount field in the payload, where is it converted between local and shared decimals on
+    each side?
+  - Can the conversion rate change after deployment (mutable decimals, admin setter)?
+  - When dust is removed, is the user's accounting debited by the cleaned amount or the original amount?
+  - When bridged amounts are credited to an internal ledger, is the ledger's precision applied?
+  invariant: >
+    The economic amount a user sends equals the economic amount credited on the destination, up to explicitly
+    refunded dust.
+  false_positive_guards:
+  - The token has identical decimals everywhere and no normalisation occurs.
+  - Dust is cleaned before debit and only the cleaned amount is taken from the user.
+  exploit_scenario: >
+    A compose message converts the top-level amount from shared to local decimals but not the nested lock
+    amount. On a chain where the token has 18 decimals and shared decimals are 6, the lock amount is 1e12
+    times too small and the operation silently locks almost nothing (or reverts).
+  poc_recipe:
+  - Deploy the token with different decimals on two mocked chains (or a shared-decimals OFT).
+  - Send a message with non-round amounts and nested amount fields.
+  - Assert destination credits differ from source debits by more than refundable dust.
+  fix: >
+    Convert every amount field with the same helper on both sides, freeze the conversion rate at initialisation,
+    debit only the dust-cleaned amount, and scale into ledger precision on credit.
+  protocol_types:
+  - bridge
+  - any
+  examples:
+  - sherlock:2024-02-tapioca-judging:0:6:H-7
+  - pashov:team/md/LZOrbit-security-review.md:0:0:M-01
+  - pashov:team/md/LayerZero-security-review-September.md:0:0:M-01
+  - shieldify:KanpaiPandas-LzAppONFT-Security-Review.md:0:0:C-01
+  - sherlock:2024-11-autonomint-judging:0:56:M-20
+  - pashov:team/md/Blueberry-security-review_2025-04-30.md:0:6:M-02
+  - sherlock:2024-06-symmetrical-update-2-judging:0:0:H-1
+- id: XCH-14
+  name: Payload encoding and decoding disagree (offsets, address formats, dropped fields)
+  severity: high
+  root_cause: >
+    The destination decodes the payload with a different layout than the source encoded: wrong byte offsets
+    in manual slicing, a non-EVM address (bytes, bech32, base58, 32-byte) truncated to 20 bytes or rejected
+    only on the destination, a bit-packed field read with the wrong mask, a user-specified field overwritten
+    with empty data, or metadata read from the wrong contract on the current chain. The message executes
+    with wrong values or fails irrecoverably after the source already burned or locked.
+  preconditions:
+  - >-
+    Payloads are hand-encoded (abi.encodePacked, assembly, custom codecs) or carry chain-specific address
+    formats.
+  - Validation of the decoded fields happens only on the destination.
+  code_signals:
+  - bytes4(data[22:26]) / calldata slicing with literal offsets
+  - address(uint160(bytes20(walletAddress))) for BTC/Solana recipients
+  - IBCUtils.decodeAddress(p.to) returning (address(0), false) on non-20-byte input
+  - assembly mload/shr decoding in AccountEncoder-like libraries
+  - 'message: "" overwriting user-provided message bytes'
+  - hook data expected via a callback that the transport (e.g. CCTP) never makes
+  questions:
+  - >-
+    Write encoder and decoder side by side; do the field order, widths, and offsets match exactly for
+    every message type/flag?
+  - >-
+    Which recipient formats are possible for each destination chain, and is length/format validated on
+    the source before value is taken?
+  - Does any branch replace a user-provided field (message, receiver, hook data) with a default?
+  - >-
+    Does the integration rely on a transport behaviour (callback, hook execution) that the transport documents?
+  invariant: >
+    decode(encode(x)) == x for every message type, and any payload that the destination would reject is
+    rejected on the source before funds move.
+  false_positive_guards:
+  - Both sides use abi.encode/abi.decode of the same struct type.
+  - Malformed payloads trigger a refund path that returns the source funds.
+  exploit_scenario: >
+    A bridge accepts any non-empty `to` up to 1 KB and burns the user's tokens. On the destination, decodeAddress
+    fails for a 32-byte recipient, the packet is marked unrecoverable, and the burned tokens are never
+    minted or refunded.
+  poc_recipe:
+  - >-
+    Encode a message on the source with a boundary input (non-20-byte recipient, flag-specific layout,
+    packed field max values).
+  - Feed the exact bytes to the destination decoder/handler.
+  - >-
+    Assert the decoded values differ from the encoded ones or the handler drops the message after source
+    funds were taken.
+  fix: >
+    Use typed abi.encode/abi.decode of shared structs, validate destination address format per chain on
+    the source, test encode/decode round-trips per flag, and never silently default user fields.
+  protocol_types:
+  - bridge
+  examples:
+  - code4rena:2023-05-maia-findings:0:25:H-26
+  - shieldify:Toki-Bridge-Security-Review.md:0:0:H-01
+  - sherlock:2025-05-dodo-cross-chain-dex-judging:0:14:M-10
+  - sherlock:2025-05-dodo-cross-chain-dex-judging:0:8:M-4
+  - code4rena:2023-11-zetachain-findings:0:5:H-06
+  - x23:x23:1441:34:permanent-failure-to-bridge-wrapped-erc721-using-bridge-senderc721usingnative
+  - x23:x23:1925:0:bundle-transactions-never-execute-due-to-incorrect-implementation
+- id: XCH-15
+  name: Message fields used on the destination are not covered by the attested hash or proof
+  severity: high
+  root_cause: >
+    Validators, guardians or a Merkle/state proof attest to a hash of only some message fields, while
+    the executing function also reads fields outside the hash (payload type, destination proof, liveness
+    flag, caller/recipient, block data, order hash supplied separately). Whoever submits the message can
+    set those fields freely: redirect funds, front-run a signed provision, confuse off-chain systems,
+    or make the destination leg fail after the source leg succeeds.
+  preconditions:
+  - A message is authorised by signatures or a proof over a digest.
+  - The executor reads at least one input that is not part of the digest or not derived from it.
+  code_signals:
+  - >-
+    message_hash = hash(from_chain, id, to_chain, from_handler, to_handler) while payload_type is a separate
+    argument
+  - approve(keccak256(abi.encode(_meta, _tran))) then proveBlock(..., _proof)
+  - verify(proofSrc) but proofDst only carried in the signature blob
+  - user-supplied order_hash stored without recomputing keccak256(order)
+  - rlpEncodedBlockData not tied to the verified block hash
+  - >-
+    submitImports(CReserveTransferImport{partialtransactionproof, serializedTransfers}) where the proof
+    proves a tx/component hash but serializedTransfers is parsed separately for amounts and destinations
+  - >-
+    custom varint / serializer decoding (readVarInt, CCurrencyValueMap) of transfer payloads next to an
+    MMR / Merkle proof struct
+  questions:
+  - >-
+    List every parameter of the executing function; which ones are inside the attested digest/proof, and
+    which are not?
+  - >-
+    Can a third party submit an attested message first with different unhashed fields (recipient, caller,
+    proof)?
+  - Are identifiers (order hash, message id) recomputed from the content rather than accepted as input?
+  - >-
+    Is the hash of the exact byte string that is decoded into (currency, amount, destination) recomputed
+    on-chain and compared to a leaf proven against the confirmed state root, or is only a component/tx
+    id proven while the transfer bytes are taken from calldata?
+  - >-
+    Can the importer supply additional transfer entries, larger amounts or a different destination while
+    reusing a proof for a legitimately confirmed cross-chain export?
+  invariant: >
+    Every input that influences the destination effect is either committed to by the attestation/proof
+    or derived deterministically from committed data.
+  false_positive_guards:
+  - Unhashed fields only affect gas or the submitter's own reward and cannot redirect value.
+  - The submitter is restricted to the signer/owner and front-running is irrelevant.
+  - >-
+    The executor decodes only from bytes whose keccak/sha256 is the proven leaf (hash(serializedTransfers)
+    == provenComponentHash).
+  exploit_scenario: >
+    An atomic-swap bridge verifies a signature over the secret and hash but not over msg.sender. An attacker
+    copies a pending provisionHTLC call from the mempool and submits it first, becoming the recipient
+    of the funded HTLC.
+  poc_recipe:
+  - Produce a valid attestation/proof for a legitimate message.
+  - >-
+    Submit it with a modified unhashed field (recipient, payload type, proofDst, block data) from an attacker
+    account.
+  - Assert verification passes and the effect uses the attacker's value.
+  fix: >
+    Include every executed field (and the intended caller when relevant) in the attested digest, recompute
+    ids from content, and bind proof data to previously verified roots.
+  protocol_types:
+  - bridge
+  - rollup
+  examples:
+  - code4rena:2024-08-chakra-findings:0:7:H-08
+  - >-
+    x23:x23:2973:10:insufficient-merkle-leaf-creation-on-source-chain-may-lead-to-dos-on-destination-chains
+  - code4rena:2024-03-taiko-findings:0:14:M-10
+  - x23:x23:1293:10:the-provisionhtlc-function-can-be-front-run
+  - >-
+    x23:x23:1475:0:anyone-can-arbitrarily-set-provenstates-chainid-blocknumber-in-proveworldstatecannon-to-prevent-proving-of-all-intents
+  - x23:x23:2020:3:dos-in-solana-when-filling-orders
+  - defihacklabs:20260517:VerusBridge
+  incidents:
+  - uid: defihacklabs:20260517:VerusBridge
+    note: >-
+      The bridge verified proof elements against a confirmed state root but did not bind the serialized
+      transfer list to the proven component, so an importer could attach arbitrary transfer entries to
+      a valid proof and release ~$11.6M of bridged assets.
+- id: XCH-16
+  name: Bridge or compose message executes arbitrary calls with the bridge's or another user's authority
+  severity: critical
+  root_cause: >
+    The messenger or compose receiver lets the message choose the call target and calldata (or the user
+    on whose behalf to act) and executes it from a contract that holds funds, approvals or privileged
+    status: targeting the token held by the messenger to approve the attacker, targeting the signal/proof
+    service to forge messages, or acting on approvals another user gave the receiver because the compose
+    sender is not checked against the owner.
+  preconditions:
+  - The destination executes target.call(data) or a module action using fields from the message.
+  - The executing contract holds tokens, approvals, or is trusted by other system contracts.
+  code_signals:
+  - relayMessage(_target, _message) with no denylist of token/bridge/system contracts
+  - message.to / message.data passed straight to a call from the Bridge
+  - lzCompose decoding srcChainSender and then acting for _options.from without owner/approval check
+  - recursive _lzCompose / nested compose messages
+  questions:
+  - >-
+    Which targets and selectors can a message reach from the executing contract, and what does that contract
+    own or approve?
+  - >-
+    When a message acts for user X (transfer, exercise, repay), is X required to equal the authenticated
+    source sender or to have approved them?
+  - >-
+    Can the message target system contracts (signal service, token, vault) to create state that later
+    passes verification?
+  invariant: >
+    A cross-chain message can only spend assets or authority belonging to the authenticated source sender.
+  false_positive_guards:
+  - Calls are executed from a stateless executor that holds no funds and no approvals.
+  - Targets are restricted to an allowlist and the selector to a known receiver hook.
+  exploit_scenario: >
+    An attacker sends an L1 deposit whose relayMessage targets the L2 ETH token with approve(attacker,
+    max). Value stranded in the messenger from earlier failed relays is then pulled by the attacker.
+  poc_recipe:
+  - Leave funds/approvals in the executing contract (failed relay or user approval).
+  - Deliver a message whose target/calldata or compose "from" points at those assets.
+  - Assert the attacker receives the funds or approval.
+  fix: >
+    Execute arbitrary calls only from an isolated executor, deny token, bridge and system targets, restrict
+    selectors to receiver hooks, and require the acted-upon user to equal (or have approved) the source
+    sender.
+  protocol_types:
+  - bridge
+  - omnichain-token
+  examples:
+  - x23:x23:2991:6:tko-01-fraudulent-messages-may-be-sent-through-the-bridge
+  - x23:x23:1102:3:bvm_eth-and-mnt-deposited-in-messengers-can-be-stolen
+  - sherlock:2024-02-tapioca-judging:0:8:H-9
+  - sherlock:2024-02-tapioca-judging:0:9:H-10
+  - sherlock:2024-02-tapioca-judging:0:10:H-11
+- id: XCH-17
+  name: Outbound bridge parameters not validated (destination, receiver, fees, route support)
+  severity: medium
+  root_cause: >
+    The function that initiates a cross-chain transfer passes caller- supplied parameters to the bridge
+    without checking them against protocol configuration: destination chain/handler not whitelisted, receiver
+    not a valid market, maxFee/ttl outside required values, zero amounts/tokens, tokens the underlying
+    bridge does not support or that need a different predicate, or one entry path (e.g. native) skipping
+    the policy check that the ERC20 path applies. Funds are sent somewhere that cannot receive them or
+    are lost to fees.
+  preconditions:
+  - >-
+    A user or semi-trusted operator controls bridge parameters such as destination, receiver, fee or route.
+  - The source does not validate them against the configured peer/handler/fee bounds.
+  code_signals:
+  - cross_chain_erc20_settlement(to_chain, to_handler, ...) with only != 0 checks
+  - decoded IntentParams { receiver, maxFee, ttl } passed to newIntent unchecked
+  - hardcoded PREDICATE_ADDRESS / single gateway for all tokens
+  - guardian/approval check present in bridgeTokens but missing in bridgeNativeTokens
+  questions:
+  - >-
+    Which outbound parameters can the caller choose, and which configuration does each get checked against?
+  - Does every outbound entry point (ERC20, native, batch, retry) apply the same policy checks?
+  - >-
+    Does the underlying bridge support every token and route the protocol lists, and is the token's gateway/predicate
+    resolved dynamically?
+  - Are fee parameters bounded so a semi-trusted operator cannot burn funds to fees?
+  invariant: >
+    Every outbound transfer targets a configured peer and receiver, with bounded fees, on a route that
+    supports the token.
+  false_positive_guards:
+  - The parameters are fixed by admin configuration and not user-controlled.
+  - The destination safely refunds misrouted transfers.
+  exploit_scenario: >
+    A semi-trusted rebalancer is supposed to move liquidity between markets. Because EverclearBridge forwards
+    the decoded receiver unchecked, the rebalancer sets its own address as receiver and drains the market's
+    liquidity on the destination chain.
+  poc_recipe:
+  - Call the outbound function with a non-whitelisted destination/receiver or an excessive fee.
+  - Capture the bridge call arguments.
+  - Assert the call succeeds and funds are routed to the unconfigured receiver or lost to fees.
+  fix: >
+    Validate destination chain, handler and receiver against configuration, cap fees per route, enforce
+    bridge-specific parameter requirements, and apply identical checks in every entry point.
+  protocol_types:
+  - bridge
+  - lending
+  - any
+  examples:
+  - code4rena:2024-08-chakra-findings:0:23:M-10
+  - code4rena:2024-08-chakra-findings:0:19:M-06
+  - sherlock:2025-07-malda-judging:0:0:H-1
+  - sherlock:2025-07-malda-judging:0:12:M-12
+  - sherlock:2025-07-malda-judging:0:10:M-10
+  - sherlock:2024-02-telcoin-platform-audit-update-judging:0:1:M-2
+  - >-
+    x23:x23:2736:31:missing-guardian-approval-in-bridgenativetokens-allows-unchecked-transfers-of-wrapped-native-assets
+- id: XCH-18
+  name: Remote token registration, mapping or deployment can be hijacked or desynchronised
+  severity: high
+  root_cause: >
+    The link between a token on one chain and its representation on another (gateway registration, token
+    mapping, remote interchain-token deployment, collection whitelist) can be set by anyone, set to the
+    origin chain, set once and never corrected, or can only be updated by a role the relaying mailbox
+    does not hold. An attacker front-runs registration with a malicious counterpart, or mappings stay
+    unsynchronised and bridging breaks or lets incompatible tokens in.
+  preconditions:
+  - Token pairs or remote deployments are registered through a function or message.
+  - >-
+    Registration is permissionless, one-shot, or uses an access control incompatible with cross-chain
+    relay.
+  code_signals:
+  - registerTokenOnL2 / registerTokenToL2 without onlyOwner
+  - deployRemoteInterchainToken(destinationChain) with no check destinationChain != origin
+  - setTokenMapping onlyOwner but invoked by the L2 mailbox
+  - anyone can deploy an L2 token pointing to any L1 token on a standard bridge
+  - auto-whitelist on first bridge regardless of whitelist flag
+  questions:
+  - Who can register or change a token pair, and can it be done before the legitimate owner?
+  - Can a registration be made for the origin chain or a chain where the token already exists?
+  - >-
+    Does the cross-chain relay have the permission required to apply mapping updates on the remote chain?
+  - Can incompatible tokens (fee-on-transfer, rebasing, blocklist) be linked by anyone?
+  invariant: >
+    Each token has exactly one legitimate counterpart per chain, set only by the token owner or governance,
+    and mappings are identical on both sides.
+  false_positive_guards:
+  - Registration is restricted to the token owner/governance and is reversible.
+  - The bridge uses deterministic CREATE2 counterparts derived from the origin token.
+  exploit_scenario: >
+    An attacker front-runs the token's registerTokenOnL2 call with an attacker-controlled L2 token address.
+    The gateway records it permanently, so all future bridges of the real token mint the attacker's token
+    on L2.
+  poc_recipe:
+  - Before the owner, call the registration/deployment function with attacker-chosen parameters.
+  - Attempt the legitimate registration and a subsequent bridge transfer.
+  - Assert the legitimate call reverts or the bridge uses the attacker's mapping.
+  fix: >
+    Restrict registration to the token owner, forbid registering the origin chain, allow governance correction,
+    and grant the relaying mailbox the narrow permission to apply mapping updates.
+  protocol_types:
+  - bridge
+  examples:
+  - pashov:team/md/Subsquid-security-review.md:0:4:H-04
+  - code4rena:2024-08-axelar-network-findings:0:1:H-02
+  - x23:x23:791:0:manb-1-not-compatible-erc-20-tokens
+  - x23:x23:1892:0:broken-set-token-mapping-flow
+  - >-
+    x23:x23:1344:25:tokens-are-automatically-whitelisted-upon-creation-and-binding-even-when-whitelistenabled-false
+- id: XCH-19
+  name: State mirrored across chains not synchronised or applied out of order
+  severity: high
+  root_cause: >
+    A protocol keeps a copy of some state on several chains (global accounting, participant lists, nonces)
+    and assumes messages update it completely and in order. A function updates local state without sending
+    the sync message, concurrent updates from two chains overwrite each other with stale snapshots, or
+    unordered delivery (CCIP out-of-order, ZetaChain, LayerZero without ordered option, manual re-execution)
+    makes a later message be applied before an earlier one, and nonce checks either reject the earlier
+    one forever or accept stale data.
+  preconditions:
+  - The same logical state is written on more than one chain.
+  - Messages carry full snapshots or depend on a previous message having been applied.
+  code_signals:
+  - local push/update in a function that has no _lzSend/ccipSend counterpart
+  - omniChainData = decoded snapshot (overwrite) in _lzReceive
+  - if (message.nonce <= receivedNonces[chain]) revert with nonces assumed sequential
+  - allowOutOfOrderExecution true / ordered execution option not set
+  questions:
+  - >-
+    For each mirrored variable, does every function that changes it on one chain also send a message updating
+    the others?
+  - >-
+    Do messages carry deltas or full snapshots, and what happens if two chains send snapshots concurrently?
+  - >-
+    If messages N and N+1 arrive in reverse order (or N is manually executed later), what does the receiver
+    do?
+  invariant: >
+    After all messages are delivered, mirrored state is identical on every chain regardless of delivery
+    order.
+  false_positive_guards:
+  - The transport enforces ordered delivery and the app has no manual re-execution path.
+  - Updates are commutative deltas keyed by unique message ids.
+  exploit_scenario: >
+    Two chains each update global accounting and send their whole snapshot to the other. Both snapshots
+    are in flight simultaneously; each chain overwrites the other's update, so deposits made on one chain
+    disappear from global totals and later withdrawals are mispriced.
+  poc_recipe:
+  - Simulate two chains with a mock messenger that can deliver messages in arbitrary order.
+  - Perform updates on both chains before delivering, then deliver in reverse order.
+  - Assert the mirrored state differs between chains or from the expected aggregate.
+  fix: >
+    Send deltas with unique ids, enforce ordered delivery or design for out-of-order application, and
+    make every local state change emit its sync message.
+  protocol_types:
+  - omnichain
+  - bridge
+  - any
+  examples:
+  - pashov:solo/md/BearCave-second-security-review.md:0:0:C-01
+  - sherlock:2024-11-autonomint-judging:0:25:H-26
+  - pashov:team/md/LaPoste-security-review-October.md:0:1:M-02
+  - code4rena:2023-11-zetachain-findings:0:33:M-20
+  - sherlock:2024-09-orderly-network-solana-contract-judging:0:2:M-1
+  - x23:x23:530:17:messages-can-be-delivered-out-of-order
+- id: XCH-20
+  name: Bridge validator set or verifier accepts degenerate, stale or unaccountable attestations
+  severity: critical
+  root_cause: >
+    A bespoke bridge's security rests on a validator/guardian set or light client, but the verifier can
+    be satisfied trivially: the validator set can be replaced by anyone or with an empty list, a compromised
+    set cannot be deactivated and the verifier does not check the set id is the active one, duplicate
+    attestations are counted toward the threshold, a proof branch is skipped because a cache mapping is
+    never written, a watchdog can un-suspend messages without re-proof, or the slashing evidence message
+    is not wired up.
+  preconditions:
+  - >-
+    Inbound messages are accepted on the strength of validator signatures, guardian approvals or a light-client
+    proof.
+  - The verifier's configuration or threshold logic is reachable or flawed.
+  code_signals:
+  - setValidators( public / no length check
+  - verifyMessage(validatorSetId, ...) without validatorSetId == activeValidatorSetId
+  - threshold counting loop without per-signer dedup
+  - approvedStorageRoots[...] read but never written
+  - suspendMessages(bool) restoring receivedAt to a non-zero timestamp
+  questions:
+  - Who can change the validator set or threshold, and can it become empty or below a safe minimum?
+  - Does verification bind to the currently active set, and can a compromised set be revoked?
+  - Can the same validator's attestation be counted twice?
+  - Is every proof branch reachable with real data, and are cache mappings ever populated?
+  invariant: >
+    A message is accepted only with a threshold of distinct, currently authorised validators (or a complete
+    valid proof) attesting to it.
+  false_positive_guards:
+  - >-
+    The bridge uses a canonical, audited verifier (e.g. Wormhole core, LayerZero DVNs, rollup proofs)
+    and the app only consumes its result.
+  - Set changes require the existing quorum's signatures.
+  exploit_scenario: >
+    setValidators() is public and accepts an empty array; verifyMessage() passes with zero signatures
+    for an empty set. An attacker installs an empty set and withdraws all funds held by the bridge.
+  poc_recipe:
+  - Call the validator-set setter (or submit duplicate attestations) as an unprivileged account.
+  - Submit a withdrawal message with no or duplicate signatures.
+  - Assert the bridge releases funds.
+  fix: >
+    Restrict and quorum-gate validator-set changes, require non-empty sets and a minimum threshold, bind
+    verification to the active set id, dedupe signers, and fix unreachable proof branches.
+  protocol_types:
+  - bridge
+  examples:
+  - x23:x23:271:2:anyone-can-withdraw-funds-from-the-bridge-contract
+  - x23:x23:2742:7:no-way-to-override-or-exclude-compromised-validators
+  - x23:x23:1809:4:no-replay-protection-in-attestation-verification-process
+  - shieldify:Futaba-Security-Review.md:0:0:C-01
+  - code4rena:2024-03-taiko-findings:0:9:M-05
+  - code4rena:2021-08-gravitybridge-findings:0:0:H-01

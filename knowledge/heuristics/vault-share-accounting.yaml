@@ -1,1072 +1,1342 @@
 family: vault-share-accounting
 version: 1
 summary: >
-  Bugs in pooled-asset contracts that issue shares (ERC4626 vaults, LP/staking
-  pools, cToken-style markets, LRT/LST deposit pools, strategy vaults, async
-  ERC7540 queues). The share price is always some form of
-  totalAssets / totalSupply, and the recurring failures are that one side of
-  that ratio can be manipulated (donation, rounding loops, sandwiching
-  discrete jumps), drifts away from reality (a tracked total not updated on
-  some path, pending withdrawals still counted, nominal instead of received
-  amounts), is computed with the wrong units/rounding/order, or that the
-  ERC4626 entry points themselves skip authorisation, compliance or
-  loss-socialisation rules.
+  Bugs in pooled-asset contracts that issue shares (ERC4626 vaults, LP/staking pools, cToken-style markets,
+  LRT/LST deposit pools, strategy vaults, async ERC7540 queues). The share price is always some form of
+  totalAssets / totalSupply, and the recurring failures are that one side of that ratio can be manipulated
+  (donation, rounding loops, sandwiching discrete jumps), drifts away from reality (a tracked total not
+  updated on some path, pending withdrawals still counted, nominal instead of received amounts), is computed
+  with the wrong units/rounding/order, or that the ERC4626 entry points themselves skip authorisation,
+  compliance or loss-socialisation rules.
 specialist_brief: >
-  First write down the exact share-price formula: what totalAssets() sums
-  (balanceOf(this)? a stored _totalAssets? strategy.balanceOf? oracle NAV?
-  pending/unstaking balances?) and what the supply denominator is
-  (totalSupply? minus shares held by the vault/queue? virtual offset?). Then,
-  for every entry point that mints or burns shares or moves assets (deposit,
-  mint, withdraw, redeem, requestRedeem, cancel, claim, emergencyWithdraw,
-  harvest/report, rebalance, allocate/deallocate, fee mint), tabulate: (1)
-  which tracked totals it changes and by what amount (requested vs actually
-  received), (2) the order of burn/mint vs price computation, (3) the
-  rounding direction of every mulDiv, (4) who is authorised to act for
-  `owner`. Check the empty-vault state (totalSupply == 0, supply drained to
-  1 wei after a loss) and any step changes in totalAssets that a depositor
-  can sandwich. Check that the ERC4626 view functions (max*, preview*,
-  convertTo*) agree with what the state-changing functions do and that
-  integrating routers use them correctly. Ignore plain "add slippage" or
-  "mention ERC4626" style notes unless a concrete loss path exists; reward
-  accumulator math belongs to rewards-staking, lending health checks to
-  lending-borrowing.
+  First write down the exact share-price formula: what totalAssets() sums (balanceOf(this)? a stored _totalAssets?
+  strategy.balanceOf? oracle NAV? pending/unstaking balances?) and what the supply denominator is (totalSupply?
+  minus shares held by the vault/queue? virtual offset?). Then, for every entry point that mints or burns
+  shares or moves assets (deposit, mint, withdraw, redeem, requestRedeem, cancel, claim, emergencyWithdraw,
+  harvest/report, rebalance, allocate/deallocate, fee mint), tabulate: (1) which tracked totals it changes
+  and by what amount (requested vs actually received), (2) the order of burn/mint vs price computation,
+  (3) the rounding direction of every mulDiv, (4) who is authorised to act for `owner`. Check the empty-vault
+  state (totalSupply == 0, supply drained to 1 wei after a loss) and any step changes in totalAssets that
+  a depositor can sandwich. Check that the ERC4626 view functions (max*, preview*, convertTo*) agree with
+  what the state-changing functions do and that integrating routers use them correctly. Ignore plain "add
+  slippage" or "mention ERC4626" style notes unless a concrete loss path exists; reward accumulator math
+  belongs to rewards-staking, lending health checks to lending-borrowing.
 triggers:
-  - "ERC4626 / ERC4626Upgradeable / IERC4626"
-  - "convertToShares( / convertToAssets( / previewDeposit( / previewRedeem( / previewWithdraw( / previewMint("
-  - "totalAssets() / totalSupply() used together in a mulDiv"
-  - "pricePerShare / sharePrice / exchangeRate / getPricePerFullShare"
-  - "maxWithdraw( / maxRedeem( / maxDeposit( / maxMint("
-  - "requestRedeem / requestWithdraw / claimableRedeem / ERC7540"
-  - "_decimalsOffset / MIN_SHARES / DEAD_SHARES / INITIAL_BURN"
-  - "balanceOf(address(this)) inside totalAssets or share math"
-  - "strategy / allocate / deallocate / rebalance / harvest / report"
-  - "totalDeposited / totalStaked / _totalAssets / locked tracked totals"
+- ERC4626 / ERC4626Upgradeable / IERC4626
+- >-
+  convertToShares( / convertToAssets( / previewDeposit( / previewRedeem( / previewWithdraw( / previewMint(
+- totalAssets() / totalSupply() used together in a mulDiv
+- pricePerShare / sharePrice / exchangeRate / getPricePerFullShare
+- maxWithdraw( / maxRedeem( / maxDeposit( / maxMint(
+- requestRedeem / requestWithdraw / claimableRedeem / ERC7540
+- _decimalsOffset / MIN_SHARES / DEAD_SHARES / INITIAL_BURN
+- balanceOf(address(this)) inside totalAssets or share math
+- strategy / allocate / deallocate / rebalance / harvest / report
+- totalDeposited / totalStaked / _totalAssets / locked tracked totals
 variants:
-  - id: VLT-01
-    name: First-depositor / donation inflation of share price
-    severity: high
-    root_cause: >
-      When supply is zero or tiny, shares are minted as
-      assets * supply / totalAssets rounded down, and totalAssets can be
-      raised without minting shares (a direct transfer to the vault, to a
-      balance contract read by NAV, or a "reward" read from balanceOf). An
-      attacker holding 1 wei of shares donates a large amount, so the next
-      depositor's shares round to 0 (or 1) and the attacker redeems the
-      victim's assets. The same shape appears in cToken exchange rates,
-      staking pools and strategy-token vaults, and after a loss/slash leaves
-      supply near zero.
-    preconditions:
-      - totalAssets (or the NAV / exchange rate) is derived from a balance that anyone can increase by transfer, or from a reward/profit computed from such a balance.
-      - No dead shares, virtual shares/assets offset, or seeded initial deposit; or the vault can be drained back to near-zero supply.
-      - Deposits do not revert when the computed share amount is zero, or round down to a very small number.
-    code_signals:
-      - "supply == 0 ? assets : assets.mulDiv(supply, totalAssets())"
-      - "totalAssets() returns asset.balanceOf(address(this)) (or + balanceOf(balanceContract))"
-      - "custom deposit()/convertToShares override that drops OZ _decimalsOffset virtual shares"
-      - "exchangeRate = (getCash() + totalBorrows - reserves) / totalSupply with getCash = balanceOf"
-      - "getRewards() = token.balanceOf(receiver) - recordedBalance"
-      - "no require(shares != 0) in deposit/mint"
-    questions:
-      - With totalSupply == 0, what does the first deposit mint, and can the depositor then redeem down to 1 wei of shares?
-      - Which term of totalAssets can be increased by a plain ERC20 transfer (to the vault, a strategy, a balance contract or an agent)?
-      - Does the conversion include a virtual offset (totalSupply + 10**offset, totalAssets + 1) and is it used in every overridden deposit/mint path?
-      - After a slash or loss that leaves only dust supply, can the same donation attack be replayed even though the vault is not new?
-      - In epoch/queued vaults, can an attacker be the sole depositor of the first epoch and donate before the next epoch's deposits are converted?
-    invariant: >
-      For any deposit of A assets into a vault with supply S > 0,
-      convertToAssets(sharesMinted) >= A - epsilon, independent of donations
-      made before the deposit; a deposit never mints zero shares.
-    false_positive_guards:
-      - The vault uses internal accounting (stored totalAssets incremented only on deposit/harvest) so donations do not move the price.
-      - OZ ERC4626 with a decimals offset >= 3-6 or dead shares minted to address(0)/the vault at deployment, and the overrides keep that math.
-      - The deployer seeds the vault in the same transaction as deployment and the seed shares cannot be withdrawn.
-      - Deposits revert when shares == 0 AND the attack cost (donation) is lost to the attacker (makes it griefing rather than theft; still report as low/medium).
-    exploit_scenario: >
-      Attacker front-runs the first deposit of 100e18 DAI by depositing 1 wei
-      (receives 1 share) and transferring 100e18 DAI directly to the vault.
-      Victim's deposit mints 100e18 * 1 / (100e18 + 1) = 0 shares. Attacker
-      redeems the single share for ~200e18 DAI. In a NAV-based fund the
-      donation goes to the balance contract read by updateNav(); in a
-      strategy vault it is reported as "rewards" by a balanceOf diff.
-    poc_recipe:
-      - Deploy the vault fresh (or drain it to 1 wei of supply via a simulated loss/slash).
-      - As attacker, deposit 1 wei (or the minimum) and redeem down to 1 share if needed.
-      - deal()/transfer a large amount of the asset directly to the address read by totalAssets (vault, strategy, balance contract).
-      - As victim, deposit an amount smaller than the donation; assert vault.balanceOf(victim) == 0 (or tiny).
-      - Attacker redeems; assert attacker profit > 0 and victim loss ~ deposit.
-    fix: >
-      Use virtual shares/assets (OZ _decimalsOffset), mint dead shares on
-      first deposit or seed at deployment, track assets internally instead of
-      balanceOf, and revert when computed shares are zero.
-    protocol_types: [vault, staking, lending, liquid-staking, yield-aggregator]
-    examples:
-      - "sherlock:2022-10-astaria-judging:0:49:M-13"
-      - "code4rena:2023-01-popcorn-findings:0:9:H-10"
-      - "shieldify:HarmonixFinance-Hyperliquid-Security-Review.md:0:0:C-01"
-      - "x23:x23:1248:6:donation-attacks-on-empty-aave-vaults-can-steal-deposits"
-      - "sherlock:2024-12-numa-audit-judging:0:1:H-2"
-      - "pashov:team/md/Nexus-security-review_2024-11-29.md:0:8:H-06"
-      - "sherlock:2024-02-smilee-finance-judging:0:2:M-1"
-      - "pashov:team/md/Increment-security-review.md:0:1:H-01"
-
-  - id: VLT-02
-    name: Inflation via repeated rounding (no donation needed) or broken bootstrap guard
-    severity: high
-    root_cause: >
-      Even where direct donations are neutralised, the share price can be
-      ratcheted up by looping deposit/withdraw at amounts that round in the
-      attacker's favour (deposit totalAssets+1 for 1 share, then withdraw 1
-      share), or by abusing the special-case logic meant to protect the first
-      deposit: a "mint fixed shares while supply < threshold" branch that
-      re-triggers after redemptions, a MIN_SHARES check that can be bypassed
-      or that locks the last withdrawer, or a +1 virtual offset that is too
-      small to prevent griefing.
-    preconditions:
-      - Share math rounds down on both mint and burn, or a bootstrap branch depends on current totalSupply.
-      - The attacker can call deposit/withdraw many times cheaply while supply is small.
-    code_signals:
-      - "totalShares < THRESHOLD ? THRESHOLD - totalShares : formula"
-      - "if (supply > 0 && supply < MIN_SHARES) revert (checked in _deposit after previewDeposit already rounded)"
-      - "mulDiv(totalSupply() + 1, totalAssets() + 1) with offset 0"
-      - "reserve/share deposit minting shares for residual amounts close to zero"
-    questions:
-      - If the attacker owns all shares, can deposit(totalAssets + 1) mint exactly 1 share and withdraw(1 share) return more than half, so each loop doubles the price per share?
-      - Does any bootstrap branch (fixed initial mint, MIN_SHARES) depend on the live totalSupply, and can redemptions bring supply back into that branch?
-      - Can the minimum-shares rule make the last holder unable to exit, or be satisfied by an attacker's dust deposit?
-      - Is the virtual offset large enough that the cost of inflation exceeds the victim loss?
-    invariant: >
-      No sequence of deposit/withdraw by a single actor increases
-      totalAssets/totalSupply by more than the assets they irrevocably gave
-      up; the first-depositor special case is reachable only once.
-    false_positive_guards:
-      - Withdraw/mint round up (shares burned / assets paid rounded against the user), so loops lose money for the attacker.
-      - The bootstrap branch is keyed on a one-time flag rather than current supply.
-      - Dead shares are permanently locked so supply can never re-enter the threshold.
-    exploit_scenario: >
-      In a lending pool with totalDepositShares = 1 and totalDepositAssets = 2
-      (reached by borrowing, repaying interest and withdrawing all but 2 wei),
-      the attacker loops deposit(totalAssets + 1) -> 1 share, withdraw 1 share,
-      roughly doubling assets per share each iteration until a share is worth
-      more than the next victim's deposit, which then mints 0 shares. In an
-      equity contract minting a fixed 1000e18 shares when supply < 1000e18,
-      redeeming below the threshold lets the next depositor of 1 wei receive
-      the full top-up of shares.
-    poc_recipe:
-      - Bring the pool to a state where the attacker owns all (dust) shares.
-      - Loop N times deposit(totalAssets()+1) / redeem(1) and log pricePerShare growth.
-      - Have a victim deposit; assert minted shares == 0 or that the attacker's redemption exceeds their total outlay.
-      - For bootstrap bugs, redeem to just below the threshold and assert a 1-wei deposit mints a large share amount.
-    fix: >
-      Round against the caller in every direction (mint/withdraw up, deposit/
-      redeem down), use a sufficiently large virtual offset or dead shares,
-      make bootstrap logic one-shot, and enforce minimum deposit/share amounts.
-    protocol_types: [vault, lending, staking, amm]
-    examples:
-      - "sherlock:2024-08-sentiment-v2-judging:0:2:H-3"
-      - "code4rena:2023-04-frankencoin-findings:0:8:M-03"
-      - "pashov:team/md/Falcon-security-review_2025-02-17.md:0:1:M-02"
-      - "code4rena:2024-07-loopfi-findings:0:24:M-10"
-      - "pashov:team/md/Ebisu-security-review.md:0:2:M-03"
-      - "x23:x23:764:2:F-2023-0028"
-      - "sherlock:2025-04-burve-judging:0:8:H-9"
-
-  - id: VLT-03
-    name: Zero-amount mint or burn accepted after rounding
-    severity: high
-    root_cause: >
-      The conversion between assets and shares rounds one side to zero and the
-      function proceeds anyway: assets are paid out while 0 shares are burned,
-      shares are minted while 0 assets are pulled, a deposit mints 0 shares
-      (victim loses funds), or a helper returns 0 shares when supply is zero
-      so transfers of "any" amount move nothing.
-    preconditions:
-      - A function accepts either an asset amount or a share amount and derives the other by integer division.
-      - There is no require(derived != 0) (or require(derived > 0) only on one side).
-    code_signals:
-      - "uTokenAmount = amountOut * WAD / exchangeRate; underlyingAmount = amountOut (no zero check)"
-      - "tokenAmount = shares * weight / BASE then transferFrom(user, tokenAmount) without > 0 check"
-      - "getSharesBy...() returns 0 when total == 0"
-      - "strategyTokens = bptClaim * 1e8 / 1e18 for first mint"
-    questions:
-      - For withdraw(assets) / redeem-by-amount, what happens when the computed share burn rounds to 0; are assets still transferred?
-      - For mint(shares), what happens when the computed asset pull rounds to 0; are shares still minted?
-      - For deposit(assets), can the computed shares be 0, and does the transaction revert or silently take the assets?
-      - When supply or the denominator is zero, do conversion helpers return 0 instead of the identity, and which callers rely on that value?
-    invariant: >
-      Every share mint is backed by a non-zero asset inflow and every
-      non-zero asset outflow burns at least one share; a deposit that would
-      mint zero shares reverts.
-    false_positive_guards:
-      - The function rounds the derived amount up (mulDivUp) on the side that protects the vault, making zero impossible for non-zero input.
-      - A minimum amount check makes the zero-rounding range unreachable.
-      - Gas cost of each dust iteration exceeds the extracted value and no state is corrupted (report as low).
-    exploit_scenario: >
-      With exchangeRate = 1000e18, redeem(0, 999) computes
-      uTokenAmount = 999e18 / 1000e18 = 0 and underlyingAmount = 999, burns no
-      uTokens and pays 999 wei; repeated in a loop the attacker drains the
-      asset manager. Conversely, a balancer strategy vault mints 0 strategy
-      tokens for a small deposit and the depositor's BPT is absorbed by others.
-    poc_recipe:
-      - Raise the exchange rate (or use the existing one) so that small amounts round to zero.
-      - Call the withdraw-by-amount path with amount < rate in a loop; assert share balance unchanged while asset balance grows.
-      - Separately deposit a tiny amount and assert shares minted == 0 while assets left the depositor.
-    fix: >
-      Revert when the derived shares or assets are zero, round burns and pulls
-      up, and make conversion helpers return the identity when supply is zero.
-    protocol_types: [vault, lending, index, staking]
-    examples:
-      - "sherlock:2023-02-union-judging:0:6:M-4"
-      - "sherlock:2022-12-notional-judging:0:2:H-3"
-      - "code4rena:2023-01-popcorn-findings:0:44:M-33"
-      - "code4rena:2021-09-defiprotocol-findings:0:6:M-04"
-      - "pashov:team/md/Rivus-security-review.md:0:0:C-01"
-      - "pashov:team/md/Coinflip-security-review_2025-02-19.md:0:7:M-06"
-
-  - id: VLT-04
-    name: Rounding direction favours the user in withdraw/mint conversions
-    severity: medium
-    root_cause: >
-      ERC4626 requires conversions to round in favour of the vault: deposit
-      and redeem round down, mint and withdraw round up. Implementations that
-      reuse convertToShares (round down) in previewWithdraw, convertToAssets
-      (round down) in previewMint, or that only bump to 1 when the result is
-      zero, let users burn fewer shares or pay fewer assets than their fair
-      value; repeated, this leaks value from other holders and can leave the
-      vault unable to pay the last withdrawer.
-    preconditions:
-      - previewWithdraw/previewMint (or custom share math) use Math.Rounding.Down / plain division.
-      - Share price is not 1:1 so rounding produces a non-trivial remainder.
-    code_signals:
-      - "previewWithdraw(assets) { return convertToShares(assets); }"
-      - "previewMint(shares) { return convertToAssets(shares); }"
-      - "max(v.multiply_ratio(total_share, total_balance), 1)"
-      - "_tokensToShares and _sharesToTokens both use plain division"
-      - "integrating contract deposits/withdraws into an external ERC4626 and books the nominal amount"
-    questions:
-      - For each of deposit, mint, withdraw, redeem, which rounding direction is used and does it match ERC4626 (vault-favouring)?
-      - Can a user withdraw an asset amount that converts to x.99 shares and burn only x shares, and repeat?
-      - Does the last withdrawer always get paid, or can accumulated rounding leave the vault short?
-      - When this contract is the depositor into an external vault, does it account for the rounding loss on entry and exit?
-    invariant: >
-      sharesBurned(withdraw(a)) >= a * totalSupply / totalAssets and
-      assetsPulled(mint(s)) >= s * totalAssets / totalSupply; the sum of
-      redeemable assets never exceeds the vault balance.
-    false_positive_guards:
-      - The vault uses solmate/OZ ERC4626 unmodified, which already rounds correctly.
-      - Share price is constant 1:1 by construction (no yield), so no remainder exists.
-      - Max extractable per call is 1 wei and gas cost dwarfs it, with no insolvency effect (low).
-    exploit_scenario: >
-      An auto-compounding vault's previewWithdraw rounds down. With price per
-      share 1.9 (in share units of 1), an attacker calls withdraw(1.89),
-      which converts to 0.99 shares and rounds down to 0 burned, and repeats
-      until the vault is drained.
-      In a staking contract both conversions round down so users exit with a
-      few wei more than deposited and the final unstaker's transfer reverts.
-    poc_recipe:
-      - Make the share price non-integer (deposit, then simulate yield via deal on the strategy).
-      - Call withdraw(assets) with assets chosen just below one share's value, in a loop.
-      - Assert attacker received assets while their share balance decreased by less than assets/price (or not at all).
-      - Have all users exit and assert the last redeem reverts or receives less.
-    fix: >
-      Use mulDivUp for withdraw and mint conversions (Math.Rounding.Ceil),
-      round down for deposit and redeem, and account real received amounts
-      when integrating with external vaults.
-    protocol_types: [vault, staking, yield-aggregator]
-    examples:
-      - "code4rena:2022-11-redactedcartel-findings:0:2:H-03"
-      - "code4rena:2023-01-popcorn-findings:0:28:M-17"
-      - "shieldify:HarmonixFinance-Hyperliquid-Security-Review.md:0:1:C-02"
-      - "code4rena:2022-02-anchor-findings:0:14:M-12"
-      - "sherlock:2023-11-covalent-judging:0:1:M-2"
-      - "pashov:team/md/Regnum Aurum-security-review_2025-11-27.md:0:2:M-03"
-
-  - id: VLT-05
-    name: Pending withdrawals or escrowed shares still counted in share price
-    severity: high
-    root_cause: >
-      Two-step withdrawals burn (or escrow) shares at request time but leave
-      the backing assets in totalAssets/TVL, or keep the assets out of
-      totalAssets while the escrowed shares stay in totalSupply. Numerator and
-      denominator describe different populations, so the price jumps when the
-      request is created or settled, and queued shares may also escape fees or
-      continue to earn/lose with the pool.
-    preconditions:
-      - Withdrawals are asynchronous (requestRedeem / requestWithdrawal / unstaking vault / topOff).
-      - The share-price formula is not adjusted for the pending amount on both sides consistently.
-    code_signals:
-      - "requestWithdrawal burns shares but getTotalAssetTVL adds unstakingVault balance"
-      - "redeem transfers shares to address(this) (balanceOf[address(this)] += shares) while price uses totalSupply()"
-      - "price() = TVL / totalSupply() with afEth held by the contract for pending withdrawals"
-      - "withdraw path does not decrement ethWithdrawn / sharesMinted counters"
-      - "fees computed on activeShares that exclude queued redeem shares"
-    questions:
-      - At request time, which of {totalSupply, totalAssets} changes, and at settlement which changes; is the ratio preserved at each step?
-      - Are shares held by the vault/queue contract excluded from the supply used for pricing?
-      - Are assets reserved for pending requests excluded from totalAssets while their shares are already burned?
-      - Do queued shares still pay management/performance fees and still bear losses until settlement?
-    invariant: >
-      Creating or settling a withdrawal request does not change the price per
-      share for remaining holders (except for explicit fees).
-    false_positive_guards:
-      - Shares are escrowed (not burned) and assets are not segregated until settlement, so both sides still include the request.
-      - Requests are priced at settlement time with both sides adjusted together (ERC7540 claimable accounting).
-    exploit_scenario: >
-      In an LRT deposit pool, requestWithdrawal burns 100 elyAssets and moves
-      the backing to an unstaking vault that is still summed into TVL. Supply
-      drops, TVL does not, so price spikes; the attacker requests a
-      withdrawal, then deposits/withdraws at the inflated price, or simply has
-      their own request valued at the inflated rate.
-    poc_recipe:
-      - Record pricePerShare.
-      - Have user A request a withdrawal of a large share amount.
-      - Assert pricePerShare after the request differs from before (or that convertToAssets for user B changed).
-      - Show profit by depositing/withdrawing around the request or settlement.
-    fix: >
-      Exclude reserved assets and escrowed/burned shares consistently from
-      both terms (e.g. circulatingSupply = totalSupply - balanceOf(this)),
-      or defer the burn until assets leave the vault; charge fees on queued
-      shares until settlement.
-    protocol_types: [vault, liquid-staking, restaking, yield-aggregator]
-    examples:
-      - "pashov:team/md/Elytra-security-review_2025-07-10.md:0:2:C-03"
-      - "code4rena:2023-09-asymmetry-findings:0:3:H-04"
-      - "pashov:team/md/Omo-security-review_2025-01-25.md:0:17:H-11"
-      - "pashov:team/md/Nexus-security-review_2024-11-29.md:0:2:C-03"
-      - "sherlock:2025-07-mellow-flexible-vaults-judging:0:5:H-6"
-
-  - id: VLT-06
-    name: totalAssets omits, double counts or misattributes value
-    severity: high
-    root_cause: >
-      The valuation used for minting and redeeming does not equal the value
-      that actually belongs to shareholders: it ignores unrealised PnL,
-      funding fees or losses; it uses a static "allocated" figure that never
-      reflects strategy yield/slashing; it sums positions shared with other
-      vaults; it reads the vault's raw balance instead of the strategy's
-      value; or it includes funds that belong to someone else. Every
-      mint/redeem then transfers value between entering and exiting users.
-    preconditions:
-      - totalAssets / pool value is assembled from several sources (idle balance, strategies, open positions, other contracts).
-      - At least one source is stale, partial, conditional or not owned by this vault.
-    code_signals:
-      - "assetsAllocatedToStrategies[asset] += amount (never marked to market)"
-      - "totalAssets() loops over shared accounts and sums getPositionValue(asset)"
-      - "if (balance.amount > 0 || unsettled > 0) { value += ... unPnl - lossAmount }"
-      - "getSharesForAmount uses totalAssets() while withdraw uses strategyController.totalValue()"
-      - "pool value ignores pending funding fees / borrowing fees"
-    questions:
-      - List every component of totalAssets; for each, is it marked to market, and does it include losses and fees owed?
-      - Is any component guarded by a condition (amount > 0) that skips other terms like PnL or loss?
-      - Could the same underlying position be counted by more than one vault or by both the vault and a strategy?
-      - Do the view helpers used by deposit and those used by withdraw use the same valuation source?
-    invariant: >
-      totalAssets() equals the amount of asset that would be returned if all
-      positions were unwound for this vault alone (within oracle tolerance).
-    false_positive_guards:
-      - Value omitted is deliberately excluded and documented as accruing only on harvest, with entry/exit fees or a lock that prevents arbitrage.
-      - The omitted component is provably zero for the configured markets.
-    exploit_scenario: >
-      A perp LP pool computes value without the funding fees owed to it. A
-      large position about to close will realise those fees; the attacker
-      mints LP shares just before the close at the understated value and
-      redeems right after, capturing the fees. In a multi-vault agent setup,
-      vault A's totalAssets includes positions funded from vault B, so A's
-      shares are overpriced and A's early redeemers drain B's value.
-    poc_recipe:
-      - Create state where the omitted component is non-zero (open positions with funding, strategy yield, slashing, shared positions).
-      - Compare vault.totalAssets() with the sum of real recoverable value computed in the test.
-      - Mint shares at the wrong price, trigger realisation (close position / harvest), redeem; assert profit equals the mispricing.
-    fix: >
-      Value every component at market including fees, PnL and losses; track
-      per-vault ownership of shared positions; use the same valuation source
-      for all conversions.
-    protocol_types: [vault, perps-lp, restaking, yield-aggregator]
-    examples:
-      - "sherlock:2024-05-elfi-protocol-judging:0:2:H-3"
-      - "sherlock:2024-05-elfi-protocol-judging:0:15:H-16"
-      - "sherlock:2024-05-elfi-protocol-judging:0:11:H-12"
-      - "pashov:team/md/Elytra-security-review_2025-07-10.md:0:6:H-04"
-      - "pashov:team/md/Omo-security-review_2025-01-25.md:0:10:H-04"
-      - "code4rena:2022-03-prepo-findings:0:7:M-05"
-      - "code4rena:2023-07-pooltogether-findings:0:8:H-09"
-
-  - id: VLT-07
-    name: Discrete share-price jumps can be sandwiched or front-run
-    severity: medium
-    root_cause: >
-      totalAssets changes in steps rather than continuously: a harvest or
-      reinvestReward, a rebalance that brings back outstanding amounts, an
-      off-chain bot posting an absolute AUM, or a share price that is only
-      refreshed on some calls. Anyone who deposits just before the step and
-      withdraws after (often flash-loan funded, with no fee or lock) captures
-      yield that belonged to existing holders, or exits at a stale price
-      before a loss is booked.
-    preconditions:
-      - The price increases/decreases by a known amount in a separate, observable transaction (or a stale stored sharePrice is used).
-      - Deposit and withdraw are possible in the same block (or around the update) without fees/locks.
-    code_signals:
-      - "reinvestReward() / harvest() / compound() permissionless or in the public mempool"
-      - "setAUM(absoluteValue) / updateNav() by keeper"
-      - "sharePrice storage variable updated only in updateRewards()"
-      - "underlyingBalance() = balanceOf(this) + outstandingAmount where filled orders drop value until rebalance"
-    questions:
-      - Which transactions change totalAssets by a lump sum, and can anyone see or trigger them?
-      - Can a user deposit and redeem around that transaction in one block with no fee, lock or delay?
-      - Is the stored share price refreshed before every deposit and withdrawal conversion?
-      - If an off-chain actor writes an absolute value, can a front-running withdrawal make that value wrong afterwards?
-    invariant: >
-      A deposit immediately followed by a withdrawal cannot return more than
-      was deposited, regardless of interleaved harvest/rebalance/AUM updates.
-    false_positive_guards:
-      - Rewards are streamed linearly over time (xERC4626-style) so no lump-sum jump exists.
-      - Deposits are queued to the next epoch or there is a withdrawal cooldown longer than the update interval.
-      - Entry/exit fees exceed the maximum single-step price change.
-    exploit_scenario: >
-      A leveraged strategy vault holds 1000 BPT; a pending reinvestReward will
-      add 1000 BPT. The attacker flash-loans WETH, enters the vault (no borrow,
-      so no fee), calls reinvestReward, exits with roughly half of the reward,
-      and repays the loan. With a bot-set AUM, users withdraw in front of a
-      downward update so the remaining holders absorb the whole loss.
-    poc_recipe:
-      - Prepare pending yield (rewards accrued in the gauge, filled orders awaiting rebalance) or a pending AUM update.
-      - In one test tx, deposit a large amount, execute the update, then redeem.
-      - Assert attacker assets out > assets in and existing holder's convertToAssets decreased versus the no-attack baseline.
-    fix: >
-      Stream profits over time, restrict harvest to keepers with private
-      submission, use relative (delta) AUM updates, refresh price on every
-      action, and add deposit locks or fees around updates.
-    protocol_types: [vault, yield-aggregator, liquid-staking, amm]
-    examples:
-      - "sherlock:2022-09-notional-judging:0:11:M-7"
-      - "code4rena:2022-05-rubicon-findings:0:8:H-09"
-      - "pashov:team/md/Fyde-security-review.md:0:0:C-01"
-      - "pashov:team/md/Nexus-security-review_2024-11-29.md:0:6:H-04"
-      - "sherlock:2023-02-olympus-judging:0:1:H-2"
-
-  - id: VLT-08
-    name: Tracked totals not updated on every path (internal accounting desync)
-    severity: high
-    root_cause: >
-      The vault keeps its own counters (locked, totalStaked, _totalAssets,
-      totalStrategyTokenGlobal, pool balances, request records) and one path
-      that moves assets or shares forgets to update them: an emergency
-      withdraw, an early redeem, a repurchase, an overridden ERC4626 mint, a
-      zero-output branch that returns early, a struct modified in memory and
-      never written back, or a position that is not closed after payout.
-      Counters then over- or under-state reality and later users are over- or
-      under-paid, or the vault reverts.
-    preconditions:
-      - The share price or payout depends on a stored counter rather than live balances.
-      - More than one code path moves the same asset or share.
-    code_signals:
-      - "decLocked / lockFrom used in some paths and lockUnchecked / direct transfer in others"
-      - "emergencyWithdraw() does not touch totalStaked"
-      - "RedeemRequest memory request = $.redeemRequests[user]; request.assets -= x; (no write-back)"
-      - "if (bptClaim == 0) return 0; before totalStrategyTokenGlobal -= amount"
-      - "ERC4626Upgradeable mint/withdraw not overridden while deposit/redeem update _totalAssets"
-      - "unstake() pays principal+interest but does not zero position.amount"
-    questions:
-      - For each stored total, list every function that should change it; does each one do so with the same amount?
-      - Are there early-return branches (zero output, threshold not reached) that skip the counter update?
-      - Are storage structs copied to memory and modified without being written back?
-      - Does the vault inherit entry points (mint, withdraw, transfer) from a base contract that bypass its custom accounting hooks?
-      - After a position or request is paid out, is it closed so it cannot be paid again?
-    invariant: >
-      For every tracked total T, T equals the sum it represents (user
-      positions, real balance, outstanding requests) after every external
-      call.
-    false_positive_guards:
-      - The missing path cannot move value (e.g. reverts unconditionally or is admin-only and later reconciled by a sync function).
-      - The counter is informational only and never used in pricing or payout.
-    exploit_scenario: >
-      redeemEarly sends Ra to the user and burns Ct+Ds but never calls
-      decLocked, so the PSM still thinks that Ra is locked; at the next
-      issuance or after expiry, the remaining users' redemptions are computed
-      on the inflated locked amount and the first redeemers take Ra that
-      belongs to others. Similarly, calling unstake() twice on the same
-      position pays out twice because the position is never zeroed.
-    poc_recipe:
-      - Use the alternate path (emergency/early/repurchase/inherited mint) to move assets.
-      - Assert the tracked counter did not change by the moved amount (compare to balanceOf or sum of positions).
-      - Continue the normal lifecycle and assert a later user receives more than their share or a later call reverts.
-    fix: >
-      Centralise counter updates in internal _deposit/_withdraw hooks used by
-      every path, write back storage structs, close positions on payout, and
-      add invariant tests comparing counters with balances.
-    protocol_types: [vault, staking, psm, yield-aggregator]
-    examples:
-      - "sherlock:2024-08-cork-protocol-judging:0:9:H-10"
-      - "sherlock:2024-08-cork-protocol-judging:0:4:H-5"
-      - "sherlock:2024-08-cork-protocol-judging:0:5:H-6"
-      - "x23:x23:627:1:data-consistency"
-      - "x23:x23:1108:6:incomplete-implementation-of-erc-4626-base-contract-leading-to-asset-management-and-usability-issues"
-      - "pashov:team/md/Blueberry-security-review_2025-03-12.md:0:2:H-04"
-      - "sherlock:2022-12-notional-judging:0:3:H-4"
-      - "x23:x23:1629:23:multiple-unstake-calls-at-the-same-position-can-drain-the-vault"
-
-  - id: VLT-09
-    name: Accounting uses requested/nominal amount instead of actually moved amount
-    severity: high
-    root_cause: >
-      The vault books the amount it asked for (or a balance it assumes) rather
-      than the amount that actually arrived or left: a strategy returns less
-      than requested, the received amount is measured with a balance diff
-      taken in the same instant, a fee-on-transfer token delivers less, an
-      external vault redeems fewer assets, or an agent-reported balance that
-      anyone can inflate is used. Shares are burned/minted or totals updated
-      for value that does not exist.
-    preconditions:
-      - Assets move through an external party (strategy, controller, external vault, agent, token with fees).
-      - The vault's bookkeeping uses the input parameter or a manipulable balance instead of the realised delta.
-    code_signals:
-      - "savedTotalUnderlying -= amountRequested before/without checking withdrawFromProtocol return"
-      - "balanceBefore = balanceOf(this); balanceAfter = balanceOf(this); (no transfer in between)"
-      - "_totalAssets -= agentBalance where agentBalance = asset.balanceOf(agent)"
-      - "_totalStaked -= amount instead of actualAmount"
-      - "_amount = _balance + _diff when _diff < _toWithdraw, but _shares unchanged"
-      - "IERC20.transfer return value ignored after yieldVault.withdraw"
-    questions:
-      - When the vault pulls from a strategy/external vault, does it use the returned/measured amount for both the payout and the shares burned?
-      - Is every balance-diff measurement bracketing the actual transfer, and can a donation in between distort it?
-      - If the token or the external vault delivers less than requested, which totals and which share burns still use the requested number?
-      - Is any value supplied by an agent/keeper/caller taken at face value for accounting?
-    invariant: >
-      Each change to tracked totals and each share mint/burn corresponds to
-      the asset delta actually observed for that operation.
-    false_positive_guards:
-      - The external call reverts unless the exact amount is delivered (e.g. strict ERC4626 withdraw that burns more shares from the vault rather than returning less).
-      - The asset is a whitelisted plain ERC20 and the counterparty is a trusted internal contract that always returns the requested amount.
-    exploit_scenario: >
-      Vault.withdraw computes _amount from the user's shares, the controller
-      can only free part of it, the vault pays _balance + _diff but still
-      burns the full share amount, so the user loses the difference to the
-      remaining holders. In an unstaking vault, receiveFromDepositPool
-      measures before/after balances in the same instant, books 0 received,
-      and claimable assets are never credited.
-    poc_recipe:
-      - Mock the strategy/external vault/token to return or deliver less than requested (or use a fee-on-transfer token).
-      - Perform the deposit/withdraw/harvest path.
-      - Assert tracked totals or shares changed by the requested amount while balances changed by the smaller real amount.
-      - Show the resulting loss for the user or for the remaining holders.
-    fix: >
-      Measure balance deltas around the actual transfer, use return values of
-      withdraw/redeem, recompute shares from the realised amount, use
-      SafeERC20, and never trust externally reported balances.
-    protocol_types: [vault, yield-aggregator, staking, liquid-staking]
-    examples:
-      - "sherlock:2023-01-derby-judging:0:2:H-3"
-      - "code4rena:2021-09-yaxis-findings:0:12:M-03"
-      - "pashov:team/md/Elytra-security-review_2025-07-10.md:0:0:C-01"
-      - "pashov:team/md/Omo-security-review_2025-01-25.md:0:2:C-03"
-      - "sherlock:2024-06-union-finance-update-2-judging:0:3:H-4"
-      - "code4rena:2023-07-pooltogether-findings:0:9:M-01"
-      - "code4rena:2024-03-pooltogether-findings:0:6:M-06"
-      - "pashov:team/md/TapiocaDAO-security-review-february.md:0:0:C-01"
-
-  - id: VLT-10
-    name: Share/asset unit, decimal or width confusion
-    severity: high
-    root_cause: >
-      A quantity in one unit is used where another is expected: assets minted
-      as shares, token amounts transferred as shares, a balance function that
-      returns shares instead of assets, an 18-decimal normalised value
-      compared with raw token units, pricePerShare divided by 1e18 instead of
-      10**vault.decimals(), or a share burn truncated to uint96. The share
-      ledger and the asset ledger diverge by a large factor.
-    preconditions:
-      - Shares and assets differ in value or decimals (price != 1 or decimals != 18).
-      - The code mixes normalised and raw values, or downcasts share amounts.
-    code_signals:
-      - "_mint(to, amount) in mint(shares, to)"
-      - "getSupplyBalance returns supplyShares + increase"
-      - "getPricePerFullShare().mul(shares).div(1e18) for a 6/8-decimal Yearn vault"
-      - "_normalizeDecimals applied to one operand of a comparison only"
-      - "_burn(owner, uint96(_shares)) / toUint96 without SafeCast"
-      - "variables named amount used in a function expecting shares (cliffAmount passed to _transferToken(shares))"
-    questions:
-      - For each variable in the conversion path, what unit (shares/assets) and decimals does it carry, and do both sides of every +,-,< agree?
-      - Does mint(shares) mint `shares` and pull `previewMint(shares)` assets (not the reverse)?
-      - Are external vault price-per-share values scaled by that vault's decimals?
-      - Are share amounts ever downcast, and can a user exceed the cast width to burn fewer shares than assets withdrawn?
-    invariant: >
-      Shares minted/burned and assets moved satisfy
-      assets == convertToAssets(shares) (within rounding) for every operation,
-      in every token decimal configuration.
-    false_positive_guards:
-      - Shares and assets are 1:1 and same decimals by design and no yield accrues.
-      - Values are explicitly converted with the correct decimals immediately before use.
-    exploit_scenario: >
-      A Turbo ERC4626 mint() mints `amount` (assets) instead of `shares`; once
-      the share price exceeds 1, each mint gives the caller more shares than
-      paid for, and they redeem to drain the vault. In another vault,
-      withdraw burns uint96(shares) so withdrawing 2*type(uint96).max assets
-      burns only type(uint96).max shares.
-    poc_recipe:
-      - Configure an asset with non-18 decimals or move the share price away from 1 (simulate yield).
-      - Call the suspect path (mint/withdraw/transfer/valuation).
-      - Assert shares or assets moved differ from convertToShares/convertToAssets by orders of magnitude, or exceed the cast width.
-    fix: >
-      Name variables by unit, convert explicitly with the correct decimals,
-      use SafeCast, and add fuzz tests over decimals and share price.
-    protocol_types: [vault, lending, vesting, yield-aggregator]
-    examples:
-      - "code4rena:2022-02-tribe-turbo-findings:0:0:H-01"
-      - "x23:x23:1172:17:token-amounts-are-treated-as-share-amounts"
-      - "sherlock:2024-06-new-scope-judging:0:10:H-11"
-      - "code4rena:2021-12-sublime-findings:0:3:H-04"
-      - "code4rena:2021-09-yaxis-findings:0:7:H-08"
-      - "sherlock:2024-06-leveraged-vaults-judging:0:4:H-5"
-      - "code4rena:2023-07-pooltogether-findings:0:1:H-02"
-      - "pashov:team/md/Nexus-security-review_2024-11-29.md:0:1:C-02"
-
-  - id: VLT-11
-    name: Share-price formula uses the wrong snapshot or denominator
-    severity: high
-    root_cause: >
-      The conversion is computed from values that are inconsistent with the
-      operation: shares burned before the price is computed, the new deposit
-      already included in the value it is divided by, a +1 offset applied
-      twice, a denominator (supply of a claim token) that shrinks as users
-      exit while the numerator (fixed capacity) does not, global and local
-      fee deductions computed differently, or a stored per-share accumulator
-      that changes on deposit/withdraw. The price moves because of the
-      operation itself, so callers are over- or under-paid.
-    preconditions:
-      - The price is derived inside the same function that mutates supply or assets, or from two separately-maintained snapshots.
-    code_signals:
-      - "_burn(...) followed by sharesExchangeRate() / principalPerShare() in the same function"
-      - "cumulativeValue = tokenBalance (post-deposit) used as denominator for the deposited amount"
-      - "snapshot = totalAssets + 1 in settle and again + 1 in _convertToShares"
-      - "balance.mulDiv(capacity, claimToken.totalSupply()) where claim tokens are burned on partial withdrawal"
-      - "accPnlPerToken used both as share price input and scaled on deposit/withdraw"
-      - "if (_totalSupply > 0) where the relevant supply is _totalSupply - oldShares"
-    questions:
-      - Is the price read before any burn/mint/transfer in this function, and is the same price used for every amount in the call?
-      - Does the denominator include the amount being deposited or exclude the amount being withdrawn when it should not?
-      - Is any virtual offset or fee applied exactly once along the snapshot-to-conversion path?
-      - For pro-rata claims, does the denominator shrink when some claimants exit while the numerator does not?
-      - Are global totals and per-user amounts computed with the same formula so their sums agree?
-    invariant: >
-      A deposit or withdrawal by one user leaves convertToAssets(1 share) for
-      every other user unchanged; the sum of per-user conversions equals the
-      global conversion.
-    false_positive_guards:
-      - The price change is an intended fee or penalty that accrues to remaining holders and is documented.
-      - The snapshot double-offset only affects 1 wei and is not compounding.
-    exploit_scenario: >
-      burnSharesToWithdrawEarnings burns the caller's shares first and then
-      computes value per share from the reduced supply, so each withdrawer is
-      paid more than their share and the last ones cannot be paid. In a
-      fixed/variable vault, premium per claim token is variableCapacity /
-      claimToken.totalSupply(); fixed users who withdraw early shrink the
-      supply and later claimers receive more than the total premium.
-    poc_recipe:
-      - Set up two or more holders with a non-trivial price.
-      - Have holder A perform the operation; record holder B's convertToAssets before and after.
-      - Assert B's value changed, or that sum of payouts after all users exit exceeds totalAssets (last withdrawal reverts).
-    fix: >
-      Compute the price from pre-operation state before mutating supply or
-      assets, use fixed capacities for pro-rata claims, apply offsets once,
-      and keep global and local formulas identical.
-    protocol_types: [vault, lending, amm, structured-products]
-    examples:
-      - "sherlock:2024-04-teller-finance-judging:0:1:H-2"
-      - "pashov:team/md/Burve-security-review_2025-01-29.md:0:1:C-02"
-      - "sherlock:2024-03-amphor-judging:0:2:H-3"
-      - "pashov:team/md/Saffron-security-review.md:0:1:C-02"
-      - "pashov:team/md/Saffron-security-review.md:0:0:C-01"
-      - "sherlock:2024-02-perennial-v2-3-judging:0:2:H-3"
-      - "pashov:team/md/Ostium-security-review_2025-09-14.md:0:12:M-09"
-      - "code4rena:2022-04-phuture-findings:0:9:M-08"
-
-  - id: VLT-12
-    name: Losses not socialised (early exiters escape strategy losses)
-    severity: high
-    root_cause: >
-      When the strategy or underlying vault loses value, withdrawals are still
-      paid at the pre-loss rate (from idle balance, from a principal-based
-      exchange rate, or because the loss is not reflected until funds return),
-      or yield is computed against a lowered baseline so recovered losses are
-      skimmed as "yield". The first users out keep 100% and the remaining or
-      last users absorb the whole loss; users also have no min-out protection
-      against a rate change between submission and execution.
-    preconditions:
-      - Funds are deployed to a strategy/external vault that can lose value.
-      - Withdraw pricing does not mark the deployed funds to market, or the loss is booked later.
-    code_signals:
-      - "withdraw served from vault.balance while lent-out funds are valued at cost"
-      - "_currentExchangeRate based on yieldVault.maxWithdraw capped at principal"
-      - "lastSharePrice updated downward in withdraw but only upward in harvest"
-      - "depositShares = amount * totalShares / underlying used to compute claims while underlying falls"
-      - "withdraw/redeem without maxShares/minAssets parameters in a vault whose rate can drop"
-      - "subtraction share * total - previousWithdrawn that reverts when total earnings fall"
-    questions:
-      - If the strategy is down 50% before funds return, what does a user withdrawing from idle balance receive?
-      - Is the loss reflected in totalAssets at the moment of every withdrawal, or only after a report/harvest?
-      - Is the yield high-water mark ever lowered, so recovery of a loss is counted as new yield?
-      - Can a user's withdraw execute at a worse rate than when submitted with no way to bound it?
-      - Do per-user earnings calculations revert or misbehave when cumulative earnings decrease (negative rebase)?
-    invariant: >
-      At any time, every share is redeemable for the same fraction of the
-      vault's real value; the order of exits does not change who bears a loss.
-    false_positive_guards:
-      - Strategy positions are valued at market in totalAssets on every call and withdrawals pull pro-rata from strategies.
-      - The strategy is principal-protected by construction (e.g. fixed-rate lending with no loss path).
-    exploit_scenario: >
-      Alice, Bob and Chris deposit 100 ETH each; 200 ETH is lent to a
-      strategy which then loses 100 ETH. Before the loss is reported Bob
-      withdraws 100 ETH from the idle balance. When the strategy returns
-      100 ETH, Alice and Chris share 200 ETH between them instead of the
-      300*2/3 they would get with fair socialisation.
-    poc_recipe:
-      - Deposit from several users; deploy funds to a mock strategy.
-      - Simulate a loss in the mock strategy without calling report/harvest.
-      - Have one user withdraw fully; then report the loss and let the others withdraw.
-      - Assert the first user's loss percentage is lower than the others'.
-    fix: >
-      Mark strategies to market on every conversion or block withdrawals
-      above the idle buffer until reports, socialise realised losses
-      pro-rata, keep yield high-water marks monotone, and add min-out/max-in
-      slippage parameters.
-    protocol_types: [vault, yield-aggregator, structured-products]
-    examples:
-      - "pashov:solo/md/Protectorate-security-review.md:0:0:C-01"
-      - "code4rena:2022-01-sandclock-findings:0:5:M-01"
-      - "code4rena:2023-07-pooltogether-findings:0:26:M-18"
-      - "pashov:team/md/RegnumAurum-security-review_2025-08-12.md:0:2:M-01"
-      - "code4rena:2024-03-pooltogether-findings:0:4:M-04"
-      - "pashov:team/md/Saffron-security-review.md:0:8:H-06"
-
-  - id: VLT-13
-    name: Missing or wrong owner/caller authorisation in vault entry points
-    severity: critical
-    root_cause: >
-      ERC4626/ERC7540 entry points take `owner`, `operator` and `receiver`
-      arguments separately from msg.sender. Custom overrides pass `owner` as
-      the caller to the base implementation (skipping the allowance check),
-      invert the approval condition, key request storage by operator instead
-      of owner, evaluate per-account limits/fees/previews on msg.sender
-      instead of owner/receiver, or let anyone choose the recipient of minted
-      fee shares. Third parties can burn others' shares, redirect assets, or
-      bypass fee/position checks.
-    preconditions:
-      - withdraw/redeem/requestRedeem/cancel/transferFrom accept an owner or operator distinct from msg.sender.
-      - Authorisation or account-specific logic references the wrong address.
-    code_signals:
-      - "super._withdraw(user, receiver, user, assets, shares) (caller == owner)"
-      - "if (caller != owner && isApprovedForAll(owner, caller)) revert (inverted)"
-      - "req.byOperator[operator] where the request belongs to owner"
-      - "previewRedeem uses redeemRequests[msg.sender] while redeem acts for owner"
-      - "exemptionList[msg.sender] in preview vs exemptionList[_receiver] in _deposit"
-      - "mintYieldFee(uint256 shares, address _recipient) external with no access control"
-      - "open-position check on msg.sender in transferFrom/maxRedeem instead of from/owner"
-    questions:
-      - In withdraw/redeem, if msg.sender != owner, which line spends the owner's share allowance, and can any override skip it?
-      - Is every per-account lookup (request record, fee exemption, open positions, limits) keyed by the same address that owns the shares?
-      - Can an arbitrary operator address create, cancel or inflate requests on behalf of an owner?
-      - Who can choose the recipient of fee or reward share mints?
-    invariant: >
-      Only the owner or an address with sufficient allowance/operator approval
-      from the owner can reduce the owner's shares, and account-specific rules
-      apply to the account whose shares move.
-    false_positive_guards:
-      - The base ERC4626 _withdraw is called with msg.sender as caller and enforces _spendAllowance.
-      - Owner is forced to equal msg.sender by a require at the top of the function.
-    exploit_scenario: >
-      redeem(victimShares, attacker, victim) in a vault whose override calls
-      super._withdraw(victim, attacker, victim, ...) burns the victim's shares
-      and sends the assets to the attacker because the base contract sees
-      caller == owner and skips the allowance check. In an ERC7540 vault,
-      requestRedeem with many fake operator addresses inflates
-      totalRedemption until sharePrice() reverts for everyone.
-    poc_recipe:
-      - Have a victim deposit and receive shares.
-      - vm.prank(attacker) and call withdraw/redeem/cancel/requestRedeem with owner = victim and receiver = attacker (no approval).
-      - Assert the victim's shares decreased and the attacker received assets (or that global state was inflated / bricked).
-    fix: >
-      Always pass msg.sender as caller and spend the owner's allowance when
-      caller != owner, key all request and account state by owner, validate
-      operators, and fix fee recipients in storage.
-    protocol_types: [vault, async-vault, options-collateral]
-    examples:
-      - "shieldify:PearProtocol-Vault-Security-Review.md:0:0:C-01"
-      - "x23:x23:1346:20:missing-permissions-check-in-withdraw-and-redeem-in-erc4626i"
-      - "x23:x23:2748:12:incorrect-validation-of-spender-approval-in-withdraw-allows-theft-of-user-funds"
-      - "pashov:team/md/Astrolab-security-review.md:0:1:C-02"
-      - "pashov:team/md/Astrolab-security-review.md:0:0:C-01"
-      - "pashov:team/md/Blueberry-security-review_2025-03-26.md:0:0:H-01"
-      - "x23:x23:1264:23:shares-can-be-transferred-with-open-positions"
-      - "pashov:team/md/Astrolab-security-review.md:0:7:H-06"
-
-  - id: VLT-14
-    name: ERC4626 view/limit functions and routers inconsistent with real behaviour
-    severity: medium
-    root_cause: >
-      maxWithdraw/maxRedeem/maxDeposit/preview* return values that the
-      state-changing functions would not honour (ignoring liquidity,
-      released assets, native-asset handling or caps), and routers or
-      integrators built on them approve the wrong token or amount, check
-      slippage in the wrong direction (min instead of max shares burned), or
-      assume 1:1 shares. Integrations revert, lose slippage protection or
-      lock funds; some underlying vaults are simply incompatible.
-    preconditions:
-      - The vault overrides ERC4626 views or adds custom liquidity/cap rules, or a router/adapter wraps ERC4626 vaults.
-    code_signals:
-      - "maxWithdraw uses totalAssets() while withdraw is limited by totalReleasedAssets / idle liquidity"
-      - "router.withdraw: safeApprove(vault, amount) with amount in assets, approving shares"
-      - "if (sharesOut < minSharesOut) revert in withdraw (should be maxSharesIn)"
-      - "router.mint approves `shares` of the asset instead of previewMint(shares)"
-      - "IERC20(asset).balanceOf used for a native-ETH asset"
-    questions:
-      - Does maxWithdraw/maxRedeem return exactly what withdraw/redeem can process right now (liquidity, caps, locks, pauses)?
-      - Do preview* functions include the same fees and rounding as the actual functions?
-      - In routers, is the approved token and amount the one the vault will actually pull, and is slippage bounded in the direction that hurts the user?
-      - Can the integration handle underlying vaults with fees, lossy withdrawals, native assets or non-1:1 prices?
-    invariant: >
-      For any state, withdraw(maxWithdraw(owner)) succeeds, previewX(a) equals
-      the result of X(a), and router slippage bounds limit the user's worst
-      case.
-    false_positive_guards:
-      - The vault documents that it is not ERC4626 compliant and no integrator relies on the views.
-      - The mismatch only makes views more conservative (return less than possible) with no integration relying on exact values (low).
-    exploit_scenario: >
-      A router's withdraw checks sharesOut >= minSharesOut; a front-runner
-      moves the price so the user's withdraw burns far more shares than
-      expected and the check still passes. Another router approves `amount`
-      vault tokens to the vault and the second call reverts in safeApprove
-      because allowance is non-zero.
-    poc_recipe:
-      - Call maxWithdraw/maxRedeem/previewX in a constrained state (low liquidity, pending rewards cycle, cap reached).
-      - Call the matching state-changing function with that value and assert it reverts or returns a different amount.
-      - For routers, run the flow twice or with share price != 1 and assert revert or missing slippage protection.
-    fix: >
-      Implement max*/preview* from the same internal logic as the actions,
-      approve exactly what will be pulled, bound slippage with maxSharesIn/
-      minAssetsOut, and whitelist compatible underlying vaults.
-    protocol_types: [vault, router, integration]
-    examples:
-      - "code4rena:2022-12-gogopool-findings:0:21:M-16"
-      - "code4rena:2022-02-tribe-turbo-findings:0:2:M-01"
-      - "code4rena:2023-01-astaria-findings:0:42:M-22"
-      - "code4rena:2023-01-astaria-findings:0:25:M-05"
-      - "code4rena:2023-01-astaria-findings:0:3:H-04"
-      - "sherlock:2025-07-mellow-flexible-vaults-judging:0:2:H-3"
-
-  - id: VLT-15
-    name: Async/epoch redemption queue accounting flaws
-    severity: high
-    root_cause: >
-      Vaults that redeem through requests, epochs or withdrawal proxies keep
-      separate ledgers for requested shares, claimable assets and processed
-      epochs. Bugs arise when a synchronous ERC4626 withdraw is still
-      reachable, requests can be cancelled after assets were returned, owed
-      amounts are fixed in a unit whose value later changes, anyone can
-      deposit into a withdraw proxy and break epoch processing, or
-      redeemability/limits checks ignore later fee withdrawals or cancelled
-      requests.
-    preconditions:
-      - Withdrawals are two-step (request then claim) or settled per epoch.
-    code_signals:
-      - "inherits ERC4626 withdraw/redeem alongside requestRedeem without disabling the sync path"
-      - "cancelWithdrawRequest after manager has returned assets"
-      - "owed recorded in external shares (EigenLayer shares) while idle deposits are in the base asset"
-      - "WithdrawProxy.deposit publicly callable"
-      - "_redeemable: difference + protocolPendingFee <= address(this).balance"
-      - "currentPeriodTotalAmount += amount on request, never decremented on reject/withdraw"
-    questions:
-      - Can a user bypass the queue through an inherited synchronous withdraw/redeem?
-      - What happens to assets already set aside when a request is cancelled or the shares are transferred?
-      - In which unit is the owed amount stored, and can its value change before settlement so the epoch cannot be settled?
-      - Can a third party add balance or shares to a withdraw proxy/epoch and make processEpoch revert?
-      - Are period limits and redeemability checks updated when requests are rejected/cancelled and when fees are withdrawn?
-    invariant: >
-      Sum of claimable assets for all pending requests <= assets reserved for
-      them, every request can be settled or cancelled, and no path redeems
-      shares outside the queue.
-    false_positive_guards:
-      - The sync withdraw/redeem functions are overridden to revert.
-      - Cancelled requests return assets to the vault's accounted balance atomically.
-    exploit_scenario: >
-      An ERC7540-style vault inherits ERC4626.withdraw; a user withdraws
-      directly while their agent also holds the deposited positions, doubling
-      the first deposit. In an epoch vault, an attacker calls the withdraw
-      proxy's deposit so that its totalSupply no longer matches the recorded
-      epoch shares and processEpoch reverts forever, freezing all withdrawals.
-    poc_recipe:
-      - Create a request (or epoch) for user A; then use the alternate path (sync withdraw, cancel after funding, proxy deposit, fee withdrawal).
-      - Attempt settlement/claim for A and other users.
-      - Assert double payout, revert of processEpoch/claim, or assets stuck with no owner.
-    fix: >
-      Disable synchronous exits, lock or burn requested shares, block cancels
-      after funding (or return funds atomically), store owed amounts in the
-      settlement unit, restrict proxy entry points, and keep limit counters
-      symmetric.
-    protocol_types: [vault, async-vault, liquid-staking, restaking]
-    examples:
-      - "pashov:team/md/Omo-security-review_2025-01-25.md:0:0:C-01"
-      - "x23:x23:1814:19:user-funds-can-become-stuck-in-afi-contract-and-keep-earning-interest"
-      - "sherlock:2024-02-rio-network-core-protocol-judging:0:5:H-6"
-      - "sherlock:2022-10-astaria-judging:0:27:H-28"
-      - "pashov:team/md/stHYPE-security-review_2025-10-13.md:0:0:M-01"
-      - "sherlock:2025-04-aegis-op-grant-judging:0:2:M-2"
-      - "sherlock:2023-02-fair-funding-judging:0:1:H-2"
-
-  - id: VLT-16
-    name: Multi-asset vault prices different deposit assets at par or accepts unregistered assets
-    severity: high
-    root_cause: >
-      A vault accepting several tokens mints shares from the raw amount (all
-      stablecoins/LSTs treated as worth the same), uses a min/max over
-      per-asset conversions that silently keeps excess, or validates the
-      deposit asset via a mapping whose default value (index 0) coincides
-      with a real supported asset. Users deposit the cheapest or a worthless
-      token and redeem the most valuable one.
-    preconditions:
-      - Shares can be minted with more than one token, or redeemed into a token of the user's choice.
-    code_signals:
-      - "_shares = _shares.add(_amount) for any allowed token"
-      - "uint64 idx = assetIndexes[asset]; require(_isAssetSupported(idx)) with USDC at index 0"
-      - "convertToShares = min over assets of amount_i / weight_i; previewWithdraw = max"
-      - "redeem/withdraw lets user pick output token from the basket"
-    questions:
-      - Is each deposit token valued with its own price (oracle or pool) before computing shares?
-      - Can an unregistered token pass the support check through a default mapping value?
-      - In weighted multi-token deposits/withdrawals, is excess input refunded and is the full entitlement paid out?
-      - Can a user deposit token A and withdraw token B to arbitrage price differences with only a small fee?
-    invariant: >
-      The value of shares minted equals the market value of the assets
-      deposited regardless of which supported token is used; unsupported
-      tokens cannot mint shares.
-    false_positive_guards:
-      - All accepted tokens are hard-pegged wrappers of the same asset with 1:1 redemption.
-      - Exit fees exceed the maximum price deviation between basket tokens.
-    exploit_scenario: >
-      A stablecoin vault mints shares 1:1 for DAI, USDT and 3CRV. The attacker
-      flash-loans the cheapest token, deposits, and withdraws the most
-      valuable one, extracting the spread from other depositors on each loop.
-    poc_recipe:
-      - Deploy the vault with two tokens of different market value (or a worthless mock token not registered).
-      - Deposit the cheaper/unregistered token and receive shares.
-      - Withdraw the more valuable token; assert value out > value in.
-    fix: >
-      Price each token at deposit and withdraw, check asset registration with
-      an explicit boolean, and refund excess / pay full entitlement in
-      multi-token conversions.
-    protocol_types: [vault, index, stablecoin-aggregator]
-    examples:
-      - "code4rena:2021-09-yaxis-findings:0:4:H-05"
-      - "pashov:team/md/Blueberry-security-review_2025-04-30.md:0:0:C-02"
-      - "code4rena:2023-05-maia-findings:0:68:M-34"
-
-  - id: VLT-17
-    name: Strategy allocation and rebalance math ignores constraints
-    severity: medium
-    root_cause: >
-      The allocator/rebalancer computes targets without accounting for all
-      constraints: amounts being withdrawn are subtracted twice, removed
-      markets keep minimum positions at max leverage, leverage buffers are
-      applied to the delta instead of the final position, target-weight
-      checks ignore redeem requests, rebalance tries to withdraw everything
-      from illiquid markets or deposit with low-precision percentages, or
-      restoration deposits proportionally into an imbalanced pool. Rebalances
-      revert (blocking claims) or leave the vault over-levered or losing
-      value; bounded-loss checks with no rate limit let operators bleed it.
-    preconditions:
-      - A keeper/operator or every user action triggers allocation across markets/strategies.
-    code_signals:
-      - "collateral.sub(withdrawal) and ineligible.add(withdrawal) both in the same assets calculation"
-      - "marketCollateral = margin + (collateral - totalMargin) * weight with weight = 0"
-      - "closable.mul(LEVERAGE_BUFFER)"
-      - "require(token.balanceOf(address(this)) == 0) after percentage-based deposits"
-      - "moneyMarkets[i].withdrawAll() inside rebalance"
-      - "rebalance callable repeatedly with per-call slippage bound only"
-    questions:
-      - Trace one withdrawal/claim through the rebalance math; is the withdrawn amount subtracted exactly once?
-      - What happens to a market with weight 0 or a min position, and what leverage results?
-      - Can rebalance revert when an underlying market is fully utilised, has a minimum position, or leaves dust?
-      - Do weight/target checks include assets reserved for pending redemptions?
-      - Is there a cap on cumulative loss across repeated rebalance calls in a block/epoch?
-    invariant: >
-      After any rebalance the vault's leverage per market is within limits,
-      pending claims remain payable, and cumulative value loss is bounded.
-    false_positive_guards:
-      - Rebalance is best-effort and failures do not block user claims/withdrawals.
-      - Operator is fully trusted and documented as able to move funds (then report under centralisation).
-    exploit_scenario: >
-      In a perp vault, claiming already-settled assets calls rebalance, which
-      subtracts the claim amount twice from total assets; when one market is
-      at its minimum position the computed assets fall below minAssets and
-      every claim reverts. An operator allowed 1% slippage per rebalance
-      calls it 100 times in one transaction to drain the vault.
-    poc_recipe:
-      - Configure markets at the edge (min position, weight 0, high utilisation, dust balance).
-      - Trigger a claim/withdraw/rebalance and assert revert or resulting leverage above max.
-      - For rate-limit issues, loop rebalance N times with max allowed slippage and assert total loss >> single-call bound.
-    fix: >
-      Account each flow once, base leverage limits on final positions,
-      include pending redemptions, withdraw only available liquidity, avoid
-      zero-dust assertions, and rate-limit value loss per period.
-    protocol_types: [vault, perps-vault, yield-aggregator, amm-manager]
-    examples:
-      - "sherlock:2024-02-perennial-v2-3-judging:0:6:M-4"
-      - "sherlock:2024-02-perennial-v2-3-judging:0:3:M-1"
-      - "sherlock:2023-10-perennial-judging:0:1:H-2"
-      - "pashov:team/md/Cove-security-review_2024-12-30.md:0:1:H-02"
-      - "code4rena:2021-10-union-findings:0:3:M-02"
-      - "code4rena:2021-10-union-findings:0:12:M-11"
-      - "sherlock:2023-06-arrakis-judging:0:3:M-2"
-      - "sherlock:2023-10-notional-judging:0:3:H-4"
-
-  - id: VLT-18
-    name: Vault logic keyed on whole contract balance or strict balance equality
-    severity: high
-    root_cause: >
-      Post-hooks, migrations and settlement checks use the contract's entire
-      token balance (or require it to equal an exact amount / zero) instead
-      of the delta belonging to the current operation. Funds held for other
-      purposes (bids, rents, fees, other pools) are swept to the wrong
-      ledger, or an attacker donates/locks dust or delegates stake to the
-      vault so the strict check fails and withdrawals, migrations or
-      rebalances are permanently blocked.
-    preconditions:
-      - The contract holds tokens for more than one purpose, or an external party can add balance/positions on its behalf.
-      - A check or transfer uses balanceOf(this) / full staked balance rather than a tracked delta.
-    code_signals:
-      - "orderOutputAmount = currency.balanceOfSelf(); transfer all to hub"
-      - "if (currency.balanceOfSelf() != args.amount) revert"
-      - "require(balanceOfPool() == 0 && LOCKER.balanceOf(address(this)) == 0)"
-      - "rewardsVault.exit() assumes all stake is self-staked"
-      - "if (amount < balance) revert for reward vault withdrawal"
-    questions:
-      - Which tokens held by this contract belong to other users/pools/fees, and does any transfer use the full balance?
-      - Can anyone send tokens, lock tokens, or delegate stake on behalf of this contract to break an equality or zero-balance check?
-      - Is the comparison operator in balance checks the correct one (overfunded vs underfunded)?
-    invariant: >
-      Operations move and check only the amounts attributable to the current
-      action; unsolicited transfers or delegations cannot block them.
-    false_positive_guards:
-      - The contract never holds tokens outside the operation and sweeps excess to a treasury first.
-      - The equality check is on a tracked delta (balanceAfter - balanceBefore).
-    exploit_scenario: >
-      A hook holds am-AMM bids and rents in pool tokens. The attacker creates
-      a pool whose token is the victim pool's LP token and triggers a
-      rebalance; the post-hook forwards the hook's whole balance of that
-      token, i.e. the victims' bids and rents, into the attacker's pool. In a
-      strategy, the attacker locks 1 wei for the strategy in the locker so
-      the zero-balance check in withdrawAll never passes and migration is
-      impossible.
-    poc_recipe:
-      - Fund the contract with tokens that belong to another ledger (bids/fees) or donate/lock/delegate dust on its behalf.
-      - Execute the hook/withdrawAll/exit/claim path.
-      - Assert the foreign balance moved to the wrong recipient, or the call reverts permanently.
-    fix: >
-      Use balance deltas measured around the operation, track per-purpose
-      balances, replace strict equality with >= on deltas, and withdraw only
-      self-owned stake.
-    protocol_types: [vault, amm-hook, strategy, intents]
-    examples:
-      - "pashov:team/md/Bunni-security-review-August.md:0:4:C-05"
-      - "pashov:team/md/Bunni-security-review-August.md:0:9:H-04"
-      - "code4rena:2022-06-badger-findings:0:4:M-03"
-      - "pashov:team/md/Aegis-security-review-September.md:0:0:C-01"
-      - "x23:x23:1573:15:incorrect-predicate-operator-prevents-withdrawals"
+- id: VLT-01
+  name: First-depositor / donation inflation of share price
+  severity: high
+  root_cause: >
+    When supply is zero or tiny, shares are minted as assets * supply / totalAssets rounded down, and
+    totalAssets can be raised without minting shares (a direct transfer to the vault, to a balance contract
+    read by NAV, or a "reward" read from balanceOf). An attacker holding 1 wei of shares donates a large
+    amount, so the next depositor's shares round to 0 (or 1) and the attacker redeems the victim's assets.
+    The same shape appears in cToken exchange rates, staking pools and strategy-token vaults, and after
+    a loss/slash leaves supply near zero.
+  preconditions:
+  - >-
+    totalAssets (or the NAV / exchange rate) is derived from a balance that anyone can increase by transfer,
+    or from a reward/profit computed from such a balance.
+  - >-
+    No dead shares, virtual shares/assets offset, or seeded initial deposit; or the vault can be drained
+    back to near-zero supply.
+  - Deposits do not revert when the computed share amount is zero, or round down to a very small number.
+  code_signals:
+  - 'supply == 0 ? assets : assets.mulDiv(supply, totalAssets())'
+  - totalAssets() returns asset.balanceOf(address(this)) (or + balanceOf(balanceContract))
+  - custom deposit()/convertToShares override that drops OZ _decimalsOffset virtual shares
+  - exchangeRate = (getCash() + totalBorrows - reserves) / totalSupply with getCash = balanceOf
+  - getRewards() = token.balanceOf(receiver) - recordedBalance
+  - no require(shares != 0) in deposit/mint
+  - >-
+    deposit() branch `if (totalSupply() == 0) shares = amount` while the vault still holds assets (leftover
+    after all users exited, rewards, premiums)
+  - >-
+    initWithdraw(type(uint256).max) clamps the request to the caller's share balance and pays pro-rata
+    of the full asset balance
+  questions:
+  - >-
+    With totalSupply == 0, what does the first deposit mint, and can the depositor then redeem down to
+    1 wei of shares?
+  - >-
+    Which term of totalAssets can be increased by a plain ERC20 transfer (to the vault, a strategy, a
+    balance contract or an agent)?
+  - >-
+    Does the conversion include a virtual offset (totalSupply + 10**offset, totalAssets + 1) and is it
+    used in every overridden deposit/mint path?
+  - >-
+    After a slash or loss that leaves only dust supply, can the same donation attack be replayed even
+    though the vault is not new?
+  - >-
+    In epoch/queued vaults, can an attacker be the sole depositor of the first epoch and donate before
+    the next epoch's deposits are converted?
+  - >-
+    Can totalSupply reach 0 while the asset balance is non-zero (round ends, last withdrawal, premiums
+    arriving later), and who captures that balance on the next deposit?
+  - >-
+    Does the first deposit after a zero-supply state mint shares against the existing balance (shares
+    = amount * supply / assets) or 1:1?
+  invariant: >
+    For any deposit of A assets into a vault with supply S > 0, convertToAssets(sharesMinted) >= A - epsilon,
+    independent of donations made before the deposit; a deposit never mints zero shares.
+  false_positive_guards:
+  - >-
+    The vault uses internal accounting (stored totalAssets incremented only on deposit/harvest) so donations
+    do not move the price.
+  - >-
+    OZ ERC4626 with a decimals offset >= 3-6 or dead shares minted to address(0)/the vault at deployment,
+    and the overrides keep that math.
+  - >-
+    The deployer seeds the vault in the same transaction as deployment and the seed shares cannot be withdrawn.
+  - >-
+    Deposits revert when shares == 0 AND the attack cost (donation) is lost to the attacker (makes it
+    griefing rather than theft; still report as low/medium).
+  - >-
+    Dead shares are minted at initialization and can never be redeemed, or residual balance is swept to
+    treasury when supply hits 0.
+  exploit_scenario: >
+    Attacker front-runs the first deposit of 100e18 DAI by depositing 1 wei (receives 1 share) and transferring
+    100e18 DAI directly to the vault. Victim's deposit mints 100e18 * 1 / (100e18 + 1) = 0 shares. Attacker
+    redeems the single share for ~200e18 DAI. In a NAV-based fund the donation goes to the balance contract
+    read by updateNav(); in a strategy vault it is reported as "rewards" by a balanceOf diff.
+  poc_recipe:
+  - Deploy the vault fresh (or drain it to 1 wei of supply via a simulated loss/slash).
+  - As attacker, deposit 1 wei (or the minimum) and redeem down to 1 share if needed.
+  - >-
+    deal()/transfer a large amount of the asset directly to the address read by totalAssets (vault, strategy,
+    balance contract).
+  - >-
+    As victim, deposit an amount smaller than the donation; assert vault.balanceOf(victim) == 0 (or tiny).
+  - Attacker redeems; assert attacker profit > 0 and victim loss ~ deposit.
+  fix: >
+    Use virtual shares/assets (OZ _decimalsOffset), mint dead shares on first deposit or seed at deployment,
+    track assets internally instead of balanceOf, and revert when computed shares are zero.
+  protocol_types:
+  - vault
+  - staking
+  - lending
+  - liquid-staking
+  - yield-aggregator
+  examples:
+  - sherlock:2022-10-astaria-judging:0:49:M-13
+  - code4rena:2023-01-popcorn-findings:0:9:H-10
+  - shieldify:HarmonixFinance-Hyperliquid-Security-Review.md:0:0:C-01
+  - x23:x23:1248:6:donation-attacks-on-empty-aave-vaults-can-steal-deposits
+  - sherlock:2024-12-numa-audit-judging:0:1:H-2
+  - pashov:team/md/Nexus-security-review_2024-11-29.md:0:8:H-06
+  - sherlock:2024-02-smilee-finance-judging:0:2:M-1
+  - pashov:team/md/Increment-security-review.md:0:1:H-01
+  - defihacklabs:20260420:ThetanutsVaultShareRounding
+  incidents:
+  - uid: defihacklabs:20260420:ThetanutsVaultShareRounding
+    note: >-
+      The vault could reach zero share supply while still holding assets, and the next deposit minted
+      at the zero-supply rate, letting a depositor capture the residual balance on withdrawal.
+- id: VLT-02
+  name: Inflation via repeated rounding (no donation needed) or broken bootstrap guard
+  severity: high
+  root_cause: >
+    Even where direct donations are neutralised, the share price can be ratcheted up by looping deposit/withdraw
+    at amounts that round in the attacker's favour (deposit totalAssets+1 for 1 share, then withdraw 1
+    share), or by abusing the special-case logic meant to protect the first deposit: a "mint fixed shares
+    while supply < threshold" branch that re-triggers after redemptions, a MIN_SHARES check that can be
+    bypassed or that locks the last withdrawer, or a +1 virtual offset that is too small to prevent griefing.
+  preconditions:
+  - Share math rounds down on both mint and burn, or a bootstrap branch depends on current totalSupply.
+  - The attacker can call deposit/withdraw many times cheaply while supply is small.
+  code_signals:
+  - 'totalShares < THRESHOLD ? THRESHOLD - totalShares : formula'
+  - >-
+    if (supply > 0 && supply < MIN_SHARES) revert (checked in _deposit after previewDeposit already rounded)
+  - mulDiv(totalSupply() + 1, totalAssets() + 1) with offset 0
+  - reserve/share deposit minting shares for residual amounts close to zero
+  questions:
+  - >-
+    If the attacker owns all shares, can deposit(totalAssets + 1) mint exactly 1 share and withdraw(1
+    share) return more than half, so each loop doubles the price per share?
+  - >-
+    Does any bootstrap branch (fixed initial mint, MIN_SHARES) depend on the live totalSupply, and can
+    redemptions bring supply back into that branch?
+  - >-
+    Can the minimum-shares rule make the last holder unable to exit, or be satisfied by an attacker's
+    dust deposit?
+  - Is the virtual offset large enough that the cost of inflation exceeds the victim loss?
+  invariant: >
+    No sequence of deposit/withdraw by a single actor increases totalAssets/totalSupply by more than the
+    assets they irrevocably gave up; the first-depositor special case is reachable only once.
+  false_positive_guards:
+  - >-
+    Withdraw/mint round up (shares burned / assets paid rounded against the user), so loops lose money
+    for the attacker.
+  - The bootstrap branch is keyed on a one-time flag rather than current supply.
+  - Dead shares are permanently locked so supply can never re-enter the threshold.
+  exploit_scenario: >
+    In a lending pool with totalDepositShares = 1 and totalDepositAssets = 2 (reached by borrowing, repaying
+    interest and withdrawing all but 2 wei), the attacker loops deposit(totalAssets + 1) -> 1 share, withdraw
+    1 share, roughly doubling assets per share each iteration until a share is worth more than the next
+    victim's deposit, which then mints 0 shares. In an equity contract minting a fixed 1000e18 shares
+    when supply < 1000e18, redeeming below the threshold lets the next depositor of 1 wei receive the
+    full top-up of shares.
+  poc_recipe:
+  - Bring the pool to a state where the attacker owns all (dust) shares.
+  - Loop N times deposit(totalAssets()+1) / redeem(1) and log pricePerShare growth.
+  - >-
+    Have a victim deposit; assert minted shares == 0 or that the attacker's redemption exceeds their total
+    outlay.
+  - >-
+    For bootstrap bugs, redeem to just below the threshold and assert a 1-wei deposit mints a large share
+    amount.
+  fix: >
+    Round against the caller in every direction (mint/withdraw up, deposit/ redeem down), use a sufficiently
+    large virtual offset or dead shares, make bootstrap logic one-shot, and enforce minimum deposit/share
+    amounts.
+  protocol_types:
+  - vault
+  - lending
+  - staking
+  - amm
+  examples:
+  - sherlock:2024-08-sentiment-v2-judging:0:2:H-3
+  - code4rena:2023-04-frankencoin-findings:0:8:M-03
+  - pashov:team/md/Falcon-security-review_2025-02-17.md:0:1:M-02
+  - code4rena:2024-07-loopfi-findings:0:24:M-10
+  - pashov:team/md/Ebisu-security-review.md:0:2:M-03
+  - x23:x23:764:2:F-2023-0028
+  - sherlock:2025-04-burve-judging:0:8:H-9
+- id: VLT-03
+  name: Zero-amount mint or burn accepted after rounding
+  severity: high
+  root_cause: >
+    The conversion between assets and shares rounds one side to zero and the function proceeds anyway:
+    assets are paid out while 0 shares are burned, shares are minted while 0 assets are pulled, a deposit
+    mints 0 shares (victim loses funds), or a helper returns 0 shares when supply is zero so transfers
+    of "any" amount move nothing.
+  preconditions:
+  - >-
+    A function accepts either an asset amount or a share amount and derives the other by integer division.
+  - There is no require(derived != 0) (or require(derived > 0) only on one side).
+  code_signals:
+  - uTokenAmount = amountOut * WAD / exchangeRate; underlyingAmount = amountOut (no zero check)
+  - tokenAmount = shares * weight / BASE then transferFrom(user, tokenAmount) without > 0 check
+  - getSharesBy...() returns 0 when total == 0
+  - strategyTokens = bptClaim * 1e8 / 1e18 for first mint
+  - >-
+    index vault mint(amount) computes component transfer amounts = amount * weight / supply and transfers
+    them without requiring > 0
+  questions:
+  - >-
+    For withdraw(assets) / redeem-by-amount, what happens when the computed share burn rounds to 0; are
+    assets still transferred?
+  - For mint(shares), what happens when the computed asset pull rounds to 0; are shares still minted?
+  - >-
+    For deposit(assets), can the computed shares be 0, and does the transaction revert or silently take
+    the assets?
+  - >-
+    When supply or the denominator is zero, do conversion helpers return 0 instead of the identity, and
+    which callers rely on that value?
+  - >-
+    In a basket/index mint, can each component amount round to zero while index shares are still minted,
+    and can mint be called in a loop with small amounts?
+  invariant: >
+    Every share mint is backed by a non-zero asset inflow and every non-zero asset outflow burns at least
+    one share; a deposit that would mint zero shares reverts.
+  false_positive_guards:
+  - >-
+    The function rounds the derived amount up (mulDivUp) on the side that protects the vault, making zero
+    impossible for non-zero input.
+  - A minimum amount check makes the zero-rounding range unreachable.
+  - >-
+    Gas cost of each dust iteration exceeds the extracted value and no state is corrupted (report as low).
+  exploit_scenario: >
+    With exchangeRate = 1000e18, redeem(0, 999) computes uTokenAmount = 999e18 / 1000e18 = 0 and underlyingAmount
+    = 999, burns no uTokens and pays 999 wei; repeated in a loop the attacker drains the asset manager.
+    Conversely, a balancer strategy vault mints 0 strategy tokens for a small deposit and the depositor's
+    BPT is absorbed by others.
+  poc_recipe:
+  - Raise the exchange rate (or use the existing one) so that small amounts round to zero.
+  - >-
+    Call the withdraw-by-amount path with amount < rate in a loop; assert share balance unchanged while
+    asset balance grows.
+  - Separately deposit a tiny amount and assert shares minted == 0 while assets left the depositor.
+  fix: >
+    Revert when the derived shares or assets are zero, round burns and pulls up, and make conversion helpers
+    return the identity when supply is zero.
+  protocol_types:
+  - vault
+  - lending
+  - index
+  - staking
+  examples:
+  - sherlock:2023-02-union-judging:0:6:M-4
+  - sherlock:2022-12-notional-judging:0:2:H-3
+  - code4rena:2023-01-popcorn-findings:0:44:M-33
+  - code4rena:2021-09-defiprotocol-findings:0:6:M-04
+  - pashov:team/md/Rivus-security-review.md:0:0:C-01
+  - pashov:team/md/Coinflip-security-review_2025-02-19.md:0:7:M-06
+  - defihacklabs:20260615:Thetanuts
+  incidents:
+  - uid: defihacklabs:20260615:Thetanuts
+    note: >-
+      Thetanuts index vault minted shares while per-component pull amounts rounded to zero; the attacker
+      claimed components from flash-borrowed shares, reminted for free to repay, and kept ~105K USDC.
+- id: VLT-04
+  name: Rounding direction favours the user in withdraw/mint conversions
+  severity: medium
+  root_cause: >
+    ERC4626 requires conversions to round in favour of the vault: deposit and redeem round down, mint
+    and withdraw round up. Implementations that reuse convertToShares (round down) in previewWithdraw,
+    convertToAssets (round down) in previewMint, or that only bump to 1 when the result is zero, let users
+    burn fewer shares or pay fewer assets than their fair value; repeated, this leaks value from other
+    holders and can leave the vault unable to pay the last withdrawer.
+  preconditions:
+  - previewWithdraw/previewMint (or custom share math) use Math.Rounding.Down / plain division.
+  - Share price is not 1:1 so rounding produces a non-trivial remainder.
+  code_signals:
+  - previewWithdraw(assets) { return convertToShares(assets); }
+  - previewMint(shares) { return convertToAssets(shares); }
+  - max(v.multiply_ratio(total_share, total_balance), 1)
+  - _tokensToShares and _sharesToTokens both use plain division
+  - integrating contract deposits/withdraws into an external ERC4626 and books the nominal amount
+  - >-
+    issuance sets unitShares via FLOOR division; actualizeFee() unconditionally overwrites it via divCeil,
+    bumping the stored value up by 1 even with zero fee
+  - >-
+    issue costs floor(unitShares) per naturalUnit, redeem after actualizeFee pays ceil(unitShares) per
+    naturalUnit
+  questions:
+  - >-
+    For each of deposit, mint, withdraw, redeem, which rounding direction is used and does it match ERC4626
+    (vault-favouring)?
+  - Can a user withdraw an asset amount that converts to x.99 shares and burn only x shares, and repeat?
+  - Does the last withdrawer always get paid, or can accumulated rounding leave the vault short?
+  - >-
+    When this contract is the depositor into an external vault, does it account for the rounding loss
+    on entry and exit?
+  - >-
+    Does a public re-derivation (fee actualization, index refresh) round a stored per-share value in a
+    different direction than the path that set it?
+  - Can issue-then-trigger-then-redeem capture the 1-unit rounding gap, scaled by flash-loaned size?
+  invariant: >
+    sharesBurned(withdraw(a)) >= a * totalSupply / totalAssets and assetsPulled(mint(s)) >= s * totalAssets
+    / totalSupply; the sum of redeemable assets never exceeds the vault balance.
+  false_positive_guards:
+  - The vault uses solmate/OZ ERC4626 unmodified, which already rounds correctly.
+  - Share price is constant 1:1 by construction (no yield), so no remainder exists.
+  - Max extractable per call is 1 wei and gas cost dwarfs it, with no insolvency effect (low).
+  exploit_scenario: >
+    An auto-compounding vault's previewWithdraw rounds down. With price per share 1.9 (in share units
+    of 1), an attacker calls withdraw(1.89), which converts to 0.99 shares and rounds down to 0 burned,
+    and repeats until the vault is drained. In a staking contract both conversions round down so users
+    exit with a few wei more than deposited and the final unstaker's transfer reverts.
+  poc_recipe:
+  - Make the share price non-integer (deposit, then simulate yield via deal on the strategy).
+  - Call withdraw(assets) with assets chosen just below one share's value, in a loop.
+  - >-
+    Assert attacker received assets while their share balance decreased by less than assets/price (or
+    not at all).
+  - Have all users exit and assert the last redeem reverts or receives less.
+  fix: >
+    Use mulDivUp for withdraw and mint conversions (Math.Rounding.Ceil), round down for deposit and redeem,
+    and account real received amounts when integrating with external vaults.
+  protocol_types:
+  - vault
+  - staking
+  - yield-aggregator
+  examples:
+  - code4rena:2022-11-redactedcartel-findings:0:2:H-03
+  - code4rena:2023-01-popcorn-findings:0:28:M-17
+  - shieldify:HarmonixFinance-Hyperliquid-Security-Review.md:0:1:C-02
+  - code4rena:2022-02-anchor-findings:0:14:M-12
+  - sherlock:2023-11-covalent-judging:0:1:M-2
+  - pashov:team/md/Regnum Aurum-security-review_2025-11-27.md:0:2:M-03
+  - defihacklabs:20261006:SetProtocol
+  incidents:
+  - uid: defihacklabs:20261006:SetProtocol
+    note: >-
+      Flash-borrow ~25k ETH via v4 flash accounting, issue the base and rebalancing sets at floor unitShares,
+      call the public zero-fee actualizeFee() to re-ceil unitShares up by one, redeem at the inflated
+      unitShares for more base set than paid, unwind to WETH and settle the flash debt.
+- id: VLT-05
+  name: Pending withdrawals or escrowed shares still counted in share price
+  severity: high
+  root_cause: >
+    Two-step withdrawals burn (or escrow) shares at request time but leave the backing assets in totalAssets/TVL,
+    or keep the assets out of totalAssets while the escrowed shares stay in totalSupply. Numerator and
+    denominator describe different populations, so the price jumps when the request is created or settled,
+    and queued shares may also escape fees or continue to earn/lose with the pool.
+  preconditions:
+  - Withdrawals are asynchronous (requestRedeem / requestWithdrawal / unstaking vault / topOff).
+  - The share-price formula is not adjusted for the pending amount on both sides consistently.
+  code_signals:
+  - requestWithdrawal burns shares but getTotalAssetTVL adds unstakingVault balance
+  - >-
+    redeem transfers shares to address(this) (balanceOf[address(this)] += shares) while price uses totalSupply()
+  - price() = TVL / totalSupply() with afEth held by the contract for pending withdrawals
+  - withdraw path does not decrement ethWithdrawn / sharesMinted counters
+  - fees computed on activeShares that exclude queued redeem shares
+  questions:
+  - >-
+    At request time, which of {totalSupply, totalAssets} changes, and at settlement which changes; is
+    the ratio preserved at each step?
+  - Are shares held by the vault/queue contract excluded from the supply used for pricing?
+  - >-
+    Are assets reserved for pending requests excluded from totalAssets while their shares are already
+    burned?
+  - Do queued shares still pay management/performance fees and still bear losses until settlement?
+  invariant: >
+    Creating or settling a withdrawal request does not change the price per share for remaining holders
+    (except for explicit fees).
+  false_positive_guards:
+  - >-
+    Shares are escrowed (not burned) and assets are not segregated until settlement, so both sides still
+    include the request.
+  - >-
+    Requests are priced at settlement time with both sides adjusted together (ERC7540 claimable accounting).
+  exploit_scenario: >
+    In an LRT deposit pool, requestWithdrawal burns 100 elyAssets and moves the backing to an unstaking
+    vault that is still summed into TVL. Supply drops, TVL does not, so price spikes; the attacker requests
+    a withdrawal, then deposits/withdraws at the inflated price, or simply has their own request valued
+    at the inflated rate.
+  poc_recipe:
+  - Record pricePerShare.
+  - Have user A request a withdrawal of a large share amount.
+  - >-
+    Assert pricePerShare after the request differs from before (or that convertToAssets for user B changed).
+  - Show profit by depositing/withdrawing around the request or settlement.
+  fix: >
+    Exclude reserved assets and escrowed/burned shares consistently from both terms (e.g. circulatingSupply
+    = totalSupply - balanceOf(this)), or defer the burn until assets leave the vault; charge fees on queued
+    shares until settlement.
+  protocol_types:
+  - vault
+  - liquid-staking
+  - restaking
+  - yield-aggregator
+  examples:
+  - pashov:team/md/Elytra-security-review_2025-07-10.md:0:2:C-03
+  - code4rena:2023-09-asymmetry-findings:0:3:H-04
+  - pashov:team/md/Omo-security-review_2025-01-25.md:0:17:H-11
+  - pashov:team/md/Nexus-security-review_2024-11-29.md:0:2:C-03
+  - sherlock:2025-07-mellow-flexible-vaults-judging:0:5:H-6
+- id: VLT-06
+  name: totalAssets omits, double counts or misattributes value
+  severity: high
+  root_cause: >
+    The valuation used for minting and redeeming does not equal the value that actually belongs to shareholders:
+    it ignores unrealised PnL, funding fees or losses; it uses a static "allocated" figure that never
+    reflects strategy yield/slashing; it sums positions shared with other vaults; it reads the vault's
+    raw balance instead of the strategy's value; or it includes funds that belong to someone else. Every
+    mint/redeem then transfers value between entering and exiting users.
+  preconditions:
+  - >-
+    totalAssets / pool value is assembled from several sources (idle balance, strategies, open positions,
+    other contracts).
+  - At least one source is stale, partial, conditional or not owned by this vault.
+  code_signals:
+  - assetsAllocatedToStrategies[asset] += amount (never marked to market)
+  - totalAssets() loops over shared accounts and sums getPositionValue(asset)
+  - if (balance.amount > 0 || unsettled > 0) { value += ... unPnl - lossAmount }
+  - getSharesForAmount uses totalAssets() while withdraw uses strategyController.totalValue()
+  - pool value ignores pending funding fees / borrowing fees
+  - >-
+    balanceOfY()/deposited() values a Convex position at spot get_virtual_price() with no time-weighting
+    or deviation check
+  - >-
+    BaseRewardPool.stakeFor(Strategy, amount) is permissionless - anyone can inflate Strategy's staked
+    balance without the Strategy depositing
+  - >-
+    totalAssets() adds quoted value of idle non-asset tokens (e.g. WETH held by a USDC vault) while redeem()
+    also transfers those tokens pro-rata
+  questions:
+  - >-
+    List every component of totalAssets; for each, is it marked to market, and does it include losses
+    and fees owed?
+  - Is any component guarded by a condition (amount > 0) that skips other terms like PnL or loss?
+  - >-
+    Could the same underlying position be counted by more than one vault or by both the vault and a strategy?
+  - Do the view helpers used by deposit and those used by withdraw use the same valuation source?
+  - >-
+    Can a third party permissionlessly increase a balance/position the vault NAV reads (stakeFor, donate,
+    deposit-for)?
+  - >-
+    Is an LP/receipt token valued at get_virtual_price() while the underlying pool is depegged, so cheap
+    LP credits at par?
+  - >-
+    If totalAssets() counts a secondary token at its quoted value, does redeem pay that value in the asset
+    only once, or both in asset and by transferring the secondary token itself?
+  invariant: >
+    totalAssets() equals the amount of asset that would be returned if all positions were unwound for
+    this vault alone (within oracle tolerance).
+  false_positive_guards:
+  - >-
+    Value omitted is deliberately excluded and documented as accruing only on harvest, with entry/exit
+    fees or a lock that prevents arbitrage.
+  - The omitted component is provably zero for the configured markets.
+  - secondary tokens are excluded from redemption payouts or excluded from totalAssets
+  exploit_scenario: >
+    A perp LP pool computes value without the funding fees owed to it. A large position about to close
+    will realise those fees; the attacker mints LP shares just before the close at the understated value
+    and redeems right after, capturing the fees. In a multi-vault agent setup, vault A's totalAssets includes
+    positions funded from vault B, so A's shares are overpriced and A's early redeemers drain B's value.
+  poc_recipe:
+  - >-
+    Create state where the omitted component is non-zero (open positions with funding, strategy yield,
+    slashing, shared positions).
+  - Compare vault.totalAssets() with the sum of real recoverable value computed in the test.
+  - >-
+    Mint shares at the wrong price, trigger realisation (close position / harvest), redeem; assert profit
+    equals the mispricing.
+  fix: >
+    Value every component at market including fees, PnL and losses; track per-vault ownership of shared
+    positions; use the same valuation source for all conversions.
+  protocol_types:
+  - vault
+  - perps-lp
+  - restaking
+  - yield-aggregator
+  examples:
+  - sherlock:2024-05-elfi-protocol-judging:0:2:H-3
+  - sherlock:2024-05-elfi-protocol-judging:0:15:H-16
+  - sherlock:2024-05-elfi-protocol-judging:0:11:H-12
+  - pashov:team/md/Elytra-security-review_2025-07-10.md:0:6:H-04
+  - pashov:team/md/Omo-security-review_2025-01-25.md:0:10:H-04
+  - code4rena:2022-03-prepo-findings:0:7:M-05
+  - code4rena:2023-07-pooltogether-findings:0:8:H-09
+  - defihacklabs:20260916:Flamincome
+  - defihacklabs:20260629:Vault4626
+  incidents:
+  - uid: defihacklabs:20260916:Flamincome
+    note: >-
+      Flash-loan USDT, deposit to mint vault shares at honest NAV, mint cheap USDP/3CRV LP (pool depegged,
+      virtual_price still ~par), permissionlessly stakeFor the Strategy to inflate its Convex balance
+      and thus NAV, then withdrawAll to redeem the shares at the inflated NAV and repay the loan.
+  - uid: defihacklabs:20260629:Vault4626
+    note: >-
+      Vault4626 counted donated WETH in totalAssets() and then also handed the WETH itself to redeemers,
+      so a deposit-donate-redeem paid the donation twice (~13.5 WETH).
+- id: VLT-07
+  name: Discrete share-price jumps can be sandwiched or front-run
+  severity: medium
+  root_cause: >
+    totalAssets changes in steps rather than continuously: a harvest or reinvestReward, a rebalance that
+    brings back outstanding amounts, an off-chain bot posting an absolute AUM, or a share price that is
+    only refreshed on some calls. Anyone who deposits just before the step and withdraws after (often
+    flash-loan funded, with no fee or lock) captures yield that belonged to existing holders, or exits
+    at a stale price before a loss is booked.
+  preconditions:
+  - >-
+    The price increases/decreases by a known amount in a separate, observable transaction (or a stale
+    stored sharePrice is used).
+  - Deposit and withdraw are possible in the same block (or around the update) without fees/locks.
+  code_signals:
+  - reinvestReward() / harvest() / compound() permissionless or in the public mempool
+  - setAUM(absoluteValue) / updateNav() by keeper
+  - sharePrice storage variable updated only in updateRewards()
+  - >-
+    underlyingBalance() = balanceOf(this) + outstandingAmount where filled orders drop value until rebalance
+  questions:
+  - Which transactions change totalAssets by a lump sum, and can anyone see or trigger them?
+  - Can a user deposit and redeem around that transaction in one block with no fee, lock or delay?
+  - Is the stored share price refreshed before every deposit and withdrawal conversion?
+  - >-
+    If an off-chain actor writes an absolute value, can a front-running withdrawal make that value wrong
+    afterwards?
+  invariant: >
+    A deposit immediately followed by a withdrawal cannot return more than was deposited, regardless of
+    interleaved harvest/rebalance/AUM updates.
+  false_positive_guards:
+  - Rewards are streamed linearly over time (xERC4626-style) so no lump-sum jump exists.
+  - >-
+    Deposits are queued to the next epoch or there is a withdrawal cooldown longer than the update interval.
+  - Entry/exit fees exceed the maximum single-step price change.
+  exploit_scenario: >
+    A leveraged strategy vault holds 1000 BPT; a pending reinvestReward will add 1000 BPT. The attacker
+    flash-loans WETH, enters the vault (no borrow, so no fee), calls reinvestReward, exits with roughly
+    half of the reward, and repays the loan. With a bot-set AUM, users withdraw in front of a downward
+    update so the remaining holders absorb the whole loss.
+  poc_recipe:
+  - >-
+    Prepare pending yield (rewards accrued in the gauge, filled orders awaiting rebalance) or a pending
+    AUM update.
+  - In one test tx, deposit a large amount, execute the update, then redeem.
+  - >-
+    Assert attacker assets out > assets in and existing holder's convertToAssets decreased versus the
+    no-attack baseline.
+  fix: >
+    Stream profits over time, restrict harvest to keepers with private submission, use relative (delta)
+    AUM updates, refresh price on every action, and add deposit locks or fees around updates.
+  protocol_types:
+  - vault
+  - yield-aggregator
+  - liquid-staking
+  - amm
+  examples:
+  - sherlock:2022-09-notional-judging:0:11:M-7
+  - code4rena:2022-05-rubicon-findings:0:8:H-09
+  - pashov:team/md/Fyde-security-review.md:0:0:C-01
+  - pashov:team/md/Nexus-security-review_2024-11-29.md:0:6:H-04
+  - sherlock:2023-02-olympus-judging:0:1:H-2
+- id: VLT-08
+  name: Tracked totals not updated on every path (internal accounting desync)
+  severity: high
+  root_cause: >
+    The vault keeps its own counters (locked, totalStaked, _totalAssets, totalStrategyTokenGlobal, pool
+    balances, request records) and one path that moves assets or shares forgets to update them: an emergency
+    withdraw, an early redeem, a repurchase, an overridden ERC4626 mint, a zero-output branch that returns
+    early, a struct modified in memory and never written back, or a position that is not closed after
+    payout. Counters then over- or under-state reality and later users are over- or under-paid, or the
+    vault reverts.
+  preconditions:
+  - The share price or payout depends on a stored counter rather than live balances.
+  - More than one code path moves the same asset or share.
+  code_signals:
+  - decLocked / lockFrom used in some paths and lockUnchecked / direct transfer in others
+  - emergencyWithdraw() does not touch totalStaked
+  - RedeemRequest memory request = $.redeemRequests[user]; request.assets -= x; (no write-back)
+  - if (bptClaim == 0) return 0; before totalStrategyTokenGlobal -= amount
+  - ERC4626Upgradeable mint/withdraw not overridden while deposit/redeem update _totalAssets
+  - unstake() pays principal+interest but does not zero position.amount
+  questions:
+  - >-
+    For each stored total, list every function that should change it; does each one do so with the same
+    amount?
+  - Are there early-return branches (zero output, threshold not reached) that skip the counter update?
+  - Are storage structs copied to memory and modified without being written back?
+  - >-
+    Does the vault inherit entry points (mint, withdraw, transfer) from a base contract that bypass its
+    custom accounting hooks?
+  - After a position or request is paid out, is it closed so it cannot be paid again?
+  invariant: >
+    For every tracked total T, T equals the sum it represents (user positions, real balance, outstanding
+    requests) after every external call.
+  false_positive_guards:
+  - >-
+    The missing path cannot move value (e.g. reverts unconditionally or is admin-only and later reconciled
+    by a sync function).
+  - The counter is informational only and never used in pricing or payout.
+  exploit_scenario: >
+    redeemEarly sends Ra to the user and burns Ct+Ds but never calls decLocked, so the PSM still thinks
+    that Ra is locked; at the next issuance or after expiry, the remaining users' redemptions are computed
+    on the inflated locked amount and the first redeemers take Ra that belongs to others. Similarly, calling
+    unstake() twice on the same position pays out twice because the position is never zeroed.
+  poc_recipe:
+  - Use the alternate path (emergency/early/repurchase/inherited mint) to move assets.
+  - >-
+    Assert the tracked counter did not change by the moved amount (compare to balanceOf or sum of positions).
+  - >-
+    Continue the normal lifecycle and assert a later user receives more than their share or a later call
+    reverts.
+  fix: >
+    Centralise counter updates in internal _deposit/_withdraw hooks used by every path, write back storage
+    structs, close positions on payout, and add invariant tests comparing counters with balances.
+  protocol_types:
+  - vault
+  - staking
+  - psm
+  - yield-aggregator
+  examples:
+  - sherlock:2024-08-cork-protocol-judging:0:9:H-10
+  - sherlock:2024-08-cork-protocol-judging:0:4:H-5
+  - sherlock:2024-08-cork-protocol-judging:0:5:H-6
+  - x23:x23:627:1:data-consistency
+  - >-
+    x23:x23:1108:6:incomplete-implementation-of-erc-4626-base-contract-leading-to-asset-management-and-usability-issues
+  - pashov:team/md/Blueberry-security-review_2025-03-12.md:0:2:H-04
+  - sherlock:2022-12-notional-judging:0:3:H-4
+  - x23:x23:1629:23:multiple-unstake-calls-at-the-same-position-can-drain-the-vault
+- id: VLT-09
+  name: Accounting uses requested/nominal amount instead of actually moved amount
+  severity: high
+  root_cause: >
+    The vault books the amount it asked for (or a balance it assumes) rather than the amount that actually
+    arrived or left: a strategy returns less than requested, the received amount is measured with a balance
+    diff taken in the same instant, a fee-on-transfer token delivers less, an external vault redeems fewer
+    assets, or an agent-reported balance that anyone can inflate is used. Shares are burned/minted or
+    totals updated for value that does not exist.
+  preconditions:
+  - >-
+    Assets move through an external party (strategy, controller, external vault, agent, token with fees).
+  - >-
+    The vault's bookkeeping uses the input parameter or a manipulable balance instead of the realised
+    delta.
+  code_signals:
+  - savedTotalUnderlying -= amountRequested before/without checking withdrawFromProtocol return
+  - balanceBefore = balanceOf(this); balanceAfter = balanceOf(this); (no transfer in between)
+  - _totalAssets -= agentBalance where agentBalance = asset.balanceOf(agent)
+  - _totalStaked -= amount instead of actualAmount
+  - _amount = _balance + _diff when _diff < _toWithdraw, but _shares unchanged
+  - IERC20.transfer return value ignored after yieldVault.withdraw
+  questions:
+  - >-
+    When the vault pulls from a strategy/external vault, does it use the returned/measured amount for
+    both the payout and the shares burned?
+  - >-
+    Is every balance-diff measurement bracketing the actual transfer, and can a donation in between distort
+    it?
+  - >-
+    If the token or the external vault delivers less than requested, which totals and which share burns
+    still use the requested number?
+  - Is any value supplied by an agent/keeper/caller taken at face value for accounting?
+  invariant: >
+    Each change to tracked totals and each share mint/burn corresponds to the asset delta actually observed
+    for that operation.
+  false_positive_guards:
+  - >-
+    The external call reverts unless the exact amount is delivered (e.g. strict ERC4626 withdraw that
+    burns more shares from the vault rather than returning less).
+  - >-
+    The asset is a whitelisted plain ERC20 and the counterparty is a trusted internal contract that always
+    returns the requested amount.
+  exploit_scenario: >
+    Vault.withdraw computes _amount from the user's shares, the controller can only free part of it, the
+    vault pays _balance + _diff but still burns the full share amount, so the user loses the difference
+    to the remaining holders. In an unstaking vault, receiveFromDepositPool measures before/after balances
+    in the same instant, books 0 received, and claimable assets are never credited.
+  poc_recipe:
+  - >-
+    Mock the strategy/external vault/token to return or deliver less than requested (or use a fee-on-transfer
+    token).
+  - Perform the deposit/withdraw/harvest path.
+  - >-
+    Assert tracked totals or shares changed by the requested amount while balances changed by the smaller
+    real amount.
+  - Show the resulting loss for the user or for the remaining holders.
+  fix: >
+    Measure balance deltas around the actual transfer, use return values of withdraw/redeem, recompute
+    shares from the realised amount, use SafeERC20, and never trust externally reported balances.
+  protocol_types:
+  - vault
+  - yield-aggregator
+  - staking
+  - liquid-staking
+  examples:
+  - sherlock:2023-01-derby-judging:0:2:H-3
+  - code4rena:2021-09-yaxis-findings:0:12:M-03
+  - pashov:team/md/Elytra-security-review_2025-07-10.md:0:0:C-01
+  - pashov:team/md/Omo-security-review_2025-01-25.md:0:2:C-03
+  - sherlock:2024-06-union-finance-update-2-judging:0:3:H-4
+  - code4rena:2023-07-pooltogether-findings:0:9:M-01
+  - code4rena:2024-03-pooltogether-findings:0:6:M-06
+  - pashov:team/md/TapiocaDAO-security-review-february.md:0:0:C-01
+- id: VLT-10
+  name: Share/asset unit, decimal or width confusion
+  severity: high
+  root_cause: >
+    A quantity in one unit is used where another is expected: assets minted as shares, token amounts transferred
+    as shares, a balance function that returns shares instead of assets, an 18-decimal normalised value
+    compared with raw token units, pricePerShare divided by 1e18 instead of 10**vault.decimals(), or a
+    share burn truncated to uint96. The share ledger and the asset ledger diverge by a large factor.
+  preconditions:
+  - Shares and assets differ in value or decimals (price != 1 or decimals != 18).
+  - The code mixes normalised and raw values, or downcasts share amounts.
+  code_signals:
+  - _mint(to, amount) in mint(shares, to)
+  - getSupplyBalance returns supplyShares + increase
+  - getPricePerFullShare().mul(shares).div(1e18) for a 6/8-decimal Yearn vault
+  - _normalizeDecimals applied to one operand of a comparison only
+  - _burn(owner, uint96(_shares)) / toUint96 without SafeCast
+  - >-
+    variables named amount used in a function expecting shares (cliffAmount passed to _transferToken(shares))
+  questions:
+  - >-
+    For each variable in the conversion path, what unit (shares/assets) and decimals does it carry, and
+    do both sides of every +,-,< agree?
+  - Does mint(shares) mint `shares` and pull `previewMint(shares)` assets (not the reverse)?
+  - Are external vault price-per-share values scaled by that vault's decimals?
+  - >-
+    Are share amounts ever downcast, and can a user exceed the cast width to burn fewer shares than assets
+    withdrawn?
+  invariant: >
+    Shares minted/burned and assets moved satisfy assets == convertToAssets(shares) (within rounding)
+    for every operation, in every token decimal configuration.
+  false_positive_guards:
+  - Shares and assets are 1:1 and same decimals by design and no yield accrues.
+  - Values are explicitly converted with the correct decimals immediately before use.
+  exploit_scenario: >
+    A Turbo ERC4626 mint() mints `amount` (assets) instead of `shares`; once the share price exceeds 1,
+    each mint gives the caller more shares than paid for, and they redeem to drain the vault. In another
+    vault, withdraw burns uint96(shares) so withdrawing 2*type(uint96).max assets burns only type(uint96).max
+    shares.
+  poc_recipe:
+  - Configure an asset with non-18 decimals or move the share price away from 1 (simulate yield).
+  - Call the suspect path (mint/withdraw/transfer/valuation).
+  - >-
+    Assert shares or assets moved differ from convertToShares/convertToAssets by orders of magnitude,
+    or exceed the cast width.
+  fix: >
+    Name variables by unit, convert explicitly with the correct decimals, use SafeCast, and add fuzz tests
+    over decimals and share price.
+  protocol_types:
+  - vault
+  - lending
+  - vesting
+  - yield-aggregator
+  examples:
+  - code4rena:2022-02-tribe-turbo-findings:0:0:H-01
+  - x23:x23:1172:17:token-amounts-are-treated-as-share-amounts
+  - sherlock:2024-06-new-scope-judging:0:10:H-11
+  - code4rena:2021-12-sublime-findings:0:3:H-04
+  - code4rena:2021-09-yaxis-findings:0:7:H-08
+  - sherlock:2024-06-leveraged-vaults-judging:0:4:H-5
+  - code4rena:2023-07-pooltogether-findings:0:1:H-02
+  - pashov:team/md/Nexus-security-review_2024-11-29.md:0:1:C-02
+- id: VLT-11
+  name: Share-price formula uses the wrong snapshot or denominator
+  severity: high
+  root_cause: >
+    The conversion is computed from values that are inconsistent with the operation: shares burned before
+    the price is computed, the new deposit already included in the value it is divided by, a +1 offset
+    applied twice, a denominator (supply of a claim token) that shrinks as users exit while the numerator
+    (fixed capacity) does not, global and local fee deductions computed differently, or a stored per-share
+    accumulator that changes on deposit/withdraw. The price moves because of the operation itself, so
+    callers are over- or under-paid.
+  preconditions:
+  - >-
+    The price is derived inside the same function that mutates supply or assets, or from two separately-maintained
+    snapshots.
+  code_signals:
+  - _burn(...) followed by sharesExchangeRate() / principalPerShare() in the same function
+  - cumulativeValue = tokenBalance (post-deposit) used as denominator for the deposited amount
+  - snapshot = totalAssets + 1 in settle and again + 1 in _convertToShares
+  - >-
+    balance.mulDiv(capacity, claimToken.totalSupply()) where claim tokens are burned on partial withdrawal
+  - accPnlPerToken used both as share price input and scaled on deposit/withdraw
+  - if (_totalSupply > 0) where the relevant supply is _totalSupply - oldShares
+  questions:
+  - >-
+    Is the price read before any burn/mint/transfer in this function, and is the same price used for every
+    amount in the call?
+  - >-
+    Does the denominator include the amount being deposited or exclude the amount being withdrawn when
+    it should not?
+  - Is any virtual offset or fee applied exactly once along the snapshot-to-conversion path?
+  - >-
+    For pro-rata claims, does the denominator shrink when some claimants exit while the numerator does
+    not?
+  - Are global totals and per-user amounts computed with the same formula so their sums agree?
+  invariant: >
+    A deposit or withdrawal by one user leaves convertToAssets(1 share) for every other user unchanged;
+    the sum of per-user conversions equals the global conversion.
+  false_positive_guards:
+  - The price change is an intended fee or penalty that accrues to remaining holders and is documented.
+  - The snapshot double-offset only affects 1 wei and is not compounding.
+  exploit_scenario: >
+    burnSharesToWithdrawEarnings burns the caller's shares first and then computes value per share from
+    the reduced supply, so each withdrawer is paid more than their share and the last ones cannot be paid.
+    In a fixed/variable vault, premium per claim token is variableCapacity / claimToken.totalSupply();
+    fixed users who withdraw early shrink the supply and later claimers receive more than the total premium.
+  poc_recipe:
+  - Set up two or more holders with a non-trivial price.
+  - Have holder A perform the operation; record holder B's convertToAssets before and after.
+  - >-
+    Assert B's value changed, or that sum of payouts after all users exit exceeds totalAssets (last withdrawal
+    reverts).
+  fix: >
+    Compute the price from pre-operation state before mutating supply or assets, use fixed capacities
+    for pro-rata claims, apply offsets once, and keep global and local formulas identical.
+  protocol_types:
+  - vault
+  - lending
+  - amm
+  - structured-products
+  examples:
+  - sherlock:2024-04-teller-finance-judging:0:1:H-2
+  - pashov:team/md/Burve-security-review_2025-01-29.md:0:1:C-02
+  - sherlock:2024-03-amphor-judging:0:2:H-3
+  - pashov:team/md/Saffron-security-review.md:0:1:C-02
+  - pashov:team/md/Saffron-security-review.md:0:0:C-01
+  - sherlock:2024-02-perennial-v2-3-judging:0:2:H-3
+  - pashov:team/md/Ostium-security-review_2025-09-14.md:0:12:M-09
+  - code4rena:2022-04-phuture-findings:0:9:M-08
+- id: VLT-12
+  name: Losses not socialised (early exiters escape strategy losses)
+  severity: high
+  root_cause: >
+    When the strategy or underlying vault loses value, withdrawals are still paid at the pre-loss rate
+    (from idle balance, from a principal-based exchange rate, or because the loss is not reflected until
+    funds return), or yield is computed against a lowered baseline so recovered losses are skimmed as
+    "yield". The first users out keep 100% and the remaining or last users absorb the whole loss; users
+    also have no min-out protection against a rate change between submission and execution.
+  preconditions:
+  - Funds are deployed to a strategy/external vault that can lose value.
+  - Withdraw pricing does not mark the deployed funds to market, or the loss is booked later.
+  code_signals:
+  - withdraw served from vault.balance while lent-out funds are valued at cost
+  - _currentExchangeRate based on yieldVault.maxWithdraw capped at principal
+  - lastSharePrice updated downward in withdraw but only upward in harvest
+  - depositShares = amount * totalShares / underlying used to compute claims while underlying falls
+  - withdraw/redeem without maxShares/minAssets parameters in a vault whose rate can drop
+  - subtraction share * total - previousWithdrawn that reverts when total earnings fall
+  questions:
+  - >-
+    If the strategy is down 50% before funds return, what does a user withdrawing from idle balance receive?
+  - >-
+    Is the loss reflected in totalAssets at the moment of every withdrawal, or only after a report/harvest?
+  - Is the yield high-water mark ever lowered, so recovery of a loss is counted as new yield?
+  - Can a user's withdraw execute at a worse rate than when submitted with no way to bound it?
+  - >-
+    Do per-user earnings calculations revert or misbehave when cumulative earnings decrease (negative
+    rebase)?
+  invariant: >
+    At any time, every share is redeemable for the same fraction of the vault's real value; the order
+    of exits does not change who bears a loss.
+  false_positive_guards:
+  - >-
+    Strategy positions are valued at market in totalAssets on every call and withdrawals pull pro-rata
+    from strategies.
+  - The strategy is principal-protected by construction (e.g. fixed-rate lending with no loss path).
+  exploit_scenario: >
+    Alice, Bob and Chris deposit 100 ETH each; 200 ETH is lent to a strategy which then loses 100 ETH.
+    Before the loss is reported Bob withdraws 100 ETH from the idle balance. When the strategy returns
+    100 ETH, Alice and Chris share 200 ETH between them instead of the 300*2/3 they would get with fair
+    socialisation.
+  poc_recipe:
+  - Deposit from several users; deploy funds to a mock strategy.
+  - Simulate a loss in the mock strategy without calling report/harvest.
+  - Have one user withdraw fully; then report the loss and let the others withdraw.
+  - Assert the first user's loss percentage is lower than the others'.
+  fix: >
+    Mark strategies to market on every conversion or block withdrawals above the idle buffer until reports,
+    socialise realised losses pro-rata, keep yield high-water marks monotone, and add min-out/max-in slippage
+    parameters.
+  protocol_types:
+  - vault
+  - yield-aggregator
+  - structured-products
+  examples:
+  - pashov:solo/md/Protectorate-security-review.md:0:0:C-01
+  - code4rena:2022-01-sandclock-findings:0:5:M-01
+  - code4rena:2023-07-pooltogether-findings:0:26:M-18
+  - pashov:team/md/RegnumAurum-security-review_2025-08-12.md:0:2:M-01
+  - code4rena:2024-03-pooltogether-findings:0:4:M-04
+  - pashov:team/md/Saffron-security-review.md:0:8:H-06
+- id: VLT-13
+  name: Missing or wrong owner/caller authorisation in vault entry points
+  severity: critical
+  root_cause: >
+    ERC4626/ERC7540 entry points take `owner`, `operator` and `receiver` arguments separately from msg.sender.
+    Custom overrides pass `owner` as the caller to the base implementation (skipping the allowance check),
+    invert the approval condition, key request storage by operator instead of owner, evaluate per-account
+    limits/fees/previews on msg.sender instead of owner/receiver, or let anyone choose the recipient of
+    minted fee shares. Third parties can burn others' shares, redirect assets, or bypass fee/position
+    checks.
+  preconditions:
+  - >-
+    withdraw/redeem/requestRedeem/cancel/transferFrom accept an owner or operator distinct from msg.sender.
+  - Authorisation or account-specific logic references the wrong address.
+  code_signals:
+  - super._withdraw(user, receiver, user, assets, shares) (caller == owner)
+  - if (caller != owner && isApprovedForAll(owner, caller)) revert (inverted)
+  - req.byOperator[operator] where the request belongs to owner
+  - previewRedeem uses redeemRequests[msg.sender] while redeem acts for owner
+  - exemptionList[msg.sender] in preview vs exemptionList[_receiver] in _deposit
+  - mintYieldFee(uint256 shares, address _recipient) external with no access control
+  - open-position check on msg.sender in transferFrom/maxRedeem instead of from/owner
+  - >-
+    override function withdraw(uint256 assets, address receiver, address owner) that burns owner's shares
+    without _spendAllowance(owner, msg.sender, shares) when msg.sender != owner
+  - custom ERC4626 where _withdraw is re-implemented instead of calling super._withdraw
+  questions:
+  - >-
+    In withdraw/redeem, if msg.sender != owner, which line spends the owner's share allowance, and can
+    any override skip it?
+  - >-
+    Is every per-account lookup (request record, fee exemption, open positions, limits) keyed by the same
+    address that owns the shares?
+  - Can an arbitrary operator address create, cancel or inflate requests on behalf of an owner?
+  - Who can choose the recipient of fee or reward share mints?
+  - >-
+    In every overridden withdraw/redeem, is there an explicit allowance spend when caller != owner, and
+    does a unit test cover a third party redeeming someone else's shares?
+  invariant: >
+    Only the owner or an address with sufficient allowance/operator approval from the owner can reduce
+    the owner's shares, and account-specific rules apply to the account whose shares move.
+  false_positive_guards:
+  - The base ERC4626 _withdraw is called with msg.sender as caller and enforces _spendAllowance.
+  - Owner is forced to equal msg.sender by a require at the top of the function.
+  - >-
+    The override delegates to OpenZeppelin ERC4626._withdraw, which spends allowance for caller != owner.
+  exploit_scenario: >
+    redeem(victimShares, attacker, victim) in a vault whose override calls super._withdraw(victim, attacker,
+    victim, ...) burns the victim's shares and sends the assets to the attacker because the base contract
+    sees caller == owner and skips the allowance check. In an ERC7540 vault, requestRedeem with many fake
+    operator addresses inflates totalRedemption until sharePrice() reverts for everyone.
+  poc_recipe:
+  - Have a victim deposit and receive shares.
+  - >-
+    vm.prank(attacker) and call withdraw/redeem/cancel/requestRedeem with owner = victim and receiver
+    = attacker (no approval).
+  - >-
+    Assert the victim's shares decreased and the attacker received assets (or that global state was inflated
+    / bricked).
+  fix: >
+    Always pass msg.sender as caller and spend the owner's allowance when caller != owner, key all request
+    and account state by owner, validate operators, and fix fee recipients in storage.
+  protocol_types:
+  - vault
+  - async-vault
+  - options-collateral
+  examples:
+  - shieldify:PearProtocol-Vault-Security-Review.md:0:0:C-01
+  - x23:x23:1346:20:missing-permissions-check-in-withdraw-and-redeem-in-erc4626i
+  - x23:x23:2748:12:incorrect-validation-of-spender-approval-in-withdraw-allows-theft-of-user-funds
+  - pashov:team/md/Astrolab-security-review.md:0:1:C-02
+  - pashov:team/md/Astrolab-security-review.md:0:0:C-01
+  - pashov:team/md/Blueberry-security-review_2025-03-26.md:0:0:H-01
+  - x23:x23:1264:23:shares-can-be-transferred-with-open-positions
+  - pashov:team/md/Astrolab-security-review.md:0:7:H-06
+  - defihacklabs:20260428:RWAVault
+  incidents:
+  - uid: defihacklabs:20260428:RWAVault
+    note: >-
+      An overridden ERC4626 withdraw burned the owner's shares without spending the caller's allowance,
+      so any caller could redeem other depositors' shares to an arbitrary receiver (~$399k).
+- id: VLT-14
+  name: ERC4626 view/limit functions and routers inconsistent with real behaviour
+  severity: medium
+  root_cause: >
+    maxWithdraw/maxRedeem/maxDeposit/preview* return values that the state-changing functions would not
+    honour (ignoring liquidity, released assets, native-asset handling or caps), and routers or integrators
+    built on them approve the wrong token or amount, check slippage in the wrong direction (min instead
+    of max shares burned), or assume 1:1 shares. Integrations revert, lose slippage protection or lock
+    funds; some underlying vaults are simply incompatible.
+  preconditions:
+  - >-
+    The vault overrides ERC4626 views or adds custom liquidity/cap rules, or a router/adapter wraps ERC4626
+    vaults.
+  code_signals:
+  - maxWithdraw uses totalAssets() while withdraw is limited by totalReleasedAssets / idle liquidity
+  - 'router.withdraw: safeApprove(vault, amount) with amount in assets, approving shares'
+  - if (sharesOut < minSharesOut) revert in withdraw (should be maxSharesIn)
+  - router.mint approves `shares` of the asset instead of previewMint(shares)
+  - IERC20(asset).balanceOf used for a native-ETH asset
+  questions:
+  - >-
+    Does maxWithdraw/maxRedeem return exactly what withdraw/redeem can process right now (liquidity, caps,
+    locks, pauses)?
+  - Do preview* functions include the same fees and rounding as the actual functions?
+  - >-
+    In routers, is the approved token and amount the one the vault will actually pull, and is slippage
+    bounded in the direction that hurts the user?
+  - >-
+    Can the integration handle underlying vaults with fees, lossy withdrawals, native assets or non-1:1
+    prices?
+  invariant: >
+    For any state, withdraw(maxWithdraw(owner)) succeeds, previewX(a) equals the result of X(a), and router
+    slippage bounds limit the user's worst case.
+  false_positive_guards:
+  - The vault documents that it is not ERC4626 compliant and no integrator relies on the views.
+  - >-
+    The mismatch only makes views more conservative (return less than possible) with no integration relying
+    on exact values (low).
+  exploit_scenario: >
+    A router's withdraw checks sharesOut >= minSharesOut; a front-runner moves the price so the user's
+    withdraw burns far more shares than expected and the check still passes. Another router approves `amount`
+    vault tokens to the vault and the second call reverts in safeApprove because allowance is non-zero.
+  poc_recipe:
+  - >-
+    Call maxWithdraw/maxRedeem/previewX in a constrained state (low liquidity, pending rewards cycle,
+    cap reached).
+  - >-
+    Call the matching state-changing function with that value and assert it reverts or returns a different
+    amount.
+  - >-
+    For routers, run the flow twice or with share price != 1 and assert revert or missing slippage protection.
+  fix: >
+    Implement max*/preview* from the same internal logic as the actions, approve exactly what will be
+    pulled, bound slippage with maxSharesIn/ minAssetsOut, and whitelist compatible underlying vaults.
+  protocol_types:
+  - vault
+  - router
+  - integration
+  examples:
+  - code4rena:2022-12-gogopool-findings:0:21:M-16
+  - code4rena:2022-02-tribe-turbo-findings:0:2:M-01
+  - code4rena:2023-01-astaria-findings:0:42:M-22
+  - code4rena:2023-01-astaria-findings:0:25:M-05
+  - code4rena:2023-01-astaria-findings:0:3:H-04
+  - sherlock:2025-07-mellow-flexible-vaults-judging:0:2:H-3
+- id: VLT-15
+  name: Async/epoch redemption queue accounting flaws
+  severity: high
+  root_cause: >
+    Vaults that redeem through requests, epochs or withdrawal proxies keep separate ledgers for requested
+    shares, claimable assets and processed epochs. Bugs arise when a synchronous ERC4626 withdraw is still
+    reachable, requests can be cancelled after assets were returned, owed amounts are fixed in a unit
+    whose value later changes, anyone can deposit into a withdraw proxy and break epoch processing, or
+    redeemability/limits checks ignore later fee withdrawals or cancelled requests.
+  preconditions:
+  - Withdrawals are two-step (request then claim) or settled per epoch.
+  code_signals:
+  - inherits ERC4626 withdraw/redeem alongside requestRedeem without disabling the sync path
+  - cancelWithdrawRequest after manager has returned assets
+  - owed recorded in external shares (EigenLayer shares) while idle deposits are in the base asset
+  - WithdrawProxy.deposit publicly callable
+  - '_redeemable: difference + protocolPendingFee <= address(this).balance'
+  - currentPeriodTotalAmount += amount on request, never decremented on reject/withdraw
+  questions:
+  - Can a user bypass the queue through an inherited synchronous withdraw/redeem?
+  - What happens to assets already set aside when a request is cancelled or the shares are transferred?
+  - >-
+    In which unit is the owed amount stored, and can its value change before settlement so the epoch cannot
+    be settled?
+  - Can a third party add balance or shares to a withdraw proxy/epoch and make processEpoch revert?
+  - >-
+    Are period limits and redeemability checks updated when requests are rejected/cancelled and when fees
+    are withdrawn?
+  invariant: >
+    Sum of claimable assets for all pending requests <= assets reserved for them, every request can be
+    settled or cancelled, and no path redeems shares outside the queue.
+  false_positive_guards:
+  - The sync withdraw/redeem functions are overridden to revert.
+  - Cancelled requests return assets to the vault's accounted balance atomically.
+  exploit_scenario: >
+    An ERC7540-style vault inherits ERC4626.withdraw; a user withdraws directly while their agent also
+    holds the deposited positions, doubling the first deposit. In an epoch vault, an attacker calls the
+    withdraw proxy's deposit so that its totalSupply no longer matches the recorded epoch shares and processEpoch
+    reverts forever, freezing all withdrawals.
+  poc_recipe:
+  - >-
+    Create a request (or epoch) for user A; then use the alternate path (sync withdraw, cancel after funding,
+    proxy deposit, fee withdrawal).
+  - Attempt settlement/claim for A and other users.
+  - Assert double payout, revert of processEpoch/claim, or assets stuck with no owner.
+  fix: >
+    Disable synchronous exits, lock or burn requested shares, block cancels after funding (or return funds
+    atomically), store owed amounts in the settlement unit, restrict proxy entry points, and keep limit
+    counters symmetric.
+  protocol_types:
+  - vault
+  - async-vault
+  - liquid-staking
+  - restaking
+  examples:
+  - pashov:team/md/Omo-security-review_2025-01-25.md:0:0:C-01
+  - x23:x23:1814:19:user-funds-can-become-stuck-in-afi-contract-and-keep-earning-interest
+  - sherlock:2024-02-rio-network-core-protocol-judging:0:5:H-6
+  - sherlock:2022-10-astaria-judging:0:27:H-28
+  - pashov:team/md/stHYPE-security-review_2025-10-13.md:0:0:M-01
+  - sherlock:2025-04-aegis-op-grant-judging:0:2:M-2
+  - sherlock:2023-02-fair-funding-judging:0:1:H-2
+- id: VLT-16
+  name: Multi-asset vault prices different deposit assets at par or accepts unregistered assets
+  severity: high
+  root_cause: >
+    A vault accepting several tokens mints shares from the raw amount (all stablecoins/LSTs treated as
+    worth the same), uses a min/max over per-asset conversions that silently keeps excess, or validates
+    the deposit asset via a mapping whose default value (index 0) coincides with a real supported asset.
+    Users deposit the cheapest or a worthless token and redeem the most valuable one.
+  preconditions:
+  - Shares can be minted with more than one token, or redeemed into a token of the user's choice.
+  code_signals:
+  - _shares = _shares.add(_amount) for any allowed token
+  - uint64 idx = assetIndexes[asset]; require(_isAssetSupported(idx)) with USDC at index 0
+  - convertToShares = min over assets of amount_i / weight_i; previewWithdraw = max
+  - redeem/withdraw lets user pick output token from the basket
+  - >-
+    registerErc20(address) permissionless; getRemainingBalance for a non-native asset is IERC20(asset).balanceOf(vault)
+    - raw balance
+  - >-
+    one raw stETH balance backs both the ETH share class (Lido provider leg) and a newly-registered stETH
+    share class
+  questions:
+  - Is each deposit token valued with its own price (oracle or pool) before computing shares?
+  - Can an unregistered token pass the support check through a default mapping value?
+  - >-
+    In weighted multi-token deposits/withdrawals, is excess input refunded and is the full entitlement
+    paid out?
+  - >-
+    Can a user deposit token A and withdraw token B to arbitrage price differences with only a small fee?
+  - >-
+    Can an unprivileged caller register a second tracked asset that shares the same raw token balance
+    an existing share class already prices off?
+  - >-
+    Is per-share-class backing tracked, or does totalAssets read raw balanceOf that another class's deposit
+    can inflate?
+  invariant: >
+    The value of shares minted equals the market value of the assets deposited regardless of which supported
+    token is used; unsupported tokens cannot mint shares.
+  false_positive_guards:
+  - All accepted tokens are hard-pegged wrappers of the same asset with 1:1 redemption.
+  - Exit fees exceed the maximum price deviation between basket tokens.
+  exploit_scenario: >
+    A stablecoin vault mints shares 1:1 for DAI, USDT and 3CRV. The attacker flash-loans the cheapest
+    token, deposits, and withdraws the most valuable one, extracting the spread from other depositors
+    on each loop.
+  poc_recipe:
+  - >-
+    Deploy the vault with two tokens of different market value (or a worthless mock token not registered).
+  - Deposit the cheaper/unregistered token and receive shares.
+  - Withdraw the more valuable token; assert value out > value in.
+  fix: >
+    Price each token at deposit and withdraw, check asset registration with an explicit boolean, and refund
+    excess / pay full entitlement in multi-token conversions.
+  protocol_types:
+  - vault
+  - index
+  - stablecoin-aggregator
+  examples:
+  - code4rena:2021-09-yaxis-findings:0:4:H-05
+  - pashov:team/md/Blueberry-security-review_2025-04-30.md:0:0:C-02
+  - code4rena:2023-05-maia-findings:0:68:M-34
+  - defihacklabs:20260905:Reddio
+  incidents:
+  - uid: defihacklabs:20260905:Reddio
+    note: >-
+      Flash-loan WETH, registerErc20(stETH) permissionlessly, buy ~99% of rsvETH, deposit stETH under
+      the new registration so it lands in the same raw stETH balance the ETH class prices off (inflating
+      rsvETH share price without minting rsvETH), redeem rsvETH at the inflated rate, recover the stETH
+      and repay.
+- id: VLT-17
+  name: Strategy allocation and rebalance math ignores constraints
+  severity: medium
+  root_cause: >
+    The allocator/rebalancer computes targets without accounting for all constraints: amounts being withdrawn
+    are subtracted twice, removed markets keep minimum positions at max leverage, leverage buffers are
+    applied to the delta instead of the final position, target-weight checks ignore redeem requests, rebalance
+    tries to withdraw everything from illiquid markets or deposit with low-precision percentages, or restoration
+    deposits proportionally into an imbalanced pool. Rebalances revert (blocking claims) or leave the
+    vault over-levered or losing value; bounded-loss checks with no rate limit let operators bleed it.
+  preconditions:
+  - A keeper/operator or every user action triggers allocation across markets/strategies.
+  code_signals:
+  - collateral.sub(withdrawal) and ineligible.add(withdrawal) both in the same assets calculation
+  - marketCollateral = margin + (collateral - totalMargin) * weight with weight = 0
+  - closable.mul(LEVERAGE_BUFFER)
+  - require(token.balanceOf(address(this)) == 0) after percentage-based deposits
+  - moneyMarkets[i].withdrawAll() inside rebalance
+  - rebalance callable repeatedly with per-call slippage bound only
+  questions:
+  - >-
+    Trace one withdrawal/claim through the rebalance math; is the withdrawn amount subtracted exactly
+    once?
+  - What happens to a market with weight 0 or a min position, and what leverage results?
+  - >-
+    Can rebalance revert when an underlying market is fully utilised, has a minimum position, or leaves
+    dust?
+  - Do weight/target checks include assets reserved for pending redemptions?
+  - Is there a cap on cumulative loss across repeated rebalance calls in a block/epoch?
+  invariant: >
+    After any rebalance the vault's leverage per market is within limits, pending claims remain payable,
+    and cumulative value loss is bounded.
+  false_positive_guards:
+  - Rebalance is best-effort and failures do not block user claims/withdrawals.
+  - Operator is fully trusted and documented as able to move funds (then report under centralisation).
+  exploit_scenario: >
+    In a perp vault, claiming already-settled assets calls rebalance, which subtracts the claim amount
+    twice from total assets; when one market is at its minimum position the computed assets fall below
+    minAssets and every claim reverts. An operator allowed 1% slippage per rebalance calls it 100 times
+    in one transaction to drain the vault.
+  poc_recipe:
+  - Configure markets at the edge (min position, weight 0, high utilisation, dust balance).
+  - Trigger a claim/withdraw/rebalance and assert revert or resulting leverage above max.
+  - >-
+    For rate-limit issues, loop rebalance N times with max allowed slippage and assert total loss >> single-call
+    bound.
+  fix: >
+    Account each flow once, base leverage limits on final positions, include pending redemptions, withdraw
+    only available liquidity, avoid zero-dust assertions, and rate-limit value loss per period.
+  protocol_types:
+  - vault
+  - perps-vault
+  - yield-aggregator
+  - amm-manager
+  examples:
+  - sherlock:2024-02-perennial-v2-3-judging:0:6:M-4
+  - sherlock:2024-02-perennial-v2-3-judging:0:3:M-1
+  - sherlock:2023-10-perennial-judging:0:1:H-2
+  - pashov:team/md/Cove-security-review_2024-12-30.md:0:1:H-02
+  - code4rena:2021-10-union-findings:0:3:M-02
+  - code4rena:2021-10-union-findings:0:12:M-11
+  - sherlock:2023-06-arrakis-judging:0:3:M-2
+  - sherlock:2023-10-notional-judging:0:3:H-4
+- id: VLT-18
+  name: Vault logic keyed on whole contract balance or strict balance equality
+  severity: high
+  root_cause: >
+    Post-hooks, migrations and settlement checks use the contract's entire token balance (or require it
+    to equal an exact amount / zero) instead of the delta belonging to the current operation. Funds held
+    for other purposes (bids, rents, fees, other pools) are swept to the wrong ledger, or an attacker
+    donates/locks dust or delegates stake to the vault so the strict check fails and withdrawals, migrations
+    or rebalances are permanently blocked.
+  preconditions:
+  - >-
+    The contract holds tokens for more than one purpose, or an external party can add balance/positions
+    on its behalf.
+  - A check or transfer uses balanceOf(this) / full staked balance rather than a tracked delta.
+  code_signals:
+  - orderOutputAmount = currency.balanceOfSelf(); transfer all to hub
+  - if (currency.balanceOfSelf() != args.amount) revert
+  - require(balanceOfPool() == 0 && LOCKER.balanceOf(address(this)) == 0)
+  - rewardsVault.exit() assumes all stake is self-staked
+  - if (amount < balance) revert for reward vault withdrawal
+  - >-
+    withdraw branch when liquidity==0 transfers the ENTIRE token balance to the caller and uses shareAmount
+    only in the event
+  - >-
+    reposition() permissionless (minter guard inactive) once the tick is pushed out of the LP range, driving
+    liquidity to 0
+  questions:
+  - >-
+    Which tokens held by this contract belong to other users/pools/fees, and does any transfer use the
+    full balance?
+  - >-
+    Can anyone send tokens, lock tokens, or delegate stake on behalf of this contract to break an equality
+    or zero-balance check?
+  - Is the comparison operator in balance checks the correct one (overfunded vs underfunded)?
+  - >-
+    Is there a code path (e.g. liquidity==0, empty-position) that pays the whole contract balance without
+    share-weighting?
+  - >-
+    Can an unprivileged caller force the vault into that state (push the tick out of range, then reposition)
+    in the same tx as a 1-wei deposit?
+  invariant: >
+    Operations move and check only the amounts attributable to the current action; unsolicited transfers
+    or delegations cannot block them.
+  false_positive_guards:
+  - The contract never holds tokens outside the operation and sweeps excess to a treasury first.
+  - The equality check is on a tracked delta (balanceAfter - balanceBefore).
+  exploit_scenario: >
+    A hook holds am-AMM bids and rents in pool tokens. The attacker creates a pool whose token is the
+    victim pool's LP token and triggers a rebalance; the post-hook forwards the hook's whole balance of
+    that token, i.e. the victims' bids and rents, into the attacker's pool. In a strategy, the attacker
+    locks 1 wei for the strategy in the locker so the zero-balance check in withdrawAll never passes and
+    migration is impossible.
+  poc_recipe:
+  - >-
+    Fund the contract with tokens that belong to another ledger (bids/fees) or donate/lock/delegate dust
+    on its behalf.
+  - Execute the hook/withdrawAll/exit/claim path.
+  - Assert the foreign balance moved to the wrong recipient, or the call reverts permanently.
+  fix: >
+    Use balance deltas measured around the operation, track per-purpose balances, replace strict equality
+    with >= on deltas, and withdraw only self-owned stake.
+  protocol_types:
+  - vault
+  - amm-hook
+  - strategy
+  - intents
+  examples:
+  - pashov:team/md/Bunni-security-review-August.md:0:4:C-05
+  - pashov:team/md/Bunni-security-review-August.md:0:9:H-04
+  - code4rena:2022-06-badger-findings:0:4:M-03
+  - pashov:team/md/Aegis-security-review-September.md:0:0:C-01
+  - x23:x23:1573:15:incorrect-predicate-operator-prevents-withdrawals
+  - defihacklabs:20261009:BitBay
+  incidents:
+  - uid: defihacklabs:20261009:BitBay
+    note: >-
+      deposit(1) to mint one share, swap on the v4 pool to push the tick out of the LP range, call reposition()
+      to drive liquidity to 0 leaving the pooled funds as raw balance, then withdraw(1) to hit the liquidity==0
+      branch and sweep the entire pool.

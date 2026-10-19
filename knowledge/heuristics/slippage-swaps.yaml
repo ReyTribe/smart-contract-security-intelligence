@@ -1,1083 +1,1297 @@
 family: slippage-swaps
 version: 1
 summary: >
-  Bugs in how contracts execute trades and liquidity operations against AMMs,
-  routers and aggregators: the minimum-output / maximum-input bound is
-  missing, zero, ignored, computed from manipulable same-block state, checked
-  against the wrong quantity or skipped on some path; deadlines are absent or
-  meaningless; and the swap integration itself is wrong (token order, path
-  decoding, fee tier, router interface, native ETH legs, unvalidated swap
-  calldata or callbacks, leftovers never refunded). The loss is usually a
-  sandwich that extracts the user's or protocol's value, funds stranded in
-  the contract, or a swap path that always reverts.
+  Bugs in how contracts execute trades and liquidity operations against AMMs, routers and aggregators:
+  the minimum-output / maximum-input bound is missing, zero, ignored, computed from manipulable same-block
+  state, checked against the wrong quantity or skipped on some path; deadlines are absent or meaningless;
+  and the swap integration itself is wrong (token order, path decoding, fee tier, router interface, native
+  ETH legs, unvalidated swap calldata or callbacks, leftovers never refunded). The loss is usually a sandwich
+  that extracts the user's or protocol's value, funds stranded in the contract, or a swap path that always
+  reverts.
 specialist_brief: >
-  Enumerate every external trade or liquidity call: router swaps
-  (swapExactTokensForTokens, exactInput/exactOutput(Single), V4 unlock/swap,
-  Balancer swap/batchSwap, Curve exchange, Pendle swapExact*, 1inch/0x/LiFi
-  generic calldata), direct pool.swap calls, add/remove/increase/decrease
-  liquidity, and any internal mint/buy/redeem whose price moves with size.
-  For each call write down (1) who supplies the min-out / max-in bound and
-  where it comes from (user argument, constant, on-chain quote, oracle), and
-  follow it to the exact external call and the final check; (2) the deadline
-  value actually passed; (3) how the output amount is measured (return value,
-  balance delta, which index, which token); (4) which code paths reach the
-  transfer to the user without passing the check (no-swap path, try/catch
-  fallback, partial fill, capped amount); (5) who can call it and whether they
-  choose path, tokens, recipient or slippage for someone else's funds; (6) any
-  leftover input, refund or allowance after the call. Then check token0/token1
-  ordering, path byte offsets, fee tier and pool address derivation, and the
-  router's real ABI (deadline field, native ETH value). Treat valuation from
-  spot price, pool pre-initialisation front-running and admin price changes
-  under a pending tx as price-manipulation-mev; weird-ERC20 approve races as
-  token-integration. Ignore "no deadline" on its own when a user-supplied
-  minOut exists and the chain has no public mempool, unless funds are at risk.
+  Enumerate every external trade or liquidity call: router swaps (swapExactTokensForTokens, exactInput/exactOutput(Single),
+  V4 unlock/swap, Balancer swap/batchSwap, Curve exchange, Pendle swapExact*, 1inch/0x/LiFi generic calldata),
+  direct pool.swap calls, add/remove/increase/decrease liquidity, and any internal mint/buy/redeem whose
+  price moves with size. For each call write down (1) who supplies the min-out / max-in bound and where
+  it comes from (user argument, constant, on-chain quote, oracle), and follow it to the exact external
+  call and the final check; (2) the deadline value actually passed; (3) how the output amount is measured
+  (return value, balance delta, which index, which token); (4) which code paths reach the transfer to
+  the user without passing the check (no-swap path, try/catch fallback, partial fill, capped amount);
+  (5) who can call it and whether they choose path, tokens, recipient or slippage for someone else's funds;
+  (6) any leftover input, refund or allowance after the call. Then check token0/token1 ordering, path
+  byte offsets, fee tier and pool address derivation, and the router's real ABI (deadline field, native
+  ETH value). Treat valuation from spot price, pool pre-initialisation front-running and admin price changes
+  under a pending tx as price-manipulation-mev; weird-ERC20 approve races as token-integration. Ignore
+  "no deadline" on its own when a user-supplied minOut exists and the chain has no public mempool, unless
+  funds are at risk.
 triggers:
-  - "swapExactTokensForTokens / swapExactETHForTokens / swapTokensForExactTokens"
-  - "exactInputSingle( / exactInput( / exactOutputSingle( / exactOutput("
-  - "amountOutMinimum / amountOutMin / minAmountOut / minOut / minReturn / amountInMaximum"
-  - "IUniswapV3Pool(...).swap( / sqrtPriceLimitX96"
-  - "poolManager.unlock( / settle( / take( / sync( (Uniswap V4)"
-  - "addLiquidity( / removeLiquidity( / increaseLiquidity( / decreaseLiquidity( / amount0Min"
-  - "IVault.swap / batchSwap (Balancer), exchange( / get_dy( (Curve), swapExactTokenForPt (Pendle)"
-  - "router.call(swapData) / 1inch / 0x / LiFi / aggregator calldata"
-  - "deadline / block.timestamp passed as deadline / type(uint256).max deadline"
-  - "uniswapV3SwapCallback / uniswapV3MintCallback / algebraSwapCallback"
-  - "getReserves() / token0() / getAmountsOut( / quoteExactInput"
+- swapExactTokensForTokens / swapExactETHForTokens / swapTokensForExactTokens
+- exactInputSingle( / exactInput( / exactOutputSingle( / exactOutput(
+- amountOutMinimum / amountOutMin / minAmountOut / minOut / minReturn / amountInMaximum
+- IUniswapV3Pool(...).swap( / sqrtPriceLimitX96
+- poolManager.unlock( / settle( / take( / sync( (Uniswap V4)
+- addLiquidity( / removeLiquidity( / increaseLiquidity( / decreaseLiquidity( / amount0Min
+- IVault.swap / batchSwap (Balancer), exchange( / get_dy( (Curve), swapExactTokenForPt (Pendle)
+- router.call(swapData) / 1inch / 0x / LiFi / aggregator calldata
+- deadline / block.timestamp passed as deadline / type(uint256).max deadline
+- uniswapV3SwapCallback / uniswapV3MintCallback / algebraSwapCallback
+- getReserves() / token0() / getAmountsOut( / quoteExactInput
 variants:
-  - id: SWP-01
-    name: Swap executed with zero, hardcoded or absent minimum output
-    severity: high
-    root_cause: >
-      A swap (or a protocol action that swaps internally) passes 0 or a
-      trivial constant as amountOutMin / minPtOut / minReturn, or the
-      function exposes no min-out parameter at all, so any execution price is
-      accepted. Searchers sandwich the call and keep the difference between
-      the fair and the executed price.
-    preconditions:
-      - A non-trivial amount is swapped through an AMM or aggregator whose price can be moved within the block.
-      - The min-out argument of the external call is 0, a constant, or not exposed to the caller.
-      - The transaction is visible before inclusion (public mempool) or can be triggered by others.
-    code_signals:
-      - "amountOutMinimum: 0 / amountOutMin = 0 / swapExactTokensForTokens(amount, 0, path, ...)"
-      - "swapExactTokenForPt(..., 0, ...) / mintPyFromToken(..., 0, ...) / exchange(i, j, dx, 0)"
-      - "internal _swap(tokenIn, tokenOut, amountIn) with no min-out parameter"
-      - "comment 'no slippage control' or '// TODO slippage'"
-      - "harvest / compound / rebalance / redeem helpers that loop over reward tokens and swap with 0"
-    questions:
-      - For each external swap call, what value is passed as the minimum output, and where does it originate?
-      - Does any entry point that triggers a swap (deposit, withdraw, harvest, liquidate, redeem) expose a min-out argument to its caller?
-      - If the min-out is an internal parameter (params.amountOut), is it actually written into the router struct or dropped?
-      - Is the swap reachable by an arbitrary caller or keeper whose transaction is visible in a public mempool?
-    invariant: >
-      Every swap of user or protocol funds reverts if the received amount is
-      below a bound that was fixed before the transaction could be observed.
-    false_positive_guards:
-      - The function checks the received amount against a caller-supplied or oracle-derived minimum after the swap, even though the router call itself uses 0.
-      - The swap only moves dust or protocol-owned fees too small to be worth sandwiching, and the code documents this.
-      - The chain has no public mempool and only a trusted, private-relay keeper can call the function (state the assumption explicitly).
-    exploit_scenario: >
-      A vault's harvest() swaps all accrued reward tokens to the debt token via
-      swapExactTokensForTokens(rewards, 0, path, this, max). A searcher sees
-      the transaction, buys the output token first, lets harvest() sell at
-      a collapsed price and sells back, extracting most of the rewards.
-    poc_recipe:
-      - Fork mainnet at a block where the target pool has realistic liquidity; fund the victim path (deposit / harvest preconditions).
-      - From an attacker address, swap a large amount in the same direction as the victim to move the price.
-      - Execute the victim function and record the output it received.
-      - Swap back as attacker; assert attacker profit > 0 and victim output far below the pre-manipulation quote.
-    fix: >
-      Accept a caller-supplied minimum output (or derive one from a
-      manipulation-resistant oracle with a bounded tolerance) and pass it to the
-      router; re-check the measured received amount after the call.
-    protocol_types: [vault, yield, dex, lending, any]
-    examples:
-      - "code4rena:2024-05-bakerfi-findings:0:3:H-04"
-      - "sherlock:2023-04-blueberry-judging:0:2:H-3"
-      - "x23:x23:917:88:race-condition"
-      - "pashov:solo/md/Bloom-security-review.md:0:1:H-01"
-      - "sherlock:2024-08-cork-protocol-judging:0:0:H-1"
-      - "pashov:team/md/Fyde-security-review-May.md:0:3:M-02"
-      - "pashov:team/md/AdapterFinance-security-review.md:0:6:M-07"
-      - "sherlock:2024-06-leveraged-vaults-judging:0:10:H-11"
+- id: SWP-01
+  name: Swap executed with zero, hardcoded or absent minimum output
+  severity: high
+  root_cause: >
+    A swap (or a protocol action that swaps internally) passes 0 or a trivial constant as amountOutMin
+    / minPtOut / minReturn, or the function exposes no min-out parameter at all, so any execution price
+    is accepted. Searchers sandwich the call and keep the difference between the fair and the executed
+    price.
+  preconditions:
+  - >-
+    A non-trivial amount is swapped through an AMM or aggregator whose price can be moved within the block.
+  - The min-out argument of the external call is 0, a constant, or not exposed to the caller.
+  - The transaction is visible before inclusion (public mempool) or can be triggered by others.
+  code_signals:
+  - 'amountOutMinimum: 0 / amountOutMin = 0 / swapExactTokensForTokens(amount, 0, path, ...)'
+  - swapExactTokenForPt(..., 0, ...) / mintPyFromToken(..., 0, ...) / exchange(i, j, dx, 0)
+  - internal _swap(tokenIn, tokenOut, amountIn) with no min-out parameter
+  - comment 'no slippage control' or '// TODO slippage'
+  - harvest / compound / rebalance / redeem helpers that loop over reward tokens and swap with 0
+  questions:
+  - >-
+    For each external swap call, what value is passed as the minimum output, and where does it originate?
+  - >-
+    Does any entry point that triggers a swap (deposit, withdraw, harvest, liquidate, redeem) expose a
+    min-out argument to its caller?
+  - >-
+    If the min-out is an internal parameter (params.amountOut), is it actually written into the router
+    struct or dropped?
+  - >-
+    Is the swap reachable by an arbitrary caller or keeper whose transaction is visible in a public mempool?
+  invariant: >
+    Every swap of user or protocol funds reverts if the received amount is below a bound that was fixed
+    before the transaction could be observed.
+  false_positive_guards:
+  - >-
+    The function checks the received amount against a caller-supplied or oracle-derived minimum after
+    the swap, even though the router call itself uses 0.
+  - >-
+    The swap only moves dust or protocol-owned fees too small to be worth sandwiching, and the code documents
+    this.
+  - >-
+    The chain has no public mempool and only a trusted, private-relay keeper can call the function (state
+    the assumption explicitly).
+  exploit_scenario: >
+    A vault's harvest() swaps all accrued reward tokens to the debt token via swapExactTokensForTokens(rewards,
+    0, path, this, max). A searcher sees the transaction, buys the output token first, lets harvest()
+    sell at a collapsed price and sells back, extracting most of the rewards.
+  poc_recipe:
+  - >-
+    Fork mainnet at a block where the target pool has realistic liquidity; fund the victim path (deposit
+    / harvest preconditions).
+  - From an attacker address, swap a large amount in the same direction as the victim to move the price.
+  - Execute the victim function and record the output it received.
+  - >-
+    Swap back as attacker; assert attacker profit > 0 and victim output far below the pre-manipulation
+    quote.
+  fix: >
+    Accept a caller-supplied minimum output (or derive one from a manipulation-resistant oracle with a
+    bounded tolerance) and pass it to the router; re-check the measured received amount after the call.
+  protocol_types:
+  - vault
+  - yield
+  - dex
+  - lending
+  - any
+  examples:
+  - code4rena:2024-05-bakerfi-findings:0:3:H-04
+  - sherlock:2023-04-blueberry-judging:0:2:H-3
+  - x23:x23:917:88:race-condition
+  - pashov:solo/md/Bloom-security-review.md:0:1:H-01
+  - sherlock:2024-08-cork-protocol-judging:0:0:H-1
+  - pashov:team/md/Fyde-security-review-May.md:0:3:M-02
+  - pashov:team/md/AdapterFinance-security-review.md:0:6:M-07
+  - sherlock:2024-06-leveraged-vaults-judging:0:10:H-11
+- id: SWP-02
+  name: Slippage bound derived on-chain from the same manipulable pool state or quoter
+  severity: high
+  root_cause: >
+    The minimum output (or maximum input) is computed inside the same transaction from slot0, getReserves,
+    getAmountsOut, a Uniswap Quoter, Curve get_dy/calc_token_amount or a helper like _getMinExitAmounts
+    that reads current pool balances. A sandwicher moves the pool first; the quote and therefore the bound
+    move with it, so the check always passes.
+  preconditions:
+  - >-
+    The bound passed to the swap or liquidity call is a function of current pool state read in the same
+    transaction.
+  - No independent reference (user input, TWAP with adequate window, Chainlink) caps it.
+  code_signals:
+  - expected = pool.get_dy(...); exchange(..., expected * slippageNum / slippageDen)
+  - quoteExactOutputSingle / quoteExactInput result used as amountInMaximum / amountOutMinimum
+  - (sqrtPriceX96,,,,,,) = pool.slot0() feeding a min-amount or liquidity computation
+  - router.getAmountsOut(amountIn, path)[last] * (1 - slippage)
+  - _getMinExitAmounts / calc_withdraw_one_coin used to set min amounts on behalf of the caller
+  - >-
+    liquidity computed from token_max_a at the current on-chain price then forwarded to increase_liquidity
+  questions:
+  - >-
+    Which inputs to the min-out / max-in formula are read from the pool being traded in, in the same transaction?
+  - If an attacker moves the pool price by X% before this call, does the bound move by the same X%?
+  - Is there any independent price (user parameter, oracle, TWAP) that caps the computed bound?
+  - Does the caller have a way to override the computed bound, or is it forced?
+  invariant: >
+    The slippage bound of a trade is independent of any state an attacker can change earlier in the same
+    block.
+  false_positive_guards:
+  - >-
+    The computed bound is additionally checked against a user-supplied minimum or an oracle/TWAP deviation
+    band.
+  - The spot read is only used to size the trade, and a separate fixed min-out protects the result.
+  exploit_scenario: >
+    A strategy swaps CRV to WETH with minOut = get_dy(crvBal) * 99%. An attacker imbalances the Curve
+    pool, get_dy now returns half the fair amount, the strategy accepts it, and the attacker back-runs
+    to restore the pool and pocket the difference.
+  poc_recipe:
+  - Fork with real pool liquidity; record the fair quote for the victim amount.
+  - As attacker, push the pool price with a large swap (flash loan if needed).
+  - Call the victim function; capture the min-out it computed and the amount it received.
+  - Back-run; assert victim output is far below the fair quote and the tx did not revert.
+  fix: >
+    Take the bound from the caller (computed off-chain) or from an oracle / sufficiently long TWAP, and
+    treat any same-block quote only as a sanity check against that reference.
+  protocol_types:
+  - vault
+  - yield
+  - dex
+  - lending
+  - derivatives
+  examples:
+  - pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:7:H-05
+  - sherlock:2023-10-real-wagmi-judging:0:3:H-4
+  - x23:x23:3105:1:ineffective-slippage-control
+  - sherlock:2023-02-notional-judging:0:2:H-3
+  - sherlock:2023-02-notional-judging:0:3:H-4
+  - x23:x23:774:11:f-2023-0437-flashloan-attack-front-running-attack-critical
+- id: SWP-03
+  name: User-supplied slippage parameter ignored, overwritten or never applied
+  severity: high
+  root_cause: >
+    The function accepts a min-out / min-amount argument but does not pass it to the swap, passes a different
+    variable, overwrites it with a computed value, validates it without applying it, or discards the result
+    of the arithmetic that adjusts it. The user believes they are protected but the trade accepts any
+    price.
+  preconditions:
+  - A slippage parameter exists in the public signature or order struct.
+  - Data flow from that parameter to the final check or router call is broken.
+  code_signals:
+  - parameter named minOut / buy_amt_min / amountAMin that is unnamed or commented '// unused'
+  - inner call made with a literal 0 or a different variable while the outer function takes minOut
+  - params.minPrimary = computed value overwriting caller input
+  - lvlUSDAmount = slippageAmount (assignment instead of subtraction)
+  - a.sub(b); with the return value discarded
+  - require(slippage <= max) but slippage never used afterwards
+  questions:
+  - >-
+    Trace each slippage argument from the external signature to the final require or router call; where
+    does it end up?
+  - Is the slippage parameter ever reassigned before use, and with what value?
+  - >-
+    Is the variable compared in the final check the same one the user supplied, after the same fee adjustments?
+  - Are return values of safe-math helpers used, or discarded?
+  invariant: >
+    For every function with a min-out parameter m, the call reverts whenever the amount delivered to the
+    user is less than m.
+  false_positive_guards:
+  - The parameter is forwarded to a lower-level function that enforces it (verify the callee).
+  - The overwrite only tightens the bound (max(user, computed)).
+  exploit_scenario: >
+    swapEntireBalance(token, buy_amt_min) computes the balance and calls swap(balance, 0) internally.
+    A sandwicher front-runs a user who set buy_amt_min to 99% of the quote; the swap fills at 60% and
+    does not revert.
+  poc_recipe:
+  - Call the function with a strict min-out (e.g. 99% of the fair quote).
+  - Before it, manipulate the pool so the real output is well below that min-out.
+  - Assert the call succeeds and the received amount is below the user's min-out.
+  fix: >
+    Pass the user's bound unchanged to the point where the delivered amount is known and require delivered
+    >= bound; never overwrite it with a looser computed value.
+  protocol_types:
+  - dex
+  - derivatives
+  - vault
+  - stablecoin
+  - any
+  examples:
+  - code4rena:2022-05-rubicon-findings:0:6:H-07
+  - sherlock:2023-02-gmx-judging:0:8:H-9
+  - sherlock:2023-04-blueberry-judging:0:5:H-6
+  - code4rena:2021-11-vader-findings:0:30:H-31
+  - x23:x23:1413:6:insufficient-slippage-protection-in-mintlvlusd
+  - sherlock:2022-10-illuminate-judging:0:11:H-12
+  - x23:x23:135:4:the-result-of-the-sub-function-is-not-used
+- id: SWP-04
+  name: Slippage check skipped on an alternate path (no swap, failed swap, capped or partial fill)
+  severity: high
+  root_cause: >
+    The min-out is enforced only on the main branch. Other branches deliver funds without it: an empty
+    swap path sends tokens directly, a try/catch fallback sends the un-swapped token, an amount capped
+    to remaining supply or available liquidity bypasses the check performed before the cap, a 'lend at
+    zero' branch skips minImpliedRate, a check that only runs when a delta is negative is skipped when
+    fees make it positive, or keeper-driven orders (ADL, liquidation) are forced to unlimited slippage.
+  preconditions:
+  - The function has more than one route to the final transfer.
+  - >-
+    At least one route does not compare the delivered amount with the user's bound, or the check precedes
+    a later adjustment of the amount.
+  code_signals:
+  - >-
+    if (swapPath.length == 0) { transfer(...); return; } inside a swap helper that also owns the min-out
+    check
+  - try swapHandler.swap(...) catch { transfer original token }
+  - if (amountToBuy >= remaining) amountToBuy = remaining; after the slippage check
+  - if (maxFCash < fCashAmount) { ... } branch without minImpliedRate
+  - validateMaxIn only when delta < 0
+  - keeper/ADL order created with acceptablePrice = 0 or max
+  questions:
+  - List every path from entry to the final transfer; which of them executes the slippage require?
+  - Is the slippage check placed after every later modification of the traded or delivered amount?
+  - >-
+    What happens when the swap fails inside a try/catch; is the fallback amount checked against the user's
+    minimum?
+  - Can accrued fees or credits flip the sign of the delta so the check is skipped?
+  invariant: >
+    Whatever branch executes, the user never receives less than their stated minimum (or pays more than
+    their stated maximum).
+  false_positive_guards:
+  - >-
+    The alternate branch delivers exactly the input token at a 1:1 known amount and the user's min was
+    expressed in that token.
+  - The fallback branch reverts rather than delivering funds.
+  exploit_scenario: >
+    A bonding-curve buy checks trueOrderSize >= minOrderSize, then caps trueOrderSize to the remaining
+    supply and charges the full msg.value. A front-runner buys most of the supply; the victim's order
+    is capped to a tiny amount at a much higher effective price without reverting.
+  poc_recipe:
+  - >-
+    Identify the branch that skips the check and the condition to reach it (empty path, swap revert, cap,
+    positive delta).
+  - >-
+    Arrange state so the victim hits that branch (front-run to deplete supply, make the swap revert, accrue
+    fees).
+  - Execute with a strict min-out and assert success with delivered amount below it.
+  fix: >
+    Enforce the bound once, at the end, on the actual delivered amount after all caps, fallbacks and fee
+    adjustments; make fallbacks revert or be checked against a separate user-supplied bound.
+  protocol_types:
+  - derivatives
+  - dex
+  - launchpad
+  - lending
+  - any
+  examples:
+  - sherlock:2023-02-gmx-judging:0:18:H-19
+  - sherlock:2023-02-gmx-judging:0:37:M-17
+  - sherlock:2023-04-gmx-judging:0:5:M-1
+  - sherlock:2023-02-gmx-judging:0:4:H-5
+  - sherlock:2023-12-notional-update-5-judging:0:0:H-1
+  - pashov:team/md/Stardusts-security-review_2024-12-19.md:0:3:M-02
+  - pashov:team/md/Aburra-security-review.md:0:3:M-03
+  - x23:x23:1351:23:slippage-checks-not-enforced-when-fees-cover-deposit
+- id: SWP-05
+  name: Slippage check compares the wrong quantity (wrong token, pre-fee amount, units or price)
+  severity: high
+  root_cause: >
+    A check exists but measures the wrong thing: the input token instead of the output, the amount before
+    fees are deducted, a value scaled by 18 instead of 1e18, a minOut built from the wrong pair of oracle
+    prices or the wrong amount, an unleveraged deposit value, or `||` instead of `&&` so one side may
+    be zero. The bound becomes meaningless or causes DoS.
+  preconditions:
+  - A slippage check or computed minimum is present.
+  - Its operand differs in token, units, fee treatment or amount from what the user actually receives.
+  code_signals:
+  - >-
+    decoding (amountIn, amountOut) from a delegatecall return in the wrong order before require(out >=
+    minOut)
+  - require(fill_amt >= min_fill_amount) before fill_amt = calcAmountAfterFee(fill_amt)
+  - inputAmount * 18 / price (missing 1e)
+  - minOut built from getEthPrice where getDpxEthPrice is needed (or vice versa)
+  - min amount computed on position_amount when only reduce_by_amount is swapped
+  - assert(amount0 > 0 || amount1 > 0) as the only slippage guard
+  questions:
+  - >-
+    Which token and which accounting stage (pre-fee, post-fee, after transfer) does the checked variable
+    represent?
+  - >-
+    Recompute the minOut formula with dimensional analysis; are both prices for the right assets and in
+    the right order?
+  - Is the expected amount computed for the same quantity that is actually swapped?
+  - >-
+    Does the comparison operator and sign handling (int256 negatives for outputs) match the pool's return
+    convention?
+  invariant: >
+    The checked value equals the amount of the output token the recipient receives after all fees, in
+    the same units as the user's bound.
+  false_positive_guards:
+  - >-
+    The bound is intentionally pre-fee and documented, and the fee is fixed and known to the user when
+    signing.
+  - >-
+    The variable naming is confusing but tracing the pool's return order shows the correct token is checked.
+  exploit_scenario: >
+    swapOut() decodes (swapAmountIn, swapAmountOut) where the second value is actually the input token,
+    then requires swapAmountOut >= minOut. The check passes on the input amount while the attacker sandwiches
+    the output to near zero.
+  poc_recipe:
+  - Write a unit test calling the function with a minOut that should fail for the true output.
+  - Manipulate pool price or fees so true output < minOut but the checked variable >= minOut.
+  - Assert the call succeeds and the recipient balance delta is below minOut.
+  fix: >
+    Measure the recipient's balance change of the output token after fees and compare that to the user's
+    bound; unit-test with asymmetric decimals and non-zero fees.
+  protocol_types:
+  - dex
+  - stablecoin
+  - derivatives
+  - vault
+  - any
+  examples:
+  - code4rena:2024-08-superposition-findings:0:6:H-07
+  - code4rena:2023-04-rubicon-findings:0:10:H-11
+  - code4rena:2023-08-dopex-findings:0:13:M-05
+  - pashov:team/md/ULTI-security-review-November.md:0:0:C-01
+  - sherlock:2024-04-alchemix-judging:0:0:H-1
+  - x23:x23:912:26:h-07-incorrect-slippage-protection-on-deposits
+  - sherlock:2023-06-unstoppable-judging:0:16:M-9
+  - code4rena:2024-10-superposition-findings:0:5:M-03
+- id: SWP-06
+  name: Swap output mis-measured (pre-existing balance, wrong return index, missing return, router fee)
+  severity: high
+  root_cause: >
+    The amount credited to the user or checked against minOut is not the amount the swap actually produced:
+    a raw balanceOf that includes tokens already in the contract, a startingBalance snapshot taken after
+    funds left, amounts[0] (the input) instead of amounts[last], a helper that never returns its result,
+    or a router that deducts a fee from the output but returns the gross amount. Either the slippage check
+    is fooled or the user is credited the wrong amount.
+  preconditions:
+  - >-
+    Output is derived from a return value or absolute balance rather than a delta measured around the
+    swap.
+  - >-
+    The contract can hold a balance of the output token, or the router's return differs from tokens delivered.
+  code_signals:
+  - require(IERC20(out).balanceOf(address(this)) >= minOut) after an arbitrary router call
+  - uint256 startingBalance = balanceOf(to) taken after Fund.withdraw(...) to the pair
+  - swapExactTokensForTokens(...)[0] used as amount out
+  - function _swap(...) internal returns (uint256) with no return statement
+  - trusting amountOut returned by a third-party router that takes a fee on native out
+  - no check that any output token was received from generic calldata
+  - helper uses the positive (input-side) V3 swap delta as the output amount to unwrap/pay out
+  - >-
+    amountOut taken from the wrong signed delta, so the helper pays its pre-existing token inventory instead
+    of the pool output
+  questions:
+  - >-
+    Is the output computed as balanceAfter - balanceBefore of the recipient, with both snapshots bracketing
+    only the swap?
+  - >-
+    Can the contract hold the output token from other flows or donations, inflating an absolute balance
+    check?
+  - For array returns, which index is read, and does it correspond to the final hop?
+  - Does every swap helper actually return the value its callers depend on?
+  - >-
+    When reading signed swap deltas, is the output amount taken from the correct (negative/output-side)
+    delta rather than the positive input delta?
+  - >-
+    Can a mismatched delta cause the contract to pay out its own inventory rather than what the pool returned?
+  invariant: >
+    The amount credited or checked equals the recipient's balance increase in the output token caused
+    by this swap alone.
+  false_positive_guards:
+  - >-
+    The contract never holds the output token between transactions (sweeps everything) and donations only
+    help the user.
+  - >-
+    The router is a known contract whose return value is exactly the delivered amount (e.g. canonical
+    Uniswap router without fee).
+  exploit_scenario: >
+    swapOn1INCH checks balanceOf(assetOut) >= minOut. The contract already holds 500 tokenOut; the 1000-token
+    swap is sandwiched to return 500, the check sees 1000 and passes, and the protocol loses half the
+    value.
+  poc_recipe:
+  - Seed the contract with some output token (donation or a prior flow).
+  - Execute a swap whose real output is below minOut (sandwich or bad calldata).
+  - Assert the call succeeds and the credited or checked amount exceeds the real delta.
+  fix: >
+    Snapshot the recipient's output balance immediately before the external call and compute the delta
+    after; use the delta for crediting and for the slippage check; read the last element of multi-hop
+    amount arrays.
+  protocol_types:
+  - dex
+  - aggregator
+  - vault
+  - margin
+  - any
+  examples:
+  - pashov:team/md/Fyde-security-review-May.md:0:6:M-05
+  - code4rena:2022-03-lifinance-findings:0:1:H-02
+  - code4rena:2021-04-marginswap-findings:0:1:H-02
+  - pashov:team/md/Funnel-security-review_2025-08-27.md:0:1:H-02
+  - code4rena:2022-06-illuminate-findings:0:2:H-03
+  - pashov:team/md/Radiant-security-review.md:0:1:C-02
+  - defihacklabs:20260923:PancakeV3SwapHelper
+  incidents:
+  - uid: defihacklabs:20260923:PancakeV3SwapHelper
+    note: >-
+      Flash-borrow USDT, call the helper for USDT->WBNB; the helper mis-reads the positive USDT input
+      delta as the WBNB amount and unwraps/pays 1.65 WBNB from its own inventory though the pool returned
+      only ~0.002 WBNB; buy back the USDT and repay.
+- id: SWP-07
+  name: Missing, disabled or meaningless swap deadline
+  severity: medium
+  root_cause: >
+    Swaps or liquidity operations are executed with no deadline, with deadline = block.timestamp (always
+    satisfied), type(uint256).max, or a hardcoded block.timestamp + N, so a pending transaction can be
+    held by a validator and executed later when the price has moved, at the edge of the user's slippage
+    or without slippage at all. Documented deadline checks may also simply be absent.
+  preconditions:
+  - A user-initiated action performs a swap or LP operation.
+  - The deadline passed to the router or checked by the function is not a user-chosen timestamp.
+  code_signals:
+  - 'deadline: block.timestamp / block.timestamp + 30 minutes in router params'
+  - type(uint256).max passed as deadline
+  - direct pool.swap without any expiry check
+  - public swap/deposit/withdraw signature with minOut but no deadline argument
+  - docs promise 'reverts if deadline passed' but no require(block.timestamp <= deadline)
+  questions:
+  - What deadline value reaches the router or the internal check, and who chooses it?
+  - >-
+    Is the min-out also absent or derived on-chain, which turns a stale execution into an unbounded loss?
+  - Does any wrapper (order struct, signed intent) carry a deadline that is never checked?
+  invariant: 'A user''s trade cannot be executed after a time the user chose when signing it.
 
-  - id: SWP-02
-    name: Slippage bound derived on-chain from the same manipulable pool state or quoter
-    severity: high
-    root_cause: >
-      The minimum output (or maximum input) is computed inside the same
-      transaction from slot0, getReserves, getAmountsOut, a Uniswap Quoter,
-      Curve get_dy/calc_token_amount or a helper like _getMinExitAmounts that
-      reads current pool balances. A sandwicher moves the pool first; the
-      quote and therefore the bound move with it, so the check always passes.
-    preconditions:
-      - The bound passed to the swap or liquidity call is a function of current pool state read in the same transaction.
-      - No independent reference (user input, TWAP with adequate window, Chainlink) caps it.
-    code_signals:
-      - "expected = pool.get_dy(...); exchange(..., expected * slippageNum / slippageDen)"
-      - "quoteExactOutputSingle / quoteExactInput result used as amountInMaximum / amountOutMinimum"
-      - "(sqrtPriceX96,,,,,,) = pool.slot0() feeding a min-amount or liquidity computation"
-      - "router.getAmountsOut(amountIn, path)[last] * (1 - slippage)"
-      - "_getMinExitAmounts / calc_withdraw_one_coin used to set min amounts on behalf of the caller"
-      - "liquidity computed from token_max_a at the current on-chain price then forwarded to increase_liquidity"
-    questions:
-      - Which inputs to the min-out / max-in formula are read from the pool being traded in, in the same transaction?
-      - If an attacker moves the pool price by X% before this call, does the bound move by the same X%?
-      - Is there any independent price (user parameter, oracle, TWAP) that caps the computed bound?
-      - Does the caller have a way to override the computed bound, or is it forced?
-    invariant: >
-      The slippage bound of a trade is independent of any state an attacker can
-      change earlier in the same block.
-    false_positive_guards:
-      - The computed bound is additionally checked against a user-supplied minimum or an oracle/TWAP deviation band.
-      - The spot read is only used to size the trade, and a separate fixed min-out protects the result.
-    exploit_scenario: >
-      A strategy swaps CRV to WETH with minOut = get_dy(crvBal) * 99%. An
-      attacker imbalances the Curve pool, get_dy now returns half the fair
-      amount, the strategy accepts it, and the attacker back-runs to restore
-      the pool and pocket the difference.
-    poc_recipe:
-      - Fork with real pool liquidity; record the fair quote for the victim amount.
-      - As attacker, push the pool price with a large swap (flash loan if needed).
-      - Call the victim function; capture the min-out it computed and the amount it received.
-      - Back-run; assert victim output is far below the fair quote and the tx did not revert.
-    fix: >
-      Take the bound from the caller (computed off-chain) or from an oracle /
-      sufficiently long TWAP, and treat any same-block quote only as a
-      sanity check against that reference.
-    protocol_types: [vault, yield, dex, lending, derivatives]
-    examples:
-      - "pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:7:H-05"
-      - "sherlock:2023-10-real-wagmi-judging:0:3:H-4"
-      - "x23:x23:3105:1:ineffective-slippage-control"
-      - "sherlock:2023-02-notional-judging:0:2:H-3"
-      - "sherlock:2023-02-notional-judging:0:3:H-4"
-      - "x23:x23:774:11:f-2023-0437-flashloan-attack-front-running-attack-critical"
+    '
+  false_positive_guards:
+  - >-
+    The function is only called by a protocol keeper in the same transaction it is computed in and the
+    min-out is fresh; deadline adds nothing.
+  - >-
+    A user-supplied minOut is enforced and the finding only claims lost positive slippage (usually low/informational).
+  exploit_scenario: >
+    A user submits a swap with 2% slippage and a low gas price. It sits in the mempool for days; the market
+    moves 10% and a validator includes it when the min-out is barely met, or sandwiches it up to the 2%
+    limit. With deadline = block.timestamp the router never rejects it.
+  poc_recipe:
+  - Build the user's call with the parameters computed at time T.
+  - vm.warp(T + 7 days) and move the pool price to the edge of the user's tolerance.
+  - Execute and assert success; show the received value versus the value at T.
+  fix: >
+    Add a user-supplied deadline argument, pass it to the router and require block.timestamp <= deadline
+    at entry.
+  protocol_types:
+  - dex
+  - lending
+  - vault
+  - any
+  examples:
+  - sherlock:2023-04-blueberry-judging:0:13:H-14
+  - sherlock:2023-05-USSD-judging:0:6:H-7
+  - sherlock:2023-01-ajna-judging:0:10:H-11
+  - shieldify:GlueX-V2-Security-Review.md:0:2:H-03
+  - code4rena:2023-08-pooltogether-findings:0:4:M-03
+  - code4rena:2022-12-backed-findings:0:4:M-01
+  - pashov:solo/md/Bloom-security-review.md:0:2:M-01
+  - pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:10:M-02
+- id: SWP-08
+  name: Liquidity add, remove, lock or rebalance without minimum amounts or minimum shares
+  severity: high
+  root_cause: >
+    AMM liquidity operations (addLiquidity, removeLiquidity, mint/burn, increase/decreaseLiquidity, full-range
+    conversion, rebalance, init) pass amount0Min = amount1Min = 0 or expose no minimum LP/shares parameter.
+    An attacker skews the pool before the call, so the depositor provides tokens at a bad ratio for few
+    LP units, or a withdrawal returns mostly the depreciated token, then the attacker restores the price.
+  preconditions:
+  - A liquidity operation is priced from the pool's current reserves or tick.
+  - >-
+    There is no caller-supplied min amounts / min shares or a deviation check against an independent price.
+  code_signals:
+  - removeLiquidity(a, b, lp, 0, 0, to, block.timestamp)
+  - 'decreaseLiquidity({... amount0Min: 0, amount1Min: 0 ...})'
+  - rebalance / rebalanceAll / init / lock that withdraws and re-mints without checkDeviation
+  - deposit struct with amount0Min/amount1Min but no minShares
+  - mint/burn on a pool with no periphery slippage wrapper
+  questions:
+  - >-
+    For each liquidity operation, which minimum amounts or minimum shares are enforced, and are they caller-chosen?
+  - >-
+    If a deviation/TWAP guard exists, is it applied to every entry point including init, rebalance, lock
+    and emergency paths?
+  - >-
+    When liquidity spans several pools or fee tiers, can an attacker skew them in opposite directions
+    so per-token mins still pass but shares are few?
+  - Do accrued fees net against the required deposit so that the min-in check is skipped?
+  invariant: >
+    A liquidity deposit or withdrawal reverts if the shares or token amounts received are below the caller's
+    bound fixed before the transaction.
+  false_positive_guards:
+  - The operation is atomic with an oracle/TWAP deviation check (checkDeviation) that bounds the tick.
+  - >-
+    Liquidity is only moved by a private-relay keeper in a pool whose price is pinned (stable pair with
+    tight bounds) — verify.
+  exploit_scenario: >
+    A strategy's rebalanceAll() withdraws all positions and re-deposits with no mins. An attacker pushes
+    the pool tick far away, the withdrawal returns mostly token0, the re-deposit mints at the skewed price,
+    and the attacker reverses the swap, capturing a large share of TVL.
+  poc_recipe:
+  - Fork with the protocol's position live; record position value at fair price.
+  - Attacker swaps to move the tick; call the liquidity operation; attacker swaps back.
+  - Assert the protocol's position value dropped and the attacker profited.
+  fix: >
+    Require caller-supplied amount0Min/amount1Min and minShares (or a TWAP-bounded deviation check) on
+    every add/remove/rebalance/init path.
+  protocol_types:
+  - dex
+  - vault
+  - yield
+  - liquidity-manager
+  examples:
+  - pashov:team/md/GammaSwap-security-review_2024-12-30.md:0:2:H-02
+  - sherlock:2023-06-real-wagmi-judging:0:1:H-2
+  - code4rena:2024-10-superposition-findings:0:2:H-03
+  - x23:x23:998:15:missing-slippage-protection-for-locking-liquidity
+  - code4rena:2023-05-maia-findings:0:9:H-10
+  - code4rena:2021-11-vader-findings:0:28:H-29
+  - shieldify:SteakHut-Security-Review.md:0:0:C-01
+  - code4rena:2022-09-quickswap-findings:0:12:M-12
+- id: SWP-09
+  name: Mint, buy or redeem priced by a moving curve or reserve without a user minimum
+  severity: medium
+  root_cause: >
+    Functions that are economically swaps but not called swaps (mint stablecoin for token, mint/burn synths,
+    buy on a bonding curve, presale buy at a live oracle price, prediction-market mint/burn, direct ERC4626
+    deposit/redeem with fees or variable rate) compute the output from state that can change between submission
+    and execution, yet take no min-out / max-in argument.
+  preconditions:
+  - >-
+    The output of a user action depends on reserves, a curve position, a rate or fees that others can
+    move first.
+  - The function has no minOut / maxIn / expected-price parameter.
+  code_signals:
+  - mintForToken(token, amount) / mintSynth / burnSynth without minAmountOut
+  - buyTokens(amount) payable requiring msg.value >= cost with no maxCost
+  - buyWithETH / BuyWithBNB using getLatestPrice() at execution with no minTokensOut
+  - ERC4626 deposit/mint/redeem callable directly by EOAs with entry/exit fees or AMM-backed totalAssets
+  questions:
+  - Which state determines the amount the user receives, and can another transaction change it first?
+  - Does the user have any way (minOut, maxIn, expectedPrice, deadline) to bound execution?
+  - If exact output is requested, is the excess payment refunded or is the user charged a moved price?
+  invariant: 'A user''s mint/buy/redeem never executes at a worse rate than a bound the user specified.
 
-  - id: SWP-03
-    name: User-supplied slippage parameter ignored, overwritten or never applied
-    severity: high
-    root_cause: >
-      The function accepts a min-out / min-amount argument but does not pass it
-      to the swap, passes a different variable, overwrites it with a computed
-      value, validates it without applying it, or discards the result of the
-      arithmetic that adjusts it. The user believes they are protected but the
-      trade accepts any price.
-    preconditions:
-      - A slippage parameter exists in the public signature or order struct.
-      - Data flow from that parameter to the final check or router call is broken.
-    code_signals:
-      - "parameter named minOut / buy_amt_min / amountAMin that is unnamed or commented '// unused'"
-      - "inner call made with a literal 0 or a different variable while the outer function takes minOut"
-      - "params.minPrimary = computed value overwriting caller input"
-      - "lvlUSDAmount = slippageAmount (assignment instead of subtraction)"
-      - "a.sub(b); with the return value discarded"
-      - "require(slippage <= max) but slippage never used afterwards"
-    questions:
-      - Trace each slippage argument from the external signature to the final require or router call; where does it end up?
-      - Is the slippage parameter ever reassigned before use, and with what value?
-      - Is the variable compared in the final check the same one the user supplied, after the same fee adjustments?
-      - Are return values of safe-math helpers used, or discarded?
-    invariant: >
-      For every function with a min-out parameter m, the call reverts whenever
-      the amount delivered to the user is less than m.
-    false_positive_guards:
-      - The parameter is forwarded to a lower-level function that enforces it (verify the callee).
-      - The overwrite only tightens the bound (max(user, computed)).
-    exploit_scenario: >
-      swapEntireBalance(token, buy_amt_min) computes the balance and calls
-      swap(balance, 0) internally. A sandwicher front-runs a user who set
-      buy_amt_min to 99% of the quote; the swap fills at 60% and does not revert.
-    poc_recipe:
-      - Call the function with a strict min-out (e.g. 99% of the fair quote).
-      - Before it, manipulate the pool so the real output is well below that min-out.
-      - Assert the call succeeds and the received amount is below the user's min-out.
-    fix: >
-      Pass the user's bound unchanged to the point where the delivered amount
-      is known and require delivered >= bound; never overwrite it with a
-      looser computed value.
-    protocol_types: [dex, derivatives, vault, stablecoin, any]
-    examples:
-      - "code4rena:2022-05-rubicon-findings:0:6:H-07"
-      - "sherlock:2023-02-gmx-judging:0:8:H-9"
-      - "sherlock:2023-04-blueberry-judging:0:5:H-6"
-      - "code4rena:2021-11-vader-findings:0:30:H-31"
-      - "x23:x23:1413:6:insufficient-slippage-protection-in-mintlvlusd"
-      - "sherlock:2022-10-illuminate-judging:0:11:H-12"
-      - "x23:x23:135:4:the-result-of-the-sub-function-is-not-used"
+    '
+  false_positive_guards:
+  - The price is fixed for the sale or can only change through a timelock longer than tx inclusion.
+  - >-
+    The vault is only reachable through a router that enforces min shares/assets, and direct calls are
+    restricted.
+  exploit_scenario: >
+    mintSynth(nativeDeposit) mints synths at the pool's current reserve ratio. An attacker front-runs
+    by selling the native asset into the pool, the victim's synth mint is valued at the manipulated ratio,
+    and the attacker back-runs to collect the difference.
+  poc_recipe:
+  - Compute the victim's expected output at the current state.
+  - Front-run with a transaction that moves the curve/reserves/rate.
+  - Execute victim call and assert output is materially below expectation without revert.
+  fix: >
+    Add minOut (or maxIn / expectedPrice) and deadline parameters and enforce them after the output is
+    final.
+  protocol_types:
+  - stablecoin
+  - launchpad
+  - presale
+  - dex
+  - vault
+  - prediction-market
+  examples:
+  - sherlock:2023-05-USSD-judging:0:12:M-2
+  - code4rena:2021-11-vader-findings:0:0:H-01
+  - pashov:team/md/Serious-security-review.md:0:2:M-01
+  - x23:x23:2959:0:vrine_presale-buywithbnb-missing-slippage-deadline-while-buying-vrine-token
+  - x23:x23:2389:1:lazypresale-buywitheth-missing-slippage-protection
+  - x23:x23:1898:5:lack-of-slippage-checks-when-minting-and-burning-outcomes
+  - code4rena:2023-05-maia-findings:0:36:M-02
+  - code4rena:2024-07-loopfi-findings:0:27:M-13
+- id: SWP-10
+  name: sqrtPriceLimitX96 used as slippage protection (partial fill, no output check)
+  severity: medium
+  root_cause: >
+    A direct Uniswap V3 style pool.swap is protected only by sqrtPriceLimitX96. Reaching the limit does
+    not revert; the swap stops early and returns a partial fill. Without an amount check, the caller gets
+    less than intended and the unswapped input stays in the contract; with a limit of MIN/MAX_SQRT_RATIO
+    there is no protection at all; reusing one limit for two different pools makes it meaningless for
+    one.
+  preconditions:
+  - The code calls pool.swap directly or a router with a price limit.
+  - >-
+    No check compares the amount in/out returned against a user bound, and no refund of unused input exists.
+  code_signals:
+  - pool.swap(recipient, zeroForOne, amount, sqrtPriceLimitX96, data) followed by no amount require
+  - MIN_SQRT_RATIO + 1 / MAX_SQRT_RATIO - 1 as the limit
+  - sqrtRatioLimit * sellSlippage / DENOMINATOR as 'slippage'
+  - same sqrtPriceLimitX96 passed to a perp order and a spot swap
+  questions:
+  - >-
+    After the pool.swap, are the returned amount0/amount1 checked against the requested amount and a min-out?
+  - What happens to the input not consumed when the price limit is hit?
+  - Is the price limit relative to a fixed reference, or to the current (manipulable) price?
+  invariant: 'A swap either fully executes with output >= minOut or reverts; no input is silently left
+    unswapped.
 
-  - id: SWP-04
-    name: Slippage check skipped on an alternate path (no swap, failed swap, capped or partial fill)
-    severity: high
-    root_cause: >
-      The min-out is enforced only on the main branch. Other branches deliver
-      funds without it: an empty swap path sends tokens directly, a try/catch
-      fallback sends the un-swapped token, an amount capped to remaining
-      supply or available liquidity bypasses the check performed before the
-      cap, a 'lend at zero' branch skips minImpliedRate, a check that only
-      runs when a delta is negative is skipped when fees make it positive, or
-      keeper-driven orders (ADL, liquidation) are forced to unlimited slippage.
-    preconditions:
-      - The function has more than one route to the final transfer.
-      - At least one route does not compare the delivered amount with the user's bound, or the check precedes a later adjustment of the amount.
-    code_signals:
-      - "if (swapPath.length == 0) { transfer(...); return; } inside a swap helper that also owns the min-out check"
-      - "try swapHandler.swap(...) catch { transfer original token }"
-      - "if (amountToBuy >= remaining) amountToBuy = remaining; after the slippage check"
-      - "if (maxFCash < fCashAmount) { ... } branch without minImpliedRate"
-      - "validateMaxIn only when delta < 0"
-      - "keeper/ADL order created with acceptablePrice = 0 or max"
-    questions:
-      - List every path from entry to the final transfer; which of them executes the slippage require?
-      - Is the slippage check placed after every later modification of the traded or delivered amount?
-      - What happens when the swap fails inside a try/catch; is the fallback amount checked against the user's minimum?
-      - Can accrued fees or credits flip the sign of the delta so the check is skipped?
-    invariant: >
-      Whatever branch executes, the user never receives less than their stated
-      minimum (or pays more than their stated maximum).
-    false_positive_guards:
-      - The alternate branch delivers exactly the input token at a 1:1 known amount and the user's min was expressed in that token.
-      - The fallback branch reverts rather than delivering funds.
-    exploit_scenario: >
-      A bonding-curve buy checks trueOrderSize >= minOrderSize, then caps
-      trueOrderSize to the remaining supply and charges the full msg.value. A
-      front-runner buys most of the supply; the victim's order is capped to a
-      tiny amount at a much higher effective price without reverting.
-    poc_recipe:
-      - Identify the branch that skips the check and the condition to reach it (empty path, swap revert, cap, positive delta).
-      - Arrange state so the victim hits that branch (front-run to deplete supply, make the swap revert, accrue fees).
-      - Execute with a strict min-out and assert success with delivered amount below it.
-    fix: >
-      Enforce the bound once, at the end, on the actual delivered amount after
-      all caps, fallbacks and fee adjustments; make fallbacks revert or be
-      checked against a separate user-supplied bound.
-    protocol_types: [derivatives, dex, launchpad, lending, any]
-    examples:
-      - "sherlock:2023-02-gmx-judging:0:18:H-19"
-      - "sherlock:2023-02-gmx-judging:0:37:M-17"
-      - "sherlock:2023-04-gmx-judging:0:5:M-1"
-      - "sherlock:2023-02-gmx-judging:0:4:H-5"
-      - "sherlock:2023-12-notional-update-5-judging:0:0:H-1"
-      - "pashov:team/md/Stardusts-security-review_2024-12-19.md:0:3:M-02"
-      - "pashov:team/md/Aburra-security-review.md:0:3:M-03"
-      - "x23:x23:1351:23:slippage-checks-not-enforced-when-fees-cover-deposit"
+    '
+  false_positive_guards:
+  - >-
+    The code requires amountSpecified to be fully consumed (or refunds the remainder) and checks output
+    against a user bound.
+  - Partial fills are intended (limit orders) and the remainder is credited back to the user.
+  exploit_scenario: >
+    A buyback delegate swaps ETH for project tokens with the minimum price limit and checks slippage in
+    the callback. Low liquidity or a front-run makes the pool hit the limit; only part of the ETH is used
+    and the rest is locked in the delegate forever.
+  poc_recipe:
+  - Deploy or fork a V3 pool with thin liquidity around the current tick.
+  - Call the function with an amount that crosses the price limit.
+  - >-
+    Assert the returned delta is smaller than requested and the contract retains the unswapped input with
+    no way to recover it.
+  fix: >
+    Check actual amounts returned by the swap against user-supplied minimums, refund unused input, and
+    use a router call that reverts on insufficient output instead of relying on the price limit.
+  protocol_types:
+  - dex
+  - yield
+  - derivatives
+  - any
+  examples:
+  - sherlock:2023-04-blueberry-judging:0:8:H-9
+  - code4rena:2023-05-juicebox-findings:0:1:M-02
+  - pashov:team/md/Radiant-security-review-June.md:0:10:M-07
+  - sherlock:2023-01-uxd-judging:0:7:M-2
+- id: SWP-11
+  name: Unused input, refunds or leftovers from swaps and liquidity adds stranded or mis-refunded
+  severity: medium
+  root_cause: >
+    Exact-output swaps, liquidity adds at a ratio different from the provided amounts, partial fills and
+    failed downstream swaps leave input tokens or ETH in the contract, but the code neither refunds the
+    caller nor accounts for them; or the refund logic is wrong and pays out funds that were already taken.
+    Stuck balances may also be reusable by later callers or reset accounting.
+  preconditions:
+  - >-
+    The amount pulled from the user is a maximum (amountInMax, amountDesired, msg.value) rather than the
+    exact amount consumed.
+  - The post-call difference is not returned to the payer or credited to them.
+  code_signals:
+  - >-
+    safeTransferFrom(user, this, amountInMax) then exactOutput(...) with no refund of amountInMax - amountIn
+  - positionManager.mint / modifyLiquidity returning amount0Added < amount0Desired with no refund
+  - if (original_amount > amount_in) transfer(original_amount - amount_in) after take(amount_in)
+  - storage ethBalance set from leftover so a second call reuses it
+  - bridge receive that caches failed swap payload while tokens stay in the adapter
+  questions:
+  - >-
+    After each exact-out swap or liquidity add, where does the difference between maximum and consumed
+    input go?
+  - Can a later caller sweep or reuse the leftover (balanceOf-based logic)?
+  - >-
+    Is any refund computed from the amount actually taken from the user, not from an earlier requested
+    amount?
+  - If a downstream swap fails asynchronously, can the user recover the tokens?
+  invariant: >
+    After any swap or liquidity operation, the payer has been charged exactly the amount consumed, and
+    the contract's balance equals its accounted holdings.
+  false_positive_guards:
+  - Leftovers are swept to the user in the same transaction (refundETH, sweepToken, explicit transfer).
+  - The protocol pulls exactly the consumed amount via callback (pay-in-callback pattern).
+  exploit_scenario: >
+    swapTokensForExactETH pulls amountInMax from the caller, swaps for the exact ETH requested and keeps
+    amountInMax - amounts[0]. Every user loses their slippage buffer, which accumulates in the proxy.
+  poc_recipe:
+  - Call the function with a generous amountInMax / amountDesired.
+  - Measure user balance change versus the amount the pool actually consumed.
+  - Assert the difference is not refunded and remains in (or is drainable from) the contract.
+  fix: >
+    Refund max - consumed (tokens and ETH) to the payer at the end of the call, or pull exactly the consumed
+    amount in the swap/mint callback.
+  protocol_types:
+  - dex
+  - launchpad
+  - aggregator
+  - bridge
+  - any
+  examples:
+  - code4rena:2023-08-goodentry-findings:0:4:H-05
+  - sherlock:2024-08-flayer-judging:0:30:M-6
+  - pashov:team/md/Aburra-security-review.md:0:4:M-04
+  - x23:x23:1920:0:excess-quote-tokens-remain-locked-when-execution-price-deviates-from-order-price
+  - code4rena:2024-10-superposition-findings:0:1:H-02
+  - sherlock:2025-01-peapods-finance-judging:0:3:H-4
+  - code4rena:2024-01-decent-findings:0:4:M-01
+- id: SWP-12
+  name: Swap calldata, path, tokens or recipient not bound to the expected assets
+  severity: high
+  root_cause: >
+    The contract executes caller-supplied swap data (aggregator calldata, Uniswap path bytes, DODO/LiFi
+    swap descriptions, 0x orders) but does not verify that its input token, input amount, output token
+    and recipient match the function's explicit parameters or the protocol's expectations, or decodes
+    the path differently from the router. The attacker swaps the contract's own balances, swaps in the
+    reverse direction, withdraws a different token than the one swapped into, or sends the output to themselves.
+  preconditions:
+  - >-
+    Swap parameters arrive as opaque bytes or a struct separate from the explicit token/amount arguments.
+  - >-
+    The contract holds balances or allowances beyond the current user's deposit, or uses output token
+    identity for health checks.
+  code_signals:
+  - router.call(swapData) / IAggregator.swap(desc, data) with no srcToken/dstToken/receiver checks
+  - path tokens read at fixed byte offsets (first 20 / last 20 bytes, length - 41)
+  - withdraw(targetToken, outputAmount) where swap output token is params.toToken
+  - approve(router, amount) for params.fromToken instead of the deposited token
+  - lifiData.receivingAssetId used for the final transfer instead of the last swap's output
+  - >-
+    swap(base, token, ...) where base is not checked against the allowed base assets; fromToken == toToken
+    allowed
+  questions:
+  - >-
+    For each opaque swap payload, which fields (tokenIn, tokenOut, amount, recipient, payer) are validated
+    on-chain, and against what?
+  - >-
+    Is the path decoded exactly as the router decodes it, including multi-hop paths and exact-output (reversed)
+    paths?
+  - >-
+    Can the payload spend tokens the contract holds for other users (fees, pending withdrawals, cross-chain
+    balances)?
+  - Is the token later withdrawn or credited the same token the swap produced?
+  invariant: >
+    A swap executed on behalf of a user can only consume that user's input token and amount and can only
+    deliver the expected output token to the expected recipient.
+  false_positive_guards:
+  - The contract constructs the calldata itself from validated parameters.
+  - >-
+    The contract holds no balances between transactions and measures input/output by balance deltas of
+    the declared tokens, reverting on any other change.
+  exploit_scenario: >
+    A cross-chain gateway swaps with params.fromToken taken from the message but approves using the deposited
+    amount. The attacker deposits a cheap token and sets fromToken to a valuable token the gateway holds;
+    the gateway swaps its own funds and sends the proceeds to the attacker.
+  poc_recipe:
+  - Leave a balance of a valuable token in the contract (simulate accumulated fees or pending funds).
+  - >-
+    Craft swap data whose token/recipient/path differs from the explicit parameters (e.g. fromToken =
+    valuable token, path with extra trailing token).
+  - >-
+    Execute and assert the attacker receives value exceeding their deposit, or a health check used the
+    wrong output token.
+  fix: >
+    Decode and validate tokenIn, amountIn, tokenOut and recipient from the payload against explicit parameters
+    (or build the payload on-chain), decode paths with the router's own library, and measure balance deltas
+    of the expected tokens only.
+  protocol_types:
+  - aggregator
+  - bridge
+  - margin
+  - vault
+  - cross-chain
+  examples:
+  - x23:x23:2802:19:c01-data-consistency
+  - sherlock:2025-05-dodo-cross-chain-dex-judging:0:0:H-1
+  - sherlock:2025-05-dodo-cross-chain-dex-judging:0:3:H-4
+  - code4rena:2022-03-lifinance-findings:0:0:H-01
+  - x23:x23:1148:13:incorrect-parsing-of-token-path-between-gearbox-and-uniswap
+  - sherlock:2022-09-notional-judging:0:3:H-4
+  - code4rena:2021-04-vader-findings:0:10:H-11
+  - sherlock:2023-03-taurus-judging:0:2:M-1
+- id: SWP-13
+  name: Swap or mint callback, pair or payer not authenticated
+  severity: critical
+  root_cause: >
+    uniswapV3SwapCallback / uniswapV3MintCallback / custom pool callbacks pay the owed amount from an
+    address decoded from `data` without checking that msg.sender is a canonical pool, or the router accepts
+    arbitrary 'pair' contracts and trusts their reserves and swap calls, or the payer in callback data
+    is never tied to the transaction initiator. Anyone can pull tokens from users with standing approvals
+    or credit fake trades.
+  preconditions:
+  - >-
+    A callback or pair interaction moves tokens from an address taken from calldata or uses externally
+    supplied pair addresses.
+  - Users or the contract have outstanding approvals or balances.
+  code_signals:
+  - >-
+    function uniswapV3SwapCallback(int256, int256, bytes calldata data) external without CallbackValidation
+    / computed pool check
+  - address payer = abi.decode(data, (address)); transferFrom(payer, msg.sender, owed)
+  - pairs[] parameter supplied by the caller and used for getReserves / swap
+  - decodeData.payer never compared with msg.sender in the proxy entry point
+  - >-
+    router calls pool.swap() on a caller-supplied `pool` with no factory check (factoryV3() == address(0))
+  - >-
+    uniswapV3SwapCallback decodes `payer` from pool-echoed data and does transferFrom(payer, msg.sender,
+    amount), binding neither msg.sender to a real pool nor payer to the initiator
+  questions:
+  - >-
+    In each callback, how is msg.sender authenticated as a legitimate pool (factory + init code hash +
+    fee), and is it done before any transfer?
+  - Where does the payer address come from, and can it differ from the user who initiated the swap?
+  - >-
+    Can callers supply their own pair/pool contracts, and does the code trust their reserves or return
+    values?
+  - >-
+    Does the swap callback verify msg.sender is a canonical factory-derived pool, and is `payer` bound
+    to the original caller?
+  - If factoryV3 is zero/unset, can any fake contract implementing swap() re-enter the callback?
+  invariant: >
+    Tokens are only pulled from an address that initiated the current swap, and only by a pool the protocol
+    itself called.
+  false_positive_guards:
+  - >-
+    The callback verifies msg.sender == PoolAddress.computeAddress(factory, key) or a stored expected
+    pool for this transaction.
+  - >-
+    The payer is stored in transient storage by the entry point (msg.sender) rather than decoded from
+    caller data.
+  exploit_scenario: >
+    Burve exposes uniswapV3MintCallback with no access control and decodes the source address from data.
+    An attacker calls it with a victim who approved the contract and amounts equal to the allowance, transferring
+    the victim's tokens into the pool.
+  poc_recipe:
+  - Have a victim approve the protocol contract for token0/token1.
+  - >-
+    As attacker, call the callback directly with data encoding the victim and owed amounts equal to the
+    allowance.
+  - Assert the victim's balance moved to the pool or attacker.
+  fix: >
+    Authenticate callbacks by computing the canonical pool address, take the payer from the entry point
+    (msg.sender) via transient storage, and only route through whitelisted/factory-derived pairs.
+  protocol_types:
+  - dex
+  - aggregator
+  - margin
+  - liquidity-manager
+  examples:
+  - x23:x23:835:2:F-2023-0747
+  - pashov:team/md/Burve-security-review_2025-01-29.md:0:3:C-04
+  - code4rena:2021-04-marginswap-findings:0:0:H-01
+  - sherlock:2023-06-dodo-judging:0:2:H-3
+  - defihacklabs:20260907:RouterDrain
+  incidents:
+  - uid: defihacklabs:20260907:RouterDrain
+    note: >-
+      Deploy a fake pool implementing only swap(); call the router's entry with that pool and a victim's
+      token; the router calls fakePool.swap(), which re-enters uniswapV3SwapCallback naming the victim
+      as payer, so the router runs transferFrom(victim, fakePool, amount) under the victim's standing
+      approval.
+- id: SWP-14
+  name: Token order or swap direction mixed up (reserves, paths, positional arguments)
+  severity: high
+  root_cause: >
+    Code assumes getReserves()/price0Cumulative match the caller's token argument order instead of the
+    pair's sorted token0/token1, passes tokens or amounts to a swap in reversed positions, picks the path
+    for the wrong side, or composes multi-hop quotes in the wrong pool order. Quotes, min-outs and swaps
+    are computed for the wrong direction.
+  preconditions:
+  - Two-token logic receives tokens in an arbitrary order or computes amounts per side.
+  - No sortTokens / token0() comparison maps reserves or paths to the intended token.
+  code_signals:
+  - (uint r0, uint r1,) = pair.getReserves(); used as (reserveA, reserveB) for (tokenA, tokenB)
+  - _swap(RDNT, WETH, ...) inside swapWethToRdnt
+  - path1 used regardless of isAssetToken0
+  - pool.swap(nativeIn, foreignIn) called with arguments swapped
+  - registerPair(token0, token1) storing cumulative prices without checking pair.token0()
+  questions:
+  - >-
+    Wherever reserves or cumulative prices are read, is the mapping to tokens done via pair.token0() rather
+    than argument order?
+  - >-
+    For each swap helper, do the tokenIn/tokenOut and amount positions match the function name and the
+    callee's signature?
+  - When the asset can be token0 or token1, are both cases handled for paths, deltas and zeroForOne?
+  invariant: >
+    Every reserve, amount and path used for a trade corresponds to the token the code believes it does,
+    regardless of address ordering.
+  false_positive_guards:
+  - The tokens are fixed at deployment and their address order is checked in the constructor.
+  - >-
+    The code already sorts via UniswapV2Library.sortTokens / getReserves(factory, a, b) which returns
+    in argument order.
+  exploit_scenario: >
+    A protocol computes minTokens = getAmountOut(cost, wethReserve, tokenReserve) assuming reserve0 is
+    WETH. For pairs where the token sorts first, minTokens is computed on swapped reserves, becoming near-zero
+    and letting the purchase be sandwiched, or huge so every buy reverts.
+  poc_recipe:
+  - >-
+    Deploy two tokens so that the protocol's assumed order is opposite to the sorted order (choose addresses
+    or use vm.etch).
+  - Run the swap/quote path and compare against the correct quote computed with sorted reserves.
+  - Assert wrong output, wrong min-out, or revert depending on direction.
+  fix: >
+    Map reserves and deltas by comparing with pair.token0(); derive zeroForOne and paths from the actual
+    token identities; add tests for both orderings.
+  protocol_types:
+  - dex
+  - vault
+  - yield
+  - launchpad
+  - any
+  examples:
+  - pashov:team/md/Gacha-security-review_2025-01-27.md:0:0:C-01
+  - sherlock:2025-01-peapods-finance-judging:0:6:H-7
+  - pashov:team/md/Radiant-security-review.md:0:0:C-01
+  - pashov:team/md/GammaSwap-security-review_2024-12-30.md:0:1:H-01
+  - code4rena:2021-11-vader-findings:0:14:H-15
+  - code4rena:2021-11-vader-findings:0:15:H-16
+  - code4rena:2021-11-vader-findings:0:16:H-17
+- id: SWP-15
+  name: Hardcoded fee tier, router, route or pool-address derivation
+  severity: medium
+  root_cause: >
+    The integration assumes one Uniswap V3 fee tier for every pair, a fixed router address or route per
+    chain, an unchanged pair init-code hash, or derives the pool address from the wrong contract. For
+    other pairs, chains or forks the pool does not exist or is illiquid, so swaps revert or execute through
+    a thin pool at a bad price.
+  preconditions:
+  - The protocol supports multiple tokens, chains or forks.
+  - Fee tier, router, route or init-code hash is a constant or single storage value.
+  code_signals:
+  - uint24 constant POOL_FEE = 3000 used for all pairs / fee 10000 forced in a TWAP query
+  - address constant SWAP_ROUTER = 0x... in a contract deployed on several chains
+  - hex'...' init code hash in a forked UniswapV2Library.pairFor
+  - IUniswapV3Pool(nftManager.factory()) used as the pool
+  - hardcoded route SPELL -> MIM through a thin Sushi pair
+  questions:
+  - >-
+    For each pair the protocol can swap, does a pool exist at the configured fee tier, and is it the most
+    liquid one?
+  - Is the router/factory address valid on every chain listed for deployment?
+  - If the AMM was forked or modified, is the init code hash recomputed from the deployed pair bytecode?
+  - >-
+    Is the pool address derived from (token0, token1, fee) via the factory, not from an unrelated contract?
+  invariant: 'For every supported token pair and chain, the swap is routed to an existing, intended pool.
 
-  - id: SWP-05
-    name: Slippage check compares the wrong quantity (wrong token, pre-fee amount, units or price)
-    severity: high
-    root_cause: >
-      A check exists but measures the wrong thing: the input token instead of
-      the output, the amount before fees are deducted, a value scaled by 18
-      instead of 1e18, a minOut built from the wrong pair of oracle prices or
-      the wrong amount, an unleveraged deposit value, or `||` instead of
-      `&&` so one side may be zero. The bound becomes meaningless or causes
-      DoS.
-    preconditions:
-      - A slippage check or computed minimum is present.
-      - Its operand differs in token, units, fee treatment or amount from what the user actually receives.
-    code_signals:
-      - "decoding (amountIn, amountOut) from a delegatecall return in the wrong order before require(out >= minOut)"
-      - "require(fill_amt >= min_fill_amount) before fill_amt = calcAmountAfterFee(fill_amt)"
-      - "inputAmount * 18 / price (missing 1e)"
-      - "minOut built from getEthPrice where getDpxEthPrice is needed (or vice versa)"
-      - "min amount computed on position_amount when only reduce_by_amount is swapped"
-      - "assert(amount0 > 0 || amount1 > 0) as the only slippage guard"
-    questions:
-      - Which token and which accounting stage (pre-fee, post-fee, after transfer) does the checked variable represent?
-      - Recompute the minOut formula with dimensional analysis; are both prices for the right assets and in the right order?
-      - Is the expected amount computed for the same quantity that is actually swapped?
-      - Does the comparison operator and sign handling (int256 negatives for outputs) match the pool's return convention?
-    invariant: >
-      The checked value equals the amount of the output token the recipient
-      receives after all fees, in the same units as the user's bound.
-    false_positive_guards:
-      - The bound is intentionally pre-fee and documented, and the fee is fixed and known to the user when signing.
-      - The variable naming is confusing but tracing the pool's return order shows the correct token is checked.
-    exploit_scenario: >
-      swapOut() decodes (swapAmountIn, swapAmountOut) where the second value
-      is actually the input token, then requires swapAmountOut >= minOut. The
-      check passes on the input amount while the attacker sandwiches the
-      output to near zero.
-    poc_recipe:
-      - Write a unit test calling the function with a minOut that should fail for the true output.
-      - Manipulate pool price or fees so true output < minOut but the checked variable >= minOut.
-      - Assert the call succeeds and the recipient balance delta is below minOut.
-    fix: >
-      Measure the recipient's balance change of the output token after fees
-      and compare that to the user's bound; unit-test with asymmetric decimals
-      and non-zero fees.
-    protocol_types: [dex, stablecoin, derivatives, vault, any]
-    examples:
-      - "code4rena:2024-08-superposition-findings:0:6:H-07"
-      - "code4rena:2023-04-rubicon-findings:0:10:H-11"
-      - "code4rena:2023-08-dopex-findings:0:13:M-05"
-      - "pashov:team/md/ULTI-security-review-November.md:0:0:C-01"
-      - "sherlock:2024-04-alchemix-judging:0:0:H-1"
-      - "x23:x23:912:26:h-07-incorrect-slippage-protection-on-deposits"
-      - "sherlock:2023-06-unstoppable-judging:0:16:M-9"
-      - "code4rena:2024-10-superposition-findings:0:5:M-03"
+    '
+  false_positive_guards:
+  - >-
+    The protocol only ever swaps one fixed pair on one chain, and that pool exists at the hardcoded tier.
+  - Fee tier / route is a per-pair admin-settable parameter validated against the factory.
+  exploit_scenario: >
+    A swapper uses fee 3000 for all pairs. A newly supported token has liquidity only at 500; an attacker
+    creates a near-empty 3000 pool, and the protocol's swaps route through it at an attacker-set price
+    (or revert, freezing withdrawals).
+  poc_recipe:
+  - Fork the target chain; list a token whose liquid pool uses a different fee tier.
+  - Call the swap path and observe it hits a non-existent or illiquid pool.
+  - Assert revert (DoS) or a materially worse output than the liquid pool.
+  fix: >
+    Make fee tier, path and router per-pair (or per-call) parameters validated against the factory; compute
+    pool addresses from the factory and correct init code hash.
+  protocol_types:
+  - dex
+  - vault
+  - lending
+  - yield
+  - any
+  examples:
+  - pashov:team/md/TapiocaDAO-security-review.md:0:13:M-04
+  - sherlock:2025-01-peapods-finance-judging:0:36:M-30
+  - x23:x23:664:7:f-2023-0869-invalid-hardcoded-value
+  - code4rena:2022-11-redactedcartel-findings:0:10:M-05
+  - code4rena:2022-06-canto-findings:0:4:H-05
+  - pashov:team/md/Omo-security-review_2025-01-25.md:0:13:H-07
+- id: SWP-16
+  name: Router or pool interface misuse makes the swap path always revert
+  severity: medium
+  root_cause: >
+    The integration calls the DEX with parameters that do not match the deployed contract: a struct without
+    the deadline field the router checks (defaults to 0, 'Transaction too old'), the wrong router method,
+    positional arguments in the wrong order, a missing approval, the wrong Uniswap V4 settle variant,
+    an exact-output amountInMaximum too low, or a multi-hop exact-output path parser that never advances.
+    Every call to the path reverts, freezing funds or blocking liquidations and launches.
+  preconditions:
+  - A swap is on a critical path (withdraw, liquidate, launch, repay).
+  - The call's ABI or parameters differ from the deployed router/pool.
+  code_signals:
+  - ExactInputSingleParams built without deadline (or with deadline commented out) against SwapRouter
+    v1
+  - IPoolManagerOld(...).settle(currency) / testnet-only interface
+  - router.swapExactTokensForETH without prior approve
+  - path.skipToken() result not assigned
+  - amountInMaximum computed from a different value than the needed input
+  questions:
+  - >-
+    Does the struct/ABI used match the exact router deployed at the configured address (SwapRouter vs
+    SwapRouter02, V4 PoolManager)?
+  - >-
+    Is the router approved for the input amount before each call, including after allowance-consuming
+    calls?
+  - Can every swap path the protocol depends on be executed successfully in a fork test?
+  - For exact-output multi-hop, is the path decoded and advanced correctly?
+  invariant: 'Every swap code path succeeds against the deployed DEX contracts under normal market conditions.
 
-  - id: SWP-06
-    name: Swap output mis-measured (pre-existing balance, wrong return index, missing return, router fee)
-    severity: high
-    root_cause: >
-      The amount credited to the user or checked against minOut is not the
-      amount the swap actually produced: a raw balanceOf that includes tokens
-      already in the contract, a startingBalance snapshot taken after funds
-      left, amounts[0] (the input) instead of amounts[last], a helper that
-      never returns its result, or a router that deducts a fee from the output
-      but returns the gross amount. Either the slippage check is fooled or the
-      user is credited the wrong amount.
-    preconditions:
-      - Output is derived from a return value or absolute balance rather than a delta measured around the swap.
-      - The contract can hold a balance of the output token, or the router's return differs from tokens delivered.
-    code_signals:
-      - "require(IERC20(out).balanceOf(address(this)) >= minOut) after an arbitrary router call"
-      - "uint256 startingBalance = balanceOf(to) taken after Fund.withdraw(...) to the pair"
-      - "swapExactTokensForTokens(...)[0] used as amount out"
-      - "function _swap(...) internal returns (uint256) with no return statement"
-      - "trusting amountOut returned by a third-party router that takes a fee on native out"
-      - "no check that any output token was received from generic calldata"
-    questions:
-      - Is the output computed as balanceAfter - balanceBefore of the recipient, with both snapshots bracketing only the swap?
-      - Can the contract hold the output token from other flows or donations, inflating an absolute balance check?
-      - For array returns, which index is read, and does it correspond to the final hop?
-      - Does every swap helper actually return the value its callers depend on?
-    invariant: >
-      The amount credited or checked equals the recipient's balance increase in
-      the output token caused by this swap alone.
-    false_positive_guards:
-      - The contract never holds the output token between transactions (sweeps everything) and donations only help the user.
-      - The router is a known contract whose return value is exactly the delivered amount (e.g. canonical Uniswap router without fee).
-    exploit_scenario: >
-      swapOn1INCH checks balanceOf(assetOut) >= minOut. The contract already
-      holds 500 tokenOut; the 1000-token swap is sandwiched to return 500, the
-      check sees 1000 and passes, and the protocol loses half the value.
-    poc_recipe:
-      - Seed the contract with some output token (donation or a prior flow).
-      - Execute a swap whose real output is below minOut (sandwich or bad calldata).
-      - Assert the call succeeds and the credited or checked amount exceeds the real delta.
-    fix: >
-      Snapshot the recipient's output balance immediately before the external
-      call and compute the delta after; use the delta for crediting and for the
-      slippage check; read the last element of multi-hop amount arrays.
-    protocol_types: [dex, aggregator, vault, margin, any]
-    examples:
-      - "pashov:team/md/Fyde-security-review-May.md:0:6:M-05"
-      - "code4rena:2022-03-lifinance-findings:0:1:H-02"
-      - "code4rena:2021-04-marginswap-findings:0:1:H-02"
-      - "pashov:team/md/Funnel-security-review_2025-08-27.md:0:1:H-02"
-      - "code4rena:2022-06-illuminate-findings:0:2:H-03"
-      - "pashov:team/md/Radiant-security-review.md:0:1:C-02"
-
-  - id: SWP-07
-    name: Missing, disabled or meaningless swap deadline
-    severity: medium
-    root_cause: >
-      Swaps or liquidity operations are executed with no deadline, with
-      deadline = block.timestamp (always satisfied), type(uint256).max, or a
-      hardcoded block.timestamp + N, so a pending transaction can be held by a
-      validator and executed later when the price has moved, at the edge of
-      the user's slippage or without slippage at all. Documented deadline
-      checks may also simply be absent.
-    preconditions:
-      - A user-initiated action performs a swap or LP operation.
-      - The deadline passed to the router or checked by the function is not a user-chosen timestamp.
-    code_signals:
-      - "deadline: block.timestamp / block.timestamp + 30 minutes in router params"
-      - "type(uint256).max passed as deadline"
-      - "direct pool.swap without any expiry check"
-      - "public swap/deposit/withdraw signature with minOut but no deadline argument"
-      - "docs promise 'reverts if deadline passed' but no require(block.timestamp <= deadline)"
-    questions:
-      - What deadline value reaches the router or the internal check, and who chooses it?
-      - Is the min-out also absent or derived on-chain, which turns a stale execution into an unbounded loss?
-      - Does any wrapper (order struct, signed intent) carry a deadline that is never checked?
-    invariant: >
-      A user's trade cannot be executed after a time the user chose when
-      signing it.
-    false_positive_guards:
-      - The function is only called by a protocol keeper in the same transaction it is computed in and the min-out is fresh; deadline adds nothing.
-      - A user-supplied minOut is enforced and the finding only claims lost positive slippage (usually low/informational).
-    exploit_scenario: >
-      A user submits a swap with 2% slippage and a low gas price. It sits in
-      the mempool for days; the market moves 10% and a validator includes it
-      when the min-out is barely met, or sandwiches it up to the 2% limit. With
-      deadline = block.timestamp the router never rejects it.
-    poc_recipe:
-      - Build the user's call with the parameters computed at time T.
-      - vm.warp(T + 7 days) and move the pool price to the edge of the user's tolerance.
-      - Execute and assert success; show the received value versus the value at T.
-    fix: >
-      Add a user-supplied deadline argument, pass it to the router and require
-      block.timestamp <= deadline at entry.
-    protocol_types: [dex, lending, vault, any]
-    examples:
-      - "sherlock:2023-04-blueberry-judging:0:13:H-14"
-      - "sherlock:2023-05-USSD-judging:0:6:H-7"
-      - "sherlock:2023-01-ajna-judging:0:10:H-11"
-      - "shieldify:GlueX-V2-Security-Review.md:0:2:H-03"
-      - "code4rena:2023-08-pooltogether-findings:0:4:M-03"
-      - "code4rena:2022-12-backed-findings:0:4:M-01"
-      - "pashov:solo/md/Bloom-security-review.md:0:2:M-01"
-      - "pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:10:M-02"
-
-  - id: SWP-08
-    name: Liquidity add, remove, lock or rebalance without minimum amounts or minimum shares
-    severity: high
-    root_cause: >
-      AMM liquidity operations (addLiquidity, removeLiquidity, mint/burn,
-      increase/decreaseLiquidity, full-range conversion, rebalance, init) pass
-      amount0Min = amount1Min = 0 or expose no minimum LP/shares parameter.
-      An attacker skews the pool before the call, so the depositor provides
-      tokens at a bad ratio for few LP units, or a withdrawal returns mostly
-      the depreciated token, then the attacker restores the price.
-    preconditions:
-      - A liquidity operation is priced from the pool's current reserves or tick.
-      - There is no caller-supplied min amounts / min shares or a deviation check against an independent price.
-    code_signals:
-      - "removeLiquidity(a, b, lp, 0, 0, to, block.timestamp)"
-      - "decreaseLiquidity({... amount0Min: 0, amount1Min: 0 ...})"
-      - "rebalance / rebalanceAll / init / lock that withdraws and re-mints without checkDeviation"
-      - "deposit struct with amount0Min/amount1Min but no minShares"
-      - "mint/burn on a pool with no periphery slippage wrapper"
-    questions:
-      - For each liquidity operation, which minimum amounts or minimum shares are enforced, and are they caller-chosen?
-      - If a deviation/TWAP guard exists, is it applied to every entry point including init, rebalance, lock and emergency paths?
-      - When liquidity spans several pools or fee tiers, can an attacker skew them in opposite directions so per-token mins still pass but shares are few?
-      - Do accrued fees net against the required deposit so that the min-in check is skipped?
-    invariant: >
-      A liquidity deposit or withdrawal reverts if the shares or token amounts
-      received are below the caller's bound fixed before the transaction.
-    false_positive_guards:
-      - The operation is atomic with an oracle/TWAP deviation check (checkDeviation) that bounds the tick.
-      - Liquidity is only moved by a private-relay keeper in a pool whose price is pinned (stable pair with tight bounds) — verify.
-    exploit_scenario: >
-      A strategy's rebalanceAll() withdraws all positions and re-deposits with
-      no mins. An attacker pushes the pool tick far away, the withdrawal
-      returns mostly token0, the re-deposit mints at the skewed price, and the
-      attacker reverses the swap, capturing a large share of TVL.
-    poc_recipe:
-      - Fork with the protocol's position live; record position value at fair price.
-      - Attacker swaps to move the tick; call the liquidity operation; attacker swaps back.
-      - Assert the protocol's position value dropped and the attacker profited.
-    fix: >
-      Require caller-supplied amount0Min/amount1Min and minShares (or a
-      TWAP-bounded deviation check) on every add/remove/rebalance/init path.
-    protocol_types: [dex, vault, yield, liquidity-manager]
-    examples:
-      - "pashov:team/md/GammaSwap-security-review_2024-12-30.md:0:2:H-02"
-      - "sherlock:2023-06-real-wagmi-judging:0:1:H-2"
-      - "code4rena:2024-10-superposition-findings:0:2:H-03"
-      - "x23:x23:998:15:missing-slippage-protection-for-locking-liquidity"
-      - "code4rena:2023-05-maia-findings:0:9:H-10"
-      - "code4rena:2021-11-vader-findings:0:28:H-29"
-      - "shieldify:SteakHut-Security-Review.md:0:0:C-01"
-      - "code4rena:2022-09-quickswap-findings:0:12:M-12"
-
-  - id: SWP-09
-    name: Mint, buy or redeem priced by a moving curve or reserve without a user minimum
-    severity: medium
-    root_cause: >
-      Functions that are economically swaps but not called swaps (mint
-      stablecoin for token, mint/burn synths, buy on a bonding curve, presale
-      buy at a live oracle price, prediction-market mint/burn, direct ERC4626
-      deposit/redeem with fees or variable rate) compute the output from state
-      that can change between submission and execution, yet take no
-      min-out / max-in argument.
-    preconditions:
-      - The output of a user action depends on reserves, a curve position, a rate or fees that others can move first.
-      - The function has no minOut / maxIn / expected-price parameter.
-    code_signals:
-      - "mintForToken(token, amount) / mintSynth / burnSynth without minAmountOut"
-      - "buyTokens(amount) payable requiring msg.value >= cost with no maxCost"
-      - "buyWithETH / BuyWithBNB using getLatestPrice() at execution with no minTokensOut"
-      - "ERC4626 deposit/mint/redeem callable directly by EOAs with entry/exit fees or AMM-backed totalAssets"
-    questions:
-      - Which state determines the amount the user receives, and can another transaction change it first?
-      - Does the user have any way (minOut, maxIn, expectedPrice, deadline) to bound execution?
-      - If exact output is requested, is the excess payment refunded or is the user charged a moved price?
-    invariant: >
-      A user's mint/buy/redeem never executes at a worse rate than a bound the
-      user specified.
-    false_positive_guards:
-      - The price is fixed for the sale or can only change through a timelock longer than tx inclusion.
-      - The vault is only reachable through a router that enforces min shares/assets, and direct calls are restricted.
-    exploit_scenario: >
-      mintSynth(nativeDeposit) mints synths at the pool's current reserve
-      ratio. An attacker front-runs by selling the native asset into the pool,
-      the victim's synth mint is valued at the manipulated ratio, and the
-      attacker back-runs to collect the difference.
-    poc_recipe:
-      - Compute the victim's expected output at the current state.
-      - Front-run with a transaction that moves the curve/reserves/rate.
-      - Execute victim call and assert output is materially below expectation without revert.
-    fix: >
-      Add minOut (or maxIn / expectedPrice) and deadline parameters and
-      enforce them after the output is final.
-    protocol_types: [stablecoin, launchpad, presale, dex, vault, prediction-market]
-    examples:
-      - "sherlock:2023-05-USSD-judging:0:12:M-2"
-      - "code4rena:2021-11-vader-findings:0:0:H-01"
-      - "pashov:team/md/Serious-security-review.md:0:2:M-01"
-      - "x23:x23:2959:0:vrine_presale-buywithbnb-missing-slippage-deadline-while-buying-vrine-token"
-      - "x23:x23:2389:1:lazypresale-buywitheth-missing-slippage-protection"
-      - "x23:x23:1898:5:lack-of-slippage-checks-when-minting-and-burning-outcomes"
-      - "code4rena:2023-05-maia-findings:0:36:M-02"
-      - "code4rena:2024-07-loopfi-findings:0:27:M-13"
-
-  - id: SWP-10
-    name: sqrtPriceLimitX96 used as slippage protection (partial fill, no output check)
-    severity: medium
-    root_cause: >
-      A direct Uniswap V3 style pool.swap is protected only by
-      sqrtPriceLimitX96. Reaching the limit does not revert; the swap stops
-      early and returns a partial fill. Without an amount check, the caller
-      gets less than intended and the unswapped input stays in the contract;
-      with a limit of MIN/MAX_SQRT_RATIO there is no protection at all; reusing
-      one limit for two different pools makes it meaningless for one.
-    preconditions:
-      - The code calls pool.swap directly or a router with a price limit.
-      - No check compares the amount in/out returned against a user bound, and no refund of unused input exists.
-    code_signals:
-      - "pool.swap(recipient, zeroForOne, amount, sqrtPriceLimitX96, data) followed by no amount require"
-      - "MIN_SQRT_RATIO + 1 / MAX_SQRT_RATIO - 1 as the limit"
-      - "sqrtRatioLimit * sellSlippage / DENOMINATOR as 'slippage'"
-      - "same sqrtPriceLimitX96 passed to a perp order and a spot swap"
-    questions:
-      - After the pool.swap, are the returned amount0/amount1 checked against the requested amount and a min-out?
-      - What happens to the input not consumed when the price limit is hit?
-      - Is the price limit relative to a fixed reference, or to the current (manipulable) price?
-    invariant: >
-      A swap either fully executes with output >= minOut or reverts; no input is
-      silently left unswapped.
-    false_positive_guards:
-      - The code requires amountSpecified to be fully consumed (or refunds the remainder) and checks output against a user bound.
-      - Partial fills are intended (limit orders) and the remainder is credited back to the user.
-    exploit_scenario: >
-      A buyback delegate swaps ETH for project tokens with the minimum
-      price limit and checks slippage in the callback. Low liquidity or a
-      front-run makes the pool hit the limit; only part of the ETH is used and
-      the rest is locked in the delegate forever.
-    poc_recipe:
-      - Deploy or fork a V3 pool with thin liquidity around the current tick.
-      - Call the function with an amount that crosses the price limit.
-      - Assert the returned delta is smaller than requested and the contract retains the unswapped input with no way to recover it.
-    fix: >
-      Check actual amounts returned by the swap against user-supplied
-      minimums, refund unused input, and use a router call that reverts on
-      insufficient output instead of relying on the price limit.
-    protocol_types: [dex, yield, derivatives, any]
-    examples:
-      - "sherlock:2023-04-blueberry-judging:0:8:H-9"
-      - "code4rena:2023-05-juicebox-findings:0:1:M-02"
-      - "pashov:team/md/Radiant-security-review-June.md:0:10:M-07"
-      - "sherlock:2023-01-uxd-judging:0:7:M-2"
-
-  - id: SWP-11
-    name: Unused input, refunds or leftovers from swaps and liquidity adds stranded or mis-refunded
-    severity: medium
-    root_cause: >
-      Exact-output swaps, liquidity adds at a ratio different from the
-      provided amounts, partial fills and failed downstream swaps leave input
-      tokens or ETH in the contract, but the code neither refunds the caller
-      nor accounts for them; or the refund logic is wrong and pays out funds
-      that were already taken. Stuck balances may also be reusable by later
-      callers or reset accounting.
-    preconditions:
-      - The amount pulled from the user is a maximum (amountInMax, amountDesired, msg.value) rather than the exact amount consumed.
-      - The post-call difference is not returned to the payer or credited to them.
-    code_signals:
-      - "safeTransferFrom(user, this, amountInMax) then exactOutput(...) with no refund of amountInMax - amountIn"
-      - "positionManager.mint / modifyLiquidity returning amount0Added < amount0Desired with no refund"
-      - "if (original_amount > amount_in) transfer(original_amount - amount_in) after take(amount_in)"
-      - "storage ethBalance set from leftover so a second call reuses it"
-      - "bridge receive that caches failed swap payload while tokens stay in the adapter"
-    questions:
-      - After each exact-out swap or liquidity add, where does the difference between maximum and consumed input go?
-      - Can a later caller sweep or reuse the leftover (balanceOf-based logic)?
-      - Is any refund computed from the amount actually taken from the user, not from an earlier requested amount?
-      - If a downstream swap fails asynchronously, can the user recover the tokens?
-    invariant: >
-      After any swap or liquidity operation, the payer has been charged exactly
-      the amount consumed, and the contract's balance equals its accounted
-      holdings.
-    false_positive_guards:
-      - Leftovers are swept to the user in the same transaction (refundETH, sweepToken, explicit transfer).
-      - The protocol pulls exactly the consumed amount via callback (pay-in-callback pattern).
-    exploit_scenario: >
-      swapTokensForExactETH pulls amountInMax from the caller, swaps for the
-      exact ETH requested and keeps amountInMax - amounts[0]. Every user loses
-      their slippage buffer, which accumulates in the proxy.
-    poc_recipe:
-      - Call the function with a generous amountInMax / amountDesired.
-      - Measure user balance change versus the amount the pool actually consumed.
-      - Assert the difference is not refunded and remains in (or is drainable from) the contract.
-    fix: >
-      Refund max - consumed (tokens and ETH) to the payer at the end of the
-      call, or pull exactly the consumed amount in the swap/mint callback.
-    protocol_types: [dex, launchpad, aggregator, bridge, any]
-    examples:
-      - "code4rena:2023-08-goodentry-findings:0:4:H-05"
-      - "sherlock:2024-08-flayer-judging:0:30:M-6"
-      - "pashov:team/md/Aburra-security-review.md:0:4:M-04"
-      - "x23:x23:1920:0:excess-quote-tokens-remain-locked-when-execution-price-deviates-from-order-price"
-      - "code4rena:2024-10-superposition-findings:0:1:H-02"
-      - "sherlock:2025-01-peapods-finance-judging:0:3:H-4"
-      - "code4rena:2024-01-decent-findings:0:4:M-01"
-
-  - id: SWP-12
-    name: Swap calldata, path, tokens or recipient not bound to the expected assets
-    severity: high
-    root_cause: >
-      The contract executes caller-supplied swap data (aggregator calldata,
-      Uniswap path bytes, DODO/LiFi swap descriptions, 0x orders) but does not
-      verify that its input token, input amount, output token and recipient
-      match the function's explicit parameters or the protocol's expectations,
-      or decodes the path differently from the router. The attacker swaps the
-      contract's own balances, swaps in the reverse direction, withdraws a
-      different token than the one swapped into, or sends the output to
-      themselves.
-    preconditions:
-      - Swap parameters arrive as opaque bytes or a struct separate from the explicit token/amount arguments.
-      - The contract holds balances or allowances beyond the current user's deposit, or uses output token identity for health checks.
-    code_signals:
-      - "router.call(swapData) / IAggregator.swap(desc, data) with no srcToken/dstToken/receiver checks"
-      - "path tokens read at fixed byte offsets (first 20 / last 20 bytes, length - 41)"
-      - "withdraw(targetToken, outputAmount) where swap output token is params.toToken"
-      - "approve(router, amount) for params.fromToken instead of the deposited token"
-      - "lifiData.receivingAssetId used for the final transfer instead of the last swap's output"
-      - "swap(base, token, ...) where base is not checked against the allowed base assets; fromToken == toToken allowed"
-    questions:
-      - For each opaque swap payload, which fields (tokenIn, tokenOut, amount, recipient, payer) are validated on-chain, and against what?
-      - Is the path decoded exactly as the router decodes it, including multi-hop paths and exact-output (reversed) paths?
-      - Can the payload spend tokens the contract holds for other users (fees, pending withdrawals, cross-chain balances)?
-      - Is the token later withdrawn or credited the same token the swap produced?
-    invariant: >
-      A swap executed on behalf of a user can only consume that user's input
-      token and amount and can only deliver the expected output token to the
-      expected recipient.
-    false_positive_guards:
-      - The contract constructs the calldata itself from validated parameters.
-      - The contract holds no balances between transactions and measures input/output by balance deltas of the declared tokens, reverting on any other change.
-    exploit_scenario: >
-      A cross-chain gateway swaps with params.fromToken taken from the message
-      but approves using the deposited amount. The attacker deposits a cheap
-      token and sets fromToken to a valuable token the gateway holds; the
-      gateway swaps its own funds and sends the proceeds to the attacker.
-    poc_recipe:
-      - Leave a balance of a valuable token in the contract (simulate accumulated fees or pending funds).
-      - Craft swap data whose token/recipient/path differs from the explicit parameters (e.g. fromToken = valuable token, path with extra trailing token).
-      - Execute and assert the attacker receives value exceeding their deposit, or a health check used the wrong output token.
-    fix: >
-      Decode and validate tokenIn, amountIn, tokenOut and recipient from the
-      payload against explicit parameters (or build the payload on-chain),
-      decode paths with the router's own library, and measure balance deltas
-      of the expected tokens only.
-    protocol_types: [aggregator, bridge, margin, vault, cross-chain]
-    examples:
-      - "x23:x23:2802:19:c01-data-consistency"
-      - "sherlock:2025-05-dodo-cross-chain-dex-judging:0:0:H-1"
-      - "sherlock:2025-05-dodo-cross-chain-dex-judging:0:3:H-4"
-      - "code4rena:2022-03-lifinance-findings:0:0:H-01"
-      - "x23:x23:1148:13:incorrect-parsing-of-token-path-between-gearbox-and-uniswap"
-      - "sherlock:2022-09-notional-judging:0:3:H-4"
-      - "code4rena:2021-04-vader-findings:0:10:H-11"
-      - "sherlock:2023-03-taurus-judging:0:2:M-1"
-
-  - id: SWP-13
-    name: Swap or mint callback, pair or payer not authenticated
-    severity: critical
-    root_cause: >
-      uniswapV3SwapCallback / uniswapV3MintCallback / custom pool callbacks pay
-      the owed amount from an address decoded from `data` without checking that
-      msg.sender is a canonical pool, or the router accepts arbitrary 'pair'
-      contracts and trusts their reserves and swap calls, or the payer in
-      callback data is never tied to the transaction initiator. Anyone can pull
-      tokens from users with standing approvals or credit fake trades.
-    preconditions:
-      - A callback or pair interaction moves tokens from an address taken from calldata or uses externally supplied pair addresses.
-      - Users or the contract have outstanding approvals or balances.
-    code_signals:
-      - "function uniswapV3SwapCallback(int256, int256, bytes calldata data) external without CallbackValidation / computed pool check"
-      - "address payer = abi.decode(data, (address)); transferFrom(payer, msg.sender, owed)"
-      - "pairs[] parameter supplied by the caller and used for getReserves / swap"
-      - "decodeData.payer never compared with msg.sender in the proxy entry point"
-    questions:
-      - In each callback, how is msg.sender authenticated as a legitimate pool (factory + init code hash + fee), and is it done before any transfer?
-      - Where does the payer address come from, and can it differ from the user who initiated the swap?
-      - Can callers supply their own pair/pool contracts, and does the code trust their reserves or return values?
-    invariant: >
-      Tokens are only pulled from an address that initiated the current swap,
-      and only by a pool the protocol itself called.
-    false_positive_guards:
-      - The callback verifies msg.sender == PoolAddress.computeAddress(factory, key) or a stored expected pool for this transaction.
-      - The payer is stored in transient storage by the entry point (msg.sender) rather than decoded from caller data.
-    exploit_scenario: >
-      Burve exposes uniswapV3MintCallback with no access control and decodes
-      the source address from data. An attacker calls it with a victim who
-      approved the contract and amounts equal to the allowance, transferring
-      the victim's tokens into the pool.
-    poc_recipe:
-      - Have a victim approve the protocol contract for token0/token1.
-      - As attacker, call the callback directly with data encoding the victim and owed amounts equal to the allowance.
-      - Assert the victim's balance moved to the pool or attacker.
-    fix: >
-      Authenticate callbacks by computing the canonical pool address, take the
-      payer from the entry point (msg.sender) via transient storage, and only
-      route through whitelisted/factory-derived pairs.
-    protocol_types: [dex, aggregator, margin, liquidity-manager]
-    examples:
-      - "x23:x23:835:2:F-2023-0747"
-      - "pashov:team/md/Burve-security-review_2025-01-29.md:0:3:C-04"
-      - "code4rena:2021-04-marginswap-findings:0:0:H-01"
-      - "sherlock:2023-06-dodo-judging:0:2:H-3"
-
-  - id: SWP-14
-    name: Token order or swap direction mixed up (reserves, paths, positional arguments)
-    severity: high
-    root_cause: >
-      Code assumes getReserves()/price0Cumulative match the caller's token
-      argument order instead of the pair's sorted token0/token1, passes tokens
-      or amounts to a swap in reversed positions, picks the path for the wrong
-      side, or composes multi-hop quotes in the wrong pool order. Quotes,
-      min-outs and swaps are computed for the wrong direction.
-    preconditions:
-      - Two-token logic receives tokens in an arbitrary order or computes amounts per side.
-      - No sortTokens / token0() comparison maps reserves or paths to the intended token.
-    code_signals:
-      - "(uint r0, uint r1,) = pair.getReserves(); used as (reserveA, reserveB) for (tokenA, tokenB)"
-      - "_swap(RDNT, WETH, ...) inside swapWethToRdnt"
-      - "path1 used regardless of isAssetToken0"
-      - "pool.swap(nativeIn, foreignIn) called with arguments swapped"
-      - "registerPair(token0, token1) storing cumulative prices without checking pair.token0()"
-    questions:
-      - Wherever reserves or cumulative prices are read, is the mapping to tokens done via pair.token0() rather than argument order?
-      - For each swap helper, do the tokenIn/tokenOut and amount positions match the function name and the callee's signature?
-      - When the asset can be token0 or token1, are both cases handled for paths, deltas and zeroForOne?
-    invariant: >
-      Every reserve, amount and path used for a trade corresponds to the token
-      the code believes it does, regardless of address ordering.
-    false_positive_guards:
-      - The tokens are fixed at deployment and their address order is checked in the constructor.
-      - The code already sorts via UniswapV2Library.sortTokens / getReserves(factory, a, b) which returns in argument order.
-    exploit_scenario: >
-      A protocol computes minTokens = getAmountOut(cost, wethReserve,
-      tokenReserve) assuming reserve0 is WETH. For pairs where the token sorts
-      first, minTokens is computed on swapped reserves, becoming near-zero and
-      letting the purchase be sandwiched, or huge so every buy reverts.
-    poc_recipe:
-      - Deploy two tokens so that the protocol's assumed order is opposite to the sorted order (choose addresses or use vm.etch).
-      - Run the swap/quote path and compare against the correct quote computed with sorted reserves.
-      - Assert wrong output, wrong min-out, or revert depending on direction.
-    fix: >
-      Map reserves and deltas by comparing with pair.token0(); derive
-      zeroForOne and paths from the actual token identities; add tests for
-      both orderings.
-    protocol_types: [dex, vault, yield, launchpad, any]
-    examples:
-      - "pashov:team/md/Gacha-security-review_2025-01-27.md:0:0:C-01"
-      - "sherlock:2025-01-peapods-finance-judging:0:6:H-7"
-      - "pashov:team/md/Radiant-security-review.md:0:0:C-01"
-      - "pashov:team/md/GammaSwap-security-review_2024-12-30.md:0:1:H-01"
-      - "code4rena:2021-11-vader-findings:0:14:H-15"
-      - "code4rena:2021-11-vader-findings:0:15:H-16"
-      - "code4rena:2021-11-vader-findings:0:16:H-17"
-
-  - id: SWP-15
-    name: Hardcoded fee tier, router, route or pool-address derivation
-    severity: medium
-    root_cause: >
-      The integration assumes one Uniswap V3 fee tier for every pair, a fixed
-      router address or route per chain, an unchanged pair init-code hash, or
-      derives the pool address from the wrong contract. For other pairs,
-      chains or forks the pool does not exist or is illiquid, so swaps revert
-      or execute through a thin pool at a bad price.
-    preconditions:
-      - The protocol supports multiple tokens, chains or forks.
-      - Fee tier, router, route or init-code hash is a constant or single storage value.
-    code_signals:
-      - "uint24 constant POOL_FEE = 3000 used for all pairs / fee 10000 forced in a TWAP query"
-      - "address constant SWAP_ROUTER = 0x... in a contract deployed on several chains"
-      - "hex'...' init code hash in a forked UniswapV2Library.pairFor"
-      - "IUniswapV3Pool(nftManager.factory()) used as the pool"
-      - "hardcoded route SPELL -> MIM through a thin Sushi pair"
-    questions:
-      - For each pair the protocol can swap, does a pool exist at the configured fee tier, and is it the most liquid one?
-      - Is the router/factory address valid on every chain listed for deployment?
-      - If the AMM was forked or modified, is the init code hash recomputed from the deployed pair bytecode?
-      - Is the pool address derived from (token0, token1, fee) via the factory, not from an unrelated contract?
-    invariant: >
-      For every supported token pair and chain, the swap is routed to an
-      existing, intended pool.
-    false_positive_guards:
-      - The protocol only ever swaps one fixed pair on one chain, and that pool exists at the hardcoded tier.
-      - Fee tier / route is a per-pair admin-settable parameter validated against the factory.
-    exploit_scenario: >
-      A swapper uses fee 3000 for all pairs. A newly supported token has
-      liquidity only at 500; an attacker creates a near-empty 3000 pool, and
-      the protocol's swaps route through it at an attacker-set price (or
-      revert, freezing withdrawals).
-    poc_recipe:
-      - Fork the target chain; list a token whose liquid pool uses a different fee tier.
-      - Call the swap path and observe it hits a non-existent or illiquid pool.
-      - Assert revert (DoS) or a materially worse output than the liquid pool.
-    fix: >
-      Make fee tier, path and router per-pair (or per-call) parameters
-      validated against the factory; compute pool addresses from the factory
-      and correct init code hash.
-    protocol_types: [dex, vault, lending, yield, any]
-    examples:
-      - "pashov:team/md/TapiocaDAO-security-review.md:0:13:M-04"
-      - "sherlock:2025-01-peapods-finance-judging:0:36:M-30"
-      - "x23:x23:664:7:f-2023-0869-invalid-hardcoded-value"
-      - "code4rena:2022-11-redactedcartel-findings:0:10:M-05"
-      - "code4rena:2022-06-canto-findings:0:4:H-05"
-      - "pashov:team/md/Omo-security-review_2025-01-25.md:0:13:H-07"
-
-  - id: SWP-16
-    name: Router or pool interface misuse makes the swap path always revert
-    severity: medium
-    root_cause: >
-      The integration calls the DEX with parameters that do not match the
-      deployed contract: a struct without the deadline field the router
-      checks (defaults to 0, 'Transaction too old'), the wrong router method,
-      positional arguments in the wrong order, a missing approval, the wrong
-      Uniswap V4 settle variant, an exact-output amountInMaximum too low, or a
-      multi-hop exact-output path parser that never advances. Every call to
-      the path reverts, freezing funds or blocking liquidations and launches.
-    preconditions:
-      - A swap is on a critical path (withdraw, liquidate, launch, repay).
-      - The call's ABI or parameters differ from the deployed router/pool.
-    code_signals:
-      - "ExactInputSingleParams built without deadline (or with deadline commented out) against SwapRouter v1"
-      - "IPoolManagerOld(...).settle(currency) / testnet-only interface"
-      - "router.swapExactTokensForETH without prior approve"
-      - "path.skipToken() result not assigned"
-      - "amountInMaximum computed from a different value than the needed input"
-    questions:
-      - Does the struct/ABI used match the exact router deployed at the configured address (SwapRouter vs SwapRouter02, V4 PoolManager)?
-      - Is the router approved for the input amount before each call, including after allowance-consuming calls?
-      - Can every swap path the protocol depends on be executed successfully in a fork test?
-      - For exact-output multi-hop, is the path decoded and advanced correctly?
-    invariant: >
-      Every swap code path succeeds against the deployed DEX contracts under
-      normal market conditions.
-    false_positive_guards:
-      - A fork test exercising this exact call against the configured router exists and passes.
-      - The path is unreachable in production configuration.
-    exploit_scenario: >
-      finalize() snipes tokens with exactInputSingle but omits deadline; the
-      router's checkDeadline sees 0 and reverts, so the launch can never be
-      finalized and raised funds are stuck.
-    poc_recipe:
-      - Fork the deployment chain and point the protocol at the real router/pool.
-      - Execute the swap path with realistic inputs.
-      - Assert it reverts (Transaction too old, STF, wrong selector, settle mismatch).
-    fix: >
-      Use the interface of the deployed router, pass a valid deadline, approve
-      exactly before each swap, and cover every swap path with fork tests.
-    protocol_types: [launchpad, lending, bridge, dex, any]
-    examples:
-      - "shieldify:DaosLive-Security-Review.md:0:1:C-02"
-      - "x23:x23:1051:94:the-swapexactinputsinglehop-function-in-the-llido-library-consistently-fails"
-      - "x23:x23:1051:43:llido-swap-deadline-mismatch-causes-failures"
-      - "code4rena:2023-11-zetachain-findings:0:9:H-10"
-      - "code4rena:2022-06-connext-findings:0:22:M-17"
-      - "pashov:team/md/Bunni-security-review-October.md:0:4:H-02"
-      - "code4rena:2021-05-fairside-findings:0:9:M-02"
-      - "sherlock:2025-02-yieldoor-judging:0:16:M-10"
-
-  - id: SWP-17
-    name: Native ETH and WETH legs mishandled in swap routing
-    severity: high
-    root_cause: >
-      Swap routers that accept native ETH confuse ETH and WETH: they wrap all
-      ETH up front and later derive a native leg from address(this).balance
-      (now zero), forget to forward msg.value to the DEX, measure ETH deltas
-      with a baseline that already includes msg.value, forget to unwrap WETH
-      before sending ETH, or check the flash-loan repayment against the wrong
-      ETH amount. Funds get stuck, refunds are lost, or swaps revert.
-    preconditions:
-      - The function is payable or accepts a sentinel ETH address.
-      - Native and wrapped balances are tracked through address(this).balance or mixed wrapping logic.
-    code_signals:
-      - "originalETHBalance = address(this).balance taken inside a payable function"
-      - "batchSwap(...) without {value: msg.value} in a payable swap entry"
-      - "weth.deposit{value: msg.value}() then routeAmountIn = address(this).balance"
-      - "safeTransferETH(accumulatedFees) without weth.withdraw"
-      - "_ETH_ADDRESS_ / NATIVE sentinel handled in some branches only"
-    questions:
-      - In a payable function, does any balance snapshot already include msg.value?
-      - For each DEX call that may take native input, is msg.value forwarded, and is WETH unwrapped where native is expected?
-      - Where are ETH refunds computed, and do they reach the user?
-    invariant: >
-      All ETH sent by the user is either swapped or refunded, and no swap leg
-      receives a native amount different from what the route requires.
-    false_positive_guards:
-      - The contract only accepts WETH (non-payable) and never sends native ETH.
-      - Native and wrapped amounts are tracked in explicit variables, not via address(this).balance.
-    exploit_scenario: >
-      A swap-ETH-to-token function records originalETHBalance after receiving
-      msg.value; the 0x fill refunds some ETH, but ethDelta is computed as 0,
-      so the refund is never returned to the user and accumulates in the
-      contract.
-    poc_recipe:
-      - Call the payable swap path with msg.value and a route that refunds or uses part of the ETH.
-      - Record user ETH balance and contract ETH/WETH balances before and after.
-      - Assert stuck ETH/WETH in the contract or a zero-value native leg.
-    fix: >
-      Track native amounts explicitly, take balance snapshots minus msg.value,
-      forward msg.value to native-accepting calls, unwrap before native
-      transfers, and refund residual ETH.
-    protocol_types: [aggregator, dex, bridge, any]
-    examples:
-      - "x23:x23:1901:16:native-input-routed-as-zero-for-native-send-routes"
-      - "code4rena:2024-07-loopfi-findings:0:51:M-37"
-      - "code4rena:2021-10-tally-findings:0:1:H-02"
-      - "code4rena:2023-05-maia-findings:0:20:H-21"
-      - "sherlock:2024-05-napier-update-judging:0:7:M-6"
-
-  - id: SWP-18
-    name: Fixed slippage tolerance unsuitable or inverted (DoS or excess loss)
-    severity: medium
-    root_cause: >
-      Slippage tolerance is a hardcoded constant (99%, 2%, 95% of balances) or
-      implemented by inflating the amount paid instead of deflating the
-      amount received. In turbulent markets or depegs the fixed bound reverts
-      every withdrawal (funds frozen); in deep pools it gives away more than
-      necessary; inflating the payout lets users drain the pool via repeated
-      enter/exit.
-    preconditions:
-      - The tolerance is not configurable per call or by governance.
-      - The operation is necessary for users to exit, or the tolerance is applied to the protocol's outgoing amount.
-    code_signals:
-      - "require(received >= amount * 99 / 100) on a Curve stETH withdrawal"
-      - "_applySlippage(x) returns x + x * 2%"
-      - "addLiquidity(..., balA * 95 / 100, balB * 95 / 100, ...) on whole contract balances"
-      - "price.mul(100000 - slippage) used to compute how much the protocol sends"
-    questions:
-      - What happens to user exits if the market price of the underlying deviates beyond the constant tolerance?
-      - Is the tolerance applied to the user's received amount, or does it increase what the protocol pays?
-      - Can anyone unbalance the contract's holdings (donation) so a fixed-ratio min always reverts?
-    invariant: >
-      Users can always exit at the prevailing market price within a tolerance
-      they or governance choose, and slippage costs are never paid by the pool
-      to the user.
-    false_positive_guards:
-      - Governance can update the tolerance quickly and an alternative exit path exists.
-      - The pair is hard-pegged by design (redeemable 1:1) so deviation beyond the constant is impossible.
-    exploit_scenario: >
-      A vault withdraws stETH via Curve and requires 99% of the ETH amount.
-      stETH trades at 0.97; every withdrawal reverts and user funds are frozen
-      until the peg recovers.
-    poc_recipe:
-      - Fork at a block (or mock a pool) where the asset trades beyond the hardcoded tolerance.
-      - Call withdraw/exit and assert it reverts for all amounts.
-      - Alternatively, loop deposit/withdraw where the protocol overpays and assert pool balance decreases.
-    fix: >
-      Accept a user-supplied minimum (with a governance cap), apply tolerance
-      only to the user's received amount, and avoid ratios on raw contract
-      balances.
-    protocol_types: [vault, lending, yield, any]
-    examples:
-      - "code4rena:2022-05-sturdy-findings:0:0:H-01"
-      - "pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:9:M-01"
-      - "code4rena:2021-11-malt-findings:0:31:M-27"
-      - "pashov:solo/md/GMD-security-review.md:0:6:M-07"
-
-  - id: SWP-19
-    name: Untrusted caller chooses slippage or route for funds that are not theirs
-    severity: high
-    root_cause: >
-      A permissionless function swaps or bridges protocol funds or another
-      user's order, and the caller supplies the minAmount, path or intermediate
-      tokens. An attacker sets minAmount to 0 or routes through an
-      attacker-controlled intermediate token pool and sandwiches the trade,
-      capturing the value (distinct from a missing bound: the bound exists but
-      the wrong party controls it).
-    preconditions:
-      - The function is callable by anyone (keeper-style) and acts on assets the caller does not own.
-      - Slippage, path or intermediate tokens are function parameters.
-    code_signals:
-      - "function withdrawDonation(Currency c, uint256 _minAmount) external with minAmountLD: _minAmount"
-      - "execute_dca_order(uid, _uni_hop_path, ...) callable by anyone"
-      - "collectFees() public calling an internal swap with amountOutMin = 0"
-    questions:
-      - Who can call the function, and whose funds does the swap use?
-      - Which trade parameters (minOut, path, intermediate tokens, pool, fee tier) come from the caller?
-      - Are those parameters validated against an oracle bound or a whitelist of tokens/pools?
-    invariant: >
-      The execution quality of a trade on assets owned by A cannot be set by a
-      caller B != A below A's (or governance's) bound.
-    false_positive_guards:
-      - Caller-supplied slippage is clamped to an oracle-derived minimum or governance max deviation.
-      - Paths are restricted to whitelisted tokens/pools.
-    exploit_scenario: >
-      A DCA order's execution is permissionless and accepts a hop path. An
-      attacker creates MYTOKEN with thin pools, executes USDC -> MYTOKEN -> WETH
-      for the victim, extracts value in the intermediate hop, and the TWAP-based
-      min-out on the final token is still met within tolerance or bypassed.
-    poc_recipe:
-      - Set up a victim order or protocol balance awaiting a permissionless swap.
-      - As attacker, call the function with minOut = 0 or an attacker-controlled path, sandwiching it.
-      - Assert attacker profit and victim/protocol loss.
-    fix: >
-      Restrict who can execute, or fix the route on-chain/whitelist it, and
-      clamp caller-provided slippage to an oracle-derived minimum.
-    protocol_types: [dex, bridge, yield, order-execution]
-    examples:
-      - "pashov:team/md/LayerZeroZROClaim-security-review.md:0:2:H-01"
-      - "sherlock:2023-06-unstoppable-judging:0:6:H-7"
-      - "shieldify:Surge-Security-Review.md:0:0:H-01"
-
-  - id: SWP-20
-    name: Custom AMM swap-output math or split-route rounding wrong
-    severity: high
-    root_cause: >
-      In-house AMM or router math does not implement the intended invariant:
-      output computed as amountIn * reserveOut / reserveIn (ignoring price
-      impact), a formula that decreases for large inputs, addition instead of
-      multiplication when updating a product invariant, exponent applied to
-      the total instead of the ratio, amounts passed where shares are
-      expected, a V1-pool hop computed with the wrong formula, or split routes
-      that round each leg down and leave dust that breaks minReturn.
-    preconditions:
-      - The contract implements its own swap quote/invariant or multi-route splitting rather than delegating to an audited pool.
-    code_signals:
-      - "amountOut = amountIn * reserveOut / reserveIn (no + amountIn in denominator)"
-      - "numerator = x * X * Y; denominator = (x + X)^2"
-      - "_virtualBalanceProd = prod + ... (addition in an invariant update)"
-      - "_transfer(amountOut) where BentoBox shares are expected"
-      - "curAmount = total * weight / totalWeight for each split with no remainder handling"
-    questions:
-      - Does the swap formula match the reference implementation (Uniswap V2 getAmountOut, the forked pool's math) term by term?
-      - Is amountOut monotonic in amountIn and bounded by reserveOut?
-      - Are units consistent (amounts vs shares, scaled vs raw) at every transfer?
-      - In split routes, is the last leg given the remainder so the sum equals the input?
-    invariant: >
-      For any input, the computed output equals the reference invariant's
-      output (within rounding in the pool's favour) and is monotonic in input.
-    false_positive_guards:
-      - The deviation is intentional and documented (e.g. CLP model) and the protocol accepted it explicitly — still note economic impact.
-      - Rounding dust is swept to the user.
-    exploit_scenario: >
-      A lending platform values collateral swaps as amountIn * reserveOut /
-      reserveIn, overestimating outputs for large positions; a borrower
-      deposits a large amount of a thin-pool token and borrows against the
-      inflated value.
-    poc_recipe:
-      - Write a fuzz test comparing the contract's quote with a reference implementation over random reserves and inputs.
-      - Assert divergence beyond rounding and show a trade that extracts value (output > reference) or breaks monotonicity.
-    fix: >
-      Implement the reference formula exactly, add invariant/fuzz tests against
-      it, and give the remainder to the last split leg.
-    protocol_types: [dex, lending, aggregator]
-    examples:
-      - "x23:x23:794:12:c10-amm-price-formula-incorrect"
-      - "code4rena:2021-11-vader-findings:0:24:H-25"
-      - "code4rena:2022-10-traderjoe-findings:0:1:H-02"
-      - "pashov:team/md/Lucidly-security-review.md:0:2:C-03"
-      - "pashov:team/md/Lucidly-security-review.md:0:3:C-04"
-      - "x23:x23:1174:4:amountout-not-converted-to-shares"
-      - "sherlock:2022-11-dodo-judging:0:1:M-2"
-      - "sherlock:2024-01-napier-judging:0:12:M-9"
+    '
+  false_positive_guards:
+  - A fork test exercising this exact call against the configured router exists and passes.
+  - The path is unreachable in production configuration.
+  exploit_scenario: >
+    finalize() snipes tokens with exactInputSingle but omits deadline; the router's checkDeadline sees
+    0 and reverts, so the launch can never be finalized and raised funds are stuck.
+  poc_recipe:
+  - Fork the deployment chain and point the protocol at the real router/pool.
+  - Execute the swap path with realistic inputs.
+  - Assert it reverts (Transaction too old, STF, wrong selector, settle mismatch).
+  fix: >
+    Use the interface of the deployed router, pass a valid deadline, approve exactly before each swap,
+    and cover every swap path with fork tests.
+  protocol_types:
+  - launchpad
+  - lending
+  - bridge
+  - dex
+  - any
+  examples:
+  - shieldify:DaosLive-Security-Review.md:0:1:C-02
+  - x23:x23:1051:94:the-swapexactinputsinglehop-function-in-the-llido-library-consistently-fails
+  - x23:x23:1051:43:llido-swap-deadline-mismatch-causes-failures
+  - code4rena:2023-11-zetachain-findings:0:9:H-10
+  - code4rena:2022-06-connext-findings:0:22:M-17
+  - pashov:team/md/Bunni-security-review-October.md:0:4:H-02
+  - code4rena:2021-05-fairside-findings:0:9:M-02
+  - sherlock:2025-02-yieldoor-judging:0:16:M-10
+- id: SWP-17
+  name: Native ETH and WETH legs mishandled in swap routing
+  severity: high
+  root_cause: >
+    Swap routers that accept native ETH confuse ETH and WETH: they wrap all ETH up front and later derive
+    a native leg from address(this).balance (now zero), forget to forward msg.value to the DEX, measure
+    ETH deltas with a baseline that already includes msg.value, forget to unwrap WETH before sending ETH,
+    or check the flash-loan repayment against the wrong ETH amount. Funds get stuck, refunds are lost,
+    or swaps revert.
+  preconditions:
+  - The function is payable or accepts a sentinel ETH address.
+  - Native and wrapped balances are tracked through address(this).balance or mixed wrapping logic.
+  code_signals:
+  - originalETHBalance = address(this).balance taken inside a payable function
+  - 'batchSwap(...) without {value: msg.value} in a payable swap entry'
+  - 'weth.deposit{value: msg.value}() then routeAmountIn = address(this).balance'
+  - safeTransferETH(accumulatedFees) without weth.withdraw
+  - _ETH_ADDRESS_ / NATIVE sentinel handled in some branches only
+  questions:
+  - In a payable function, does any balance snapshot already include msg.value?
+  - >-
+    For each DEX call that may take native input, is msg.value forwarded, and is WETH unwrapped where
+    native is expected?
+  - Where are ETH refunds computed, and do they reach the user?
+  invariant: >
+    All ETH sent by the user is either swapped or refunded, and no swap leg receives a native amount different
+    from what the route requires.
+  false_positive_guards:
+  - The contract only accepts WETH (non-payable) and never sends native ETH.
+  - Native and wrapped amounts are tracked in explicit variables, not via address(this).balance.
+  exploit_scenario: >
+    A swap-ETH-to-token function records originalETHBalance after receiving msg.value; the 0x fill refunds
+    some ETH, but ethDelta is computed as 0, so the refund is never returned to the user and accumulates
+    in the contract.
+  poc_recipe:
+  - Call the payable swap path with msg.value and a route that refunds or uses part of the ETH.
+  - Record user ETH balance and contract ETH/WETH balances before and after.
+  - Assert stuck ETH/WETH in the contract or a zero-value native leg.
+  fix: >
+    Track native amounts explicitly, take balance snapshots minus msg.value, forward msg.value to native-accepting
+    calls, unwrap before native transfers, and refund residual ETH.
+  protocol_types:
+  - aggregator
+  - dex
+  - bridge
+  - any
+  examples:
+  - x23:x23:1901:16:native-input-routed-as-zero-for-native-send-routes
+  - code4rena:2024-07-loopfi-findings:0:51:M-37
+  - code4rena:2021-10-tally-findings:0:1:H-02
+  - code4rena:2023-05-maia-findings:0:20:H-21
+  - sherlock:2024-05-napier-update-judging:0:7:M-6
+- id: SWP-18
+  name: Fixed slippage tolerance unsuitable or inverted (DoS or excess loss)
+  severity: medium
+  root_cause: >
+    Slippage tolerance is a hardcoded constant (99%, 2%, 95% of balances) or implemented by inflating
+    the amount paid instead of deflating the amount received. In turbulent markets or depegs the fixed
+    bound reverts every withdrawal (funds frozen); in deep pools it gives away more than necessary; inflating
+    the payout lets users drain the pool via repeated enter/exit.
+  preconditions:
+  - The tolerance is not configurable per call or by governance.
+  - >-
+    The operation is necessary for users to exit, or the tolerance is applied to the protocol's outgoing
+    amount.
+  code_signals:
+  - require(received >= amount * 99 / 100) on a Curve stETH withdrawal
+  - _applySlippage(x) returns x + x * 2%
+  - addLiquidity(..., balA * 95 / 100, balB * 95 / 100, ...) on whole contract balances
+  - price.mul(100000 - slippage) used to compute how much the protocol sends
+  questions:
+  - >-
+    What happens to user exits if the market price of the underlying deviates beyond the constant tolerance?
+  - Is the tolerance applied to the user's received amount, or does it increase what the protocol pays?
+  - Can anyone unbalance the contract's holdings (donation) so a fixed-ratio min always reverts?
+  invariant: >
+    Users can always exit at the prevailing market price within a tolerance they or governance choose,
+    and slippage costs are never paid by the pool to the user.
+  false_positive_guards:
+  - Governance can update the tolerance quickly and an alternative exit path exists.
+  - The pair is hard-pegged by design (redeemable 1:1) so deviation beyond the constant is impossible.
+  exploit_scenario: >
+    A vault withdraws stETH via Curve and requires 99% of the ETH amount. stETH trades at 0.97; every
+    withdrawal reverts and user funds are frozen until the peg recovers.
+  poc_recipe:
+  - Fork at a block (or mock a pool) where the asset trades beyond the hardcoded tolerance.
+  - Call withdraw/exit and assert it reverts for all amounts.
+  - Alternatively, loop deposit/withdraw where the protocol overpays and assert pool balance decreases.
+  fix: >
+    Accept a user-supplied minimum (with a governance cap), apply tolerance only to the user's received
+    amount, and avoid ratios on raw contract balances.
+  protocol_types:
+  - vault
+  - lending
+  - yield
+  - any
+  examples:
+  - code4rena:2022-05-sturdy-findings:0:0:H-01
+  - pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:9:M-01
+  - code4rena:2021-11-malt-findings:0:31:M-27
+  - pashov:solo/md/GMD-security-review.md:0:6:M-07
+- id: SWP-19
+  name: Untrusted caller chooses slippage or route for funds that are not theirs
+  severity: high
+  root_cause: >
+    A permissionless function swaps or bridges protocol funds or another user's order, and the caller
+    supplies the minAmount, path or intermediate tokens. An attacker sets minAmount to 0 or routes through
+    an attacker-controlled intermediate token pool and sandwiches the trade, capturing the value (distinct
+    from a missing bound: the bound exists but the wrong party controls it).
+  preconditions:
+  - The function is callable by anyone (keeper-style) and acts on assets the caller does not own.
+  - Slippage, path or intermediate tokens are function parameters.
+  code_signals:
+  - 'function withdrawDonation(Currency c, uint256 _minAmount) external with minAmountLD: _minAmount'
+  - execute_dca_order(uid, _uni_hop_path, ...) callable by anyone
+  - collectFees() public calling an internal swap with amountOutMin = 0
+  - >-
+    issueWithSingleToken(…, componentWeightings[] from caller) that trades the set token's existing holdings
+    with minAmountOut = 0 through a spot-price adapter
+  questions:
+  - Who can call the function, and whose funds does the swap use?
+  - Which trade parameters (minOut, path, intermediate tokens, pool, fee tier) come from the caller?
+  - Are those parameters validated against an oracle bound or a whitelist of tokens/pools?
+  - >-
+    Can an issuance/redemption caller choose the weights or routes used to trade components the index
+    already holds, and does the trade have a minimum output tied to an oracle?
+  invariant: >
+    The execution quality of a trade on assets owned by A cannot be set by a caller B != A below A's (or
+    governance's) bound.
+  false_positive_guards:
+  - Caller-supplied slippage is clamped to an oracle-derived minimum or governance max deviation.
+  - Paths are restricted to whitelisted tokens/pools.
+  exploit_scenario: >
+    A DCA order's execution is permissionless and accepts a hop path. An attacker creates MYTOKEN with
+    thin pools, executes USDC -> MYTOKEN -> WETH for the victim, extracts value in the intermediate hop,
+    and the TWAP-based min-out on the final token is still met within tolerance or bypassed.
+  poc_recipe:
+  - Set up a victim order or protocol balance awaiting a permissionless swap.
+  - As attacker, call the function with minOut = 0 or an attacker-controlled path, sandwiching it.
+  - Assert attacker profit and victim/protocol loss.
+  fix: >
+    Restrict who can execute, or fix the route on-chain/whitelist it, and clamp caller-provided slippage
+    to an oracle-derived minimum.
+  protocol_types:
+  - dex
+  - bridge
+  - yield
+  - order-execution
+  examples:
+  - pashov:team/md/LayerZeroZROClaim-security-review.md:0:2:H-01
+  - sherlock:2023-06-unstoppable-judging:0:6:H-7
+  - shieldify:Surge-Security-Review.md:0:0:H-01
+  - defihacklabs:20260627:CookFinanceIssuance
+  incidents:
+  - uid: defihacklabs:20260627:CookFinanceIssuance
+    note: >-
+      Cook Finance let a one-unit issue request supply its own component weightings and sold the CKToken's
+      holdings through thin Pancake pools at zero minimum output, leaking ~$50K to the pool seeder.
+- id: SWP-20
+  name: Custom AMM swap-output math or split-route rounding wrong
+  severity: high
+  root_cause: >
+    In-house AMM or router math does not implement the intended invariant: output computed as amountIn
+    * reserveOut / reserveIn (ignoring price impact), a formula that decreases for large inputs, addition
+    instead of multiplication when updating a product invariant, exponent applied to the total instead
+    of the ratio, amounts passed where shares are expected, a V1-pool hop computed with the wrong formula,
+    or split routes that round each leg down and leave dust that breaks minReturn.
+  preconditions:
+  - >-
+    The contract implements its own swap quote/invariant or multi-route splitting rather than delegating
+    to an audited pool.
+  code_signals:
+  - amountOut = amountIn * reserveOut / reserveIn (no + amountIn in denominator)
+  - numerator = x * X * Y; denominator = (x + X)^2
+  - _virtualBalanceProd = prod + ... (addition in an invariant update)
+  - _transfer(amountOut) where BentoBox shares are expected
+  - curAmount = total * weight / totalWeight for each split with no remainder handling
+  - >-
+    Uniswap V4 custom-curve hook (beforeSwap returning BeforeSwapDelta) that prices with amountSpecified
+    net of fee but updates internal reserve0/reserve1 with the gross amountSpecified
+  - separate exact-in and exact-out code paths in the hook with different rounding/fee treatment
+  questions:
+  - >-
+    Does the swap formula match the reference implementation (Uniswap V2 getAmountOut, the forked pool's
+    math) term by term?
+  - Is amountOut monotonic in amountIn and bounded by reserveOut?
+  - Are units consistent (amounts vs shares, scaled vs raw) at every transfer?
+  - In split routes, is the last leg given the remainder so the sum equals the input?
+  - >-
+    For a custom-curve hook, does the reserve update use exactly the amounts that were settled with the
+    PoolManager (post-fee, same rounding) in both exact-in and exact-out branches?
+  - >-
+    Does an exact-in swap followed by an exact-out swap of the received amount leave the caller with positive
+    deltas in both currencies (fuzz: round trip must never be profitable)?
+  invariant: >
+    For any input, the computed output equals the reference invariant's output (within rounding in the
+    pool's favour) and is monotonic in input.
+  false_positive_guards:
+  - >-
+    The deviation is intentional and documented (e.g. CLP model) and the protocol accepted it explicitly
+    — still note economic impact.
+  - Rounding dust is swept to the user.
+  exploit_scenario: >
+    A lending platform values collateral swaps as amountIn * reserveOut / reserveIn, overestimating outputs
+    for large positions; a borrower deposits a large amount of a thin-pool token and borrows against the
+    inflated value.
+  poc_recipe:
+  - >-
+    Write a fuzz test comparing the contract's quote with a reference implementation over random reserves
+    and inputs.
+  - >-
+    Assert divergence beyond rounding and show a trade that extracts value (output > reference) or breaks
+    monotonicity.
+  fix: >
+    Implement the reference formula exactly, add invariant/fuzz tests against it, and give the remainder
+    to the last split leg.
+  protocol_types:
+  - dex
+  - lending
+  - aggregator
+  examples:
+  - x23:x23:794:12:c10-amm-price-formula-incorrect
+  - code4rena:2021-11-vader-findings:0:24:H-25
+  - code4rena:2022-10-traderjoe-findings:0:1:H-02
+  - pashov:team/md/Lucidly-security-review.md:0:2:C-03
+  - pashov:team/md/Lucidly-security-review.md:0:3:C-04
+  - x23:x23:1174:4:amountout-not-converted-to-shares
+  - sherlock:2022-11-dodo-judging:0:1:M-2
+  - sherlock:2024-01-napier-judging:0:12:M-9
+  - defihacklabs:20260328:VTSwapHook
+  incidents:
+  - uid: defihacklabs:20260328:VTSwapHook
+    note: >-
+      A custom-curve Uniswap V4 hook priced swaps on fee-adjusted amounts but updated its reserves with
+      gross amounts, so an exact-in/exact-out round trip left positive deltas in both currencies.

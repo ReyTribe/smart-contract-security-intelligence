@@ -1,0 +1,884 @@
+unresolved_sharpen: []
+new:
+- family: token-implementation
+  uids:
+  - defihacklabs:20260930:SKYDAO
+  - defihacklabs:20260825:FHToken
+  - defihacklabs:20260827:CashCowCoin
+  name: Fee-on-transfer token calls pair.sync() mid-sell before crediting the net, latching a stale reserve
+  severity: high
+  root_cause: 'A tax/reflection token''s _transfer treats a transfer into its AMM pair as a "sell" and, inside that
+    path, burns or moves tokens out of the pair''s OWN balance (to dead/treasury) and calls pair.sync() BEFORE the
+    seller''s net tokens are credited to the pair. sync() latches the pair''s stored reserve to the post-burn balance,
+    so the stored reserve sits far below the pair''s true balance after the incoming sell is credited. The AMM''s
+    constant-product/ getAmountOut math then prices subsequent trades against the stale reserve and overpays the
+    other side.
+
+    '
+  preconditions:
+  - A token hooks AMM "sell" transfers and, within the hook, burns/moves the pair's own token balance or a privileged
+    controller does so.
+  - pair.sync() (or an equivalent reserve refresh) is called before the seller's net amount is transferred into
+    the pair.
+  - The buy/sell path is permissionless (only a tax or an auto-flipped lock), and the paired asset (USDT/WBNB) has
+    real value to extract.
+  code_signals:
+  - '_transfer sell branch: _burn(pair, amount) or _basicTransfer(pair, dead/treasury, amount) followed by IUniswapV2Pair(pair).sync()
+    BEFORE super._transfer(from, pair, netAmount)'
+  - a controller function (controlburn / TreasuryRefilled / sellToken) gated to a controller but invoked from the
+    public sell path, burning pair balance + sync
+  - inSwap/swapping flag that skips the taxed branch, with a privileged burn-from-pair inside the window
+  invariant: 'A pair''s stored reserves must equal its real token balances at every point a swap can price against
+    them; no code path may sync reserves to a balance that excludes tokens already (or about to be) deposited by
+    the same operation.
+
+    '
+  questions:
+  - Does any token-transfer hook burn or move the pair's own balance and then call sync() before the current transfer's
+    amount is credited to the pair?
+  - Can a direct pair.swap() be executed while stored reserves are below the pair's true balance, passing the K
+    check cheaply?
+  - Is a 'controller-only' burn actually reachable through a permissionless buy/sell entry point?
+  false_positive_guards:
+  - sync() is only called after the net amount is credited, so stored reserves reflect the true post-transfer balance.
+  - The token cannot be burned out of the pair except by the pair's own burn()/skim() with correct accounting.
+  exploit_scenario: 'An attacker flash-borrows the quote asset, buys the token, then transfers the whole stack into
+    the pair. The sell path taxes/controls it, burns the pair''s token side to ~0 and syncs, then credits the net
+    sell. The pair''s real token balance now vastly exceeds its stored reserve, so a direct pair.swap() passes the
+    K check against the stale ~0 reserve and pays out almost the entire quote reserve.
+
+    '
+  poc_recipe:
+  - Fork before the attack; flash-borrow the quote asset (Moolah/Balancer, fee-free).
+  - Buy the token through the real router (handling the buy tax).
+  - Transfer the full token balance into the pair to trigger the sell-path burn + premature sync.
+  - Call pair.swap(reserveQuote-1, 0, attacker) directly against the stale reserve.
+  - Repay the flash loan and assert the pair's quote side is drained.
+  fix: 'Credit the seller''s net amount to the pair before any sync(); never burn or move the pair''s own balance
+    inside a transfer hook, or if unavoidable call skim()/sync() only after all balances are final and re-derive
+    reserves from the true post-operation balance.
+
+    '
+  protocol_types:
+  - token
+  - dex
+  examples:
+  - defihacklabs:20260930:SKYDAO
+  - defihacklabs:20260825:FHToken
+  - defihacklabs:20260827:CashCowCoin
+  batch: exploits-00
+- family: time-locks-vesting
+  uids:
+  - defihacklabs:20261014:UNCXSmartTokenVesting
+  name: Pooled vesting pays a share of the whole contract balance with a manipulable share denominator
+  severity: high
+  root_cause: 'A vesting manager pools every deposit of a token in one contract and tracks positions only by "shares".
+    release() pays releasableShares * IERC20(token).balanceOf(this) / totalTokenShares, so a position''s payout
+    scales with the full contract balance and inversely with the global share denominator. The denominator can be
+    driven below the shares actually backed by the pool (here release() debits totalTokenShares without reducing
+    the position''s depositedShares, and cancel() then debits the same shares a second time), and the balance can
+    be inflated by donating tokens, so the attacker''s own position over-withdraws other vesters'' backing tokens.
+
+    '
+  preconditions:
+  - Multiple users' deposits of a token share one contract balance, tracked by per-position shares against a global
+    totalShares denominator.
+  - Payout = shares * balanceOf(token) / totalShares, with no per-position isolation of backing.
+  - A path (double-debit between release/cancel, or a raw donation) lets the caller shrink totalShares or inflate
+    balanceOf relative to the shares it backs.
+  - Vesting creation/cancel/release are permissionless and a past-dated schedule is fully releasable immediately.
+  code_signals:
+  - amount = releasableShares * IERC20(token).balanceOf(address(this)) / _totalTokenShares[token]
+  - release() does _totalTokenShares[token] -= releasableShares but never reduces _depositedShares[id]
+  - cancel() computes sharesToRemove from _depositedShares ignoring schedule.released, then _totalTokenShares -=
+    sharesToRemove (second debit of the same shares)
+  - tranche end times accepted in the past so calculateVestedAmount == full immediately
+  invariant: 'The sum over all positions of (shares/totalShares * balance) must never exceed the token balance actually
+    attributable to those positions; shares removed from the global denominator must exactly equal shares removed
+    from the position, counted once.
+
+    '
+  questions:
+  - Does a position's payout read the whole contract balance and a global share denominator rather than its own
+    tracked deposit?
+  - When release() pays out, does it reduce BOTH the global totalShares and the position's depositedShares by the
+    same amount, or can one be debited twice?
+  - Can a caller shrink totalTokenShares (double-count) or inflate balanceOf (donation) between creating and releasing
+    their own position?
+  - Is a vesting whose tranches are already in the past 100% releasable in the same transaction it is created?
+  false_positive_guards:
+  - Each position's backing is escrowed/isolated per position rather than pooled, so one position's payout cannot
+    touch another's tokens.
+  - release() and cancel() both reduce depositedShares and totalShares consistently, so the denominator always equals
+    outstanding backed shares.
+  exploit_scenario: 'The attacker creates a "payout" vesting holding the target amount plus helper vestings, releases
+    the helpers (debiting totalShares while leaving depositedShares intact), tops them up and cancels them (double-debiting
+    the same shares), optionally donates spare tokens into the pool, then releases the payout vesting against the
+    now-corrupted denominator and inflated balance, over-withdrawing other vesters'' tokens.
+
+    '
+  poc_recipe:
+  - Fork at a timestamp just past the attacker's create tranches so each created vesting is fully vested.
+  - Flash-borrow the target token per asset.
+  - Create a payout vesting plus helper vestings; release the helpers to debit totalShares without touching depositedShares.
+  - Top up and cancel the helpers to double-debit the same shares; optionally donate spare token to the pool.
+  - release() the payout vesting against the corrupted denominator and assert it over-withdraws, then repay the
+    flash loan.
+  fix: 'Isolate each position''s backing (track amounts, not a pool-wide share ratio), and ensure every path that
+    removes shares reduces the position and the global total by the same amount exactly once; ignore raw balanceOf
+    (donations) in payout math.
+
+    '
+  protocol_types:
+  - vesting
+  - token
+  examples:
+  - defihacklabs:20261014:UNCXSmartTokenVesting
+  batch: exploits-00
+- family: price-manipulation-mev
+  uids:
+  - defihacklabs:20261002:GoldPesa
+  name: Uniswap v4 shared-unlock settlement nets a caller's open delta against a protocol credit
+  severity: high
+  root_cause: 'A Uniswap v4 hook rebalances protocol liquidity from inside beforeSwap by calling PositionManager.modifyLiquiditiesWithoutUnlock(BURN_POSITION
+    + TAKE_PAIR). modifyLiquiditiesWithoutUnlock does not open its own unlock - it runs inside whatever PoolManager
+    unlock is already open - and TAKE_PAIR only withdraws the PositionManager''s NET POSITIVE currency delta across
+    the entire shared unlock. The hook never verifies the PositionManager''s deltas are zero (fully settled) before
+    burning, so its burn credit is netted against any other open delta the attacker left in the same unlock, silently
+    paying off the attacker''s unsettled debt.
+
+    '
+  preconditions:
+  - A v4 hook performs internal liquidity ops via modifyLiquiditiesWithoutUnlock inside a swap hook, relying on
+    TAKE_PAIR/net-delta settlement.
+  - The hook does not assert the shared PositionManager delta is zero before its own operation.
+  - An attacker can open the PoolManager unlock themselves and place a MINT (or other) operation that leaves an
+    open negative delta before triggering the hook.
+  code_signals:
+  - modifyLiquiditiesWithoutUnlock(abi.encodePacked(BURN_POSITION, TAKE_PAIR), ...) called inside beforeSwap/afterSwap
+  - rebalance triggered permissionlessly by any swap once a timer elapses (block.timestamp - lastRebalance >= interval)
+  - no check that PoolManager/PositionManager currency deltas are settled (zero) before the internal burn/take
+  invariant: 'A protocol operation that settles via net currency deltas must isolate its own credit from any other
+    party''s open delta in the same unlock (assert deltas are zero, or open a dedicated unlock), so its credit cannot
+    pay off a third party''s debt.
+
+    '
+  questions:
+  - Does the hook's internal liquidity op settle on the net delta of a shared unlock the attacker also opened, rather
+    than its own isolated unlock?
+  - Before burning/taking, does the hook assert the PositionManager/PoolManager deltas are zero (fully settled)?
+  - Can an attacker leave a phantom negative delta (MINT without SETTLE) that the hook's burn credit then cancels?
+  false_positive_guards:
+  - The hook opens its own PoolManager.unlock, so its settlement is isolated from the caller's.
+  - The hook asserts all deltas are zero before and after its internal operation.
+  exploit_scenario: 'The attacker opens the unlock, mints a pure-single-currency position without settling (leaving
+    a negative delta), does swaps that trigger the hourly rebalance inside the same unlock; the hook''s BURN credit
+    is netted against the phantom debt (so TAKE_PAIR nets less to the hook), then the attacker burns their own position
+    and takes the freed currency straight out of the PoolManager because their debt was already paid off by the
+    rebalance.
+
+    '
+  poc_recipe:
+  - Fork before the attack; Morpho-flash-loan the quote asset for working capital.
+  - Inside one PoolManager.unlock, MINT a single-currency position WITHOUT SETTLE to leave a negative delta.
+  - Swap to push the tick and trigger the hook's timed rebalance in the same unlock.
+  - Burn your own position and TAKE_PAIR it out; assert the phantom debt was cancelled and you pulled the full amount.
+  - Unwind and repay the flash loan.
+  fix: 'Perform hook-internal liquidity operations inside a dedicated unlock, or require the PositionManager/PoolManager
+    deltas to be zero before and after the internal burn/take, so the hook''s credit cannot net against external
+    deltas.
+
+    '
+  protocol_types:
+  - dex
+  - amm-hook
+  examples:
+  - defihacklabs:20261002:GoldPesa
+  batch: exploits-00
+- family: governance
+  uids:
+  - defihacklabs:20260912:YamFinance
+  - defihacklabs:20260823:TermFinance
+  name: Governance capture of a dormant or low-participation DAO by acquiring the majority of a tiny active voting
+    supply
+  severity: high
+  root_cause: 'Governance passes on a fixed support/quorum threshold measured against the actively-participating
+    (delegated or wrapped) voting supply, which is tiny because almost no one delegates/wraps. A single actor who
+    acquires and arms a majority of that small active supply - by buying and self-delegating tokens, or by wrapping
+    shares into the governance token almost nobody wrapped - clears both the proposal threshold and the quorum alone,
+    with no opposition showing up, and can pass an arbitrary proposal that seizes admin/treasury control. This is
+    a legitimate vote won against a dormant electorate, not a flash-loan snapshot bug or a signer compromise.
+
+    '
+  preconditions:
+  - Passage requires only support > threshold and participation >= quorum, both against the active/delegated/wrapped
+    supply rather than total token supply.
+  - Active voting participation is very low (few delegators, tiny wrapped supply).
+  - Acquiring and arming voting power is permissionless and the stake need not be flash-borrowed (it can be held
+    across the voting/timelock cycle).
+  - A single-action proposal can hand over admin (setPendingAdmin / add malicious strategy / zero the timelock delay).
+  code_signals:
+  - quorumVotes()/proposalThreshold() denominated in votes cast or wrapped supply, not total supply snapshot
+  - state() = Defeated only if forVotes <= againstVotes || forVotes < quorum; no minimum turnout beyond quorum
+  - voting power requires an extra arming step (self-delegate / wrap shares into GovernanceWrappedERC20) that few
+    perform
+  - proposal action list that calls setPendingAdmin / setDelay(0) / add_strategy on the governed contracts
+  invariant: 'No single party''s independently-acquired stake should be able to both propose and pass a governance
+    action that transfers admin/treasury control; thresholds should be measured against total eligible supply and
+    resist low-turnout capture.
+
+    '
+  questions:
+  - Are quorum and pass thresholds measured against total token supply, or only against the small set that delegated/wrapped?
+  - How much active (delegated/wrapped) voting power actually exists, and what fraction can one buyer acquire for
+    how much capital?
+  - Can a single proposal, once passed, hand admin control or zero the timelock, with no further vote?
+  - Does arming voting power (delegate/wrap) gate participation so low that a lone actor dominates?
+  false_positive_guards:
+  - Quorum is a percentage of total supply (not just votes cast), so a dormant electorate makes proposals fail,
+    not pass.
+  - Admin/treasury actions require a separate, higher bar (supermajority, security council veto) beyond ordinary
+    passage.
+  exploit_scenario: 'The attacker buys ~3% of supply (or wraps ~1 share of a 0.05-token wrapped supply), self-delegates,
+    proposes a single setPendingAdmin/add-strategy action, votes it through alone against zero opposition, waits
+    out the timelock, executes, and drains the protocol''s treasury/vault.
+
+    '
+  poc_recipe:
+  - Fork after the attacker acquires the stake but before arming; confirm active/wrapped supply is tiny.
+  - Self-delegate or wrap shares into the governance token to arm majority voting power.
+  - Create the malicious single/multi-action proposal and cast the winning vote.
+  - Advance past the voting period and timelock, execute, and assert admin/treasury control transfers and funds
+    drain.
+  fix: 'Base quorum and thresholds on total eligible supply with a meaningful turnout floor, require a longer timelock
+    plus a veto/guardian for admin-transferring actions, and avoid governance designs where power is armed by a
+    step almost no holder performs.
+
+    '
+  protocol_types:
+  - governance
+  - dao
+  - vault
+  examples:
+  - defihacklabs:20260912:YamFinance
+  - defihacklabs:20260823:TermFinance
+  batch: exploits-00
+- family: token-implementation
+  uids:
+  - defihacklabs:20260909:OMNI404
+  name: ERC-404 dual ID/amount interpretation lets a tiny transfer amount be read as an NFT id and pay a full unit
+  severity: high
+  root_cause: 'An ERC-404 token''s transfer(to, valueOrId) branches on valueOrId <= maxTotalSupplyERC721: small
+    values are interpreted as an NFT id and move a FULL 1e18 ERC-20 unit (plus the NFT) regardless of the "value",
+    while large values are normal ERC-20 amounts. A Uniswap V3 exact-output swap settles by calling token.transfer(recipient,
+    amountOut); when amountOut is a tiny wei value within the id range, the token pays out a full unit (and NFT)
+    while the pool''s swap math only debits amountOut wei, so the attacker buys a whole unit for a couple of wei.
+
+    '
+  preconditions:
+  - An ERC-404 (or dual NFT/fungible) token overloads transfer(address,uint256) to mean either an id or an amount
+    based on a magnitude threshold.
+  - The id-path transfers a full fixed unit independent of the numeric argument.
+  - The token is paired in an AMM whose exact-output swaps call transfer with a small output amount that can fall
+    in the id range, and the pool can be made to own the low ids first.
+  code_signals:
+  - transfer(to, valueOrId) { if (valueOrId <= maxTotalSupplyERC721) { _transferERC20(sender,to,units); _transferERC721(sender,to,id);
+    } else { ...value transfer... } }
+  - id-path moves a hardcoded `units` (1e18) regardless of valueOrId
+  - token used as a Uniswap V3/V2 pool token where exact-output amounts can be <= the id threshold
+  invariant: 'The quantity of value moved by a token transfer must equal the numeric amount the counterparty (pool)
+    accounts for; a transfer must not pay a full unit for a sub-unit amount.
+
+    '
+  questions:
+  - Does transfer() interpret its uint argument as an id vs an amount by magnitude, and does the id path move a
+    full unit regardless of the number?
+  - Can an AMM exact-output swap produce an output amount small enough to be read as an id, so the token overpays
+    a full unit?
+  - Can the attacker arrange for the pool to own the low ids (e.g. via a flash of the fungible that mints fresh
+    NFTs) so the id-path ownership check passes?
+  false_positive_guards:
+  - The id namespace and the amount namespace cannot overlap (ids are tracked separately, not by a value threshold).
+  - Transfers into/out of the pool are routed through a dedicated ERC-20-only interface that never triggers the
+    id path.
+  exploit_scenario: 'The attacker flash-borrows the fungible to mint low-id NFTs to themselves, repays via id-path
+    transfers that leave the pool owning ids 1..N, then does tiny exact-output swaps of `id` wei each: the pool''s
+    transfer(attacker, id) hits the id path and pays a full 1e18 unit for ~2 wei, and the reclaimed units are dumped
+    back for real quote asset.
+
+    '
+  poc_recipe:
+  - Fork before the attack; flash-borrow the fungible token (Balancer/Uniswap V3 flash).
+  - Use the flash to mint/obtain low-id NFTs, then transfer them to the pool so it owns ids 1..N.
+  - For each pool-owned id, do an exact-output swap of `id` wei, receiving a full unit (+NFT) for a couple of wei.
+  - Sell the reclaimed units back to the pool for the quote asset; repay the flash loan.
+  fix: 'Do not disambiguate id vs amount by magnitude on a shared transfer signature; use separate id and value
+    namespaces or distinct functions, and never move a full unit for a sub-unit numeric argument.
+
+    '
+  protocol_types:
+  - token
+  - dex
+  - nft
+  examples:
+  - defihacklabs:20260909:OMNI404
+  batch: exploits-00
+- family: price-manipulation-mev
+  uids:
+  - defihacklabs:20261003:MALT
+  name: AMM invariant check counts protocol-injected funds as the caller's swap input
+  severity: high
+  root_cause: 'A custom UniswapV2-style pair runs a price-recovery routine inside swap(): when the pool is below
+    peg it pulls funds from a protocol treasury and deposits them into the pool, then checks its constant-product
+    invariant against the pool''s FINAL balances - which now include the treasury funds the recovery just injected.
+    The invariant never separates the asset the caller transferred in from the asset the recovery injected, so the
+    injected treasury funds are credited as if the caller had supplied them, letting the caller take a large output
+    for a negligible real input.
+
+    '
+  preconditions:
+  - A pair/swap runs an internal routine that moves protocol/treasury funds into the pool during the swap.
+  - The swap's invariant/K check is computed against final pool balances without distinguishing caller-supplied
+    input from protocol-injected funds.
+  - The recovery condition (below peg) is reachable permissionlessly (the attacker can push the pool below peg first).
+  code_signals:
+  - swap() records transferred-in amount and pre-swap reserves, then runs a recovery hook that transfers treasury
+    funds INTO the pair before the K check
+  - constant-product check reads the pair's current balances after the recovery injection
+  - a treasury/CapitalSource transfer into the pair triggered from inside swap() (e.g. via a throttle/controller
+    call)
+  invariant: 'A swap''s constant-product (or any input-accounting) check must credit only the assets the caller
+    actually transferred in; funds the protocol injects during the swap must not count toward the caller''s required
+    input.
+
+    '
+  questions:
+  - Does swap() (or a hook it calls) move protocol/treasury funds into the pool before the invariant is checked?
+  - Is the K/invariant check computed on final balances that include those injected funds, with no separation from
+    the caller's own input?
+  - Can the attacker force the triggering condition (push below peg) with ordinary swaps first?
+  false_positive_guards:
+  - The invariant is checked against the caller's transferred-in amount specifically (balance delta attributable
+    to the caller), not the pool's final balance.
+  - Recovery/treasury injections happen outside the swap's input accounting or in a separate transaction.
+  exploit_scenario: 'The attacker sells the token into the pair to push it below peg, transfers a negligible amount
+    of the quote asset in, and calls swap() for a large output; the recovery injects thousands of treasury tokens
+    into the pool, the invariant passes as if the attacker supplied them, and the pool releases the large output,
+    which the attacker arbitrages out; repeat.
+
+    '
+  poc_recipe:
+  - Fork before the attack; flash-borrow the quote asset.
+  - Buy the token elsewhere and dump it into the vulnerable pair to drive it below peg.
+  - Transfer a negligible quote amount into the pair and call swap() for a large token output (recovery injects
+    treasury funds).
+  - Sell the extracted tokens back on another venue; repeat, repay the flash loan, keep the difference.
+  fix: 'Compute the swap invariant against the caller''s actual transferred-in delta, not the pool''s post-injection
+    balance; perform any treasury rebalance outside the swap''s input accounting (separate call/tx) and re-sync
+    reserves correctly.
+
+    '
+  protocol_types:
+  - dex
+  - stablecoin
+  examples:
+  - defihacklabs:20261003:MALT
+  batch: exploits-00
+- family: token-implementation
+  uids:
+  - defihacklabs:20260716:CrowdRingCircle
+  - defihacklabs:20260628:AIDC
+  - defihacklabs:20260604:BYToken
+  - defihacklabs:20260606:BOSS
+  - defihacklabs:20260620:OLPC
+  - defihacklabs:20260604:ATM Token
+  - defihacklabs:20260616:DIP
+  - defihacklabs:20260803:AIC
+  - x23:x23:1624:16:repeated-forced-burns-from-the-liquidity-pool-deter-and-harm-lps
+  name: Token logic removes tokens from an AMM pair's balance outside a swap and syncs the reserve
+  severity: high
+  root_cause: 'The token''s transfer hook or a public helper (sell-destroy, auto-burn, deflation, accumulated burn,
+    balance decay) debits the token directly from the liquidity pair''s balance, or moves the pair''s balance in
+    a way the pair did not initiate, and then calls pair.sync() (or leaves it to a public sync/skim). The constant-product
+    invariant is enforced only inside swap(), so shrinking one reserve without removing the paired asset raises
+    the token''s price for free. Anyone who can trigger the burn, or control its size, can push the token reserve
+    close to zero and buy the whole quote-side reserve with dust.
+
+    '
+  preconditions:
+  - Token contract holds a reference to its DEX pair(s) (isDexPair, uniswapV2Pair) and can debit the pair's balance
+    in _transfer/_update or a separate function
+  - The debit is followed by IUniswapV2Pair(pair).sync(), or the pair exposes public sync()/skim()
+  - The size or timing of the debit is controlled by an unprivileged caller (sell size, accumulated counters, a
+    public trigger, a fee rate)
+  code_signals:
+  - super._update(pair, address(0), amount) / _burn(uniswapV2Pair, x) / _balances[pair] -= x inside a transfer hook
+  - IUniswapV2Pair(pair).sync() called from the token contract
+  - public/external triggerAutoBurn(), burnPair(), deflate(), rebase() that touches the pair balance
+  - sell branch (to == pair) that burns an amount derived from the transfer amount or an accumulated pendingBurn
+    counter from the pair
+  - balanceOf(pair) overridden or scaled by a mutable factor (decimals/rebase/decay value)
+  - token auto-swaps its own balance into the pair with amountOutMin = 0 on every sell
+  invariant: 'Outside the pair''s own swap/mint/burn, no code path may reduce the pair''s token balance (and reserve)
+    without removing a proportional amount of the paired asset; reserve0 * reserve1 must not drop between two swaps.
+
+    '
+  questions:
+  - Which functions in the token can decrease balanceOf(pair) without the pair calling transfer itself, and who
+    can call them?
+  - After a burn from the pair, is sync() called (by the token or publicly), and how small can the token reserve
+    become in one transaction?
+  - Is the burn amount bounded by something the caller cannot control (time-based cap, fraction of reserve, privileged
+    role), or can repeated sells / fresh addresses / accumulated counters scale it to ~100% of the reserve?
+  - Can a buyer first take most of the token reserve and then trigger a sell-side burn that removes the remainder?
+  - Do anti-whale or cooldown guards key only on the sender's fresh state so the trigger can be repeated from new
+    addresses?
+  false_positive_guards:
+  - Burn is taken from the seller's tokens (the transfer amount) before they reach the pair, not from the pair's
+    existing balance
+  - Pair debits are capped per period to a small fraction of the reserve and only callable by a trusted keeper,
+    and economics were analysed as acceptable LP dilution
+  - No sync() is reachable and the pair has no public skim/sync (non-V2 pool that recomputes from balances only
+    on swap with invariant check)
+  exploit_scenario: 'In CrowdRingCircle, any non-exempt transfer to the pair burned up to the transferred amount
+    straight out of the pair and called sync(); the attacker bought nearly all CRC, sold a small amount so the hook
+    burned the pair''s remaining CRC, then swapped dust CRC for ~$201K of the pair''s USDT. AIDC, BYToken (public
+    triggerAutoBurn), BOSS and OLPC used the same reserve collapse.
+
+    '
+  poc_recipe:
+  - Fork at a block where the pair has liquidity; record reserves and k
+  - Buy most of the token reserve, then trigger the token's burn-from-pair path (sell, public trigger, repeated
+    fresh-address sells)
+  - Assert reserve product dropped and the token reserve is near zero after sync()
+  - Swap a dust amount of token for the quote reserve and assert profit greater than capital spent
+  fix: 'Never debit the pair''s balance from token logic; take burns/fees from the sender''s amount. If deflation
+    of the pool is a design goal, remove liquidity through the pair (burn LP the protocol owns) so both sides shrink,
+    and rate-limit any keeper-triggered action.
+
+    '
+  protocol_types:
+  - token
+  - dex
+  - meme-token
+  batch: exploits-01
+- family: price-manipulation-mev
+  uids:
+  - defihacklabs:20260809:USM
+  - x23:x23:1468:3:lps-can-split-their-liquidity-withdrawal-to-get-more-tokens
+  name: Path-dependent mint/redeem pricing is not split-invariant
+  severity: high
+  root_cause: 'The amount paid for a redemption or withdrawal is computed from a curve that depends on state the
+    operation itself changes (average of current and post-trade price, a supply-dependent reward, a per-call shrink
+    factor), and the formula is not additive: executing amount X once pays less than executing X/n n times in a
+    row. Per-call state updates plus rounding toward the user compound the gap, so a user can split one large action
+    into many small ones and extract more than the curve''s integral, at the expense of remaining holders.
+
+    '
+  preconditions:
+  - Payout for a mint/redeem/withdraw is computed from a price that moves with the action (bonding curve, average
+    of start/end price, function of totalSupply or lpSupply)
+  - The approximation is not the exact integral of the price over the amount, or each call mutates a global factor
+  - No per-block snapshot, minimum size, or fee that outweighs the splitting gain
+  code_signals:
+  - price = (currentPrice + estimatedFinalPrice) / 2 then out = amount * price
+  - reward or payout = amount * f(totalSupply) where totalSupply is reduced by this same call
+  - adjShrinkFactor / bufferFactor updated on every redeem call
+  - loops in tests or docs that compare one large vs many small operations missing
+  invariant: 'For any n, executing an action of size X in one call must pay out at least as much as (i.e. no less
+    favourable to the protocol than) executing it as n consecutive calls summing to X: payout(X) >= sum(payout(X/n)).
+
+    '
+  questions:
+  - Does the payout formula use a price evaluated at a single point or an average instead of the exact integral
+    over the amount?
+  - Which global variables does each call update (supply, shrink factor, snapshot), and does splitting the same
+    total across calls in one block change the result?
+  - Is there a per-block snapshot or fee that removes the benefit of splitting, and does rounding favour the caller
+    on each slice?
+  false_positive_guards:
+  - Pricing is the closed-form integral of the curve (exact for any split) with rounding toward the protocol
+  - State used for pricing is snapshotted once per block/epoch and reused for all calls in that block
+  - A per-call fee demonstrably exceeds the maximum split gain
+  exploit_scenario: 'USM''s defund() priced FUM redemptions at the mean of the current and estimated final FUM price
+    and shrank an internal factor per call; the attacker flash-funded a large FUM position and redeemed it in 64
+    equal slices, receiving ~70.8 ETH more than it paid, with no oracle movement.
+
+    '
+  poc_recipe:
+  - Snapshot state; mint a large position and redeem it in one call, record payout
+  - Revert to snapshot; mint the same position and redeem it in n equal slices, record total payout
+  - Assert the split payout exceeds the single payout and exceeds the mint cost
+  fix: 'Price actions with the exact integral of the curve (or a formula proven additive), round against the user,
+    and snapshot supply-dependent inputs once per block; add a fuzz test that compares single vs split execution.
+
+    '
+  protocol_types:
+  - stablecoin
+  - bonding-curve
+  - amm
+  - yield
+  batch: exploits-01
+- family: signatures-and-proofs
+  uids:
+  - defihacklabs:20260622:Aztec Escape Hatch
+  - defihacklabs:20260617:Aztec V1
+  - x23:x23:2709:31:hnkl-32-unconstrained-calldatahash-allows-re-routing-funds
+  name: ZK circuit leaves a public input unconstrained that on-chain settlement relies on
+  severity: high
+  root_cause: 'A value is exposed as a public input of the proof (proof id, calldata hash, recipient, transaction
+    type, fee) but the circuit never constrains it to the witness it is supposed to describe. The verifier accepts
+    the proof for any value of that input, while the Solidity settlement code branches on it (whether to debit a
+    pending deposit, where to send funds, which external call to run). A prover sets the unconstrained input to
+    the value that skips the on-chain check while the constrained part of the proof still mints notes or authorises
+    a withdrawal.
+
+    '
+  preconditions:
+  - On-chain contract reads a field from the proof's public inputs and uses it for control flow or fund routing
+  - The corresponding circuit wire is created as public (public_witness / public input) without an equality or range
+    constraint tying it to the private logic
+  - Submission path (rollup, escape hatch, relayer) is reachable by an untrusted prover
+  code_signals:
+  - 'circuit: public_witness_ct(&composer, 0) / signal input X with no constraint referencing X'
+  - 'Solidity: if (proofId == 0 && (publicInput != 0 || publicOutput != 0)) { settle deposit } else { skip }'
+  - calldataHash / externalActionHash present in public inputs but not recomputed on-chain from the executed calldata
+  - escapeHatch / processRollup / transact entry points callable by anyone
+  invariant: 'Every public input that Solidity uses for control flow or value routing is either fully constrained
+    by the circuit to the proven statement or recomputed and checked on-chain from the data actually executed; value
+    minted in the shielded pool equals value debited on L1.
+
+    '
+  questions:
+  - For each public input the settlement contract reads, which circuit constraint binds it to the private witness,
+    and is it covered by a negative test?
+  - Does any on-chain branch skip a deposit debit, signature check or recipient check based on a public input the
+    prover chooses?
+  - Is a hash of the external calldata/recipient recomputed on-chain and compared with the proven hash, rather than
+    trusted from the proof?
+  false_positive_guards:
+  - The input is recomputed on-chain from executed calldata and compared to the proof's value
+  - The circuit asserts the input equals a constant or a constrained witness (and an audit of the circuit confirms
+    the constraint is emitted)
+  exploit_scenario: 'Aztec''s escape-hatch circuit published the inner proof_id as a public witness without constraining
+    it; a prover published proof_id = 1 for a join-split with a 150,000 DAI public input, so RollupProcessor skipped
+    the pending-deposit debit (it only settles proofId == 0) and the unbacked note was later withdrawn.
+
+    '
+  poc_recipe:
+  - Build a proof whose constrained statement mints a note funded by a public input but set the unconstrained public
+    field to the value that bypasses settlement
+  - Submit through the permissionless path and assert the verifier accepts it while no L1 deposit is debited
+  - Spend the forged note in a withdrawal proof and assert real tokens leave the contract
+  fix: 'Constrain every public input in the circuit (add explicit equality/range gates and tests that mutate each
+    public input and expect verification failure), and recompute on-chain any value the contract acts on (calldata
+    hash, recipient, proof type) instead of trusting it.
+
+    '
+  protocol_types:
+  - zk-rollup
+  - privacy-pool
+  - bridge
+  batch: exploits-01
+- family: time-locks-vesting
+  uids:
+  - defihacklabs:20260525:WUSD.fi
+  name: Incentive eligibility and vesting clock driven by state the claimant controls (current balance, own volume)
+  severity: high
+  root_cause: 'A reward or emission is granted whenever the caller''s current balance of the reward token is below
+    a cap and the action size passes a threshold, with no per-identity claim ledger; and the vesting of that reward
+    advances by a global epoch counter that is incremented by user activity (cumulative deposit/wrap volume) rather
+    than wall-clock time. Fresh addresses always qualify, and the claimant can drive the vesting clock to completion
+    by cycling its own capital, minting and vesting the whole emission in one transaction.
+
+    '
+  preconditions:
+  - Reward eligibility check reads only balanceOf(msg.sender) (or other state a fresh address trivially satisfies)
+  - No record of addresses or capital that already claimed; principal is returned on exit
+  - Vesting progress measured in epochs advanced by volume the same actor can generate (wrap/unwrap, deposit/withdraw
+    cycles)
+  code_signals:
+  - if (amount >= MIN && rewardToken.balanceOf(msg.sender) < MAX) rewardToken.mint(msg.sender, ...)
+  - epoch += 1 every EPOCH units of cumulative deposits; vested = f(currentEpoch - userEpoch)
+  - soulbound / creditless reward balance that converts to transferable on unwrap/withdraw
+  - wrap()/unwrap() or deposit()/withdraw() with fee much smaller than the reward value
+  invariant: 'Total rewards minted per unit of capital-time must be bounded independently of how many addresses
+    the capital is split across, and vesting must require elapsed wall-clock time that a single actor cannot accelerate.
+
+    '
+  questions:
+  - What stops a brand-new address that just received capital from qualifying for the full reward, and is there
+    any per-address or per-capital claimed ledger?
+  - Is the vesting clock measured in time, or in a counter that deposits/wraps by the same user can advance within
+    one transaction?
+  - Can the same capital be deposited, rewarded, withdrawn and redeposited from another address in one transaction,
+    and does the reward exceed the round-trip fee?
+  false_positive_guards:
+  - Reward is accrued over time on staked balance (reward-per-token-second) so splitting capital across addresses
+    yields no extra
+  - Vesting uses block.timestamp with a minimum duration and principal is locked for that duration
+  exploit_scenario: 'WUSD.wrap() minted ~2 GLOVE to any wrapper holding under 2 GLOVE, and GLOVE vested by global
+    epochs advanced per 100,000 WUSD wrapped; the attacker flash-funded 80 fresh helpers per tx, pumped extra wrap
+    cycles to advance 100 epochs, unwrapped to fully vest and dumped ~$200K of GLOVE into Uniswap pools.
+
+    '
+  poc_recipe:
+  - Flash-fund N fresh contracts, have each perform the minimum qualifying action and record the reward minted
+  - Cycle deposit/withdraw with the same capital until the vesting counter completes
+  - Exit each helper and assert transferable rewards minted greatly exceed fees paid while principal is fully recovered
+  fix: 'Accrue incentives on capital-time (stake duration), lock principal for the vesting period, track claims
+    per account and cap per-epoch emissions, and drive vesting by timestamps rather than by user-generated volume.
+
+    '
+  protocol_types:
+  - stablecoin
+  - yield
+  - incentives
+  batch: exploits-01
+- family: vault-share-accounting
+  uids:
+  - defihacklabs:20260706:SummerFi
+  name: Meta-vault NAV sums live strategy valuations that accept donations of mispriced receipt tokens
+  severity: high
+  root_cause: 'An aggregator vault computes NAV as the live sum of each strategy adapter''s totalAssets(), which
+    reads balanceOf of a third-party vault share (or receipt token) and converts it with that vault''s own exchange
+    rate. The third-party vault counts depegged or illiquid collateral at par, so its shares can be bought on the
+    market below their counted value; and the adapter counts shares sent to it directly. An attacker takes a dominant
+    position at the honest NAV, donates cheaply acquired shares into an (often empty) adapter to inflate NAV, and
+    redeems at the inflated price against assets of the other LPs.
+
+    '
+  preconditions:
+  - Vault NAV is computed on every deposit/redeem from strategy adapters' live totalAssets() with no smoothing,
+    cap or deviation check
+  - An adapter values a token by balanceOf(this) (donatable) and by an external vault's convertToAssets
+  - The external vault's share price can diverge from its market price (depegged collateral counted at par, illiquid
+    assets)
+  - Redemptions can be served immediately from liquid strategies
+  code_signals:
+  - totalAssets() { for (arks) total += ark.totalAssets(); }
+  - ark.totalAssets() returns IERC4626(vault).convertToAssets(IERC20(vault).balanceOf(address(this)))
+  - strategy with zero allocation still included in NAV and able to receive tokens
+  - no maxDeviation / NAV-change limit between deposit and redeem in the same block
+  invariant: 'A direct transfer of tokens to any strategy, or a third-party vault''s mispricing, must not change
+    the value redeemable per share of existing holders within a transaction; NAV used for share conversion must
+    be backed by assets realisable at that value.
+
+    '
+  questions:
+  - Does any strategy's totalAssets() read balanceOf(this) so that direct transfers increase fleet NAV without minting
+    shares?
+  - How does each strategy value its receipt token, and what happens to NAV if the underlying vault's collateral
+    depegs but it still reports par?
+  - Can a user deposit, change NAV, and redeem in one transaction, and is there a per-block NAV change limit or
+    redemption delay?
+  false_positive_guards:
+  - Strategies track deposited principal internally (not balanceOf) and only update value via keeper harvests with
+    deviation bounds
+  - Deposits and redemptions settle through an async queue at a NAV computed after a delay
+  exploit_scenario: 'SummerFi''s FleetCommander summed ark totalAssets(); one empty ark followed Silo vgUSDC, which
+    counted depegged xUSD at par. The attacker bought vgUSDC cheaply via xUSD, took a dominant fleet position, donated
+    the vgUSDC to the empty ark to inflate NAV and redeemed ~$6M.
+
+    '
+  poc_recipe:
+  - Fork; deposit into the meta-vault and record share price
+  - Acquire the mispriced receipt token below its reported value and transfer it directly to a strategy adapter
+  - Assert NAV and share price jumped, redeem, and assert redeemed value exceeds deposit plus donation cost
+  fix: 'Track strategy principal internally instead of balanceOf, value receipt tokens with market-aware oracles
+    or haircut caps, bound NAV changes per block, and use delayed or queued redemptions for strategies holding illiquid
+    or depeg-prone assets.
+
+    '
+  protocol_types:
+  - yield-aggregator
+  - vault
+  - erc4626
+  batch: exploits-01
+- family: token-implementation
+  uids:
+  - defihacklabs:20260428:JUDAO
+  - defihacklabs:20260323:BCE
+  - defihacklabs:20260216:XDKRecycle
+  - defihacklabs:20260327:EST Token
+  - defihacklabs:20260112:MTToken
+  name: Token transfer logic removes tokens from its own AMM pair and syncs, letting anyone collapse the pair reserve
+  severity: high
+  root_cause: 'A fee-on-transfer / deflationary token contains side logic that debits the liquidity pair''s balance
+    directly (burn-from-pair, ''recycle'', scheduled destruction, fee distribution that targets the pair, mining
+    credit) and then calls pair.sync(), or leaves the balance so that a later sync/skim adopts it. The pair''s reserve
+    of the token drops without any token being paid in, so the price of the token in the pair jumps and the attacker
+    sells a pre-bought balance (or swaps directly against the collapsed reserve) to take the quote-asset side of
+    the pool. The trigger is usually reachable by any seller or even by a zero-value transfer.
+
+    '
+  preconditions:
+  - The token's _transfer/_update has branches keyed on from == pair / to == pair (sell/buy detection).
+  - Some branch calls _burn(pair, x), _transfer(pair, dead/contract, x), or adjusts balances[pair], and then IUniswapV2Pair(pair).sync(),
+    or the amount is deferred (scheduledDestruction / recycle window) and executed by a later ordinary transfer.
+  - The amount removed scales with attacker-controllable volume (sell size, accumulated counter, fee percentages)
+    and is not capped by a small fraction of reserves.
+  code_signals:
+  - _burn(uniswapV2Pair, amount) or super._transfer(pair, address(0xdead), amount) inside _transfer followed by
+    IUniswapV2Pair(pair).sync()
+  - scheduledDestruction / pendingBurn += sellAmount on sell; later transfer burns it from pair
+  - recycle() / thisRecycleBalance / recycleColdTime moving tokens out of the pair
+  - isBurnPair, sync(true), mining credit tOwnedU recorded on buy and paid from pair on sell
+  - fee split loop over shares[] without require(sum(shares) <= 100) where one recipient may be the pair
+  - deferred burn executed by any ordinary or zero-value transfer (no minimum amount, no caller restriction)
+  invariant: 'The pair''s balance of the token changes only through swaps, mints and burns of the pair itself (or
+    by token transfers that strictly add to it); the token contract never decreases the pair''s balance and reserve-based
+    price can only move by trading against the curve.
+
+    '
+  questions:
+  - Does any path in _transfer/_update decrease balances[pair] or move tokens out of the pair address, and who can
+    trigger that path (any sell, any transfer, a public function)?
+  - Is pair.sync() called by the token after modifying the pair's balance, or is there a deferred amount that a
+    later transfer executes?
+  - What is the maximum fraction of the pair's reserve one transaction can remove (accumulate across several flash-swap
+    sells before triggering)?
+  - If fees are split by a percentage array, can the shares sum above 100% so the sender (possibly the pair) is
+    debited more than the transfer amount?
+  - After the reserve is collapsed, can an attacker holding tokens bought earlier sell them for most of the quote
+    asset?
+  false_positive_guards:
+  - Burns are taken from the seller's amount (tokens in flight) before they reach the pair, never from the pair's
+    existing balance.
+  - The removed amount is capped to a tiny fraction of reserves per block and the logic is only callable by a timelocked
+    owner (still centralization risk, but not permissionless).
+  exploit_scenario: A token's sell/transfer logic burns or moves tokens out of its AMM pair and calls sync, so an
+    attacker holding tokens can trigger it, collapse the pair's token reserve and sell into the distorted reserves
+    for most of the quote asset.
+  poc_recipe:
+  - Fork before the incident and record the pair reserves and the token's burn/recycle state variables.
+  - Acquire a token balance, then trigger the pair-debiting path and assert the pair's token reserve fell without
+    any swap paying in.
+  - Assert that selling the held balance afterwards returns more quote asset than the cost of acquiring it (invariant
+    violation test).
+  fix: 'Never modify the pair''s balance from inside the token: apply burns and fees to the amount being transferred
+    (before it is credited to the recipient), remove sync() calls from token code, and bound fee share arrays so
+    they sum to at most 100%. If a buy-back/burn mechanism is required, buy tokens through the router with protocol
+    funds instead of deleting them from the pool.
+
+    '
+  protocol_types:
+  - token
+  - dex
+  - meme-token
+  - bsc-tax-token
+  batch: exploits-02
+- family: gaming-randomness
+  uids:
+  - defihacklabs:20260319:ATMBlindBox
+  - x23:x23:2019:5:gu-06-potential-for-manipulating-randomness
+  - x23:x23:449:1:limitation-of-blockhash
+  name: Settlement timing chosen by the player lets an expired future-blockhash fall back to predictable entropy
+  severity: high
+  root_cause: 'A bet, mint or loot box commits to a future block (blockhash(betBlock + k)) but the reveal/settle
+    call is made by the player at a time of his choosing. blockhash returns 0 for blocks older than 256, and the
+    contract then either uses a fallback (keccak(prevrandao, id, timestamp)), accepts the zero hash, or lets the
+    user recommit. Because the player decides when to settle, he waits until the committed hash expires and submits
+    the settlement only in a block where the fallback entropy (all of which is known to the block builder/searcher,
+    or predictable a block ahead) yields a win, or keeps recommitting until a favourable outcome.
+
+    '
+  preconditions:
+  - Outcome derived from blockhash of a block after the commitment.
+  - Settlement/reveal is callable by the player (or anyone) with no deadline that voids the bet.
+  - Expired or zero blockhash is handled by a fallback source, by accepting 0, or by a free recommit.
+  code_signals:
+  - 'blockhash(bet.blockNumber + 2) == 0 ? keccak256(abi.encodePacked(block.prevrandao, betId, block.timestamp))
+    : ...'
+  - settle(betId) / reveal(id) / callback() external without require(block.number <= bet.block + 256)
+  - recommit() resetting the target block without counting attempts or charging
+  - randomness from block.prevrandao, block.timestamp, msg.sender, betId only
+  invariant: 'The outcome of a committed bet is fixed by entropy unknown at commit time and cannot be influenced
+    or re-rolled by choosing when (or whether) to settle; a bet whose entropy is unavailable is voided in the house''s
+    favour or refunded, never re-randomised with caller-observable inputs.
+
+    '
+  questions:
+  - 'What happens if settle/reveal is called more than 256 blocks after the committed block: revert, refund, loss,
+    or fallback entropy?'
+  - Is every input of the fallback/primary entropy known or controllable by the caller (or a builder) at the time
+    he submits the settlement transaction?
+  - Can the player simulate the outcome (eth_call / revert-on-loss contract) and only submit when winning, or retry
+    by recommitting?
+  - Who is allowed to settle, and is there an incentive or keeper that settles before expiry?
+  false_positive_guards:
+  - Randomness comes from Chainlink VRF / Pyth Entropy with request ids bound to the bet and fulfilment not controllable
+    by the player.
+  - Settlement after the 256-block window treats the bet as lost (or refunded minus fee) and cannot be re-rolled.
+  exploit_scenario: Because the player chooses when to settle, he waits until the committed blockhash expires and
+    settles only when the predictable fallback entropy gives a win.
+  poc_recipe:
+  - Place a bet and advance more than 256 blocks so the committed blockhash returns zero.
+  - Assert that settlement after expiry reverts or voids the bet; if it instead uses fallback entropy, show the
+    outcome is computable before submission.
+  fix: 'Use VRF/commit-reveal with a house secret, require settlement within 256 blocks and treat expired bets as
+    lost/refunded, never fall back to block-derived entropy, and forbid revert-on-loss by settling in a transaction
+    the player cannot condition (keeper settlement or revealing in the same call that pays out to a non-contract
+    escrow).
+
+    '
+  protocol_types:
+  - gaming
+  - lottery
+  - nft-mint
+  - loot-box
+  batch: exploits-02
+- family: lending-borrowing
+  uids:
+  - defihacklabs:20260324:Univ3CollateralToken
+  - code4rena:2024-04-dyad-findings:0:0:H-01
+  name: One collateral deposit credited to several positions (collateral keyed by owner or registered in multiple
+    vaults)
+  severity: high
+  root_cause: 'The collateral wrapper or manager attributes deposited collateral to an owner-level key (minter,
+    account owner, NFT id registered in two vault types) while borrowing power is computed per position/vault. Every
+    position that resolves to the same key sees the full collateral, so one deposit backs N independent borrows.
+    Variants: balanceOf(vaultId) looks up the vault''s minter and sums all positions deposited by that minter; the
+    same asset vault is licensed both as a normal vault and as a special vault, so it is counted twice in the collateral
+    ratio.
+
+    '
+  preconditions:
+  - A user can own many positions/vaults (cheap to create).
+  - Collateral value for a position is computed by a function whose lookup key is shared across positions (owner,
+    minter, tokenId) or the same vault can be added to two collateral lists.
+  - Borrowing from one position does not reduce the collateral seen by sibling positions.
+  code_signals:
+  - balanceOf(vaultId) { address minter = vaultController.vaultMinter(vaultId); for (positions of minter) total
+    += value; }
+  - collateral mapping keyed by msg.sender/owner while debt mapping keyed by vaultId/positionId
+  - same vault address added via both KerosineManager.add and VaultLicenser.add; getTotalValue iterates both lists
+  - deposit(tokenId, vaultId) where vaultId is not stored with the deposit
+  invariant: 'Sum over positions of the collateral value credited to each position is less than or equal to the
+    total collateral actually deposited; each unit of collateral is attributed to exactly one debt position.
+
+    '
+  questions:
+  - For the function that returns a position's collateral value, what is the lookup key, and can two different positions
+    resolve to the same key?
+  - If I open N vaults and deposit once, what does vaultBorrowingPower return for each of them?
+  - Can the same collateral asset/vault be registered in more than one collateral list for the same position?
+  - When one position borrows, is the shared collateral locked or reduced for the others?
+  false_positive_guards:
+  - Deposits are stored per (vaultId, tokenId) and balanceOf(vaultId) reads only that mapping.
+  - Registration functions reject a vault already present in any other collateral list.
+  exploit_scenario: Collateral value is resolved through an owner-level key, so one deposit is counted for every
+    position the owner opens and backs multiple independent borrows.
+  poc_recipe:
+  - Open several positions from one account and deposit collateral into only one.
+  - Assert each sibling position's reported collateral/borrowing power is zero; a non-zero value demonstrates the
+    bug, and borrowing from each shows total debt exceeding deposited collateral times LTV.
+  fix: 'Key collateral by the position that holds it (store vaultId with each deposit), compute value only from
+    that position''s own deposits, and enforce that a collateral source can be registered in exactly one list.
+
+    '
+  protocol_types:
+  - lending
+  - cdp
+  - stablecoin
+  batch: exploits-02

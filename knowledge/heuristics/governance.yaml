@@ -1,997 +1,1079 @@
 family: governance
 version: 1
 summary: >
-  Bugs in on-chain decision making: how voting power is created, snapshotted,
-  delegated and counted; how quorum and pass thresholds are derived; how
-  proposals move through create/vote/queue/execute/cancel/veto; how
-  timelocks constrain execution; and how vote-escrow (ve) locks and gauge
-  votes turn locked tokens into decaying weight. The recurring failure is
-  that one unit of economic stake is counted more than once (transfers,
-  delegation, duplicates, stale checkpoints), counted at the wrong moment
-  (current balance instead of a snapshot), or that a lifecycle transition
-  is reachable from a state it should not be.
+  Bugs in on-chain decision making: how voting power is created, snapshotted, delegated and counted; how
+  quorum and pass thresholds are derived; how proposals move through create/vote/queue/execute/cancel/veto;
+  how timelocks constrain execution; and how vote-escrow (ve) locks and gauge votes turn locked tokens
+  into decaying weight. The recurring failure is that one unit of economic stake is counted more than
+  once (transfers, delegation, duplicates, stale checkpoints), counted at the wrong moment (current balance
+  instead of a snapshot), or that a lifecycle transition is reachable from a state it should not be.
 specialist_brief: >
-  Start by building a power map: every source of voting power (token
-  balance, ERC20Votes/ERC721Votes checkpoints, staked balance, ve lock
-  bias/slope, delegated NFTs, community/bonus power) and every reader of it
-  (castVote, propose threshold, quorum, veto, gauge vote, reward/bribe
-  weighting). For each reader write down WHICH timestamp/block the power is
-  read at (current, proposal snapshot, previous block) and whether the same
-  stake can reach a second reader after a transfer, withdraw, delegate,
-  split/merge or same-block checkpoint. Then draw the proposal state
-  machine: list each state and every function that moves between states,
-  and check each function's precondition on the current state (executed,
-  canceled, vetoed, expired, queued). Check that quorum/threshold
-  denominators are snapshotted at the same moment as votes and exclude
-  unvotable supply. For ve systems, re-derive bias/slope bookkeeping across
-  create/increase/extend/split/merge/withdraw/expiry and week rounding; for
-  gauges, check that weights are removed when a gauge is killed, a vote is
-  reset, or a lock decays. Finally, check the timelock: who can change
-  delay/admin, whether execution verifies queued state, and whether a
-  proposal can call the governor/timelock itself to escape safeguards.
-  Ignore pure centralization remarks (a trusted vetoer or admin exists)
-  unless the code lets an untrusted party reach the power.
+  Start by building a power map: every source of voting power (token balance, ERC20Votes/ERC721Votes checkpoints,
+  staked balance, ve lock bias/slope, delegated NFTs, community/bonus power) and every reader of it (castVote,
+  propose threshold, quorum, veto, gauge vote, reward/bribe weighting). For each reader write down WHICH
+  timestamp/block the power is read at (current, proposal snapshot, previous block) and whether the same
+  stake can reach a second reader after a transfer, withdraw, delegate, split/merge or same-block checkpoint.
+  Then draw the proposal state machine: list each state and every function that moves between states,
+  and check each function's precondition on the current state (executed, canceled, vetoed, expired, queued).
+  Check that quorum/threshold denominators are snapshotted at the same moment as votes and exclude unvotable
+  supply. For ve systems, re-derive bias/slope bookkeeping across create/increase/extend/split/merge/withdraw/expiry
+  and week rounding; for gauges, check that weights are removed when a gauge is killed, a vote is reset,
+  or a lock decays. Finally, check the timelock: who can change delay/admin, whether execution verifies
+  queued state, and whether a proposal can call the governor/timelock itself to escape safeguards. Ignore
+  pure centralization remarks (a trusted vetoer or admin exists) unless the code lets an untrusted party
+  reach the power.
 triggers:
-  - "castVote / castVoteBySig / _countVote"
-  - "getVotes / getPastVotes / getPriorVotes / getPastTotalSupply"
-  - "delegate( / delegateBySig / _moveDelegates / _moveDelegateVotes"
-  - "ERC20Votes / ERC721Votes / Checkpoints / numCheckpoints"
-  - "propose( / queue( / execute( / cancel( / veto("
-  - "quorum( / quorumVotes / proposalThreshold / passThresholdBps"
-  - "TimelockController / Timelock / setDelay / GRACE_PERIOD / eta"
-  - "VotingEscrow / create_lock / increase_amount / increase_unlock_time / balanceOfNFT"
-  - "slope_changes / point_history / bias / slope"
-  - "GaugeController / vote_for_gauge_weights / Voter.vote / poke / reset / killGauge"
-  - "split( / merge( on lock NFTs"
-  - "hasVoted / receipts / voted[tokenId]"
+- castVote / castVoteBySig / _countVote
+- getVotes / getPastVotes / getPriorVotes / getPastTotalSupply
+- delegate( / delegateBySig / _moveDelegates / _moveDelegateVotes
+- ERC20Votes / ERC721Votes / Checkpoints / numCheckpoints
+- propose( / queue( / execute( / cancel( / veto(
+- quorum( / quorumVotes / proposalThreshold / passThresholdBps
+- TimelockController / Timelock / setDelay / GRACE_PERIOD / eta
+- VotingEscrow / create_lock / increase_amount / increase_unlock_time / balanceOfNFT
+- slope_changes / point_history / bias / slope
+- GaugeController / vote_for_gauge_weights / Voter.vote / poke / reset / killGauge
+- split( / merge( on lock NFTs
+- hasVoted / receipts / voted[tokenId]
 variants:
-  - id: GOV-01
-    name: Voting power read from current balance instead of a past snapshot (flash or buy-vote-sell)
-    severity: high
-    root_cause: >
-      Vote weight, proposal threshold or eligibility is computed from a live
-      balance (balanceOf, current stake, current lock amount, getVotes at
-      block.number) rather than from a checkpoint strictly before the
-      proposal snapshot. An attacker can borrow, buy, stake or mint power,
-      vote or propose, and unwind in the same transaction or block. Same-
-      block snapshots (snapshot = block.number, or getPastVotes at the
-      proposal creation block) leave the same window open.
-    preconditions:
-      - Voting/proposing power is derived from a value the caller can increase atomically (token balance, stake, crowdfund contribution, lock amount on an expired position).
-      - No snapshot is taken at proposalStart - 1, or the snapshot includes the current block.
-      - The underlying token can be flash-loaned, bought from an AMM, or deposited/withdrawn without a lock.
-    code_signals:
-      - "votes = token.balanceOf(msg.sender) or staking.balanceOf(voter) inside castVote/propose"
-      - "getVotes(account) (current) instead of getPastVotes(account, proposal.snapshot)"
-      - "snapshot = block.number / block.timestamp at propose and getPastVotes(account, snapshot) allowed in the same block"
-      - "contribute()/stake() that mints governance power immediately with no lock"
-      - "multiplier based on remaining lock time evaluated at vote time"
-    questions:
-      - At what block/timestamp is each voter's weight read, and could the voter have changed that value in the same transaction?
-      - Is the snapshot strictly earlier than the block in which the proposal is created (e.g. block.number - 1)?
-      - Can tokens counted for voting be withdrawn or transferred before the vote closes, and if so, is anything reverted?
-      - Can a contribution, deposit or lock-extension that grants power be done and undone atomically (flash loan)?
-    invariant: >
-      For any proposal P, the weight of every voter equals their power at a
-      single fixed point in time strictly before P could be observed, and
-      cannot be raised by any action taken after P is created.
-    false_positive_guards:
-      - Weight is read via getPastVotes/getPriorVotes at a block strictly before proposal creation.
-      - Tokens are escrowed/locked by the governor at vote time until the proposal ends.
-      - The voting token is non-transferable and cannot be minted on demand.
-    exploit_scenario: >
-      A DAO computes votes from the caller's current staked balance. The
-      attacker flash-borrows the governance token, stakes it, casts a vote
-      that crosses quorum and the pass threshold on a treasury-drain
-      proposal, unstakes, and repays the loan within one transaction.
-    poc_recipe:
-      - Deploy/fork the governor and token; create a proposal from a funded account.
-      - Write an attacker contract that receives a flash loan (or deal() tokens), stakes/delegates, calls castVote, then unstakes and returns tokens in one call.
-      - Assert proposal.forVotes increased by the borrowed amount and that the attacker's final balance is unchanged.
-      - Warp past the voting period and assert state() == Succeeded.
-    fix: >
-      Use checkpointed votes (ERC20Votes/ERC721Votes) and read them at a
-      snapshot strictly before proposal creation; for stake-based power,
-      checkpoint stake and read it historically, or lock tokens for the
-      proposal duration.
-    protocol_types: [dao, governance, crowdfund, vote-escrow]
-    examples:
-      - "x23:x23:2812:2:data-consistency-voting-power-manipulation"
-      - "code4rena:2021-04-vader-findings:0:4:H-05"
-      - "code4rena:2023-04-party-findings:0:1:H-02"
-      - "code4rena:2022-09-party-findings:0:0:H-01"
-      - "x23:x23:1051:30:exploit-multiplier-with-1s-remaining"
-      - "shieldify:Guanciale-Stake-Security-Review.md:0:5:H-03"
+- id: GOV-01
+  name: Voting power read from current balance instead of a past snapshot (flash or buy-vote-sell)
+  severity: high
+  root_cause: >
+    Vote weight, proposal threshold or eligibility is computed from a live balance (balanceOf, current
+    stake, current lock amount, getVotes at block.number) rather than from a checkpoint strictly before
+    the proposal snapshot. An attacker can borrow, buy, stake or mint power, vote or propose, and unwind
+    in the same transaction or block. Same- block snapshots (snapshot = block.number, or getPastVotes
+    at the proposal creation block) leave the same window open.
+  preconditions:
+  - >-
+    Voting/proposing power is derived from a value the caller can increase atomically (token balance,
+    stake, crowdfund contribution, lock amount on an expired position).
+  - No snapshot is taken at proposalStart - 1, or the snapshot includes the current block.
+  - The underlying token can be flash-loaned, bought from an AMM, or deposited/withdrawn without a lock.
+  code_signals:
+  - votes = token.balanceOf(msg.sender) or staking.balanceOf(voter) inside castVote/propose
+  - getVotes(account) (current) instead of getPastVotes(account, proposal.snapshot)
+  - >-
+    snapshot = block.number / block.timestamp at propose and getPastVotes(account, snapshot) allowed in
+    the same block
+  - contribute()/stake() that mints governance power immediately with no lock
+  - multiplier based on remaining lock time evaluated at vote time
+  questions:
+  - >-
+    At what block/timestamp is each voter's weight read, and could the voter have changed that value in
+    the same transaction?
+  - >-
+    Is the snapshot strictly earlier than the block in which the proposal is created (e.g. block.number
+    - 1)?
+  - >-
+    Can tokens counted for voting be withdrawn or transferred before the vote closes, and if so, is anything
+    reverted?
+  - >-
+    Can a contribution, deposit or lock-extension that grants power be done and undone atomically (flash
+    loan)?
+  invariant: >
+    For any proposal P, the weight of every voter equals their power at a single fixed point in time strictly
+    before P could be observed, and cannot be raised by any action taken after P is created.
+  false_positive_guards:
+  - Weight is read via getPastVotes/getPriorVotes at a block strictly before proposal creation.
+  - Tokens are escrowed/locked by the governor at vote time until the proposal ends.
+  - The voting token is non-transferable and cannot be minted on demand.
+  exploit_scenario: >
+    A DAO computes votes from the caller's current staked balance. The attacker flash-borrows the governance
+    token, stakes it, casts a vote that crosses quorum and the pass threshold on a treasury-drain proposal,
+    unstakes, and repays the loan within one transaction.
+  poc_recipe:
+  - Deploy/fork the governor and token; create a proposal from a funded account.
+  - >-
+    Write an attacker contract that receives a flash loan (or deal() tokens), stakes/delegates, calls
+    castVote, then unstakes and returns tokens in one call.
+  - >-
+    Assert proposal.forVotes increased by the borrowed amount and that the attacker's final balance is
+    unchanged.
+  - Warp past the voting period and assert state() == Succeeded.
+  fix: >
+    Use checkpointed votes (ERC20Votes/ERC721Votes) and read them at a snapshot strictly before proposal
+    creation; for stake-based power, checkpoint stake and read it historically, or lock tokens for the
+    proposal duration.
+  protocol_types:
+  - dao
+  - governance
+  - crowdfund
+  - vote-escrow
+  examples:
+  - x23:x23:2812:2:data-consistency-voting-power-manipulation
+  - code4rena:2021-04-vader-findings:0:4:H-05
+  - code4rena:2023-04-party-findings:0:1:H-02
+  - code4rena:2022-09-party-findings:0:0:H-01
+  - x23:x23:1051:30:exploit-multiplier-with-1s-remaining
+  - shieldify:Guanciale-Stake-Security-Review.md:0:5:H-03
+- id: GOV-02
+  name: Double voting by moving the same stake to another account after voting
+  severity: high
+  root_cause: >
+    The "already voted" guard is keyed by voter address (or tokenId), but the power behind the vote is
+    not frozen. After voting, the stake is transferred, withdrawn and re-locked, or delegated to a fresh
+    account that votes again with the same underlying tokens. Common in custom lock-based guilds, endorsement
+    systems, gauge controllers fed by a delegatable ve, and staking-based delegation without checkpoints.
+  preconditions:
+  - >-
+    Vote weight is not taken from a historical snapshot, or the snapshot is updated by transfers/delegation
+    after voting.
+  - >-
+    Voted tokens/locks can be transferred, withdrawn, or delegated while the proposal (or gauge epoch)
+    is open.
+  code_signals:
+  - receipt.hasVoted[msg.sender] / userVotes[proposalId][msg.sender] as the only replay guard
+  - lockTime that can expire before proposal end in a lock-to-vote guild
+  - delegate() on VotingEscrow that is not blocked while the lock has active gauge votes
+  - endorse()/vote() reading VOTES.balanceOf(msg.sender) on a transferable token
+  - removal of ERC20Votes in an upgrade while keeping a balance-based governor
+  questions:
+  - >-
+    After account A votes, which code path prevents the same tokens from being counted for account B on
+    the same proposal or epoch?
+  - >-
+    Can a voter withdraw/unlock before the proposal ends, and does withdrawal subtract their counted votes?
+  - >-
+    If power can be delegated, does delegating after voting remove weight from the original vote or block
+    the delegation?
+  - >-
+    For ve-backed gauge voting, is the power used by vote_for_gauge_weights tied to the lock (tokenId)
+    or to the current delegate address?
+  invariant: >
+    Sum of weights counted on a proposal (or in a gauge epoch) is at most the total power that existed
+    at its snapshot; each unit of stake contributes at most once.
+  false_positive_guards:
+  - Votes are read at a past snapshot, so the receiving account has zero power for that proposal.
+  - >-
+    Tokens are transferred into the governor (or locked) on vote and only returned after the proposal
+    ends.
+  - Delegation/transfer reverts while the source has an active vote.
+  exploit_scenario: >
+    In a lock-to-vote guild, Alice locks 100 tokens, votes For, waits for her short lockTime to pass,
+    withdraws, transfers to Bob, who locks and votes For again. Repeating across N accounts multiplies
+    her weight N times and passes a proposal she alone supports.
+  poc_recipe:
+  - Give attacker tokens, lock/delegate and vote on an open proposal.
+  - >-
+    Withdraw or delegate/transfer to a second address controlled by the attacker; lock/delegate there
+    and vote again.
+  - Assert proposal tally includes the same tokens twice (forVotes == 2 * stake).
+  fix: >
+    Read weight at a past snapshot, or lock/escrow voting tokens until the proposal ends (extend lock
+    to proposal end time on vote), and block delegation/withdrawal while votes are active.
+  protocol_types:
+  - dao
+  - governance
+  - vote-escrow
+  - gauge
+  examples:
+  - x23:x23:1137:1:dxd-02-double-voting-in-baseerc20guild
+  - code4rena:2022-08-olympus-findings:0:8:M-06
+  - >-
+    x23:x23:1051:9:anyone-can-vote-multiple-times-by-using-multiple-addresses-and-transferring-a-voting-token-if-private-mode-is-off
+  - x23:x23:1185:2:double-voting-by-delegaters
+  - x23:x23:1973:12:removal-of-erc20votesupgradeable-might-allow-double-voting
+  - code4rena:2023-08-verwa-findings:0:1:H-02
+- id: GOV-03
+  name: Same voter or id counted repeatedly (missing hasVoted / duplicate ids in arrays)
+  severity: high
+  root_cause: >
+    The tally is incremented without first checking or recording that the caller (or the tokenId/proposalId
+    in an input array) was already counted. Re-voting, re-vetoing, or passing the same id several times
+    in one array multiplies weight. Variants include incrementing the new vote counter before removing
+    the previous vote, and accepting equivocating votes that are excluded from verification but still
+    counted toward a threshold.
+  preconditions:
+  - A function accumulates weight per call or per array element.
+  - There is no per-(proposal, voter) flag, or array elements are not checked for uniqueness.
+  code_signals:
+  - voteCounter[epoch][vote]++ before checking/removing the previous vote
+  - voteToVeto / endorse / approve without a hasVoted mapping
+  - for (i; i < tokenIds.length) { power += getPower(tokenIds[i]); } with only an ownership check
+  - slate/proposal id arrays accepted without sorted-strictly-increasing check
+  questions:
+  - What storage flag prevents the same caller from incrementing this tally twice for the same proposal?
+  - >-
+    If the caller can change their vote, is the old vote removed before the new count is used in the threshold
+    check?
+  - For every user-supplied array of ids (tokenIds, proposalIds, validators), is uniqueness enforced?
+  - >-
+    Do duplicate or equivocating votes contribute to a threshold even when they are filtered out of validation?
+  invariant: 'Each (proposal, voter) pair and each tokenId contributes to a tally at most once.
 
-  - id: GOV-02
-    name: Double voting by moving the same stake to another account after voting
-    severity: high
-    root_cause: >
-      The "already voted" guard is keyed by voter address (or tokenId), but
-      the power behind the vote is not frozen. After voting, the stake is
-      transferred, withdrawn and re-locked, or delegated to a fresh account
-      that votes again with the same underlying tokens. Common in custom
-      lock-based guilds, endorsement systems, gauge controllers fed by a
-      delegatable ve, and staking-based delegation without checkpoints.
-    preconditions:
-      - Vote weight is not taken from a historical snapshot, or the snapshot is updated by transfers/delegation after voting.
-      - Voted tokens/locks can be transferred, withdrawn, or delegated while the proposal (or gauge epoch) is open.
-    code_signals:
-      - "receipt.hasVoted[msg.sender] / userVotes[proposalId][msg.sender] as the only replay guard"
-      - "lockTime that can expire before proposal end in a lock-to-vote guild"
-      - "delegate() on VotingEscrow that is not blocked while the lock has active gauge votes"
-      - "endorse()/vote() reading VOTES.balanceOf(msg.sender) on a transferable token"
-      - "removal of ERC20Votes in an upgrade while keeping a balance-based governor"
-    questions:
-      - After account A votes, which code path prevents the same tokens from being counted for account B on the same proposal or epoch?
-      - Can a voter withdraw/unlock before the proposal ends, and does withdrawal subtract their counted votes?
-      - If power can be delegated, does delegating after voting remove weight from the original vote or block the delegation?
-      - For ve-backed gauge voting, is the power used by vote_for_gauge_weights tied to the lock (tokenId) or to the current delegate address?
-    invariant: >
-      Sum of weights counted on a proposal (or in a gauge epoch) is at most
-      the total power that existed at its snapshot; each unit of stake
-      contributes at most once.
-    false_positive_guards:
-      - Votes are read at a past snapshot, so the receiving account has zero power for that proposal.
-      - Tokens are transferred into the governor (or locked) on vote and only returned after the proposal ends.
-      - Delegation/transfer reverts while the source has an active vote.
-    exploit_scenario: >
-      In a lock-to-vote guild, Alice locks 100 tokens, votes For, waits for
-      her short lockTime to pass, withdraws, transfers to Bob, who locks and
-      votes For again. Repeating across N accounts multiplies her weight N
-      times and passes a proposal she alone supports.
-    poc_recipe:
-      - Give attacker tokens, lock/delegate and vote on an open proposal.
-      - Withdraw or delegate/transfer to a second address controlled by the attacker; lock/delegate there and vote again.
-      - Assert proposal tally includes the same tokens twice (forVotes == 2 * stake).
-    fix: >
-      Read weight at a past snapshot, or lock/escrow voting tokens until the
-      proposal ends (extend lock to proposal end time on vote), and block
-      delegation/withdrawal while votes are active.
-    protocol_types: [dao, governance, vote-escrow, gauge]
-    examples:
-      - "x23:x23:1137:1:dxd-02-double-voting-in-baseerc20guild"
-      - "code4rena:2022-08-olympus-findings:0:8:M-06"
-      - "x23:x23:1051:9:anyone-can-vote-multiple-times-by-using-multiple-addresses-and-transferring-a-voting-token-if-private-mode-is-off"
-      - "x23:x23:1185:2:double-voting-by-delegaters"
-      - "x23:x23:1973:12:removal-of-erc20votesupgradeable-might-allow-double-voting"
-      - "code4rena:2023-08-verwa-findings:0:1:H-02"
+    '
+  false_positive_guards:
+  - The array is required to be strictly increasing, which rules out duplicates.
+  - A receipt/hasVoted flag is set and checked in the same function.
+  - Re-voting first subtracts the previous weight.
+  exploit_scenario: >
+    A veto contract adds the caller's votes to a proposal's veto tally on every call. A holder with 1%
+    of power calls voteToVeto ten times to reach a 10% veto threshold and blocks every proposal.
+  poc_recipe:
+  - Give the attacker a small amount of voting power.
+  - Call the vote/veto/endorse function repeatedly, or once with the same tokenId repeated in the array.
+  - Assert the tally equals k * attackerPower and that the threshold is reached.
+  fix: >
+    Track per-(proposal, voter) receipts and revert on repeat; enforce uniqueness of array ids (strictly
+    increasing order); subtract previous votes before adding new ones.
+  protocol_types:
+  - dao
+  - governance
+  - multisig
+  - grants
+  examples:
+  - pashov:solo/md/Smoothly-security-review.md:0:0:C-01
+  - code4rena:2023-04-party-findings:0:7:H-08
+  - x23:x23:1262:0:any-voting-can-be-abused-due-to-chest-ids-duplicates-passing-possibility
+  - sherlock:2023-11-convergence-judging:0:1:H-2
+  - sherlock:2023-01-ajna-judging:0:5:H-6
+  - x23:x23:104:7:gov-double-voting
+  - x23:x23:1135:9:grandpa-does-not-verify-equivocatory-votes
+- id: GOV-04
+  name: Delegation bookkeeping moves votes from the wrong account (inflate or double power)
+  severity: high
+  root_cause: >
+    Delegated vote accounting is updated with the wrong source or destination: transfers move votes between
+    owners instead of their delegates, self-delegation adds votes without removing the implicit self-delegate,
+    re-delegation does not remove the token from the old delegatee's list, or a delegate's votes are subtracted
+    from a tally they never contributed to. The result is unbounded or doubled power, underflow-reverts
+    that brick transfers, or tallies reduced by someone else's delegation.
+  preconditions:
+  - >-
+    The protocol implements its own delegation/checkpoint logic (custom ERC721Votes, ve delegation lists,
+    staking delegation).
+  - Votes are tracked per delegate while balances are tracked per owner.
+  code_signals:
+  - >-
+    _afterTokenTransfer calls _moveDelegateVotes(from, to, ...) instead of (delegates(from), delegates(to),
+    ...)
+  - >-
+    delegates(account) returns account when unset, but _delegate uses the stored (zero) value as prevDelegate
+  - delegate() pushes tokenId to new delegatee's delegatedTokenIds without removing it from the old one
+  - _moveAllDelegates moving every owned token, ignoring per-token eligibility (e.g. perpetual-only)
+  - >-
+    override handling that subtracts a delegator's weight from delegate's vote choice without checking
+    the delegate actually voted with it
+  questions:
+  - On transfer, are votes moved between delegates(from) and delegates(to), or between from and to?
+  - >-
+    When an account with no explicit delegate delegates to itself or someone else, is the implicit self-delegated
+    balance removed exactly once?
+  - >-
+    On re-delegation, is the token/amount removed from the previous delegatee's checkpoint in the same
+    operation?
+  - Can the same tokenId appear twice in a delegatee's checkpoint list (e.g. two moves in one block)?
+  - >-
+    Do total-power counters (community power, totalVotingPower) change consistently with per-account delegation?
+  invariant: >
+    Sum over all delegates of current votes equals total delegated supply, and each token/amount is present
+    in exactly one delegate's checkpoint.
+  false_positive_guards:
+  - The implementation is unmodified OpenZeppelin ERC20Votes/ERC721Votes.
+  - Transfers call _moveVotingPower(delegates(from), delegates(to), amount).
+  exploit_scenario: >
+    In a custom ERC721Votes, a holder self-delegates: _delegate treats the previous delegate as address(0)
+    and adds balanceOf to the holder without subtracting the implicit self-votes, doubling their power.
+    Repeating transfer + delegate between fresh accounts grows votes without bound.
+  poc_recipe:
+  - Mint tokens/NFTs to Alice; record getVotes(Alice).
+  - Perform delegate(Alice) / delegate(Bob) / transfer sequences, including two operations in one block.
+  - >-
+    Assert getVotes sum over all accounts exceeds totalSupply, or that a later transfer reverts on underflow.
+  fix: >
+    Track delegates explicitly, always move votes between delegates(from) and delegates(to), remove tokens
+    from the previous delegatee on re-delegation, dedupe same-block checkpoint lists, and keep aggregate
+    counters in sync.
+  protocol_types:
+  - dao
+  - governance
+  - nft
+  - vote-escrow
+  examples:
+  - code4rena:2022-09-nouns-builder-findings:0:0:H-01
+  - code4rena:2022-09-nouns-builder-findings:0:3:H-04
+  - code4rena:2022-09-nouns-builder-findings:0:4:H-05
+  - code4rena:2022-07-golom-findings:0:3:H-04
+  - code4rena:2021-09-sushimiso-findings:0:1:H-02
+  - pashov:team/md/Hyperstable-security-review_2025-03-19.md:0:3:H-03
+  - pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:5:H-04
+  - code4rena:2023-08-livepeer-findings:0:1:H-02
+  - sherlock:2022-11-frankendao-judging:0:0:H-1
+- id: GOV-05
+  name: Governance entry point callable by anyone on behalf of others
+  severity: high
+  root_cause: >
+    A function that changes another party's governance state (delegate a lock, carry votes forward, add
+    a proposal to a store, record the supply snapshot for an action, cast a refunded vote) lacks an owner/approved/core-contract
+    check. Attackers steal or redirect votes, inject proposals, overwrite quorum denominators, or farm
+    refunds.
+  preconditions:
+  - The function takes a tokenId/account/actionId parameter rather than acting on msg.sender.
+  - No isApprovedOrOwner / onlyCore / onlyGovernor check exists.
+  code_signals:
+  - function delegate(uint256 _from, uint256 _to) public { _delegate(_from, _to); }
+  - carryVoteForward(tokenId, ...) public with no ownership check
+  - addProposal / validateActionCreation / setSnapshot external with no caller restriction
+  - castVote paying gas refunds even when votes == 0
+  questions:
+  - >-
+    For each function taking a tokenId or account, does it check that msg.sender owns or is approved for
+    it?
+  - Which hooks are meant to be called only by the core/governor contract, and is that enforced?
+  - Can a caller with zero voting power trigger refunds, rewards, or state changes by voting?
+  invariant: >
+    Only the owner (or an approved operator / signature holder) can change how a given account's or token's
+    voting power is used, and only the core contract can write per-proposal parameters.
+  false_positive_guards:
+  - The function only acts on msg.sender's own position.
+  - The parameter is validated against a signature from the owner (delegateBySig) with nonce.
+  exploit_scenario: >
+    vePeg exposes delegate(from, to) publicly. An attacker delegates every large lock's votes to their
+    own lock, then votes in governance with the combined weight; they can also push victims past MAX_DELEGATES
+    to brick their future delegation.
+  poc_recipe:
+  - Create a lock owned by the victim.
+  - From an unrelated attacker address call the unguarded function with the victim's tokenId/action id.
+  - >-
+    Assert the victim's power is now attributed to the attacker, or the stored snapshot/proposal changed.
+  fix: >
+    Add isApprovedOrOwner / onlyCore / onlyGovernor checks; require non-zero votes before paying refunds.
+  protocol_types:
+  - dao
+  - governance
+  - vote-escrow
+  examples:
+  - pashov:team/md/Hyperstable-security-review_2025-03-19.md:0:0:C-01
+  - pashov:team/md/KittenSwap-security-review_2025-07-31.md:0:3:H-03
+  - code4rena:2022-06-canto-findings:0:6:H-07
+  - code4rena:2023-06-llama-findings:0:1:H-02
+  - sherlock:2022-11-frankendao-judging:0:10:M-7
+- id: GOV-06
+  name: Delegation edge cases burn, lock or grief voting power (zero delegatee, expired lock, capped lists)
+  severity: medium
+  root_cause: >
+    Delegation paths miss edge cases: delegating to address(0) (often via delegateBySig, which skips the
+    zero check of delegate()) burns votes and can brick transfers; undelegation requires a non-expired
+    lock so expired users can never withdraw; the first checkpoint write reverts; removal paths are missing;
+    capped delegate lists can be filled with dust locks by others; or a malicious delegate keeps delegators
+    locked by always having an active proposal.
+  preconditions:
+  - Custom delegation with checkpoints, delegate lists or lock-coupled delegation.
+  - >-
+    A path exists where delegatee or lock state is not validated, or where third parties can add entries
+    to a victim's list.
+  code_signals:
+  - delegateBySig without require(delegatee != address(0)) while delegate() has it
+  - require(toLocked.end > block.timestamp) on undelegate / re-delegate
+  - checkpoints[id][nCheckpoints - 1] read when nCheckpoints == 0
+  - MAX_DELEGATES with 1-wei locks allowed (require(_value > 0))
+  - lockedWhileVotesCast modifier on unstake/delegate keyed to the delegate's activity
+  - staking surrogate keyed by delegatee where delegatee == address(0) means 'in this contract'
+  questions:
+  - >-
+    Can any delegation path set the delegatee to address(0), and what happens to votes and transfers afterwards?
+  - Can a user always undelegate and withdraw after their lock expires?
+  - Does the first ever delegation (no checkpoints yet) succeed?
+  - >-
+    Can a third party add entries to someone else's delegate list or checkpoint, and is the list bounded?
+  - Can a delegate keep delegators from leaving indefinitely by holding an active proposal/vote?
+  invariant: >
+    A holder can always reclaim and redirect their own voting power and withdraw their tokens after the
+    lock ends; no delegation action destroys power or blocks transfers.
+  false_positive_guards:
+  - All delegation entry points normalise address(0) to the owner.
+  - Delegate lists are bounded by the owner's own actions only.
+  exploit_scenario: >
+    A user signs delegateBySig with delegatee = 0. Their votes move to address(0) and the next NFT transfer
+    underflows when subtracting from the zero delegate, so the NFT can never be transferred again.
+  poc_recipe:
+  - >-
+    Sign a delegation to address(0) (or let a lock expire while delegated, or spam 1-wei locks to a victim
+    delegatee).
+  - Attempt transfer / undelegate / withdraw / re-delegate as the victim.
+  - Assert the call reverts or votes are lost permanently.
+  fix: >
+    Normalise zero delegatee to self on every path, allow undelegation of expired locks, handle nCheckpoints
+    == 0, bound per-delegatee lists by count independent of the attacker, and add emergency exit paths.
+  protocol_types:
+  - dao
+  - governance
+  - vote-escrow
+  - staking
+  examples:
+  - code4rena:2022-08-nounsdao-findings:0:0:H-01
+  - code4rena:2022-09-nouns-builder-findings:0:12:M-08
+  - pashov:team/md/BOB-Staking-security-review_2025-10-18.md:0:3:H-02
+  - code4rena:2023-08-verwa-findings:0:3:H-04
+  - code4rena:2022-07-golom-findings:0:1:H-02
+  - code4rena:2022-07-golom-findings:0:10:H-11
+  - pashov:team/md/Hyperstable-security-review_2025-02-26.md:0:6:M-06
+  - sherlock:2022-11-frankendao-judging:0:12:M-9
+- id: GOV-07
+  name: Voting-power ledger not updated when the underlying stake changes
+  severity: high
+  root_cause: >
+    Voting power is maintained as a separate ledger (checkpoints, mint of a votes token, per-proposal
+    tallies) that must be updated whenever stake changes, but some path forgets or updates it before the
+    balance change. Repeated initialisation mints votes again, revocation subtracts only part of the stake,
+    snapshots are taken before balances are written, or an admin issue/revoke during voting leaves tallies
+    computed with old weights against a new supply.
+  preconditions:
+  - >-
+    Votes are stored separately from balances (ERC20Votes-like mint, custom snapshots, endorsement tallies).
+  - >-
+    At least one path modifies balances (vest, revoke, withdraw, issue, init) without the matching votes
+    update.
+  code_signals:
+  - public initializeDistributionRecord() callable repeatedly that mints votes tokens
+  - revokeVestingSchedule subtracting amountWithdrawable but not the revoked amount from checkpoints
+  - _updateAccountSnapshot called before tokensLocked[msg.sender].amount changes
+  - getTotalLocked() in a snapshot child contract not overridden
+  - issueVotesTo / revokeVotesFrom callable while a proposal is active
+  - >-
+    mineForVotesOnly()/unmineForVotesOnly() that add and remove vote weight instantly while castVote tallies
+    are fixed at cast time
+  - Governor is admin of the ProxyAdmin/Upgrader with a fixed absolute quorum
+  questions:
+  - >-
+    For every function that changes a staker's balance, is the corresponding votes checkpoint updated
+    with the same delta, after the balance write?
+  - Can any function that mints voting power be called more than once for the same entitlement?
+  - >-
+    If power is revoked or slashed while a proposal is active, is the voter's counted tally reduced as
+    well?
+  - >-
+    Do child contracts that switch to snapshot accounting override every aggregate (totalLocked, thresholds)?
+  - >-
+    When stake that backed a cast vote is withdrawn before the vote ends, is the tally reduced, and can
+    a fixed absolute quorum be bought cheaply once the token price collapses?
+  invariant: >
+    At every checkpoint, an account's voting power equals the function of its stake defined by the spec,
+    and sum of voting power equals the aggregate used for thresholds.
+  false_positive_guards:
+  - Votes are derived on the fly from the stake checkpoint itself, not stored separately.
+  - The initialisation function is guarded by an already-initialised mapping.
+  - vote weight read from a snapshot at proposal start and the stake is locked until voting ends
+  exploit_scenario: >
+    A vesting distributor mints votes tokens in initializeDistributionRecord, which anyone can call repeatedly
+    with a valid Merkle proof. A beneficiary calls it 100 times, gaining 100x voting power while their
+    claimable tokens are unchanged.
+  poc_recipe:
+  - >-
+    Identify a balance-changing path (init, revoke, withdraw) and call it in a way that should change
+    votes.
+  - Compare getVotes / snapshot power against the intended formula over the stake.
+  - Assert the mismatch, and use it to pass a vote or reach a threshold.
+  fix: >
+    Update votes in the same internal function that mutates the balance, after the write; make initialisation
+    idempotent; adjust or freeze tallies when power is revoked mid-vote.
+  protocol_types:
+  - dao
+  - governance
+  - vesting
+  - staking
+  examples:
+  - sherlock:2023-06-tokensoft-judging:0:0:H-1
+  - sherlock:2024-03-zivoe-judging:0:3:H-4
+  - x23:x23:421:4:high-1-governance-votes-not-equal-to-balance
+  - x23:x23:1137:2:dxd-03-double-voting-in-snapshoterc20guild
+  - x23:x23:1137:4:dxd-05-incorrect-votingpower-accounting
+  - code4rena:2022-08-olympus-findings:0:9:M-07
+  - code4rena:2022-08-olympus-findings:0:12:M-10
+  - defihacklabs:20260805:StrongBlock
+  incidents:
+  - uid: defihacklabs:20260805:StrongBlock
+    note: >-
+      StrongBlock converted bought STRNGR to votes 1:1, voted, unmined and sold; the abandoned Governor's
+      200K quorum let one proposal hand the proxy admin to the attacker, who upgraded the service and
+      swept ~$72K.
+- id: GOV-08
+  name: Checkpoint and vote-escrow point math errors (bias, slope, week rounding, same-block checkpoints)
+  severity: high
+  root_cause: >
+    The Curve-style ve / checkpoint arithmetic is ported with a subtle change: lock ends not rounded to
+    the week grid so slope_changes never fire, memory aliasing of last_point, the old lock end overwritten
+    before _checkpoint, an epoch boundary processed twice, total supply updated with the wrong delta,
+    fixed-point inputs not scaled, or a new checkpoint created for every action in the same block so binary
+    search returns the wrong value.
+  preconditions:
+  - >-
+    The protocol implements or forks VotingEscrow/_checkpoint, slope_changes, or a custom checkpoint array.
+  code_signals:
+  - _locked.end = block.timestamp + MAXTIME without (/ WEEK) * WEEK
+  - Point memory initial_last_point = last_point; (alias, not copy)
+  - oldLocked.end = unlock_time before _checkpoint(oldLocked, newLocked)
+  - while (epochEnd <= endTimestamp) processing duration == 0 iterations
+  - checkpoints[account][n] = Checkpoint(block.timestamp, votes); n++ without same-timestamp merge
+  - UD60x18 / ud() wrapping raw integers not scaled by 1e18
+  questions:
+  - >-
+    Is every lock end rounded to the same week grid used by slope_changes in _checkpoint, in every path
+    (create, increase, split, merge)?
+  - Is the old lock passed to _checkpoint truly the pre-change value?
+  - Can two checkpoints share the same timestamp/block, and what does getPastVotes return then?
+  - Does the total supply (ve_supply, pointsSum) get the same delta as the user point?
+  - If fixed-point libraries are used, are inputs scaled to the library's precision?
+  invariant: >
+    totalSupplyAt(t) == sum over locks of balanceOfNFTAt(id, t) for all t, and each lock's power reaches
+    exactly zero at its end.
+  false_positive_guards:
+  - The code is an unmodified audited Curve/Velodrome VotingEscrow port.
+  - Same-block writes overwrite the last checkpoint.
+  exploit_scenario: >
+    split() sets new lock ends to block.timestamp + MAXTIME without week rounding. The slope of those
+    locks is never removed from the global point, so total voting power never decays for them and their
+    holders' share of gauge emissions stays inflated after expiry.
+  poc_recipe:
+  - Create locks through each path (create, split, merge, increase_unlock_time).
+  - Warp past lock end and across week boundaries; call checkpoint().
+  - Assert totalSupply() != sum of balanceOfNFT over all ids, or balanceOfNFT > 0 after end.
+  fix: >
+    Round all lock ends to WEEK, copy structs instead of aliasing, pass the true old lock to _checkpoint,
+    merge same-block checkpoints, and test supply == sum of balances as an invariant.
+  protocol_types:
+  - vote-escrow
+  - governance
+  - dex
+  examples:
+  - pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:8:H-07
+  - pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:6:H-05
+  - pashov:team/md/RegnumAurum-security-review_2026-03-21.md:0:1:H-02
+  - code4rena:2022-08-fiatdao-findings:0:5:M-04
+  - code4rena:2022-09-nouns-builder-findings:0:2:H-03
+  - sherlock:2024-06-velocimeter-judging:0:8:H-9
+  - shieldify:Guanciale-Stake-Security-Review.md:0:0:C-01
+  - code4rena:2022-07-golom-findings:0:9:H-10
+- id: GOV-09
+  name: Lock NFT operations (split, merge, withdraw, transfer) bypass voted state or expiry
+  severity: high
+  root_cause: >
+    Vote-escrow NFTs expose split/merge/withdraw/transfer that must respect two invariants: a lock with
+    active votes cannot change shape, and an expired lock has no power. Missing checks let a user split
+    with an arbitrary amount (negative remainder), merge to inflate power, bypass the voted flag via an
+    alternative vote path that does not set it, re-extend expired locks via split, delegate power from
+    an expired lock, or keep weight that should have decayed.
+  preconditions:
+  - ve NFTs with split/merge/withdraw and a `voted`/`attachments` guard.
+  - More than one function can register votes or change lock amount.
+  code_signals:
+  - split(_from, _amount) without require(_amount < locked.amount)
+  - int128 amount arithmetic on user input
+  - alternative vote paths (carryVoteForward, poke, attachToManaged) that do not set voted[tokenId]
+  - notVoted modifier on transfer/merge/withdraw relying on a period-based voted flag
+  - merge() taking max(end) without checking ownership change or voted state
+  - delegation/votes read from lock.amount ignoring lock.end
+  questions:
+  - Does every path that records a vote also set the flag that blocks transfer/merge/split/withdraw?
+  - Is the split amount strictly bounded by the source lock's amount, using signed arithmetic safely?
+  - After a lock expires, can split/merge/delegate/increase restore its power without new deposit?
+  - Is weight from a previous vote decayed or re-computed each epoch, or does stale weight persist?
+  invariant: >
+    A lock's power equals f(amount, remaining time) and is zero after end; a lock with live votes cannot
+    be transferred, split, merged, or withdrawn; total locked amount equals token balance.
+  false_positive_guards:
+  - All vote paths funnel through one internal _vote that sets voted[tokenId].
+  - Split/merge revert for expired or voted locks.
+  exploit_scenario: >
+    carryVoteForward() registers votes for the next period without setting voted[nextPeriod][tokenId].
+    The owner then transfers the NFT (notVoted passes), and the recipient votes again with the same lock.
+  poc_recipe:
+  - Create a lock, vote through the alternative path (or split with amount > locked).
+  - Call transfer/merge/withdraw/split that should be blocked, then vote again from the new owner/lock.
+  - Assert duplicated weight or a lock with amount greater than deposited tokens.
+  fix: >
+    Centralise vote registration and the voted flag; bound split amounts; reject operations on expired
+    or voted locks; recompute decayed weight every epoch.
+  protocol_types:
+  - vote-escrow
+  - dex
+  - gauge
+  examples:
+  - pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:0:C-01
+  - pashov:team/md/KittenSwap-security-review_2025-07-31.md:0:0:C-01
+  - x23:x23:967:53:voting-power-inflation-via-merge
+  - pashov:team/md/KittenSwap-security-review_2025-07-31.md:0:14:L-08
+  - x23:x23:1798:96:voting-power-delegation-from-expired-lock-increases-delegatee-power
+  - sherlock:2024-06-velocimeter-judging:0:12:M-4
+  - code4rena:2022-07-golom-findings:0:13:M-03
+- id: GOV-10
+  name: Gauge vote weights not reconciled on gauge removal, reset, poke or invalid targets
+  severity: high
+  root_cause: >
+    Gauge controllers keep per-user and per-gauge weights (and bias/slope sums). When a gauge is removed/killed,
+    a nominee is revoked, a vote targets an invalid pool, or a vote is re-applied via poke, the aggregates
+    are not updated symmetrically. Users lose power stuck in dead gauges, total weight keeps slopes of
+    removed nominees, invalid entries dilute valid ones, or poke can be made to revert so stale weights
+    persist.
+  preconditions:
+  - Gauge/nominee voting with add/remove/kill functions or per-epoch re-voting.
+  code_signals:
+  - require(isValidGauge[gauge]) on vote, blocking zero-weight removal votes for removed gauges
+  - removeNominee / killGauge not subtracting pointsSum.slope / totalWeight
+  - _totalVoteWeight summed over all inputs while only valid gauges are processed
+  - poke() reverting when a computed pool weight rounds to 0
+  - checkpoint.voted flag overwritten in the last checkpoint
+  - bribe/rewarder deposit() requiring msg.sender == NFT owner while called by Voter
+  questions:
+  - >-
+    When a gauge is removed or killed, can users reclaim the power they allocated to it, and is the gauge's
+    slope removed from totals?
+  - Are invalid/dead pools rejected before computing the normalisation divisor?
+  - Can a voter make poke()/reset() revert for their own NFT to freeze stale (undecayed) weight?
+  - Do downstream hooks (bribes, rewarders) accept calls from the voter contract?
+  invariant: >
+    Sum of per-gauge weights equals sum of active user allocations, user allocated power never exceeds
+    their current ve power, and removed gauges hold no weight.
+  false_positive_guards:
+  - Removal resets all user votes or allows zero-weight votes on removed gauges.
+  - Totals are recomputed from scratch each epoch.
+  exploit_scenario: >
+    A user votes 100% for gauge G1; governance removes G1. vote_for_gauge _weights rejects any vote on
+    G1, including weight 0, so the user's used power stays 100% and they can never vote again.
+  poc_recipe:
+  - Vote for a gauge, then remove/kill it as admin (or include an invalid pool / dust weight).
+  - Attempt to re-vote, poke, or reset.
+  - Assert the user's power is stuck, totals still include removed weight, or poke reverts.
+  fix: >
+    Allow zero-weight votes for removed gauges, subtract slope/bias of removed nominees from sums, validate
+    pools before computing divisors, make poke tolerant of zero weights.
+  protocol_types:
+  - gauge
+  - vote-escrow
+  - dex
+  examples:
+  - code4rena:2023-08-verwa-findings:0:7:H-08
+  - code4rena:2024-03-neobase-findings:0:0:H-01
+  - code4rena:2024-05-olas-findings:0:0:H-01
+  - code4rena:2023-08-verwa-findings:0:2:H-03
+  - pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:11:M-03
+  - sherlock:2024-06-velocimeter-judging:0:2:H-3
+  - pashov:team/md/Hyperstable-security-review_2025-02-26.md:0:0:H-01
+  - code4rena:2024-09-fenix-finance-findings:0:0:H-01
+  - code4rena:2022-05-velodrome-findings:0:4:H-05
+  - sherlock:2024-06-magicsea-judging:0:0:H-1
+- id: GOV-11
+  name: Quorum or pass-threshold denominator wrong, manipulable or not snapshotted
+  severity: medium
+  root_cause: >
+    Quorum and thresholds are fractions of a total that is computed at the wrong time (current supply
+    instead of snapshot), from the wrong set (includes unvotable supply such as NFTs held by the auction,
+    total contributions including fees), with insufficient precision or a narrowing cast, rounds to zero
+    for small supply, or is not cached per proposal so a later change (delegation trick, parameter proposal,
+    mint in the same block) alters the outcome.
+  preconditions:
+  - Quorum/threshold derived from totalSupply/totalVotingPower/role supply.
+  code_signals:
+  - quorum() = token.totalSupply() * bps / 10_000 read at propose or at state()
+  - proposal.quorumVotes = uint32(quorum()) or uint88(...) narrowing cast
+  - totalVotingPower += totalContributions (before fee deduction)
+  - passThresholdBps read from global settings in accept/veto
+  - quorum == 0 when supply is small; anyone can pass with zero votes
+  questions:
+  - >-
+    Is the quorum denominator read at the same snapshot as votes, and does it include only power that
+    could vote?
+  - Is quorum/threshold cached per proposal so later parameter changes do not affect it?
+  - Can the denominator round to zero or overflow its storage type?
+  - >-
+    Can a user temporarily reduce total power (delegation, withdrawal) before a proposal is created and
+    restore it after?
+  invariant: >
+    For every proposal, quorum = bps * (votable supply at snapshot) / 10000, at least 1, and fixed for
+    the proposal's lifetime.
+  false_positive_guards:
+  - Uses OZ GovernorVotesQuorumFraction with getPastTotalSupply(snapshot).
+  - Minimum quorum constant enforced.
+  exploit_scenario: >
+    A DAO computes quorum at proposal creation from current totalSupply. Right after deployment supply
+    is tiny and quorum is 0; an attacker creates and passes a proposal changing the executor before tokens
+    are distributed.
+  poc_recipe:
+  - Configure the governor at low supply, or change the denominator between creation and vote.
+  - Create a proposal, vote with minimal power.
+  - Assert the proposal succeeds with fewer votes than the intended share of votable supply.
+  fix: >
+    Snapshot the denominator (getPastTotalSupply at snapshot), exclude unvotable supply, cache thresholds
+    per proposal, use wide types, and enforce a minimum quorum.
+  protocol_types:
+  - dao
+  - governance
+  - crowdfund
+  examples:
+  - code4rena:2023-12-revolutionprotocol-findings:0:1:H-02
+  - code4rena:2023-04-party-findings:0:5:H-06
+  - sherlock:2024-08-flayer-judging:0:2:H-3
+  - code4rena:2022-08-olympus-findings:0:1:H-02
+  - code4rena:2022-09-nouns-builder-findings:0:5:M-01
+  - code4rena:2022-09-nouns-builder-findings:0:23:M-19
+  - code4rena:2023-12-revolutionprotocol-findings:0:7:M-04
+  - sherlock:2022-11-frankendao-judging:0:11:M-8
+  - code4rena:2023-10-party-findings:0:5:M-04
+  - code4rena:2023-04-party-findings:0:14:M-07
+- id: GOV-12
+  name: Vote tally or outcome logic counts the wrong side or option
+  severity: high
+  root_cause: >
+    The function that decides success, quorum reached, or the winning option has an inverted index, skips
+    an option, uses the wrong sum, treats ties incorrectly, counts role quantity instead of one vote per
+    holder, or implements quadratic voting without squaring.
+  preconditions:
+  - Custom _voteSucceeded / _quorumReached / endProposal / tally logic.
+  code_signals:
+  - supportVotes[1] > supportVotes[0] where 1 = Against
+  - quorumReached = against + abstain >= quorum
+  - for (i = 1; i < actions; i++) tally loop starting at 1
+  - forVotes < againstVotes → Defeated (ties pass)
+  - budgetRemaining -= abs(votes) instead of votes^2
+  questions:
+  - Does each support index map to the documented meaning (0 Against, 1 For, 2 Abstain) everywhere?
+  - Which votes count toward quorum, and is that what the spec says?
+  - Is every option, including 'no action' at index 0, included in the tally?
+  - What happens on a tie?
+  invariant: >
+    A proposal succeeds iff forVotes > againstVotes and countedVotes >= quorum, per the documented counting
+    rules.
+  false_positive_guards:
+  - Uses unmodified GovernorCountingSimple.
+  exploit_scenario: >
+    _voteSucceeded compares supportVotes[1] > supportVotes[0] with 1 meaning Against, so a proposal opposed
+    by the majority executes.
+  poc_recipe:
+  - Create a proposal; vote so the majority is Against (or votes mostly for option 0).
+  - Advance past voting period and query state().
+  - Assert state() == Succeeded contrary to spec.
+  fix: >
+    Fix index mapping and sums, include all options, require strict majority, square quadratic votes;
+    test outcome against a reference.
+  protocol_types:
+  - dao
+  - governance
+  - grants
+  examples:
+  - code4rena:2023-06-lybra-findings:0:6:H-07
+  - code4rena:2023-06-lybra-findings:0:7:H-08
+  - x23:x23:1137:5:dxd-06-voting-tally-does-not-count-zero-action
+  - code4rena:2022-09-nouns-builder-findings:0:32:M-28
+  - sherlock:2023-01-ajna-judging:0:29:M-19
+  - code4rena:2023-06-llama-findings:0:0:H-01
+- id: GOV-13
+  name: Proposal state machine allows re-execution, executing cancelled proposals or getting stuck
+  severity: high
+  root_cause: >
+    Lifecycle transitions are not guarded by the current state: tallying can move EXECUTED back to PASSED,
+    cancel only zeroes votes while leaving fields that finalise/queue check, queue sets executed=true
+    so execute always reverts, a failed proposal can be committed again, execution does not clear state
+    so it repeats, cancelling mid-step skips cleanup or refunds, or an unexecutable active proposal blocks
+    all new ones forever.
+  preconditions:
+  - Custom governor/proposal module with explicit status fields.
+  code_signals:
+  - tally/finalise functions without require(state == Active/Pending)
+  - cancel() setting votes = 0 but not a canceled flag checked by execute
+  - proposal.executed = true in queue()
+  - execute() not deleting the proposal or marking it executed before external calls
+  - single currentProposal slot that only clears on successful execution
+  - cancel() without refunding escrowed votes/collateral
+  questions:
+  - For each state-changing function, what states is it allowed in, and is that checked?
+  - >-
+    Can a proposal that was executed, canceled, vetoed or failed be executed, tallied or committed again?
+  - If execution reverts permanently, how does the system move on to a new proposal?
+  - Does cancel run the same cleanup/refund logic as normal completion?
+  invariant: >
+    Each proposal executes at most once, only from Succeeded/Queued; final states are absorbing; the system
+    can always accept new proposals.
+  false_positive_guards:
+  - State is derived in a single state() function and checked at the top of each transition.
+  - Proposals have an expiry after which they can be cleared.
+  exploit_scenario: >
+    After a proposal is executed, anyone calls tallyProposalResult again, which resets state to PASSED,
+    then calls execute again to repeat a treasury transfer.
+  poc_recipe:
+  - Create, pass and execute (or cancel) a proposal.
+  - Call tally/finalise/commit/execute again.
+  - >-
+    Assert the actions run twice or a canceled proposal executes; or that no new proposal can be created.
+  fix: >
+    Enforce explicit state preconditions, set terminal flags before external calls, add expiry paths for
+    stuck proposals, perform cleanup and refunds on cancel.
+  protocol_types:
+  - dao
+  - governance
+  - nft-fractional
+  examples:
+  - x23:x23:6:13:previously-executed-proposals-can-be-re-executed
+  - code4rena:2021-04-vader-findings:0:29:M-06
+  - code4rena:2022-06-canto-findings:0:12:H-13
+  - code4rena:2022-07-fractional-findings:0:14:H-15
+  - >-
+    x23:x23:2253:9:governancemodule-executeproposal-recovery-proposals-lack-cleanup-allowing-multiple-token-drains
+  - code4rena:2022-09-party-findings:0:4:H-05
+  - sherlock:2024-08-flayer-judging:0:9:H-10
+  - code4rena:2022-08-olympus-findings:0:0:H-01
+  - code4rena:2022-01-behodler-findings:0:10:M-04
+  - code4rena:2023-07-nounsdao-findings:0:3:M-03
+- id: GOV-14
+  name: Cancel and veto safeguards misconfigured or bypassable
+  severity: high
+  root_cause: >
+    Cancel/veto rules do not match propose rules or can be dodged: anyone can cancel via an id-equality
+    trick or when the proposer has exactly the threshold; a single relayer can reject; veto excludes proposals
+    that call the governor itself, so appending a harmless self-call makes any proposal unvetoable; a
+    single host can skip the veto window; veto only possible in Voting state; veto leaves proposer bonuses
+    intact.
+  preconditions:
+  - Governance with cancel thresholds, councils, vetoers or host roles.
+  code_signals:
+  - cancel when getVotes(proposer) <= threshold while propose requires >= threshold
+  - cancelProposal(oldId, newId) without oldId != newId
+  - veto skip if any target == address(this)
+  - numHostsAccepted++ without host snapshot
+  - voteToVeto restricted to ProposalStatus.Voting
+  questions:
+  - Are the propose and cancel threshold comparisons exact complements?
+  - Can a proposer make a proposal unvetoable by adding an action to a protected target?
+  - >-
+    Can one member of a multi-party role (host, relayer, council) satisfy a condition meant for all of
+    them?
+  - In which states can veto/cancel be called, and does that cover queued/ready proposals?
+  invariant: >
+    Only the intended actors can cancel/veto, and every proposal remains vetoable by the veto authority
+    until execution.
+  false_positive_guards:
+  - Veto exclusion is restricted by exact function selector of the council-change function.
+  - Cancel requires proposer or guardian.
+  exploit_scenario: >
+    A council may veto proposals unless they call the governor. An attacker appends a call to governor.votingDelay()
+    to a treasury-drain proposal; the council cannot veto it and it executes.
+  poc_recipe:
+  - >-
+    Create a malicious proposal with an extra call to the governor (or with proposer votes exactly at
+    threshold).
+  - Attempt veto/cancel as the intended authority, or cancel as a stranger.
+  - Assert the veto reverts or the stranger's cancel succeeds.
+  fix: >
+    Align comparisons, check selectors not targets, require all hosts via snapshots, allow veto through
+    Ready, add rejection quorums.
+  protocol_types:
+  - dao
+  - governance
+  - bridge
+  examples:
+  - code4rena:2021-04-vader-findings:0:3:H-04
+  - code4rena:2022-09-nouns-builder-findings:0:9:M-05
+  - code4rena:2022-08-nounsdao-findings:0:2:M-02
+  - x23:x23:881:0:any-relayer-could-cancel-a-proposal
+  - code4rena:2021-11-vader-findings:0:18:H-19
+  - code4rena:2021-11-vader-findings:0:49:M-16
+  - code4rena:2021-12-vader-findings:0:12:H-13
+  - code4rena:2023-10-party-findings:0:1:H-02
+  - code4rena:2023-04-party-findings:0:19:M-12
+- id: GOV-15
+  name: Proposal creation griefable by front-running, id collision or queue spam
+  severity: medium
+  root_cause: >
+    Proposal identity omits parameters (endBlock, proposer nonce, full ballot data) or the pending set
+    is tiny and cheap to fill, so an attacker front-runs a legitimate proposal with an identical id, a
+    poisoned name, a lower-priced dummy listing, or spam until the queue is full, blocking governance
+    indefinitely.
+  preconditions:
+  - >-
+    Proposal ids are hashes of partial data or unique names; or a bounded pending list / single pending
+    slot exists.
+  - Creation is cheap or permissionless.
+  code_signals:
+  - proposalId = hash(targets, values, calldatas, descHash) with revert PROPOSAL_EXISTS
+  - ballotName string uniqueness / openBallotsByName
+  - maxPendingTokensForWhitelisting small
+  - only one pending strategy/listing per vault
+  - proposal with collateral == 1 replacing existing one
+  questions:
+  - Which fields form the proposal id, and can someone else produce the same id first?
+  - Is there a single slot or small bounded queue an attacker can fill cheaply?
+  - Does a newly created proposal require stake/bond proportional to its blocking power?
+  invariant: >
+    A legitimate proposer can always create their proposal within a bounded time and cost, regardless
+    of other users' actions.
+  false_positive_guards:
+  - Proposal id includes proposer and nonce.
+  - Creation requires a meaningful refundable bond and a proposal threshold.
+  exploit_scenario: >
+    The governor reverts on duplicate proposal ids computed only from calldata. An attacker watches the
+    mempool and submits the same proposal first with a slightly different intent (or later cancels it),
+    permanently preventing that exact proposal.
+  poc_recipe:
+  - >-
+    Simulate the victim's propose transaction; front-run with the attacker's identical-id or name-colliding
+    proposal, or fill the queue.
+  - Execute the victim's tx and assert it reverts.
+  fix: >
+    Include proposer and nonce (and all parameters) in ids; require bonds; allow multiple pending entries
+    or moderation.
+  protocol_types:
+  - dao
+  - governance
+  - nft-fractional
+  examples:
+  - code4rena:2022-09-nouns-builder-findings:0:18:M-14
+  - code4rena:2023-05-ajna-findings:0:19:M-09
+  - code4rena:2024-01-salty-findings:0:17:M-12
+  - code4rena:2024-01-salty-findings:0:18:M-13
+  - x23:x23:902:0:TOB-SALTY-1
+  - code4rena:2022-12-tessera-findings:0:4:H-05
+  - pashov:team/md/AdapterFinance-security-review.md:0:1:M-02
+  - sherlock:2024-08-morphl2-judging:0:12:M-10
+- id: GOV-16
+  name: Governance participation rewards farmable via cheap, cancelled or empty proposals and votes
+  severity: medium
+  root_cause: >
+    Rewards, refunds or reputation scores tied to proposal creation or voting are computed from proposals
+    or votes that need not be meaningful: cancelled proposals still count, user-supplied lastProposalId
+    lets a bogus proposal stretch the revenue window, zero- weight votes get gas refunds, and vetoed proposals
+    keep their bonus.
+  preconditions:
+  - The protocol pays or scores participants per proposal/vote.
+  code_signals:
+  - proposalDataForRewards(firstId, lastId) without filtering cancelled / ineligible
+  - refund gas in castVote regardless of votes
+  - proposalsCreated/proposalsPassed counters not reverted on veto
+  questions:
+  - >-
+    Which proposals/votes are counted for rewards, and can cancelled, vetoed or zero-weight ones be included?
+  - Is any range or anchor id user-supplied?
+  - Do reward counters roll back when a proposal is vetoed?
+  invariant: 'Rewards depend only on proposals that completed the full lifecycle and votes with non-zero
+    weight.
 
-  - id: GOV-03
-    name: Same voter or id counted repeatedly (missing hasVoted / duplicate ids in arrays)
-    severity: high
-    root_cause: >
-      The tally is incremented without first checking or recording that the
-      caller (or the tokenId/proposalId in an input array) was already
-      counted. Re-voting, re-vetoing, or passing the same id several times in
-      one array multiplies weight. Variants include incrementing the new
-      vote counter before removing the previous vote, and accepting
-      equivocating votes that are excluded from verification but still
-      counted toward a threshold.
-    preconditions:
-      - A function accumulates weight per call or per array element.
-      - There is no per-(proposal, voter) flag, or array elements are not checked for uniqueness.
-    code_signals:
-      - "voteCounter[epoch][vote]++ before checking/removing the previous vote"
-      - "voteToVeto / endorse / approve without a hasVoted mapping"
-      - "for (i; i < tokenIds.length) { power += getPower(tokenIds[i]); } with only an ownership check"
-      - "slate/proposal id arrays accepted without sorted-strictly-increasing check"
-    questions:
-      - What storage flag prevents the same caller from incrementing this tally twice for the same proposal?
-      - If the caller can change their vote, is the old vote removed before the new count is used in the threshold check?
-      - For every user-supplied array of ids (tokenIds, proposalIds, validators), is uniqueness enforced?
-      - Do duplicate or equivocating votes contribute to a threshold even when they are filtered out of validation?
-    invariant: >
-      Each (proposal, voter) pair and each tokenId contributes to a tally at
-      most once.
-    false_positive_guards:
-      - The array is required to be strictly increasing, which rules out duplicates.
-      - A receipt/hasVoted flag is set and checked in the same function.
-      - Re-voting first subtracts the previous weight.
-    exploit_scenario: >
-      A veto contract adds the caller's votes to a proposal's veto tally on
-      every call. A holder with 1% of power calls voteToVeto ten times to
-      reach a 10% veto threshold and blocks every proposal.
-    poc_recipe:
-      - Give the attacker a small amount of voting power.
-      - Call the vote/veto/endorse function repeatedly, or once with the same tokenId repeated in the array.
-      - Assert the tally equals k * attackerPower and that the threshold is reached.
-    fix: >
-      Track per-(proposal, voter) receipts and revert on repeat; enforce
-      uniqueness of array ids (strictly increasing order); subtract previous
-      votes before adding new ones.
-    protocol_types: [dao, governance, multisig, grants]
-    examples:
-      - "pashov:solo/md/Smoothly-security-review.md:0:0:C-01"
-      - "code4rena:2023-04-party-findings:0:7:H-08"
-      - "x23:x23:1262:0:any-voting-can-be-abused-due-to-chest-ids-duplicates-passing-possibility"
-      - "sherlock:2023-11-convergence-judging:0:1:H-2"
-      - "sherlock:2023-01-ajna-judging:0:5:H-6"
-      - "x23:x23:104:7:gov-double-voting"
-      - "x23:x23:1135:9:grandpa-does-not-verify-equivocatory-votes"
-
-  - id: GOV-04
-    name: Delegation bookkeeping moves votes from the wrong account (inflate or double power)
-    severity: high
-    root_cause: >
-      Delegated vote accounting is updated with the wrong source or
-      destination: transfers move votes between owners instead of their
-      delegates, self-delegation adds votes without removing the implicit
-      self-delegate, re-delegation does not remove the token from the old
-      delegatee's list, or a delegate's votes are subtracted from a tally
-      they never contributed to. The result is unbounded or doubled power,
-      underflow-reverts that brick transfers, or tallies reduced by someone
-      else's delegation.
-    preconditions:
-      - The protocol implements its own delegation/checkpoint logic (custom ERC721Votes, ve delegation lists, staking delegation).
-      - Votes are tracked per delegate while balances are tracked per owner.
-    code_signals:
-      - "_afterTokenTransfer calls _moveDelegateVotes(from, to, ...) instead of (delegates(from), delegates(to), ...)"
-      - "delegates(account) returns account when unset, but _delegate uses the stored (zero) value as prevDelegate"
-      - "delegate() pushes tokenId to new delegatee's delegatedTokenIds without removing it from the old one"
-      - "_moveAllDelegates moving every owned token, ignoring per-token eligibility (e.g. perpetual-only)"
-      - "override handling that subtracts a delegator's weight from delegate's vote choice without checking the delegate actually voted with it"
-    questions:
-      - On transfer, are votes moved between delegates(from) and delegates(to), or between from and to?
-      - When an account with no explicit delegate delegates to itself or someone else, is the implicit self-delegated balance removed exactly once?
-      - On re-delegation, is the token/amount removed from the previous delegatee's checkpoint in the same operation?
-      - Can the same tokenId appear twice in a delegatee's checkpoint list (e.g. two moves in one block)?
-      - Do total-power counters (community power, totalVotingPower) change consistently with per-account delegation?
-    invariant: >
-      Sum over all delegates of current votes equals total delegated supply,
-      and each token/amount is present in exactly one delegate's checkpoint.
-    false_positive_guards:
-      - The implementation is unmodified OpenZeppelin ERC20Votes/ERC721Votes.
-      - Transfers call _moveVotingPower(delegates(from), delegates(to), amount).
-    exploit_scenario: >
-      In a custom ERC721Votes, a holder self-delegates: _delegate treats the
-      previous delegate as address(0) and adds balanceOf to the holder
-      without subtracting the implicit self-votes, doubling their power.
-      Repeating transfer + delegate between fresh accounts grows votes
-      without bound.
-    poc_recipe:
-      - Mint tokens/NFTs to Alice; record getVotes(Alice).
-      - Perform delegate(Alice) / delegate(Bob) / transfer sequences, including two operations in one block.
-      - Assert getVotes sum over all accounts exceeds totalSupply, or that a later transfer reverts on underflow.
-    fix: >
-      Track delegates explicitly, always move votes between delegates(from)
-      and delegates(to), remove tokens from the previous delegatee on
-      re-delegation, dedupe same-block checkpoint lists, and keep aggregate
-      counters in sync.
-    protocol_types: [dao, governance, nft, vote-escrow]
-    examples:
-      - "code4rena:2022-09-nouns-builder-findings:0:0:H-01"
-      - "code4rena:2022-09-nouns-builder-findings:0:3:H-04"
-      - "code4rena:2022-09-nouns-builder-findings:0:4:H-05"
-      - "code4rena:2022-07-golom-findings:0:3:H-04"
-      - "code4rena:2021-09-sushimiso-findings:0:1:H-02"
-      - "pashov:team/md/Hyperstable-security-review_2025-03-19.md:0:3:H-03"
-      - "pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:5:H-04"
-      - "code4rena:2023-08-livepeer-findings:0:1:H-02"
-      - "sherlock:2022-11-frankendao-judging:0:0:H-1"
-
-  - id: GOV-05
-    name: Governance entry point callable by anyone on behalf of others
-    severity: high
-    root_cause: >
-      A function that changes another party's governance state (delegate a
-      lock, carry votes forward, add a proposal to a store, record the
-      supply snapshot for an action, cast a refunded vote) lacks an
-      owner/approved/core-contract check. Attackers steal or redirect votes,
-      inject proposals, overwrite quorum denominators, or farm refunds.
-    preconditions:
-      - The function takes a tokenId/account/actionId parameter rather than acting on msg.sender.
-      - No isApprovedOrOwner / onlyCore / onlyGovernor check exists.
-    code_signals:
-      - "function delegate(uint256 _from, uint256 _to) public { _delegate(_from, _to); }"
-      - "carryVoteForward(tokenId, ...) public with no ownership check"
-      - "addProposal / validateActionCreation / setSnapshot external with no caller restriction"
-      - "castVote paying gas refunds even when votes == 0"
-    questions:
-      - For each function taking a tokenId or account, does it check that msg.sender owns or is approved for it?
-      - Which hooks are meant to be called only by the core/governor contract, and is that enforced?
-      - Can a caller with zero voting power trigger refunds, rewards, or state changes by voting?
-    invariant: >
-      Only the owner (or an approved operator / signature holder) can change
-      how a given account's or token's voting power is used, and only the
-      core contract can write per-proposal parameters.
-    false_positive_guards:
-      - The function only acts on msg.sender's own position.
-      - The parameter is validated against a signature from the owner (delegateBySig) with nonce.
-    exploit_scenario: >
-      vePeg exposes delegate(from, to) publicly. An attacker delegates every
-      large lock's votes to their own lock, then votes in governance with the
-      combined weight; they can also push victims past MAX_DELEGATES to brick
-      their future delegation.
-    poc_recipe:
-      - Create a lock owned by the victim.
-      - From an unrelated attacker address call the unguarded function with the victim's tokenId/action id.
-      - Assert the victim's power is now attributed to the attacker, or the stored snapshot/proposal changed.
-    fix: >
-      Add isApprovedOrOwner / onlyCore / onlyGovernor checks; require
-      non-zero votes before paying refunds.
-    protocol_types: [dao, governance, vote-escrow]
-    examples:
-      - "pashov:team/md/Hyperstable-security-review_2025-03-19.md:0:0:C-01"
-      - "pashov:team/md/KittenSwap-security-review_2025-07-31.md:0:3:H-03"
-      - "code4rena:2022-06-canto-findings:0:6:H-07"
-      - "code4rena:2023-06-llama-findings:0:1:H-02"
-      - "sherlock:2022-11-frankendao-judging:0:10:M-7"
-
-  - id: GOV-06
-    name: Delegation edge cases burn, lock or grief voting power (zero delegatee, expired lock, capped lists)
-    severity: medium
-    root_cause: >
-      Delegation paths miss edge cases: delegating to address(0) (often via
-      delegateBySig, which skips the zero check of delegate()) burns votes
-      and can brick transfers; undelegation requires a non-expired lock so
-      expired users can never withdraw; the first checkpoint write reverts;
-      removal paths are missing; capped delegate lists can be filled with
-      dust locks by others; or a malicious delegate keeps delegators locked
-      by always having an active proposal.
-    preconditions:
-      - Custom delegation with checkpoints, delegate lists or lock-coupled delegation.
-      - A path exists where delegatee or lock state is not validated, or where third parties can add entries to a victim's list.
-    code_signals:
-      - "delegateBySig without require(delegatee != address(0)) while delegate() has it"
-      - "require(toLocked.end > block.timestamp) on undelegate / re-delegate"
-      - "checkpoints[id][nCheckpoints - 1] read when nCheckpoints == 0"
-      - "MAX_DELEGATES with 1-wei locks allowed (require(_value > 0))"
-      - "lockedWhileVotesCast modifier on unstake/delegate keyed to the delegate's activity"
-      - "staking surrogate keyed by delegatee where delegatee == address(0) means 'in this contract'"
-    questions:
-      - Can any delegation path set the delegatee to address(0), and what happens to votes and transfers afterwards?
-      - Can a user always undelegate and withdraw after their lock expires?
-      - Does the first ever delegation (no checkpoints yet) succeed?
-      - Can a third party add entries to someone else's delegate list or checkpoint, and is the list bounded?
-      - Can a delegate keep delegators from leaving indefinitely by holding an active proposal/vote?
-    invariant: >
-      A holder can always reclaim and redirect their own voting power and
-      withdraw their tokens after the lock ends; no delegation action
-      destroys power or blocks transfers.
-    false_positive_guards:
-      - All delegation entry points normalise address(0) to the owner.
-      - Delegate lists are bounded by the owner's own actions only.
-    exploit_scenario: >
-      A user signs delegateBySig with delegatee = 0. Their votes move to
-      address(0) and the next NFT transfer underflows when subtracting from
-      the zero delegate, so the NFT can never be transferred again.
-    poc_recipe:
-      - Sign a delegation to address(0) (or let a lock expire while delegated, or spam 1-wei locks to a victim delegatee).
-      - Attempt transfer / undelegate / withdraw / re-delegate as the victim.
-      - Assert the call reverts or votes are lost permanently.
-    fix: >
-      Normalise zero delegatee to self on every path, allow undelegation of
-      expired locks, handle nCheckpoints == 0, bound per-delegatee lists by
-      count independent of the attacker, and add emergency exit paths.
-    protocol_types: [dao, governance, vote-escrow, staking]
-    examples:
-      - "code4rena:2022-08-nounsdao-findings:0:0:H-01"
-      - "code4rena:2022-09-nouns-builder-findings:0:12:M-08"
-      - "pashov:team/md/BOB-Staking-security-review_2025-10-18.md:0:3:H-02"
-      - "code4rena:2023-08-verwa-findings:0:3:H-04"
-      - "code4rena:2022-07-golom-findings:0:1:H-02"
-      - "code4rena:2022-07-golom-findings:0:10:H-11"
-      - "pashov:team/md/Hyperstable-security-review_2025-02-26.md:0:6:M-06"
-      - "sherlock:2022-11-frankendao-judging:0:12:M-9"
-
-  - id: GOV-07
-    name: Voting-power ledger not updated when the underlying stake changes
-    severity: high
-    root_cause: >
-      Voting power is maintained as a separate ledger (checkpoints, mint of
-      a votes token, per-proposal tallies) that must be updated whenever
-      stake changes, but some path forgets or updates it before the balance
-      change. Repeated initialisation mints votes again, revocation subtracts
-      only part of the stake, snapshots are taken before balances are
-      written, or an admin issue/revoke during voting leaves tallies
-      computed with old weights against a new supply.
-    preconditions:
-      - Votes are stored separately from balances (ERC20Votes-like mint, custom snapshots, endorsement tallies).
-      - At least one path modifies balances (vest, revoke, withdraw, issue, init) without the matching votes update.
-    code_signals:
-      - "public initializeDistributionRecord() callable repeatedly that mints votes tokens"
-      - "revokeVestingSchedule subtracting amountWithdrawable but not the revoked amount from checkpoints"
-      - "_updateAccountSnapshot called before tokensLocked[msg.sender].amount changes"
-      - "getTotalLocked() in a snapshot child contract not overridden"
-      - "issueVotesTo / revokeVotesFrom callable while a proposal is active"
-    questions:
-      - For every function that changes a staker's balance, is the corresponding votes checkpoint updated with the same delta, after the balance write?
-      - Can any function that mints voting power be called more than once for the same entitlement?
-      - If power is revoked or slashed while a proposal is active, is the voter's counted tally reduced as well?
-      - Do child contracts that switch to snapshot accounting override every aggregate (totalLocked, thresholds)?
-    invariant: >
-      At every checkpoint, an account's voting power equals the function of
-      its stake defined by the spec, and sum of voting power equals the
-      aggregate used for thresholds.
-    false_positive_guards:
-      - Votes are derived on the fly from the stake checkpoint itself, not stored separately.
-      - The initialisation function is guarded by an already-initialised mapping.
-    exploit_scenario: >
-      A vesting distributor mints votes tokens in initializeDistributionRecord,
-      which anyone can call repeatedly with a valid Merkle proof. A
-      beneficiary calls it 100 times, gaining 100x voting power while their
-      claimable tokens are unchanged.
-    poc_recipe:
-      - Identify a balance-changing path (init, revoke, withdraw) and call it in a way that should change votes.
-      - Compare getVotes / snapshot power against the intended formula over the stake.
-      - Assert the mismatch, and use it to pass a vote or reach a threshold.
-    fix: >
-      Update votes in the same internal function that mutates the balance,
-      after the write; make initialisation idempotent; adjust or freeze
-      tallies when power is revoked mid-vote.
-    protocol_types: [dao, governance, vesting, staking]
-    examples:
-      - "sherlock:2023-06-tokensoft-judging:0:0:H-1"
-      - "sherlock:2024-03-zivoe-judging:0:3:H-4"
-      - "x23:x23:421:4:high-1-governance-votes-not-equal-to-balance"
-      - "x23:x23:1137:2:dxd-03-double-voting-in-snapshoterc20guild"
-      - "x23:x23:1137:4:dxd-05-incorrect-votingpower-accounting"
-      - "code4rena:2022-08-olympus-findings:0:9:M-07"
-      - "code4rena:2022-08-olympus-findings:0:12:M-10"
-
-  - id: GOV-08
-    name: Checkpoint and vote-escrow point math errors (bias, slope, week rounding, same-block checkpoints)
-    severity: high
-    root_cause: >
-      The Curve-style ve / checkpoint arithmetic is ported with a subtle
-      change: lock ends not rounded to the week grid so slope_changes never
-      fire, memory aliasing of last_point, the old lock end overwritten
-      before _checkpoint, an epoch boundary processed twice, total supply
-      updated with the wrong delta, fixed-point inputs not scaled, or a new
-      checkpoint created for every action in the same block so binary
-      search returns the wrong value.
-    preconditions:
-      - The protocol implements or forks VotingEscrow/_checkpoint, slope_changes, or a custom checkpoint array.
-    code_signals:
-      - "_locked.end = block.timestamp + MAXTIME without (/ WEEK) * WEEK"
-      - "Point memory initial_last_point = last_point; (alias, not copy)"
-      - "oldLocked.end = unlock_time before _checkpoint(oldLocked, newLocked)"
-      - "while (epochEnd <= endTimestamp) processing duration == 0 iterations"
-      - "checkpoints[account][n] = Checkpoint(block.timestamp, votes); n++ without same-timestamp merge"
-      - "UD60x18 / ud() wrapping raw integers not scaled by 1e18"
-    questions:
-      - Is every lock end rounded to the same week grid used by slope_changes in _checkpoint, in every path (create, increase, split, merge)?
-      - Is the old lock passed to _checkpoint truly the pre-change value?
-      - Can two checkpoints share the same timestamp/block, and what does getPastVotes return then?
-      - Does the total supply (ve_supply, pointsSum) get the same delta as the user point?
-      - If fixed-point libraries are used, are inputs scaled to the library's precision?
-    invariant: >
-      totalSupplyAt(t) == sum over locks of balanceOfNFTAt(id, t) for all t,
-      and each lock's power reaches exactly zero at its end.
-    false_positive_guards:
-      - The code is an unmodified audited Curve/Velodrome VotingEscrow port.
-      - Same-block writes overwrite the last checkpoint.
-    exploit_scenario: >
-      split() sets new lock ends to block.timestamp + MAXTIME without week
-      rounding. The slope of those locks is never removed from the global
-      point, so total voting power never decays for them and their holders'
-      share of gauge emissions stays inflated after expiry.
-    poc_recipe:
-      - Create locks through each path (create, split, merge, increase_unlock_time).
-      - Warp past lock end and across week boundaries; call checkpoint().
-      - Assert totalSupply() != sum of balanceOfNFT over all ids, or balanceOfNFT > 0 after end.
-    fix: >
-      Round all lock ends to WEEK, copy structs instead of aliasing, pass the
-      true old lock to _checkpoint, merge same-block checkpoints, and test
-      supply == sum of balances as an invariant.
-    protocol_types: [vote-escrow, governance, dex]
-    examples:
-      - "pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:8:H-07"
-      - "pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:6:H-05"
-      - "pashov:team/md/RegnumAurum-security-review_2026-03-21.md:0:1:H-02"
-      - "code4rena:2022-08-fiatdao-findings:0:5:M-04"
-      - "code4rena:2022-09-nouns-builder-findings:0:2:H-03"
-      - "sherlock:2024-06-velocimeter-judging:0:8:H-9"
-      - "shieldify:Guanciale-Stake-Security-Review.md:0:0:C-01"
-      - "code4rena:2022-07-golom-findings:0:9:H-10"
-
-  - id: GOV-09
-    name: Lock NFT operations (split, merge, withdraw, transfer) bypass voted state or expiry
-    severity: high
-    root_cause: >
-      Vote-escrow NFTs expose split/merge/withdraw/transfer that must respect
-      two invariants: a lock with active votes cannot change shape, and an
-      expired lock has no power. Missing checks let a user split with an
-      arbitrary amount (negative remainder), merge to inflate power, bypass
-      the voted flag via an alternative vote path that does not set it,
-      re-extend expired locks via split, delegate power from an expired
-      lock, or keep weight that should have decayed.
-    preconditions:
-      - ve NFTs with split/merge/withdraw and a `voted`/`attachments` guard.
-      - More than one function can register votes or change lock amount.
-    code_signals:
-      - "split(_from, _amount) without require(_amount < locked.amount)"
-      - "int128 amount arithmetic on user input"
-      - "alternative vote paths (carryVoteForward, poke, attachToManaged) that do not set voted[tokenId]"
-      - "notVoted modifier on transfer/merge/withdraw relying on a period-based voted flag"
-      - "merge() taking max(end) without checking ownership change or voted state"
-      - "delegation/votes read from lock.amount ignoring lock.end"
-    questions:
-      - Does every path that records a vote also set the flag that blocks transfer/merge/split/withdraw?
-      - Is the split amount strictly bounded by the source lock's amount, using signed arithmetic safely?
-      - After a lock expires, can split/merge/delegate/increase restore its power without new deposit?
-      - Is weight from a previous vote decayed or re-computed each epoch, or does stale weight persist?
-    invariant: >
-      A lock's power equals f(amount, remaining time) and is zero after end;
-      a lock with live votes cannot be transferred, split, merged, or
-      withdrawn; total locked amount equals token balance.
-    false_positive_guards:
-      - All vote paths funnel through one internal _vote that sets voted[tokenId].
-      - Split/merge revert for expired or voted locks.
-    exploit_scenario: >
-      carryVoteForward() registers votes for the next period without setting
-      voted[nextPeriod][tokenId]. The owner then transfers the NFT (notVoted
-      passes), and the recipient votes again with the same lock.
-    poc_recipe:
-      - Create a lock, vote through the alternative path (or split with amount > locked).
-      - Call transfer/merge/withdraw/split that should be blocked, then vote again from the new owner/lock.
-      - Assert duplicated weight or a lock with amount greater than deposited tokens.
-    fix: >
-      Centralise vote registration and the voted flag; bound split amounts;
-      reject operations on expired or voted locks; recompute decayed weight
-      every epoch.
-    protocol_types: [vote-escrow, dex, gauge]
-    examples:
-      - "pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:0:C-01"
-      - "pashov:team/md/KittenSwap-security-review_2025-07-31.md:0:0:C-01"
-      - "x23:x23:967:53:voting-power-inflation-via-merge"
-      - "pashov:team/md/KittenSwap-security-review_2025-07-31.md:0:14:L-08"
-      - "x23:x23:1798:96:voting-power-delegation-from-expired-lock-increases-delegatee-power"
-      - "sherlock:2024-06-velocimeter-judging:0:12:M-4"
-      - "code4rena:2022-07-golom-findings:0:13:M-03"
-
-  - id: GOV-10
-    name: Gauge vote weights not reconciled on gauge removal, reset, poke or invalid targets
-    severity: high
-    root_cause: >
-      Gauge controllers keep per-user and per-gauge weights (and bias/slope
-      sums). When a gauge is removed/killed, a nominee is revoked, a vote
-      targets an invalid pool, or a vote is re-applied via poke, the
-      aggregates are not updated symmetrically. Users lose power stuck in
-      dead gauges, total weight keeps slopes of removed nominees, invalid
-      entries dilute valid ones, or poke can be made to revert so stale
-      weights persist.
-    preconditions:
-      - Gauge/nominee voting with add/remove/kill functions or per-epoch re-voting.
-    code_signals:
-      - "require(isValidGauge[gauge]) on vote, blocking zero-weight removal votes for removed gauges"
-      - "removeNominee / killGauge not subtracting pointsSum.slope / totalWeight"
-      - "_totalVoteWeight summed over all inputs while only valid gauges are processed"
-      - "poke() reverting when a computed pool weight rounds to 0"
-      - "checkpoint.voted flag overwritten in the last checkpoint"
-      - "bribe/rewarder deposit() requiring msg.sender == NFT owner while called by Voter"
-    questions:
-      - When a gauge is removed or killed, can users reclaim the power they allocated to it, and is the gauge's slope removed from totals?
-      - Are invalid/dead pools rejected before computing the normalisation divisor?
-      - Can a voter make poke()/reset() revert for their own NFT to freeze stale (undecayed) weight?
-      - Do downstream hooks (bribes, rewarders) accept calls from the voter contract?
-    invariant: >
-      Sum of per-gauge weights equals sum of active user allocations, user
-      allocated power never exceeds their current ve power, and removed
-      gauges hold no weight.
-    false_positive_guards:
-      - Removal resets all user votes or allows zero-weight votes on removed gauges.
-      - Totals are recomputed from scratch each epoch.
-    exploit_scenario: >
-      A user votes 100% for gauge G1; governance removes G1. vote_for_gauge
-      _weights rejects any vote on G1, including weight 0, so the user's
-      used power stays 100% and they can never vote again.
-    poc_recipe:
-      - Vote for a gauge, then remove/kill it as admin (or include an invalid pool / dust weight).
-      - Attempt to re-vote, poke, or reset.
-      - Assert the user's power is stuck, totals still include removed weight, or poke reverts.
-    fix: >
-      Allow zero-weight votes for removed gauges, subtract slope/bias of
-      removed nominees from sums, validate pools before computing divisors,
-      make poke tolerant of zero weights.
-    protocol_types: [gauge, vote-escrow, dex]
-    examples:
-      - "code4rena:2023-08-verwa-findings:0:7:H-08"
-      - "code4rena:2024-03-neobase-findings:0:0:H-01"
-      - "code4rena:2024-05-olas-findings:0:0:H-01"
-      - "code4rena:2023-08-verwa-findings:0:2:H-03"
-      - "pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:11:M-03"
-      - "sherlock:2024-06-velocimeter-judging:0:2:H-3"
-      - "pashov:team/md/Hyperstable-security-review_2025-02-26.md:0:0:H-01"
-      - "code4rena:2024-09-fenix-finance-findings:0:0:H-01"
-      - "code4rena:2022-05-velodrome-findings:0:4:H-05"
-      - "sherlock:2024-06-magicsea-judging:0:0:H-1"
-
-  - id: GOV-11
-    name: Quorum or pass-threshold denominator wrong, manipulable or not snapshotted
-    severity: medium
-    root_cause: >
-      Quorum and thresholds are fractions of a total that is computed at the
-      wrong time (current supply instead of snapshot), from the wrong set
-      (includes unvotable supply such as NFTs held by the auction, total
-      contributions including fees), with insufficient precision or a
-      narrowing cast, rounds to zero for small supply, or is not cached per
-      proposal so a later change (delegation trick, parameter proposal,
-      mint in the same block) alters the outcome.
-    preconditions:
-      - Quorum/threshold derived from totalSupply/totalVotingPower/role supply.
-    code_signals:
-      - "quorum() = token.totalSupply() * bps / 10_000 read at propose or at state()"
-      - "proposal.quorumVotes = uint32(quorum()) or uint88(...) narrowing cast"
-      - "totalVotingPower += totalContributions (before fee deduction)"
-      - "passThresholdBps read from global settings in accept/veto"
-      - "quorum == 0 when supply is small; anyone can pass with zero votes"
-    questions:
-      - Is the quorum denominator read at the same snapshot as votes, and does it include only power that could vote?
-      - Is quorum/threshold cached per proposal so later parameter changes do not affect it?
-      - Can the denominator round to zero or overflow its storage type?
-      - Can a user temporarily reduce total power (delegation, withdrawal) before a proposal is created and restore it after?
-    invariant: >
-      For every proposal, quorum = bps * (votable supply at snapshot) / 10000,
-      at least 1, and fixed for the proposal's lifetime.
-    false_positive_guards:
-      - Uses OZ GovernorVotesQuorumFraction with getPastTotalSupply(snapshot).
-      - Minimum quorum constant enforced.
-    exploit_scenario: >
-      A DAO computes quorum at proposal creation from current totalSupply.
-      Right after deployment supply is tiny and quorum is 0; an attacker
-      creates and passes a proposal changing the executor before tokens are
-      distributed.
-    poc_recipe:
-      - Configure the governor at low supply, or change the denominator between creation and vote.
-      - Create a proposal, vote with minimal power.
-      - Assert the proposal succeeds with fewer votes than the intended share of votable supply.
-    fix: >
-      Snapshot the denominator (getPastTotalSupply at snapshot), exclude
-      unvotable supply, cache thresholds per proposal, use wide types, and
-      enforce a minimum quorum.
-    protocol_types: [dao, governance, crowdfund]
-    examples:
-      - "code4rena:2023-12-revolutionprotocol-findings:0:1:H-02"
-      - "code4rena:2023-04-party-findings:0:5:H-06"
-      - "sherlock:2024-08-flayer-judging:0:2:H-3"
-      - "code4rena:2022-08-olympus-findings:0:1:H-02"
-      - "code4rena:2022-09-nouns-builder-findings:0:5:M-01"
-      - "code4rena:2022-09-nouns-builder-findings:0:23:M-19"
-      - "code4rena:2023-12-revolutionprotocol-findings:0:7:M-04"
-      - "sherlock:2022-11-frankendao-judging:0:11:M-8"
-      - "code4rena:2023-10-party-findings:0:5:M-04"
-      - "code4rena:2023-04-party-findings:0:14:M-07"
-
-  - id: GOV-12
-    name: Vote tally or outcome logic counts the wrong side or option
-    severity: high
-    root_cause: >
-      The function that decides success, quorum reached, or the winning
-      option has an inverted index, skips an option, uses the wrong sum,
-      treats ties incorrectly, counts role quantity instead of one vote per
-      holder, or implements quadratic voting without squaring.
-    preconditions:
-      - Custom _voteSucceeded / _quorumReached / endProposal / tally logic.
-    code_signals:
-      - "supportVotes[1] > supportVotes[0] where 1 = Against"
-      - "quorumReached = against + abstain >= quorum"
-      - "for (i = 1; i < actions; i++) tally loop starting at 1"
-      - "forVotes < againstVotes → Defeated (ties pass)"
-      - "budgetRemaining -= abs(votes) instead of votes^2"
-    questions:
-      - Does each support index map to the documented meaning (0 Against, 1 For, 2 Abstain) everywhere?
-      - Which votes count toward quorum, and is that what the spec says?
-      - Is every option, including 'no action' at index 0, included in the tally?
-      - What happens on a tie?
-    invariant: >
-      A proposal succeeds iff forVotes > againstVotes and countedVotes >=
-      quorum, per the documented counting rules.
-    false_positive_guards:
-      - Uses unmodified GovernorCountingSimple.
-    exploit_scenario: >
-      _voteSucceeded compares supportVotes[1] > supportVotes[0] with 1
-      meaning Against, so a proposal opposed by the majority executes.
-    poc_recipe:
-      - Create a proposal; vote so the majority is Against (or votes mostly for option 0).
-      - Advance past voting period and query state().
-      - Assert state() == Succeeded contrary to spec.
-    fix: >
-      Fix index mapping and sums, include all options, require strict
-      majority, square quadratic votes; test outcome against a reference.
-    protocol_types: [dao, governance, grants]
-    examples:
-      - "code4rena:2023-06-lybra-findings:0:6:H-07"
-      - "code4rena:2023-06-lybra-findings:0:7:H-08"
-      - "x23:x23:1137:5:dxd-06-voting-tally-does-not-count-zero-action"
-      - "code4rena:2022-09-nouns-builder-findings:0:32:M-28"
-      - "sherlock:2023-01-ajna-judging:0:29:M-19"
-      - "code4rena:2023-06-llama-findings:0:0:H-01"
-
-  - id: GOV-13
-    name: Proposal state machine allows re-execution, executing cancelled proposals or getting stuck
-    severity: high
-    root_cause: >
-      Lifecycle transitions are not guarded by the current state: tallying
-      can move EXECUTED back to PASSED, cancel only zeroes votes while
-      leaving fields that finalise/queue check, queue sets executed=true so
-      execute always reverts, a failed proposal can be committed again,
-      execution does not clear state so it repeats, cancelling mid-step
-      skips cleanup or refunds, or an unexecutable active proposal blocks
-      all new ones forever.
-    preconditions:
-      - Custom governor/proposal module with explicit status fields.
-    code_signals:
-      - "tally/finalise functions without require(state == Active/Pending)"
-      - "cancel() setting votes = 0 but not a canceled flag checked by execute"
-      - "proposal.executed = true in queue()"
-      - "execute() not deleting the proposal or marking it executed before external calls"
-      - "single currentProposal slot that only clears on successful execution"
-      - "cancel() without refunding escrowed votes/collateral"
-    questions:
-      - For each state-changing function, what states is it allowed in, and is that checked?
-      - Can a proposal that was executed, canceled, vetoed or failed be executed, tallied or committed again?
-      - If execution reverts permanently, how does the system move on to a new proposal?
-      - Does cancel run the same cleanup/refund logic as normal completion?
-    invariant: >
-      Each proposal executes at most once, only from Succeeded/Queued; final
-      states are absorbing; the system can always accept new proposals.
-    false_positive_guards:
-      - State is derived in a single state() function and checked at the top of each transition.
-      - Proposals have an expiry after which they can be cleared.
-    exploit_scenario: >
-      After a proposal is executed, anyone calls tallyProposalResult again,
-      which resets state to PASSED, then calls execute again to repeat a
-      treasury transfer.
-    poc_recipe:
-      - Create, pass and execute (or cancel) a proposal.
-      - Call tally/finalise/commit/execute again.
-      - Assert the actions run twice or a canceled proposal executes; or that no new proposal can be created.
-    fix: >
-      Enforce explicit state preconditions, set terminal flags before
-      external calls, add expiry paths for stuck proposals, perform cleanup
-      and refunds on cancel.
-    protocol_types: [dao, governance, nft-fractional]
-    examples:
-      - "x23:x23:6:13:previously-executed-proposals-can-be-re-executed"
-      - "code4rena:2021-04-vader-findings:0:29:M-06"
-      - "code4rena:2022-06-canto-findings:0:12:H-13"
-      - "code4rena:2022-07-fractional-findings:0:14:H-15"
-      - "x23:x23:2253:9:governancemodule-executeproposal-recovery-proposals-lack-cleanup-allowing-multiple-token-drains"
-      - "code4rena:2022-09-party-findings:0:4:H-05"
-      - "sherlock:2024-08-flayer-judging:0:9:H-10"
-      - "code4rena:2022-08-olympus-findings:0:0:H-01"
-      - "code4rena:2022-01-behodler-findings:0:10:M-04"
-      - "code4rena:2023-07-nounsdao-findings:0:3:M-03"
-
-  - id: GOV-14
-    name: Cancel and veto safeguards misconfigured or bypassable
-    severity: high
-    root_cause: >
-      Cancel/veto rules do not match propose rules or can be dodged: anyone
-      can cancel via an id-equality trick or when the proposer has exactly
-      the threshold; a single relayer can reject; veto excludes proposals
-      that call the governor itself, so appending a harmless self-call makes
-      any proposal unvetoable; a single host can skip the veto window; veto
-      only possible in Voting state; veto leaves proposer bonuses intact.
-    preconditions:
-      - Governance with cancel thresholds, councils, vetoers or host roles.
-    code_signals:
-      - "cancel when getVotes(proposer) <= threshold while propose requires >= threshold"
-      - "cancelProposal(oldId, newId) without oldId != newId"
-      - "veto skip if any target == address(this)"
-      - "numHostsAccepted++ without host snapshot"
-      - "voteToVeto restricted to ProposalStatus.Voting"
-    questions:
-      - Are the propose and cancel threshold comparisons exact complements?
-      - Can a proposer make a proposal unvetoable by adding an action to a protected target?
-      - Can one member of a multi-party role (host, relayer, council) satisfy a condition meant for all of them?
-      - In which states can veto/cancel be called, and does that cover queued/ready proposals?
-    invariant: >
-      Only the intended actors can cancel/veto, and every proposal remains
-      vetoable by the veto authority until execution.
-    false_positive_guards:
-      - Veto exclusion is restricted by exact function selector of the council-change function.
-      - Cancel requires proposer or guardian.
-    exploit_scenario: >
-      A council may veto proposals unless they call the governor. An attacker
-      appends a call to governor.votingDelay() to a treasury-drain proposal;
-      the council cannot veto it and it executes.
-    poc_recipe:
-      - Create a malicious proposal with an extra call to the governor (or with proposer votes exactly at threshold).
-      - Attempt veto/cancel as the intended authority, or cancel as a stranger.
-      - Assert the veto reverts or the stranger's cancel succeeds.
-    fix: >
-      Align comparisons, check selectors not targets, require all hosts via
-      snapshots, allow veto through Ready, add rejection quorums.
-    protocol_types: [dao, governance, bridge]
-    examples:
-      - "code4rena:2021-04-vader-findings:0:3:H-04"
-      - "code4rena:2022-09-nouns-builder-findings:0:9:M-05"
-      - "code4rena:2022-08-nounsdao-findings:0:2:M-02"
-      - "x23:x23:881:0:any-relayer-could-cancel-a-proposal"
-      - "code4rena:2021-11-vader-findings:0:18:H-19"
-      - "code4rena:2021-11-vader-findings:0:49:M-16"
-      - "code4rena:2021-12-vader-findings:0:12:H-13"
-      - "code4rena:2023-10-party-findings:0:1:H-02"
-      - "code4rena:2023-04-party-findings:0:19:M-12"
-
-  - id: GOV-15
-    name: Proposal creation griefable by front-running, id collision or queue spam
-    severity: medium
-    root_cause: >
-      Proposal identity omits parameters (endBlock, proposer nonce, full
-      ballot data) or the pending set is tiny and cheap to fill, so an
-      attacker front-runs a legitimate proposal with an identical id, a
-      poisoned name, a lower-priced dummy listing, or spam until the queue
-      is full, blocking governance indefinitely.
-    preconditions:
-      - Proposal ids are hashes of partial data or unique names; or a bounded pending list / single pending slot exists.
-      - Creation is cheap or permissionless.
-    code_signals:
-      - "proposalId = hash(targets, values, calldatas, descHash) with revert PROPOSAL_EXISTS"
-      - "ballotName string uniqueness / openBallotsByName"
-      - "maxPendingTokensForWhitelisting small"
-      - "only one pending strategy/listing per vault"
-      - "proposal with collateral == 1 replacing existing one"
-    questions:
-      - Which fields form the proposal id, and can someone else produce the same id first?
-      - Is there a single slot or small bounded queue an attacker can fill cheaply?
-      - Does a newly created proposal require stake/bond proportional to its blocking power?
-    invariant: >
-      A legitimate proposer can always create their proposal within a bounded
-      time and cost, regardless of other users' actions.
-    false_positive_guards:
-      - Proposal id includes proposer and nonce.
-      - Creation requires a meaningful refundable bond and a proposal threshold.
-    exploit_scenario: >
-      The governor reverts on duplicate proposal ids computed only from
-      calldata. An attacker watches the mempool and submits the same
-      proposal first with a slightly different intent (or later cancels it),
-      permanently preventing that exact proposal.
-    poc_recipe:
-      - Simulate the victim's propose transaction; front-run with the attacker's identical-id or name-colliding proposal, or fill the queue.
-      - Execute the victim's tx and assert it reverts.
-    fix: >
-      Include proposer and nonce (and all parameters) in ids; require bonds;
-      allow multiple pending entries or moderation.
-    protocol_types: [dao, governance, nft-fractional]
-    examples:
-      - "code4rena:2022-09-nouns-builder-findings:0:18:M-14"
-      - "code4rena:2023-05-ajna-findings:0:19:M-09"
-      - "code4rena:2024-01-salty-findings:0:17:M-12"
-      - "code4rena:2024-01-salty-findings:0:18:M-13"
-      - "x23:x23:902:0:TOB-SALTY-1"
-      - "code4rena:2022-12-tessera-findings:0:4:H-05"
-      - "pashov:team/md/AdapterFinance-security-review.md:0:1:M-02"
-      - "sherlock:2024-08-morphl2-judging:0:12:M-10"
-
-  - id: GOV-16
-    name: Governance participation rewards farmable via cheap, cancelled or empty proposals and votes
-    severity: medium
-    root_cause: >
-      Rewards, refunds or reputation scores tied to proposal creation or
-      voting are computed from proposals or votes that need not be
-      meaningful: cancelled proposals still count, user-supplied
-      lastProposalId lets a bogus proposal stretch the revenue window, zero-
-      weight votes get gas refunds, and vetoed proposals keep their bonus.
-    preconditions:
-      - The protocol pays or scores participants per proposal/vote.
-    code_signals:
-      - "proposalDataForRewards(firstId, lastId) without filtering cancelled / ineligible"
-      - "refund gas in castVote regardless of votes"
-      - "proposalsCreated/proposalsPassed counters not reverted on veto"
-    questions:
-      - Which proposals/votes are counted for rewards, and can cancelled, vetoed or zero-weight ones be included?
-      - Is any range or anchor id user-supplied?
-      - Do reward counters roll back when a proposal is vetoed?
-    invariant: >
-      Rewards depend only on proposals that completed the full lifecycle and
-      votes with non-zero weight.
-    false_positive_guards:
-      - Eligibility filters by final state and minimum votes.
-    exploit_scenario: >
-      An actor with 10% of votes repeatedly creates, self-votes and cancels
-      proposals tagged with their client id; cancelled proposals are counted
-      as eligible, so they capture most proposal rewards.
-    poc_recipe:
-      - Create and cancel (or create bogus) proposals; vote with zero-weight accounts.
-      - Call the reward update/claim function.
-      - Assert the attacker's reward share exceeds the honest share.
-    fix: >
-      Filter out cancelled/vetoed/ineligible proposals, derive ranges from
-      on-chain data, require non-zero votes for refunds, roll back bonuses on
-      veto.
-    protocol_types: [dao, governance]
-    examples:
-      - "sherlock:2024-03-nouns-dao-2-judging:0:0:H-1"
-      - "sherlock:2024-03-nouns-dao-2-judging:0:1:H-2"
-      - "sherlock:2022-11-frankendao-judging:0:13:M-10"
-      - "sherlock:2022-11-frankendao-judging:0:10:M-7"
-
-  - id: GOV-17
-    name: Timelock or execution guard can be bypassed by the governed party or by the proposal itself
-    severity: high
-    root_cause: >
-      The timelock does not actually constrain its admin (setGovernor and
-      setDelay take effect immediately), execute checks the scheduled state
-      only after running calls, proposals can call timelock admin functions
-      or forwarders to lift their own restrictions, individual proposal
-      actions can be executed separately, or an arbitrary-call proposal can
-      reach an authority contract that the safeguards did not anticipate.
-    preconditions:
-      - A timelock or execution guard sits between governance and privileged actions.
-    code_signals:
-      - "Timelock.setDelay / setGovernor / setPendingAdmin callable by governor with immediate effect"
-      - "TimelockController <4.3.1 _executeBatch checking isOperationReady after calls"
-      - "executeProposal without require(state == Queued)"
-      - "_isCallAllowed blacklist missing new authority contracts / selectors"
-      - "EVMScript forwarders allowing multiple calls or calls to the lock token"
-    questions:
-      - Can the actor the timelock is supposed to constrain change the delay or admin without waiting the delay?
-      - Is queued/ready status verified before any target call runs?
-      - Can a proposal's calldata target the timelock, governor, or an authority to escape its restrictions?
-      - Can actions of a queued proposal be executed individually out of order?
-    invariant: >
-      Every privileged action executes only after the full delay from its
-      queueing, and no proposal can shorten delays or grant itself powers
-      that bypass the guard during its own execution.
-    false_positive_guards:
-      - Delay and admin changes are themselves timelocked (only callable by the timelock).
-      - Execution verifies isOperationReady before calls.
-    exploit_scenario: >
-      The governor calls Timelock.setGovernor(attacker), effective
-      immediately; the attacker calls setDelay(0) and then grants themselves
-      the minter role in one block.
-    poc_recipe:
-      - As the governor/proposer, call admin-change and delay-change functions on the timelock.
-      - Execute a privileged action immediately.
-      - Assert it succeeded before the original delay elapsed.
-    fix: >
-      Make delay/admin changes callable only by the timelock itself; check
-      ready status before calls; blacklist governance-sensitive targets in
-      arbitrary-call proposals.
-    protocol_types: [dao, governance, timelock]
-    examples:
-      - "code4rena:2021-08-notional-findings:0:1:H-02"
-      - "code4rena:2021-11-malt-findings:0:0:H-01"
-      - "x23:x23:91:11:proposals-could-allow-timelock-admin-takeover"
-      - "x23:x23:53:1:governance-delay-bypass-insufficient-access-controls"
-      - "x23:x23:91:10:proposal-transactions-can-be-executed-separately-and-block-proposal-execute-call"
-      - "x23:x23:33:10:timelock-spam-prevention-can-be-bypassed"
-      - "code4rena:2023-10-party-findings:0:0:H-01"
-
-  - id: GOV-18
-    name: Voting window parameters wrong (block-time assumptions, no delay, unbounded durations)
-    severity: medium
-    root_cause: >
-      Voting delay/period are expressed in blocks with a wrong block time or
-      in units that make windows seconds long, minimums are not enforced, a
-      new active proposal can replace the previous one instantly so votes
-      land on the wrong proposal, or vote availability differs between the
-      start block and later blocks.
-    preconditions:
-      - Configurable voting delay/period or activation of proposals without delay.
-    code_signals:
-      - "MIN_VOTING_PERIOD = 80640 // about 2 weeks at 15s"
-      - "votingDelay = 1, votingPeriod = 15 on an L2 with block.number semantics"
-      - "activateProposal() replacing activeProposal with no delay"
-      - "block.number <= startBlock vs < startBlock inconsistencies"
-    questions:
-      - On the target chain, how long in seconds are votingDelay and votingPeriod?
-      - Are minimum durations enforced when parameters are set?
-      - Can the proposal a vote() call targets change between signing and inclusion?
-      - Are boundary comparisons (<= vs <) consistent across stages?
-    invariant: >
-      Every proposal is open for at least the documented minimum period,
-      and voters always vote on the proposal they intended.
-    false_positive_guards:
-      - Timestamps are used with explicit day/week durations and minimums.
-    exploit_scenario: >
-      On an L2 where block.number returns L1 blocks, votingPeriod of 15
-      blocks lasts three minutes; an insider proposes and passes changes
-      before others can vote.
-    poc_recipe:
-      - Read the configured delay/period and convert with the chain's block time.
-      - vm.roll/warp through the window and show it is shorter than spec, or front-run vote with activateProposal.
-    fix: >
-      Use timestamps or correct block times, enforce minimum durations, and
-      add a delay before newly activated proposals accept votes.
-    protocol_types: [dao, governance]
-    examples:
-      - "code4rena:2023-10-opendollar-findings:0:11:M-10"
-      - "code4rena:2023-05-maia-findings:0:59:M-25"
-      - "x23:x23:774:9:denial-of-service-voting-duration-too-short"
-      - "code4rena:2022-08-olympus-findings:0:11:M-09"
-      - "code4rena:2023-05-ajna-findings:0:17:M-07"
+    '
+  false_positive_guards:
+  - Eligibility filters by final state and minimum votes.
+  exploit_scenario: >
+    An actor with 10% of votes repeatedly creates, self-votes and cancels proposals tagged with their
+    client id; cancelled proposals are counted as eligible, so they capture most proposal rewards.
+  poc_recipe:
+  - Create and cancel (or create bogus) proposals; vote with zero-weight accounts.
+  - Call the reward update/claim function.
+  - Assert the attacker's reward share exceeds the honest share.
+  fix: >
+    Filter out cancelled/vetoed/ineligible proposals, derive ranges from on-chain data, require non-zero
+    votes for refunds, roll back bonuses on veto.
+  protocol_types:
+  - dao
+  - governance
+  examples:
+  - sherlock:2024-03-nouns-dao-2-judging:0:0:H-1
+  - sherlock:2024-03-nouns-dao-2-judging:0:1:H-2
+  - sherlock:2022-11-frankendao-judging:0:13:M-10
+  - sherlock:2022-11-frankendao-judging:0:10:M-7
+- id: GOV-17
+  name: Timelock or execution guard can be bypassed by the governed party or by the proposal itself
+  severity: high
+  root_cause: >
+    The timelock does not actually constrain its admin (setGovernor and setDelay take effect immediately),
+    execute checks the scheduled state only after running calls, proposals can call timelock admin functions
+    or forwarders to lift their own restrictions, individual proposal actions can be executed separately,
+    or an arbitrary-call proposal can reach an authority contract that the safeguards did not anticipate.
+  preconditions:
+  - A timelock or execution guard sits between governance and privileged actions.
+  code_signals:
+  - Timelock.setDelay / setGovernor / setPendingAdmin callable by governor with immediate effect
+  - TimelockController <4.3.1 _executeBatch checking isOperationReady after calls
+  - executeProposal without require(state == Queued)
+  - _isCallAllowed blacklist missing new authority contracts / selectors
+  - EVMScript forwarders allowing multiple calls or calls to the lock token
+  questions:
+  - >-
+    Can the actor the timelock is supposed to constrain change the delay or admin without waiting the
+    delay?
+  - Is queued/ready status verified before any target call runs?
+  - Can a proposal's calldata target the timelock, governor, or an authority to escape its restrictions?
+  - Can actions of a queued proposal be executed individually out of order?
+  invariant: >
+    Every privileged action executes only after the full delay from its queueing, and no proposal can
+    shorten delays or grant itself powers that bypass the guard during its own execution.
+  false_positive_guards:
+  - Delay and admin changes are themselves timelocked (only callable by the timelock).
+  - Execution verifies isOperationReady before calls.
+  exploit_scenario: >
+    The governor calls Timelock.setGovernor(attacker), effective immediately; the attacker calls setDelay(0)
+    and then grants themselves the minter role in one block.
+  poc_recipe:
+  - As the governor/proposer, call admin-change and delay-change functions on the timelock.
+  - Execute a privileged action immediately.
+  - Assert it succeeded before the original delay elapsed.
+  fix: >
+    Make delay/admin changes callable only by the timelock itself; check ready status before calls; blacklist
+    governance-sensitive targets in arbitrary-call proposals.
+  protocol_types:
+  - dao
+  - governance
+  - timelock
+  examples:
+  - code4rena:2021-08-notional-findings:0:1:H-02
+  - code4rena:2021-11-malt-findings:0:0:H-01
+  - x23:x23:91:11:proposals-could-allow-timelock-admin-takeover
+  - x23:x23:53:1:governance-delay-bypass-insufficient-access-controls
+  - x23:x23:91:10:proposal-transactions-can-be-executed-separately-and-block-proposal-execute-call
+  - x23:x23:33:10:timelock-spam-prevention-can-be-bypassed
+  - code4rena:2023-10-party-findings:0:0:H-01
+- id: GOV-18
+  name: Voting window parameters wrong (block-time assumptions, no delay, unbounded durations)
+  severity: medium
+  root_cause: >
+    Voting delay/period are expressed in blocks with a wrong block time or in units that make windows
+    seconds long, minimums are not enforced, a new active proposal can replace the previous one instantly
+    so votes land on the wrong proposal, or vote availability differs between the start block and later
+    blocks.
+  preconditions:
+  - Configurable voting delay/period or activation of proposals without delay.
+  code_signals:
+  - MIN_VOTING_PERIOD = 80640 // about 2 weeks at 15s
+  - votingDelay = 1, votingPeriod = 15 on an L2 with block.number semantics
+  - activateProposal() replacing activeProposal with no delay
+  - block.number <= startBlock vs < startBlock inconsistencies
+  - >-
+    Aragon Voting newVote(...) with castVote and executesIfDecided in the same call; early execution once
+    snapshot yea > supportRequired of total supply
+  - >-
+    vote token supply tiny (holder controls ~50% of snapshot supply) and voting app holds mint permission
+  questions:
+  - On the target chain, how long in seconds are votingDelay and votingPeriod?
+  - Are minimum durations enforced when parameters are set?
+  - Can the proposal a vote() call targets change between signing and inclusion?
+  - Are boundary comparisons (<= vs <) consistent across stages?
+  - >-
+    Can a vote be created, decided and executed in the same transaction (no voting delay or minimum duration),
+    and could any single holder reach the early-execution threshold?
+  invariant: >
+    Every proposal is open for at least the documented minimum period, and voters always vote on the proposal
+    they intended.
+  false_positive_guards:
+  - Timestamps are used with explicit day/week durations and minimums.
+  exploit_scenario: >
+    On an L2 where block.number returns L1 blocks, votingPeriod of 15 blocks lasts three minutes; an insider
+    proposes and passes changes before others can vote.
+  poc_recipe:
+  - Read the configured delay/period and convert with the chain's block time.
+  - >-
+    vm.roll/warp through the window and show it is shorter than spec, or front-run vote with activateProposal.
+  fix: >
+    Use timestamps or correct block times, enforce minimum durations, and add a delay before newly activated
+    proposals accept votes.
+  protocol_types:
+  - dao
+  - governance
+  examples:
+  - code4rena:2023-10-opendollar-findings:0:11:M-10
+  - code4rena:2023-05-maia-findings:0:59:M-25
+  - x23:x23:774:9:denial-of-service-voting-duration-too-short
+  - code4rena:2022-08-olympus-findings:0:11:M-09
+  - code4rena:2023-05-ajna-findings:0:17:M-07
+  - defihacklabs:20260609:TOPBPool
+  incidents:
+  - uid: defihacklabs:20260609:TOPBPool
+    note: >-
+      A holder of half the TOP snapshot supply created, voted and executed an Aragon vote minting 10B
+      TOP in one tx, then sold it into the Balancer pool for ~944 WETH.

@@ -51,6 +51,27 @@ def test_exploit_uids_count_as_examples(tmp_path, monkeypatch):
     assert heuristics.validate("signatures-and-proofs", conn).errors == []
 
 
+def test_apply_proposals_sharpens_variant_idempotently(tmp_path, monkeypatch):
+    from src.knowledge import proposals
+
+    _write(tmp_path, monkeypatch, _family())
+    proposal = tmp_path / "proposals" / "exploits-00.yaml"
+    proposal.parent.mkdir()
+    proposal.write_text(yaml.safe_dump({"sharpen": [
+        {"family": "oracle", "variant": "SIG-01", "uid": "defihacklabs:1:X",
+         "add_code_signals": ["ecrecover(", "sig reused", "a", "b"], "add_questions": ["Not a question", "Is it bound?"],
+         "note": "Signature replayed."},
+        {"variant": "ZZZ-01", "uid": "defihacklabs:1:Y"}], "new": [{"family": "nft", "name": "n"}]}))
+    first = proposals.apply([proposal])
+    variant = heuristics.load("signatures-and-proofs")["variants"][0]
+    assert first.applied == 1 and len(first.unresolved) == 1 and len(first.new) == 1
+    assert variant["examples"][-1] == "defihacklabs:1:X"
+    assert variant["code_signals"] == ["ecrecover(", "sig reused", "a"]  # duplicate skipped, capped at 2 new
+    assert variant["questions"][-1] == "Is it bound?" and "Not a question" not in variant["questions"]
+    assert variant["incidents"] == [{"uid": "defihacklabs:1:X", "note": "Signature replayed."}]
+    assert proposals.apply([proposal]).already == 1
+
+
 def test_validator_catches_schema_and_evidence_problems(tmp_path, monkeypatch):
     _write(tmp_path, monkeypatch, _family(id="X-1", severity="severe", questions=["Check it", "a?", "b?"],
                                           examples=["u1", "missing"], fix=""))

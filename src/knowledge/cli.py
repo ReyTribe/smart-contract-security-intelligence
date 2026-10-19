@@ -30,8 +30,9 @@ def add_commands(sub) -> None:
     dossier_cmd.add_argument("family", help="Family id from knowledge/families/families.yaml, or 'all'")
 
     heur_cmd = kb_sub.add_parser("heuristics", help="Validate or browse heuristic cards (knowledge/heuristics)")
-    heur_cmd.add_argument("action", choices=["validate", "list", "show"])
-    heur_cmd.add_argument("target", nargs="?", help="Family (validate/list) or variant id (show)")
+    heur_cmd.add_argument("action", choices=["validate", "list", "show", "apply-proposals"])
+    heur_cmd.add_argument("target", nargs="?",
+                          help="Family (validate/list), variant id (show) or proposal glob (apply-proposals)")
 
     clusters_cmd = kb_sub.add_parser("clusters", help="List clusters by priority, or show one cluster")
     clusters_cmd.add_argument("cluster", nargs="?", type=int, help="Show this cluster's findings")
@@ -197,6 +198,20 @@ def _heuristics(conn, args) -> int:
                 print(f"    {message}")
             failed += bool(result.errors)
         return 1 if failed else 0
+
+    if args.action == "apply-proposals":
+        import yaml
+        from src.knowledge import proposals
+
+        paths = sorted(proposals.PROPOSALS_DIR.glob(args.target or "exploits-*.yaml"))
+        result = proposals.apply(paths)
+        pending = proposals.PROPOSALS_DIR / "pending.yaml"
+        pending.write_text(yaml.safe_dump({"unresolved_sharpen": result.unresolved, "new": result.new},
+                                          sort_keys=False, allow_unicode=True, width=110), encoding="utf-8")
+        print(f"{len(paths)} proposal files: {result.applied} applied, {result.already} already present, "
+              f"{len(result.unresolved)} unresolved, {len(result.new)} new candidates -> {pending}")
+        print("changed: " + ", ".join(sorted(result.changed_families)))
+        return 0
 
     if args.action == "list":
         for family, variant in heuristics.iter_variants([args.target] if args.target else None):

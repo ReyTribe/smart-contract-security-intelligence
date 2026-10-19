@@ -1,806 +1,892 @@
 family: token-implementation
 version: 1
 summary: >
-  Bugs inside the protocol's OWN fungible token contracts (ERC20 and
-  ERC20-like share/receipt/governance/meme tokens, plus per-id supply in
-  ERC1155-style tokens): supply caps and emission schedules, mint/burn
-  bookkeeping, overridden _transfer/_update logic, self-transfer edge cases,
-  allowance and transferFrom implementation, transfer taxes and fee
-  exemptions, blacklist/whitelist and anti-whale limits, and the parallel
-  per-holder ledgers (checkpoints, dividends, votes) that must move with every
-  balance change. The recurring failure is that a hand-written token path
-  breaks a basic ERC20 invariant (sum of balances == totalSupply, allowance
-  consumed exactly once, restrictions applied on every path) or deviates from
-  the standard in a way integrators rely on.
+  Bugs inside the protocol's OWN fungible token contracts (ERC20 and ERC20-like share/receipt/governance/meme
+  tokens, plus per-id supply in ERC1155-style tokens): supply caps and emission schedules, mint/burn bookkeeping,
+  overridden _transfer/_update logic, self-transfer edge cases, allowance and transferFrom implementation,
+  transfer taxes and fee exemptions, blacklist/whitelist and anti-whale limits, and the parallel per-holder
+  ledgers (checkpoints, dividends, votes) that must move with every balance change. The recurring failure
+  is that a hand-written token path breaks a basic ERC20 invariant (sum of balances == totalSupply, allowance
+  consumed exactly once, restrictions applied on every path) or deviates from the standard in a way integrators
+  rely on.
 specialist_brief: >
-  Start by listing every token contract the protocol deploys and every
-  function that changes a balance, totalSupply or allowance: transfer,
-  transferFrom, _transfer/_update/_beforeTokenTransfer/_afterTokenTransfer
-  overrides, mint/burn and their batch, permit, bridge, wrap and "transferMint"
-  variants. For each path check (1) that sender, recipient and spender are the
-  right parameters (from, not msg.sender or tx.origin), (2) that balances are
-  read and written so that from == to cannot double-count, (3) that the
-  allowance of the actual spender is consumed (and not consumed when spender ==
-  from), (4) that totalSupply and every side ledger (supply caps, mint
-  counters, checkpoints, dividends, votes, reflections) are updated in the same
-  path, and (5) that every restriction (cap, period limit, blacklist,
-  max-wallet, tax) is enforced on all entry points with correct ordering of
-  exemptions. Then compare against documented tokenomics (max supply, tax
-  rates, who pays tax). Ignore pure "owner can mint" centralization unless the
-  docs promise a hard cap or renounced minting; leave unprotected mint to the
-  access-control specialist (ACL-02) and handling of EXTERNAL weird tokens to
-  token-integration. The generic ERC20 approve front-running race is a
-  standard property, not a finding, unless the token's own approve semantics
-  differ from the standard.
+  Start by listing every token contract the protocol deploys and every function that changes a balance,
+  totalSupply or allowance: transfer, transferFrom, _transfer/_update/_beforeTokenTransfer/_afterTokenTransfer
+  overrides, mint/burn and their batch, permit, bridge, wrap and "transferMint" variants. For each path
+  check (1) that sender, recipient and spender are the right parameters (from, not msg.sender or tx.origin),
+  (2) that balances are read and written so that from == to cannot double-count, (3) that the allowance
+  of the actual spender is consumed (and not consumed when spender == from), (4) that totalSupply and
+  every side ledger (supply caps, mint counters, checkpoints, dividends, votes, reflections) are updated
+  in the same path, and (5) that every restriction (cap, period limit, blacklist, max-wallet, tax) is
+  enforced on all entry points with correct ordering of exemptions. Then compare against documented tokenomics
+  (max supply, tax rates, who pays tax). Ignore pure "owner can mint" centralization unless the docs promise
+  a hard cap or renounced minting; leave unprotected mint to the access-control specialist (ACL-02) and
+  handling of EXTERNAL weird tokens to token-integration. The generic ERC20 approve front-running race
+  is a standard property, not a finding, unless the token's own approve semantics differ from the standard.
 triggers:
-  - "contract .* is ERC20 / ERC20Upgradeable / ERC20Capped / ERC20Burnable"
-  - "function _transfer(address from, address to, uint256 amount) internal override"
-  - "function _update(address from, address to, uint256 value) internal override"
-  - "_beforeTokenTransfer / _afterTokenTransfer"
-  - "mapping(address => uint256) balanceOf / _balances written directly"
-  - "mapping(address => mapping(address => uint256)) allowance / _allowances"
-  - "maxSupply / MAX_SUPPLY / cap / mintLimit / lastMinted / emissionPerPeriod"
-  - "isExcludedFromFee / _isExcluded / buyFee / sellFee / taxRate / swapBack / swapAndLiquify"
-  - "maxWallet / maxTxAmount / isBlacklisted / whitelist / limitsEnabled"
-  - "_rOwned / _tOwned / rTotal (reflection token)"
-  - "checkpoints / dividendsOf / _moveDelegates in a token contract"
+- contract .* is ERC20 / ERC20Upgradeable / ERC20Capped / ERC20Burnable
+- function _transfer(address from, address to, uint256 amount) internal override
+- function _update(address from, address to, uint256 value) internal override
+- _beforeTokenTransfer / _afterTokenTransfer
+- mapping(address => uint256) balanceOf / _balances written directly
+- mapping(address => mapping(address => uint256)) allowance / _allowances
+- maxSupply / MAX_SUPPLY / cap / mintLimit / lastMinted / emissionPerPeriod
+- isExcludedFromFee / _isExcluded / buyFee / sellFee / taxRate / swapBack / swapAndLiquify
+- maxWallet / maxTxAmount / isBlacklisted / whitelist / limitsEnabled
+- _rOwned / _tOwned / rTotal (reflection token)
+- checkpoints / dividendsOf / _moveDelegates in a token contract
 variants:
-  - id: TKN-01
-    name: Documented max supply not enforced (or enforced with the wrong value)
-    severity: medium
-    root_cause: >
-      Tokenomics, whitepaper or code comments promise a hard maximum supply,
-      but the mint path has no cap check, uses a different constant than
-      documented, or treats a sentinel (0) as "unlimited" so the cap can be
-      switched off. Renouncing a minter role does not help when the admin can
-      re-grant it.
-    preconditions:
-      - The project documents a fixed max supply, a cap, or "no more minting after X".
-      - Some role can call mint after deployment, or the cap value is mutable or sentinel-encoded.
-    code_signals:
-      - "function mint(address to, uint256 amount) onlyOwner/onlyRole(MINTER_ROLE) with no totalSupply() + amount <= cap check"
-      - "MAX_SUPPLY / maxSupply constant whose value differs from docs/README"
-      - "if (maxSupply != 0 && ...) / maxSupply_ == 0 means unlimited"
-      - "AccessControl.grantRole(MINTER_ROLE, ...) still available after 'renounce minting'"
-    questions:
-      - What maximum supply do docs, comments and deployment scripts promise, and does every mint path revert when totalSupply() + amount would exceed exactly that number?
-      - Can the cap be set to a sentinel value (0, type(uint256).max) or changed after deployment, and is that documented?
-      - If minting is claimed to be disabled by renouncing a role, can an admin re-grant the role or upgrade the contract to restore it?
-      - Is the cap constant the same value as the one in docs (watch for 10,000 vs 6,000 style mismatches)?
-    invariant: >
-      totalSupply() never exceeds the documented maximum supply through any
-      sequence of calls by any role.
-    false_positive_guards:
-      - The project never promised a cap; unlimited minting by a trusted owner is a centralization note, not this bug.
-      - The cap is enforced in an inherited _mint/_update (e.g. ERC20Capped) that every mint path reaches.
-      - The minter is an immutable contract whose own logic bounds total emission.
-    exploit_scenario: >
-      A governance token advertises a 150M max supply. mint() is gated by
-      MINTER_ROLE but has no cap check; the role holder mints 1B extra tokens,
-      dumps them on the AMM pair, and holders are diluted far beyond the
-      documented tokenomics.
-    poc_recipe:
-      - Deploy the token with the production constructor/initializer parameters.
-      - As the minter (or after re-granting MINTER_ROLE from the admin), mint documentedCap - totalSupply() + 1.
-      - Assert the call succeeds and totalSupply() > documented cap.
-    fix: >
-      Enforce an immutable cap in the internal mint hook (ERC20Capped or an
-      explicit require in _update when from == address(0)) with the documented
-      value, and avoid sentinel encodings that disable the cap.
-    protocol_types: [any]
-    examples:
-      - "x23:x23:470:3:token-minting"
-      - "x23:x23:258:0:maximum-supply-not-set-owners-can-mint-tokens-unlimitedly"
-      - "x23:x23:925:6:requirements-violation-the-supply-of-hon-tokens-is-not-limited"
-      - "x23:x23:2443:3:max-supply-mismatch-logic-not-as-intended"
-      - "x23:x23:866:0:c01-requirements-violation"
-      - "code4rena:2022-09-vtvl-findings:0:2:M-01"
+- id: TKN-01
+  name: Documented max supply not enforced (or enforced with the wrong value)
+  severity: medium
+  root_cause: >
+    Tokenomics, whitepaper or code comments promise a hard maximum supply, but the mint path has no cap
+    check, uses a different constant than documented, or treats a sentinel (0) as "unlimited" so the cap
+    can be switched off. Renouncing a minter role does not help when the admin can re-grant it.
+  preconditions:
+  - The project documents a fixed max supply, a cap, or "no more minting after X".
+  - Some role can call mint after deployment, or the cap value is mutable or sentinel-encoded.
+  code_signals:
+  - >-
+    function mint(address to, uint256 amount) onlyOwner/onlyRole(MINTER_ROLE) with no totalSupply() +
+    amount <= cap check
+  - MAX_SUPPLY / maxSupply constant whose value differs from docs/README
+  - if (maxSupply != 0 && ...) / maxSupply_ == 0 means unlimited
+  - AccessControl.grantRole(MINTER_ROLE, ...) still available after 'renounce minting'
+  questions:
+  - >-
+    What maximum supply do docs, comments and deployment scripts promise, and does every mint path revert
+    when totalSupply() + amount would exceed exactly that number?
+  - >-
+    Can the cap be set to a sentinel value (0, type(uint256).max) or changed after deployment, and is
+    that documented?
+  - >-
+    If minting is claimed to be disabled by renouncing a role, can an admin re-grant the role or upgrade
+    the contract to restore it?
+  - Is the cap constant the same value as the one in docs (watch for 10,000 vs 6,000 style mismatches)?
+  invariant: >
+    totalSupply() never exceeds the documented maximum supply through any sequence of calls by any role.
+  false_positive_guards:
+  - >-
+    The project never promised a cap; unlimited minting by a trusted owner is a centralization note, not
+    this bug.
+  - The cap is enforced in an inherited _mint/_update (e.g. ERC20Capped) that every mint path reaches.
+  - The minter is an immutable contract whose own logic bounds total emission.
+  exploit_scenario: >
+    A governance token advertises a 150M max supply. mint() is gated by MINTER_ROLE but has no cap check;
+    the role holder mints 1B extra tokens, dumps them on the AMM pair, and holders are diluted far beyond
+    the documented tokenomics.
+  poc_recipe:
+  - Deploy the token with the production constructor/initializer parameters.
+  - >-
+    As the minter (or after re-granting MINTER_ROLE from the admin), mint documentedCap - totalSupply()
+    + 1.
+  - Assert the call succeeds and totalSupply() > documented cap.
+  fix: >
+    Enforce an immutable cap in the internal mint hook (ERC20Capped or an explicit require in _update
+    when from == address(0)) with the documented value, and avoid sentinel encodings that disable the
+    cap.
+  protocol_types:
+  - any
+  examples:
+  - x23:x23:470:3:token-minting
+  - x23:x23:258:0:maximum-supply-not-set-owners-can-mint-tokens-unlimitedly
+  - x23:x23:925:6:requirements-violation-the-supply-of-hon-tokens-is-not-limited
+  - x23:x23:2443:3:max-supply-mismatch-logic-not-as-intended
+  - x23:x23:866:0:c01-requirements-violation
+  - code4rena:2022-09-vtvl-findings:0:2:M-01
+- id: TKN-02
+  name: Supply or per-user mint limit checked on one path but bypassable through another
+  severity: high
+  root_cause: >
+    The cap or per-user limit is checked in one mint function (mint, _safeMint) but not in a sibling (mintBatch,
+    confirmMint, mintWithBudget, forge), or the check reads counters that are only updated after an external
+    callback (_safeMint / _mintBatch receiver hook), so a reentrant or alternative entry point mints past
+    the limit.
+  preconditions:
+  - More than one function can create tokens, or minting loops over a hook-calling mint.
+  - The limit check and the counter update are not in the same internal function that all paths share.
+  code_signals:
+  - mintBatch / _mintBatch with no maxSupply check while mint() has one
+  - require(balanceOf(to) + amount <= maxPerUser) followed by a loop of _safeMint
+  - tokenValues[id] / counters written after _mintBatch or _safeMint
+  - limit check against a global counter (_tokenIds) when the limit is per generation/phase
+  - comment specifying a limit (e.g. max 10% of circulation) with no matching require
+  questions:
+  - >-
+    List every function that increases supply; does each one go through the same capped internal function?
+  - >-
+    Is the counter the limit is checked against updated before any external call (onERC721Received, onERC1155Received,
+    hooks)?
+  - >-
+    Does the check use the right counter (per generation/phase/user) and is that counter ever reset while
+    tokens are still being minted into it?
+  - Are documented per-mint or per-user limits actually implemented in code?
+  invariant: >
+    For every limit L on minted amount (global, per id, per user, per phase), the counter it bounds never
+    exceeds L regardless of entry point or reentrancy.
+  false_positive_guards:
+  - >-
+    All mint paths call one internal _mint that performs the check and update atomically before any callback.
+  - >-
+    The function is nonReentrant and the alternate path is restricted to a trusted role that has its own
+    bound.
+  exploit_scenario: >
+    An NFT DAO caps each user at 15 tokens. buy() checks balanceOf(to) + 10 <= 15 and then mints one-by-one
+    with _safeMint. In onERC721Received the attacker re-enters buy() for another 10; balanceOf has not
+    caught up, so the check passes and the attacker ends with 20.
+  poc_recipe:
+  - Deploy the token/factory with a small cap.
+  - >-
+    Write an attacker receiver that re-enters the mint function in its callback, or call the uncapped
+    sibling (mintBatch) directly.
+  - Mint up to the cap via the normal path, then mint more via the bypass.
+  - Assert the counter (totalSupply, per-user balance) exceeds the cap.
+  fix: >
+    Route every mint through one internal function that checks and updates the counter before any external
+    call; add nonReentrant to public mint entry points.
+  protocol_types:
+  - nft
+  - governance
+  - launchpad
+  - any
+  examples:
+  - pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:10:M-06
+  - pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:7:M-03
+  - pashov:team/md/StationX-security-review.md:0:3:H-01
+  - pashov:solo/md/Hypercerts-security-review.md:0:0:C-01
+  - code4rena:2024-07-traitforge-findings:0:0:H-01
+  - code4rena:2024-07-traitforge-findings:0:3:H-04
+  - code4rena:2023-06-lybra-findings:0:21:M-14
+- id: TKN-03
+  name: >-
+    Cap or mint counter drifts from actual minted amount (burn re-opens cap, counters not updated, off-by-one)
+  severity: medium
+  root_cause: >
+    The limit is enforced against a quantity that does not track "ever minted": totalSupply() which burns
+    reduce (so burned tokens can be re-minted past a lifetime cap), a burned-amount counter that only
+    grows, mint/burn counters skipped in batch paths, a reserved-amount subtraction that underflows, or
+    a strict < where <= is intended.
+  preconditions:
+  - A mint limit exists and burning, batch operations or reserves change the measured quantity.
+  code_signals:
+  - ERC20Capped combined with ERC20Burnable where the cap is meant to be lifetime emission
+  - limit + burnedAmount / circulatingBurned that is never decreased
+  - MINT_COUNT / BURN_COUNT updated in mint() but not in mintBatch()/burnBatch()
+  - require(totalSupply < MAX_SUPPLY) after adding amount (off-by-one)
+  - return reservedMintable - reservedMinted without underflow guard
+  questions:
+  - >-
+    Is the cap meant to bound lifetime emission or circulating supply, and which one does the code measure?
+  - Which counters does each mint/burn/batch path update, and is any path missing one?
+  - Can the reserved/mintable computation underflow after burns and permanently block minting?
+  - Does the comparison allow minting exactly up to the cap?
+  invariant: >
+    The counter used for the cap equals the quantity the cap is defined over after any sequence of mint,
+    burn and batch operations.
+  false_positive_guards:
+  - Docs explicitly define the cap over circulating supply, so re-minting burned tokens is intended.
+  - Batch functions delegate to the single-item functions that update counters.
+  exploit_scenario: >
+    A token with a lifetime cap of 1B inherits ERC20Burnable. Once 1B are minted, holders burn 200M; totalSupply
+    drops and the minter mints another 200M, so lifetime emission reaches 1.2B, breaking the advertised
+    scarcity.
+  poc_recipe:
+  - Mint up to the cap, then burn part of the supply (or use the batch path that skips counters).
+  - >-
+    Mint again and assert lifetime minted exceeds the cap, or that a subsequent mint/redeem now reverts
+    from underflow.
+  fix: >
+    Track a monotonically increasing totalMinted for lifetime caps, update counters in the shared internal
+    hooks, and guard subtractions against reserved amounts.
+  protocol_types:
+  - any
+  examples:
+  - pashov:solo/md/FlorenceFinance-second-security-review.md:0:0:M-01
+  - sherlock:2023-03-olympus-judging:0:6:M-3
+  - pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:0:H-01
+  - code4rena:2022-06-yieldy-findings:0:24:M-21
+  - code4rena:2022-10-juicebox-findings:0:1:H-02
+- id: TKN-04
+  name: Periodic emission or rate limit marker not updated (or updated in wrong order)
+  severity: critical
+  root_cause: >
+    Scheduled or rate-limited minting (once per period/year/epoch, epoch USD limit) relies on a state
+    marker (lastMintedPeriod, lastMinted, mintingYear, epoch usage) that the mint function forgets to
+    write, writes before reading the current period, or charges with a different amount than is actually
+    minted. Anyone who can trigger the mint repeats it without limit, or minting halts after the first
+    period.
+  preconditions:
+  - Emission is gated by a time period or a per-epoch quota stored in contract state.
+  code_signals:
+  - if (currentPeriod > lastMintedPeriod) { ... mint ... } with no lastMintedPeriod = currentPeriod
+  - require(block.timestamp >= lastMinted + 365 days) where lastMinted is never assigned
+  - data = mintingData[mintingYear]; _updateMintingYear(); (load before update)
+  - limit consumed with a value returned by a capping helper while the full requested amount is minted
+  questions:
+  - >-
+    Which storage write prevents the same period's emission from being minted twice, and is it executed
+    on every successful path?
+  - Is the current period/epoch computed before the per-period state is loaded?
+  - Is the amount subtracted from the quota exactly the amount minted?
+  - Who can call the emission function (often permissionless keepers)?
+  invariant: >
+    Total tokens minted in any period never exceed that period's scheduled emission or quota, and each
+    period's emission remains mintable once.
+  false_positive_guards:
+  - The marker is written in a modifier or helper called on every path.
+  - >-
+    The emission function is owner-only and the owner is trusted not to call it twice (still flag as medium
+    if docs promise automatic limits).
+  exploit_scenario: >
+    Minter.updatePeriod() mints weekly emissions when currentPeriod > lastMintedPeriod but never updates
+    lastMintedPeriod. After the first week an attacker calls updatePeriod() in a loop, minting unlimited
+    tokens to the voter/rebase contracts and draining value from every holder.
+  poc_recipe:
+  - Warp past the first period boundary.
+  - Call the emission function twice in the same period.
+  - >-
+    Assert totalSupply increased twice (or that the second year/epoch mint reverts when it should succeed).
+  fix: >
+    Write the period marker immediately after the checks, compute the current period before loading period
+    state, and charge quotas with the exact minted amount (or revert when the quota is insufficient).
+  protocol_types:
+  - ve-tokenomics
+  - governance
+  - stablecoin
+  - any
+  examples:
+  - pashov:team/md/KittenSwap-security-review_2025-06-12.md:0:1:C-02
+  - x23:x23:657:3:c02-token-supply-manipulation-lastminted-not-updated
+  - x23:x23:657:1:c01-denial-of-service-first-year-mint
+  - x23:x23:1704:5:mint-can-exceed-epoch-limit
+  - code4rena:2023-10-nextgen-findings:0:3:H-04
+- id: TKN-05
+  name: Self-transfer (from == to) inflates balance or shares
+  severity: high
+  root_cause: >
+    A custom _transfer caches fromBalance and toBalance in memory (or computes signed deltas) and writes
+    both back. When from == to the second write overwrites the first, so the account ends with balance
+    + amount; side ledgers (shares, rewards, incentives) driven by the same deltas are similarly double-credited.
+  preconditions:
+  - The token implements its own _transfer or share transfer instead of an audited library.
+  - >-
+    Balances are read into locals before both writes, or per-side accounting is applied without a from
+    != to guard.
+  code_signals:
+  - >-
+    uint256 fromBalance = _balances[from]; uint256 toBalance = _balances[to]; ... _balances[from] = fromBalance
+    - amount; _balances[to] = toBalance + amount;
+  - unchecked balance writes in rebasing/base-balance tokens
+  - transfer_share_and_rewards / transferShares without require(from != to)
+  - negative amount for sender then abs() for receiver in incentive accounting
+  questions:
+  - If from == to, what is the final stored balance after both writes?
+  - Do reward/incentive/share side effects for sender and receiver net to zero on a self-transfer?
+  - >-
+    Is there any entry point (transfer, transferFrom, batch, proxy) that lets the user choose to == from?
+  invariant: >
+    A transfer with from == to leaves every balance, share and reward accumulator of that account unchanged,
+    and sum of balances equals totalSupply.
+  false_positive_guards:
+  - >-
+    Writes are done in place (_balances[from] -= amount; _balances[to] += amount;) so self-transfer nets
+    to zero.
+  - The function explicitly returns early or reverts when from == to.
+  exploit_scenario: >
+    A yield token computes base balances into locals and writes _baseBalances[from] then _baseBalances[to].
+    Alice transfers her full balance to herself repeatedly, doubling it each time, then redeems the inflated
+    balance for underlying.
+  poc_recipe:
+  - Give the attacker some tokens.
+  - Call transfer(attacker, balanceOf(attacker)) from the attacker.
+  - Assert balanceOf(attacker) doubled and sum of balances > totalSupply.
+  fix: >
+    Update storage in place or short-circuit when from == to; for side ledgers, add explicit from != to
+    guards.
+  protocol_types:
+  - any
+  examples:
+  - code4rena:2022-10-traderjoe-findings:0:0:H-01
+  - code4rena:2023-02-kuma-findings:0:0:H-01
+  - code4rena:2021-08-notional-findings:0:0:H-01
+  - code4rena:2024-03-acala-findings:0:0:H-01
+- id: TKN-06
+  name: transferFrom does not consume the spender's allowance correctly
+  severity: critical
+  root_cause: >
+    The custom transferFrom (or a wrap/batch/alternate spend path) checks the allowance but never decrements
+    it, decrements the wrong key (recipient instead of msg.sender), decrements in a different unit than
+    was approved (shares vs rebased amount), or a non-transfer action (wrap) spends via allowance without
+    consuming it. A small approval becomes unlimited.
+  preconditions:
+  - >-
+    Allowance logic is hand-written or there are multiple spend paths (transferFrom, wrapFor, batch, permit-like).
+  code_signals:
+  - require(allowance[from][msg.sender] >= amount) with no subsequent decrease
+  - allowances[from][to][id] -= amount (should be msg.sender)
+  - _approve(sender, msg.sender, allowance - amountInShares) in a rebasing token
+  - >-
+    wrap(from, to, amount) that checks allowance(from, msg.sender) on the underlying but moves tokens
+    via the contract's own approval
+  - two allowance sources where the first insufficient one reverts instead of falling back
+  questions:
+  - >-
+    On every path that moves tokens of `from` on behalf of msg.sender, which storage write reduces msg.sender's
+    allowance by exactly the amount moved?
+  - Is the allowance stored and decremented in the same unit (amount vs shares) the user approved?
+  - >-
+    If multiple allowance mechanisms exist, can a spender reuse one without decrementing it, or does a
+    valid allowance get rejected?
+  invariant: >
+    The total amount a spender can move from an owner never exceeds the sum of allowances the owner granted,
+    in the units the owner approved.
+  false_positive_guards:
+  - >-
+    The allowance is type(uint256).max and the token documents infinite-approval semantics (OZ v5 behaviour).
+  - The path is restricted to a trusted contract that cannot be directed by the spender.
+  exploit_scenario: >
+    A token's transferFrom checks allowance >= amount but never subtracts it. A DEX router holding a 1-token
+    approval from Alice (or an attacker Alice approved for 1 token) calls transferFrom repeatedly and
+    drains her entire balance.
+  poc_recipe:
+  - Owner approves spender for a small amount X.
+  - Spender calls transferFrom(owner, spender, X) N times (or uses the alternate path).
+  - Assert spender received N*X and allowance did not decrease accordingly.
+  fix: >
+    Decrement allowance[from][msg.sender] by the moved amount (in approved units) before the transfer
+    on every spend path; reuse the library _spendAllowance.
+  protocol_types:
+  - any
+  examples:
+  - x23:x23:242:10:transferfrom-does-not-decrease-allowance-unlimited-spend
+  - x23:x23:242:9:transferfrom-does-not-decrease-allowance-allows-full-balance-drain
+  - x23:x23:929:11:erc1155a-incorrect-allowance-decrement-safebatchtransferfrom
+  - code4rena:2023-07-tapioca-findings:0:57:H-58
+  - code4rena:2021-10-badgerdao-findings:0:1:H-02
+  - code4rena:2021-08-notional-findings:0:12:M-03
+- id: TKN-07
+  name: Transfer logic acts on msg.sender instead of the `from` argument
+  severity: high
+  root_cause: >
+    Inside a shared _transfer reached from both transfer and transferFrom, fees are burned from msg.sender,
+    balance is debited from msg.sender, dividends/rewards are settled for msg.sender, or tx.origin is
+    used. In the transferFrom context msg.sender is the spender (router, aggregator), so the wrong account
+    pays or is paid.
+  preconditions:
+  - >-
+    transferFrom (or transferTo/relay paths) calls an internal function that uses msg.sender for any effect.
+  code_signals:
+  - _burn(msg.sender, fee) inside _transfer(sender, recipient, amount)
+  - wrapperTransfer(msg.sender, ...) where sender is a parameter
+  - transferFrom override that subtracts fees from msg.sender's balance
+  - _withdrawDividends(msg.sender) in _transfer
+  - tx.origin used as sender
+  questions:
+  - >-
+    In _transfer and every hook it calls, which address is each effect applied to, and is it `from`/`to`
+    rather than msg.sender?
+  - What happens when transferFrom is called by a router that holds no balance?
+  - Are fees/dividends/rewards attributed to the token owner or to the caller?
+  invariant: >
+    transferFrom(from, to, x) by any spender changes only the balances and entitlements of from, to and
+    fee recipients, identically to from calling transfer(to, x).
+  false_positive_guards:
+  - The function is only called via transfer() where msg.sender == from.
+  exploit_scenario: >
+    A fee-on-transfer token burns its fee from msg.sender. A user swaps through an aggregator that calls
+    transferFrom(user, pair, x); the fee is burned from the aggregator's own balance, draining tokens
+    it holds for other users, or the call reverts and the token is unusable with routers.
+  poc_recipe:
+  - Fund a third-party spender contract with some tokens and approve it from the user.
+  - Spender calls transferFrom(user, recipient, amount).
+  - >-
+    Assert the spender's balance (or dividends) changed, or the call reverts despite valid allowance and
+    user balance.
+  fix: >
+    Pass and use the `from` argument for every effect in _transfer and its hooks; never reference msg.sender
+    or tx.origin there.
+  protocol_types:
+  - any
+  examples:
+  - code4rena:2021-04-vader-findings:0:16:H-17
+  - code4rena:2021-04-vader-findings:0:5:H-06
+  - x23:x23:1225:26:improper-fee-subtraction-on-transferfrom-function
+  - x23:x23:1932:0:erc20wrappers-transferfrom-function-ignores-the-sender-argument
+  - x23:x23:2242:14:bank-transfer-incorrect-dividend-withdraw-target-in-transferfrom
+- id: TKN-08
+  name: Self-spend via transferFrom requires an allowance (token side or caller side)
+  severity: medium
+  root_cause: >
+    Two faces of the same allowance rule. A token's transferFrom always deducts allowance even when msg.sender
+    == from, so pull-only integrators moving their own tokens revert. Conversely, a protocol contract
+    pays out its own balance with token.transferFrom(address(this), to, amt); standard ERC20s check allowance[this][this]
+    == 0 and revert, locking fees or breaking flash loans/withdrawals.
+  preconditions:
+  - >-
+    Either the token deducts allowance unconditionally, or a contract calls transferFrom with from ==
+    address(this).
+  code_signals:
+  - safeTransferFrom(address(this), recipient, amount)
+  - transferFrom(address(this), msg.sender, amount) in withdraw/fee collection
+  - >-
+    _approve(sender, msg.sender, allowance(sender, msg.sender) - amount) without if (sender != msg.sender)
+  questions:
+  - >-
+    Does any contract move its own tokens with transferFrom(address(this), ...), and has it approved itself?
+  - >-
+    In the token's transferFrom, is allowance skipped when from == msg.sender, and do integrators rely
+    on that?
+  - Which funds become stuck if this call always reverts?
+  invariant: 'A holder (or contract) can always move its own balance through the path the code uses for
+    it.
 
-  - id: TKN-02
-    name: Supply or per-user mint limit checked on one path but bypassable through another
-    severity: high
-    root_cause: >
-      The cap or per-user limit is checked in one mint function (mint,
-      _safeMint) but not in a sibling (mintBatch, confirmMint, mintWithBudget,
-      forge), or the check reads counters that are only updated after an
-      external callback (_safeMint / _mintBatch receiver hook), so a reentrant
-      or alternative entry point mints past the limit.
-    preconditions:
-      - More than one function can create tokens, or minting loops over a hook-calling mint.
-      - The limit check and the counter update are not in the same internal function that all paths share.
-    code_signals:
-      - "mintBatch / _mintBatch with no maxSupply check while mint() has one"
-      - "require(balanceOf(to) + amount <= maxPerUser) followed by a loop of _safeMint"
-      - "tokenValues[id] / counters written after _mintBatch or _safeMint"
-      - "limit check against a global counter (_tokenIds) when the limit is per generation/phase"
-      - "comment specifying a limit (e.g. max 10% of circulation) with no matching require"
-    questions:
-      - List every function that increases supply; does each one go through the same capped internal function?
-      - Is the counter the limit is checked against updated before any external call (onERC721Received, onERC1155Received, hooks)?
-      - Does the check use the right counter (per generation/phase/user) and is that counter ever reset while tokens are still being minted into it?
-      - Are documented per-mint or per-user limits actually implemented in code?
-    invariant: >
-      For every limit L on minted amount (global, per id, per user, per phase),
-      the counter it bounds never exceeds L regardless of entry point or
-      reentrancy.
-    false_positive_guards:
-      - All mint paths call one internal _mint that performs the check and update atomically before any callback.
-      - The function is nonReentrant and the alternate path is restricted to a trusted role that has its own bound.
-    exploit_scenario: >
-      An NFT DAO caps each user at 15 tokens. buy() checks balanceOf(to) + 10
-      <= 15 and then mints one-by-one with _safeMint. In onERC721Received the
-      attacker re-enters buy() for another 10; balanceOf has not caught up, so
-      the check passes and the attacker ends with 20.
-    poc_recipe:
-      - Deploy the token/factory with a small cap.
-      - Write an attacker receiver that re-enters the mint function in its callback, or call the uncapped sibling (mintBatch) directly.
-      - Mint up to the cap via the normal path, then mint more via the bypass.
-      - Assert the counter (totalSupply, per-user balance) exceeds the cap.
-    fix: >
-      Route every mint through one internal function that checks and updates
-      the counter before any external call; add nonReentrant to public mint
-      entry points.
-    protocol_types: [nft, governance, launchpad, any]
-    examples:
-      - "pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:10:M-06"
-      - "pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:7:M-03"
-      - "pashov:team/md/StationX-security-review.md:0:3:H-01"
-      - "pashov:solo/md/Hypercerts-security-review.md:0:0:C-01"
-      - "code4rena:2024-07-traitforge-findings:0:0:H-01"
-      - "code4rena:2024-07-traitforge-findings:0:3:H-04"
-      - "code4rena:2023-06-lybra-findings:0:21:M-14"
+    '
+  false_positive_guards:
+  - >-
+    The token is the protocol's own and its transferFrom explicitly skips allowance when from == msg.sender.
+  - The contract has an approve(address(this), max) in its constructor.
+  exploit_scenario: >
+    A fee treasury collects tokens and withdrawFee() calls safeTransferFrom(address(this), recipient,
+    amount). With USDC, the allowance check fails; fees are permanently stuck.
+  poc_recipe:
+  - Deploy with a standard OZ ERC20 (or the protocol token) and fund the contract.
+  - Call the withdrawal/flash-loan path.
+  - Assert it reverts with insufficient allowance.
+  fix: >
+    Use transfer/safeTransfer for the contract's own balance; in token implementations skip allowance
+    when spender == from (or document it).
+  protocol_types:
+  - any
+  examples:
+  - x23:x23:2529:7:pandatoken-transferfrom-self-transfer-allowance-underflow
+  - sherlock:2023-02-surge-judging:0:9:M-8
+  - x23:x23:2142:14:m-03-token-transferfrom-self-transfer-reverts-due-to-allowance-check
+  - pashov:team/md/Astrolab-security-review.md:0:4:H-03
+  - pashov:team/md/Resolv-security-review_2024-12-09.md:0:0:H-01
+  - code4rena:2022-03-joyn-findings:0:7:H-08
+  - pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:23:M-15
+- id: TKN-09
+  name: approve / increaseAllowance / decreaseAllowance semantics deviate from ERC20
+  severity: medium
+  root_cause: >
+    The token's approve adds to the existing allowance instead of setting it, increaseAllowance wraps
+    inside unchecked, or decreaseAllowance reverts when the requested decrease exceeds the (front-run)
+    remaining allowance. Integrators that approve then reset to 0, or users trying to revoke, end up with
+    a larger allowance than intended.
+  preconditions:
+  - Allowance functions are hand-written rather than inherited unchanged.
+  code_signals:
+  - allowance[msg.sender][spender] += amount inside approve()
+  - unchecked { _allowances[owner][spender] += addedValue; }
+  - decreaseAllowance that reverts on underflow instead of flooring at zero
+  questions:
+  - Does approve(spender, 0) always leave the allowance at exactly 0?
+  - Can increaseAllowance overflow to a small value or decreaseAllowance be front-run into reverting?
+  - Do integrations that call approve(x) then expect allowance == x hold for this token?
+  invariant: 'After approve(spender, v) returns, allowance(owner, spender) == v.
 
-  - id: TKN-03
-    name: Cap or mint counter drifts from actual minted amount (burn re-opens cap, counters not updated, off-by-one)
-    severity: medium
-    root_cause: >
-      The limit is enforced against a quantity that does not track "ever
-      minted": totalSupply() which burns reduce (so burned tokens can be
-      re-minted past a lifetime cap), a burned-amount counter that only grows,
-      mint/burn counters skipped in batch paths, a reserved-amount subtraction
-      that underflows, or a strict < where <= is intended.
-    preconditions:
-      - A mint limit exists and burning, batch operations or reserves change the measured quantity.
-    code_signals:
-      - "ERC20Capped combined with ERC20Burnable where the cap is meant to be lifetime emission"
-      - "limit + burnedAmount / circulatingBurned that is never decreased"
-      - "MINT_COUNT / BURN_COUNT updated in mint() but not in mintBatch()/burnBatch()"
-      - "require(totalSupply < MAX_SUPPLY) after adding amount (off-by-one)"
-      - "return reservedMintable - reservedMinted without underflow guard"
-    questions:
-      - Is the cap meant to bound lifetime emission or circulating supply, and which one does the code measure?
-      - Which counters does each mint/burn/batch path update, and is any path missing one?
-      - Can the reserved/mintable computation underflow after burns and permanently block minting?
-      - Does the comparison allow minting exactly up to the cap?
-    invariant: >
-      The counter used for the cap equals the quantity the cap is defined over
-      after any sequence of mint, burn and batch operations.
-    false_positive_guards:
-      - Docs explicitly define the cap over circulating supply, so re-minting burned tokens is intended.
-      - Batch functions delegate to the single-item functions that update counters.
-    exploit_scenario: >
-      A token with a lifetime cap of 1B inherits ERC20Burnable. Once 1B are
-      minted, holders burn 200M; totalSupply drops and the minter mints another
-      200M, so lifetime emission reaches 1.2B, breaking the advertised scarcity.
-    poc_recipe:
-      - Mint up to the cap, then burn part of the supply (or use the batch path that skips counters).
-      - Mint again and assert lifetime minted exceeds the cap, or that a subsequent mint/redeem now reverts from underflow.
-    fix: >
-      Track a monotonically increasing totalMinted for lifetime caps, update
-      counters in the shared internal hooks, and guard subtractions against
-      reserved amounts.
-    protocol_types: [any]
-    examples:
-      - "pashov:solo/md/FlorenceFinance-second-security-review.md:0:0:M-01"
-      - "sherlock:2023-03-olympus-judging:0:6:M-3"
-      - "pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:0:H-01"
-      - "code4rena:2022-06-yieldy-findings:0:24:M-21"
-      - "code4rena:2022-10-juicebox-findings:0:1:H-02"
+    '
+  false_positive_guards:
+  - >-
+    The generic approve race (spender front-runs an allowance change) on a standard set-semantics approve
+    is a known ERC20 property, not this bug.
+  - >-
+    Overflow in increaseAllowance is unreachable in practice unless approvals near type(uint256).max are
+    used.
+  exploit_scenario: >
+    A lending token's approve() increments. A user approves a router for 100, later "revokes" with approve(router,
+    0), which leaves 100; a compromised router drains the 100 the user believes was revoked.
+  poc_recipe:
+  - Call approve(spender, 100) then approve(spender, 0).
+  - Assert allowance(owner, spender) != 0.
+  fix: 'Implement approve as an overwrite and provide checked increase/decrease helpers that floor at
+    zero.
 
-  - id: TKN-04
-    name: Periodic emission or rate limit marker not updated (or updated in wrong order)
-    severity: critical
-    root_cause: >
-      Scheduled or rate-limited minting (once per period/year/epoch, epoch USD
-      limit) relies on a state marker (lastMintedPeriod, lastMinted,
-      mintingYear, epoch usage) that the mint function forgets to write, writes
-      before reading the current period, or charges with a different amount
-      than is actually minted. Anyone who can trigger the mint repeats it
-      without limit, or minting halts after the first period.
-    preconditions:
-      - Emission is gated by a time period or a per-epoch quota stored in contract state.
-    code_signals:
-      - "if (currentPeriod > lastMintedPeriod) { ... mint ... } with no lastMintedPeriod = currentPeriod"
-      - "require(block.timestamp >= lastMinted + 365 days) where lastMinted is never assigned"
-      - "data = mintingData[mintingYear]; _updateMintingYear(); (load before update)"
-      - "limit consumed with a value returned by a capping helper while the full requested amount is minted"
-    questions:
-      - Which storage write prevents the same period's emission from being minted twice, and is it executed on every successful path?
-      - Is the current period/epoch computed before the per-period state is loaded?
-      - Is the amount subtracted from the quota exactly the amount minted?
-      - Who can call the emission function (often permissionless keepers)?
-    invariant: >
-      Total tokens minted in any period never exceed that period's scheduled
-      emission or quota, and each period's emission remains mintable once.
-    false_positive_guards:
-      - The marker is written in a modifier or helper called on every path.
-      - The emission function is owner-only and the owner is trusted not to call it twice (still flag as medium if docs promise automatic limits).
-    exploit_scenario: >
-      Minter.updatePeriod() mints weekly emissions when currentPeriod >
-      lastMintedPeriod but never updates lastMintedPeriod. After the first
-      week an attacker calls updatePeriod() in a loop, minting unlimited tokens
-      to the voter/rebase contracts and draining value from every holder.
-    poc_recipe:
-      - Warp past the first period boundary.
-      - Call the emission function twice in the same period.
-      - Assert totalSupply increased twice (or that the second year/epoch mint reverts when it should succeed).
-    fix: >
-      Write the period marker immediately after the checks, compute the
-      current period before loading period state, and charge quotas with the
-      exact minted amount (or revert when the quota is insufficient).
-    protocol_types: [ve-tokenomics, governance, stablecoin, any]
-    examples:
-      - "pashov:team/md/KittenSwap-security-review_2025-06-12.md:0:1:C-02"
-      - "x23:x23:657:3:c02-token-supply-manipulation-lastminted-not-updated"
-      - "x23:x23:657:1:c01-denial-of-service-first-year-mint"
-      - "x23:x23:1704:5:mint-can-exceed-epoch-limit"
-      - "code4rena:2023-10-nextgen-findings:0:3:H-04"
+    '
+  protocol_types:
+  - any
+  examples:
+  - x23:x23:794:51:h32-eip-standard-violation
+  - x23:x23:1455:13:f-2024-6996
+  - x23:x23:816:28:erc20-underflow-check-can-prevent-allowance-decrease
+  - x23:x23:2677:2:standardtoken-decreaseallowance-missing-bounds-check
+- id: TKN-10
+  name: Transfer restriction (blacklist/whitelist/KYC) not enforced on every path or party
+  severity: high
+  root_cause: >
+    The restriction is checked in transfer() but not transferFrom(), not on the spender, not on mint/burn/batch/bridge
+    paths, or after an early return for exempt addresses; or the blacklist is a role the user can renounce.
+    Restricted users still move tokens. The inverse also occurs: the restriction hook blocks the admin's
+    burn/seize path for restricted accounts.
+  preconditions:
+  - The token has a blacklist, whitelist, KYC, trading-enabled or role-based transfer gate.
+  code_signals:
+  - notBlacklisted(msg.sender) on transfer but not on transferFrom
+  - _beforeTokenTransfer checks from/to but skips when from == address(0) or to == address(0)
+  - if (isExempt[from] || isExempt[to]) return; placed before the blacklist check
+  - blacklist implemented via AccessControl role (renounceRole available to holder)
+  - safeBatchTransferFrom / redirect approvals path without the check
+  questions:
+  - >-
+    For each balance-changing path (transfer, transferFrom, batch, mint, burn, bridge, wrap), which of
+    from, to and msg.sender are checked?
+  - Can an exemption early-return skip the restriction?
+  - >-
+    Can a restricted user remove their own restriction (renounceRole) or route through an approved third
+    party?
+  - Can the admin still burn/seize from restricted accounts if that is a documented power?
+  invariant: >
+    A restricted address can neither send, receive, nor cause a transfer of tokens through any path, while
+    admin enforcement actions on it still work.
+  false_positive_guards:
+  - >-
+    The check lives in the single internal _update that all paths share and covers from, to and (if documented)
+    the spender.
+  - Docs state only senders are restricted.
+  exploit_scenario: >
+    A sanctioned holder is blacklisted. transfer() reverts, but transferFrom lacks the check; they approve
+    a fresh address that calls transferFrom(sanctioned, fresh, all) and exits.
+  poc_recipe:
+  - Blacklist an address holding tokens.
+  - Have it approve a helper, then call transferFrom from the helper (or renounce the role / use batch).
+  - Assert the tokens moved.
+  fix: >
+    Enforce restrictions in the shared _update hook for from, to and the operator, before any exemption
+    shortcut, and do not store restrictions in self-renounceable roles; exempt admin burn/seize explicitly.
+  protocol_types:
+  - stablecoin
+  - rwa
+  - any
+  examples:
+  - x23:x23:233:7:transferfrom-missing-whitelist-check-bypass
+  - x23:x23:1153:0:blacklisting-bypass-via-transferfrom-function
+  - >-
+    x23:x23:2015:8:incomplete-blacklist-enforcement-in-transferfrom-allows-blacklisted-callers-to-bypass-transfer-restrictions
+  - sherlock:2023-06-dinari-judging:0:0:H-1
+  - sherlock:2024-05-midas-judging:0:0:H-1
+  - x23:x23:2015:3:blacklist-enforcement-bypassed-when-recipient-is-transaction-limit-exempt
+  - pashov:team/md/Sofamon-security-review-August.md:0:3:M-01
+  - code4rena:2023-09-ondo-findings:0:3:M-04
+- id: TKN-11
+  name: Max-wallet / max-tx anti-whale limits bypassable or blocking AMM sells
+  severity: medium
+  root_cause: >
+    Wallet limits are checked only in the buy path (not on plain transfers), use an offset constant, or
+    exempt the pair address entirely (skipping per-tx limits too); if not exempted, the pair's growing
+    balance hits maxWallet and sells revert.
+  preconditions:
+  - The token has maxWallet/maxTx limits enforced in its transfer logic or a custom buy().
+  code_signals:
+  - require(tokenAmount + _balances[msg.sender] <= maxWallet) only in buy()
+  - _balances[to] + amount <= maxWalletAmount + CONSTANT
+  - if (isExcludedFromLimits[from] || isExcludedFromLimits[to]) return;
+  - limits applied to the DEX pair as a recipient
+  questions:
+  - Is the wallet limit checked on every incoming transfer to a non-exempt address?
+  - Does exempting the pair skip only the wallet check or every limit?
+  - Will sells revert once the pair's balance exceeds maxWallet?
+  invariant: >
+    No non-exempt address can hold more than maxWallet, and normal sells to the pair never revert because
+    of wallet limits.
+  false_positive_guards:
+  - The limits are explicitly launch-only and documented as advisory.
+  exploit_scenario: >
+    maxWallet is enforced only in buy(). A whale buys up to the limit with many wallets and transfers
+    everything into one address, holding 10x the cap.
+  poc_recipe:
+  - Buy maxWallet with two addresses.
+  - Transfer from the second to the first.
+  - Assert balanceOf(first) > maxWallet (or that a sell to the pair reverts).
+  fix: >
+    Enforce wallet limits in the shared transfer hook on the recipient, exempting the pair only from the
+    wallet check.
+  protocol_types:
+  - launchpad
+  - meme-token
+  - any
+  examples:
+  - pashov:team/md/EVTerminal-security-review.md:0:6:M-07
+  - >-
+    x23:x23:1842:2:improper-wallet-limit-check-in-checklimits-for-dex-pair-address-enables-anti-whale-restriction-bypass-or-blocks-token-sales
+  - x23:x23:2259:8:maxwalletamount-check-in-transfer-does-not-reflect-the-maxwalletamount
+  - x23:x23:2015:7:incomplete-transfer-classification-causes-inconsistent-limit-and-tax-behavior
+- id: TKN-12
+  name: Transfer tax exemption or classification lets users avoid fees
+  severity: medium
+  root_cause: >
+    Fee exemption is granted if EITHER sender or recipient is exempt (so a user routes through an exempt
+    forwarder), the exemption list is self-service or overlaps with the taxed list, tax applies only to
+    known pair addresses (new pairs or contract intermediaries escape it), or the fee exemption flags
+    are inverted relative to docs.
+  preconditions:
+  - The token charges a tax and decides who pays by address lists or pair detection.
+  code_signals:
+  - if (_isExcluded[from] || _isExcluded[to]) { no fee }
+  - addExcluded(address) public without access control (or payable by anyone)
+  - 'isPair[to] ? sellFee : isPair[from] ? buyFee : 0 with a fixed pair set'
+  - whitelist and taxed mappings that can both be true
+  - naming like isBlacklisted meaning fee-exempt
+  - >-
+    _isAddLiquidity() / _isRemoveLiquidity() decided by comparing pair token balances with getReserves()
+    inside the token transfer
+  - balance-vs-reserve liquidity detection used to bypass buy tax/cooldown and sell profit tax
+  questions:
+  - Can a user become exempt themselves or route through an existing exempt contract?
+  - >-
+    Which transfers are classified as buy/sell, and can a user create a new pair or wrapper to avoid classification?
+  - >-
+    Do the exemption flags behave as documented in every contract that uses them (transfer and transferFrom)?
+  - >-
+    Can a 1-wei transfer of the paired token to the pair make the token's add/remove-liquidity heuristic
+    misclassify a sell or buy and skip its tax?
+  - >-
+    Can the buyer make the pair output 1 wei of the quote token or donate 1 wei before a sell so the tax
+    classifier flips?
+  invariant: 'Every transfer that the tokenomics say is taxable pays the configured tax, regardless of
+    routing.
 
-  - id: TKN-05
-    name: Self-transfer (from == to) inflates balance or shares
-    severity: high
-    root_cause: >
-      A custom _transfer caches fromBalance and toBalance in memory (or
-      computes signed deltas) and writes both back. When from == to the second
-      write overwrites the first, so the account ends with balance + amount;
-      side ledgers (shares, rewards, incentives) driven by the same deltas are
-      similarly double-credited.
-    preconditions:
-      - The token implements its own _transfer or share transfer instead of an audited library.
-      - Balances are read into locals before both writes, or per-side accounting is applied without a from != to guard.
-    code_signals:
-      - "uint256 fromBalance = _balances[from]; uint256 toBalance = _balances[to]; ... _balances[from] = fromBalance - amount; _balances[to] = toBalance + amount;"
-      - "unchecked balance writes in rebasing/base-balance tokens"
-      - "transfer_share_and_rewards / transferShares without require(from != to)"
-      - "negative amount for sender then abs() for receiver in incentive accounting"
-    questions:
-      - If from == to, what is the final stored balance after both writes?
-      - Do reward/incentive/share side effects for sender and receiver net to zero on a self-transfer?
-      - Is there any entry point (transfer, transferFrom, batch, proxy) that lets the user choose to == from?
-    invariant: >
-      A transfer with from == to leaves every balance, share and reward
-      accumulator of that account unchanged, and sum of balances equals
-      totalSupply.
-    false_positive_guards:
-      - Writes are done in place (_balances[from] -= amount; _balances[to] += amount;) so self-transfer nets to zero.
-      - The function explicitly returns early or reverts when from == to.
-    exploit_scenario: >
-      A yield token computes base balances into locals and writes
-      _baseBalances[from] then _baseBalances[to]. Alice transfers her full
-      balance to herself repeatedly, doubling it each time, then redeems the
-      inflated balance for underlying.
-    poc_recipe:
-      - Give the attacker some tokens.
-      - Call transfer(attacker, balanceOf(attacker)) from the attacker.
-      - Assert balanceOf(attacker) doubled and sum of balances > totalSupply.
-    fix: >
-      Update storage in place or short-circuit when from == to; for side
-      ledgers, add explicit from != to guards.
-    protocol_types: [any]
-    examples:
-      - "code4rena:2022-10-traderjoe-findings:0:0:H-01"
-      - "code4rena:2023-02-kuma-findings:0:0:H-01"
-      - "code4rena:2021-08-notional-findings:0:0:H-01"
-      - "code4rena:2024-03-acala-findings:0:0:H-01"
+    '
+  false_positive_guards:
+  - Wallet-to-wallet transfers are intentionally untaxed and documented so.
+  exploit_scenario: >
+    Fees are skipped when either party is excluded. An attacker pays once to exclude a forwarder contract;
+    all users send tokens to the forwarder, which forwards them fee-free, and the protocol loses all transfer-fee
+    revenue.
+  poc_recipe:
+  - Deploy a forwarder and get it excluded (or create a new pair).
+  - Transfer via the forwarder and directly.
+  - Assert the routed transfer paid zero fee.
+  fix: >
+    Exempt based on the sender only (or a documented rule), restrict exemption management, and tax by
+    transfer intent rather than a static pair list where possible.
+  protocol_types:
+  - meme-token
+  - any
+  examples:
+  - code4rena:2021-04-vader-findings:0:20:H-21
+  - code4rena:2021-04-vader-findings:0:34:M-12
+  - x23:x23:2449:5:m-02-medxtoken-updatewhitelist-taxed-addresses-can-be-whitelisted
+  - x23:x23:2449:7:m-04-medxtoken-new-dex-pairs-can-avoid-taxes
+  - x23:x23:2458:11:n4ttoken-sol-determinefeebp-contract-wrapper-bypass-of-tax-logic
+  - x23:x23:1411:4:inconsistent-and-ambiguous-application-of-fees
+  - defihacklabs:20260605:DTXT
+  - defihacklabs:20260529:YSDAO
+  incidents:
+  - uid: defihacklabs:20260605:DTXT
+    note: >-
+      DTXT classified transfers to the pair as liquidity additions when the pair's other-token balance
+      exceeded its reserve; a 1-wei USDT donation let a large sell skip fees (~35K USDT).
+  - uid: defihacklabs:20260529:YSDAO
+    note: >-
+      YSDAO's _isRemoveLiquidity/_isAddLiquidity heuristics were flipped by 1-wei pair balance tweaks,
+      bypassing buy and sell taxes (combined with a public Staking.sync).
+- id: TKN-13
+  name: Tax swap-back inside transfer reverts or is sandwichable
+  severity: medium
+  root_cause: >
+    Taxed tokens accumulated in the contract are swapped to ETH and distributed inside _transfer (swapBack/swapAndLiquify).
+    Division by a zero fee total, failing router calls, or amountOutMin = 0 make every sell revert (freezing
+    trading) or let MEV bots sandwich the protocol's swap; allocation by configured rates instead of actual
+    accrued amounts misroutes fees.
+  preconditions:
+  - The token performs swaps or liquidity adds from within its transfer hook.
+  code_signals:
+  - swapBack() / swapAndLiquify() called in _transfer when contractBalance >= swapThreshold
+  - ethForDev = ethBalance * tokensForDev / totalTokensToSwap
+  - swapExactTokensForETHSupportingFeeOnTransferTokens(amount, 0, path, ...)
+  questions:
+  - Can the denominator of any distribution division be zero (fees set to 0, counters reset)?
+  - If the internal swap reverts, does the user's transfer revert too?
+  - Is slippage protection present on swaps the token performs, and who controls when they trigger?
+  invariant: >
+    A user transfer or sell never reverts due to the token's internal fee processing, and the fee swap
+    receives a fair price.
+  false_positive_guards:
+  - The swap is wrapped in try/catch and division guards exist.
+  - Swap size is capped to a small threshold making sandwich profit negligible (still note).
+  exploit_scenario: >
+    The owner sets buy and sell fees to 0. tokensForDev + tokensForMarketing becomes 0 while the contract
+    still holds tokens above the threshold; every sell triggers swapBack(), which divides by zero, freezing
+    all sells.
+  poc_recipe:
+  - Fork or deploy the token with a UniswapV2 pair and liquidity.
+  - Set fees to 0 after some tokens accumulated, then attempt a sell.
+  - Assert the sell reverts (or sandwich the swapBack and assert profit).
+  fix: >
+    Early-return when nothing is owed, guard divisions, use try/catch around internal swaps, and set a
+    computed minimum output.
+  protocol_types:
+  - meme-token
+  - any
+  examples:
+  - x23:x23:1796:1:division-by-zero-in-swapback-triggers-dos-and-freezes-sell-functionality
+  - x23:x23:1553:1:exposure-to-sandwich-attacks-in-swapback-due-to-zero-amountoutmin
+  - x23:x23:2528:9:pandatoken-swapandliquify-zero-slippage-sandwich-risk
+  - x23:x23:2015:5:fee-distribution-in-autoswapback-misallocates-between-marketing-and-liquidity
+- id: TKN-14
+  name: totalSupply desynchronised from balances on mint/burn/fee paths
+  severity: medium
+  root_cause: >
+    Alternate mint/burn helpers (transferMint, batch burn, L2 burn, fee burn) change balances without
+    updating totalSupply, a burn fee recurses on its own burn transfer, reflection tokens exclude/burn
+    so sum of balances exceeds supply, per-id supply is decremented after the zero check, or a rebasing
+    token converts with the wrong cumulative index in transfer/burn.
+  preconditions:
+  - >-
+    Supply is tracked manually, or there are several mint/burn code paths, or balances are derived from
+    an index.
+  code_signals:
+  - _balances[x] -= amount without _totalSupply -= amount
+  - _burn(...) inside _update/_transfer when transfer tax is enabled (recursion)
+  - _rOwned/_tOwned with excludeFromReward + burn
+  - if (_idTotalSupply[id] == 0) ... ; _idTotalSupply[id] -= amount;
+  - base = amount / cumulativeYield used in transfer while mint uses previousEpochCumulativeYield
+  questions:
+  - For each function that changes a balance, does totalSupply change by the same net amount?
+  - Does a fee burn itself pass through the taxed transfer path?
+  - In index/reflection tokens, is the same index used for mint, burn and transfer conversions?
+  invariant: 'sum(balanceOf(all)) == totalSupply() after any operation (within documented rounding).
 
-  - id: TKN-06
-    name: transferFrom does not consume the spender's allowance correctly
-    severity: critical
-    root_cause: >
-      The custom transferFrom (or a wrap/batch/alternate spend path) checks the
-      allowance but never decrements it, decrements the wrong key (recipient
-      instead of msg.sender), decrements in a different unit than was approved
-      (shares vs rebased amount), or a non-transfer action (wrap) spends via
-      allowance without consuming it. A small approval becomes unlimited.
-    preconditions:
-      - Allowance logic is hand-written or there are multiple spend paths (transferFrom, wrapFor, batch, permit-like).
-    code_signals:
-      - "require(allowance[from][msg.sender] >= amount) with no subsequent decrease"
-      - "allowances[from][to][id] -= amount (should be msg.sender)"
-      - "_approve(sender, msg.sender, allowance - amountInShares) in a rebasing token"
-      - "wrap(from, to, amount) that checks allowance(from, msg.sender) on the underlying but moves tokens via the contract's own approval"
-      - "two allowance sources where the first insufficient one reverts instead of falling back"
-    questions:
-      - On every path that moves tokens of `from` on behalf of msg.sender, which storage write reduces msg.sender's allowance by exactly the amount moved?
-      - Is the allowance stored and decremented in the same unit (amount vs shares) the user approved?
-      - If multiple allowance mechanisms exist, can a spender reuse one without decrementing it, or does a valid allowance get rejected?
-    invariant: >
-      The total amount a spender can move from an owner never exceeds the sum
-      of allowances the owner granted, in the units the owner approved.
-    false_positive_guards:
-      - The allowance is type(uint256).max and the token documents infinite-approval semantics (OZ v5 behaviour).
-      - The path is restricted to a trusted contract that cannot be directed by the spender.
-    exploit_scenario: >
-      A token's transferFrom checks allowance >= amount but never subtracts it.
-      A DEX router holding a 1-token approval from Alice (or an attacker Alice
-      approved for 1 token) calls transferFrom repeatedly and drains her
-      entire balance.
-    poc_recipe:
-      - Owner approves spender for a small amount X.
-      - Spender calls transferFrom(owner, spender, X) N times (or uses the alternate path).
-      - Assert spender received N*X and allowance did not decrease accordingly.
-    fix: >
-      Decrement allowance[from][msg.sender] by the moved amount (in approved
-      units) before the transfer on every spend path; reuse the library
-      _spendAllowance.
-    protocol_types: [any]
-    examples:
-      - "x23:x23:242:10:transferfrom-does-not-decrease-allowance-unlimited-spend"
-      - "x23:x23:242:9:transferfrom-does-not-decrease-allowance-allows-full-balance-drain"
-      - "x23:x23:929:11:erc1155a-incorrect-allowance-decrement-safebatchtransferfrom"
-      - "code4rena:2023-07-tapioca-findings:0:57:H-58"
-      - "code4rena:2021-10-badgerdao-findings:0:1:H-02"
-      - "code4rena:2021-08-notional-findings:0:12:M-03"
-
-  - id: TKN-07
-    name: Transfer logic acts on msg.sender instead of the `from` argument
-    severity: high
-    root_cause: >
-      Inside a shared _transfer reached from both transfer and transferFrom,
-      fees are burned from msg.sender, balance is debited from msg.sender,
-      dividends/rewards are settled for msg.sender, or tx.origin is used. In
-      the transferFrom context msg.sender is the spender (router, aggregator),
-      so the wrong account pays or is paid.
-    preconditions:
-      - transferFrom (or transferTo/relay paths) calls an internal function that uses msg.sender for any effect.
-    code_signals:
-      - "_burn(msg.sender, fee) inside _transfer(sender, recipient, amount)"
-      - "wrapperTransfer(msg.sender, ...) where sender is a parameter"
-      - "transferFrom override that subtracts fees from msg.sender's balance"
-      - "_withdrawDividends(msg.sender) in _transfer"
-      - "tx.origin used as sender"
-    questions:
-      - In _transfer and every hook it calls, which address is each effect applied to, and is it `from`/`to` rather than msg.sender?
-      - What happens when transferFrom is called by a router that holds no balance?
-      - Are fees/dividends/rewards attributed to the token owner or to the caller?
-    invariant: >
-      transferFrom(from, to, x) by any spender changes only the balances and
-      entitlements of from, to and fee recipients, identically to from calling
-      transfer(to, x).
-    false_positive_guards:
-      - The function is only called via transfer() where msg.sender == from.
-    exploit_scenario: >
-      A fee-on-transfer token burns its fee from msg.sender. A user swaps
-      through an aggregator that calls transferFrom(user, pair, x); the fee is
-      burned from the aggregator's own balance, draining tokens it holds for
-      other users, or the call reverts and the token is unusable with routers.
-    poc_recipe:
-      - Fund a third-party spender contract with some tokens and approve it from the user.
-      - Spender calls transferFrom(user, recipient, amount).
-      - Assert the spender's balance (or dividends) changed, or the call reverts despite valid allowance and user balance.
-    fix: >
-      Pass and use the `from` argument for every effect in _transfer and its
-      hooks; never reference msg.sender or tx.origin there.
-    protocol_types: [any]
-    examples:
-      - "code4rena:2021-04-vader-findings:0:16:H-17"
-      - "code4rena:2021-04-vader-findings:0:5:H-06"
-      - "x23:x23:1225:26:improper-fee-subtraction-on-transferfrom-function"
-      - "x23:x23:1932:0:erc20wrappers-transferfrom-function-ignores-the-sender-argument"
-      - "x23:x23:2242:14:bank-transfer-incorrect-dividend-withdraw-target-in-transferfrom"
-
-  - id: TKN-08
-    name: Self-spend via transferFrom requires an allowance (token side or caller side)
-    severity: medium
-    root_cause: >
-      Two faces of the same allowance rule. A token's transferFrom always
-      deducts allowance even when msg.sender == from, so pull-only integrators
-      moving their own tokens revert. Conversely, a protocol contract pays out
-      its own balance with token.transferFrom(address(this), to, amt); standard
-      ERC20s check allowance[this][this] == 0 and revert, locking fees or
-      breaking flash loans/withdrawals.
-    preconditions:
-      - Either the token deducts allowance unconditionally, or a contract calls transferFrom with from == address(this).
-    code_signals:
-      - "safeTransferFrom(address(this), recipient, amount)"
-      - "transferFrom(address(this), msg.sender, amount) in withdraw/fee collection"
-      - "_approve(sender, msg.sender, allowance(sender, msg.sender) - amount) without if (sender != msg.sender)"
-    questions:
-      - Does any contract move its own tokens with transferFrom(address(this), ...), and has it approved itself?
-      - In the token's transferFrom, is allowance skipped when from == msg.sender, and do integrators rely on that?
-      - Which funds become stuck if this call always reverts?
-    invariant: >
-      A holder (or contract) can always move its own balance through the path
-      the code uses for it.
-    false_positive_guards:
-      - The token is the protocol's own and its transferFrom explicitly skips allowance when from == msg.sender.
-      - The contract has an approve(address(this), max) in its constructor.
-    exploit_scenario: >
-      A fee treasury collects tokens and withdrawFee() calls
-      safeTransferFrom(address(this), recipient, amount). With USDC, the
-      allowance check fails; fees are permanently stuck.
-    poc_recipe:
-      - Deploy with a standard OZ ERC20 (or the protocol token) and fund the contract.
-      - Call the withdrawal/flash-loan path.
-      - Assert it reverts with insufficient allowance.
-    fix: >
-      Use transfer/safeTransfer for the contract's own balance; in token
-      implementations skip allowance when spender == from (or document it).
-    protocol_types: [any]
-    examples:
-      - "x23:x23:2529:7:pandatoken-transferfrom-self-transfer-allowance-underflow"
-      - "sherlock:2023-02-surge-judging:0:9:M-8"
-      - "x23:x23:2142:14:m-03-token-transferfrom-self-transfer-reverts-due-to-allowance-check"
-      - "pashov:team/md/Astrolab-security-review.md:0:4:H-03"
-      - "pashov:team/md/Resolv-security-review_2024-12-09.md:0:0:H-01"
-      - "code4rena:2022-03-joyn-findings:0:7:H-08"
-      - "pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:23:M-15"
-
-  - id: TKN-09
-    name: approve / increaseAllowance / decreaseAllowance semantics deviate from ERC20
-    severity: medium
-    root_cause: >
-      The token's approve adds to the existing allowance instead of setting it,
-      increaseAllowance wraps inside unchecked, or decreaseAllowance reverts
-      when the requested decrease exceeds the (front-run) remaining allowance.
-      Integrators that approve then reset to 0, or users trying to revoke,
-      end up with a larger allowance than intended.
-    preconditions:
-      - Allowance functions are hand-written rather than inherited unchanged.
-    code_signals:
-      - "allowance[msg.sender][spender] += amount inside approve()"
-      - "unchecked { _allowances[owner][spender] += addedValue; }"
-      - "decreaseAllowance that reverts on underflow instead of flooring at zero"
-    questions:
-      - Does approve(spender, 0) always leave the allowance at exactly 0?
-      - Can increaseAllowance overflow to a small value or decreaseAllowance be front-run into reverting?
-      - Do integrations that call approve(x) then expect allowance == x hold for this token?
-    invariant: >
-      After approve(spender, v) returns, allowance(owner, spender) == v.
-    false_positive_guards:
-      - The generic approve race (spender front-runs an allowance change) on a standard set-semantics approve is a known ERC20 property, not this bug.
-      - Overflow in increaseAllowance is unreachable in practice unless approvals near type(uint256).max are used.
-    exploit_scenario: >
-      A lending token's approve() increments. A user approves a router for 100,
-      later "revokes" with approve(router, 0), which leaves 100; a compromised
-      router drains the 100 the user believes was revoked.
-    poc_recipe:
-      - Call approve(spender, 100) then approve(spender, 0).
-      - Assert allowance(owner, spender) != 0.
-    fix: >
-      Implement approve as an overwrite and provide checked
-      increase/decrease helpers that floor at zero.
-    protocol_types: [any]
-    examples:
-      - "x23:x23:794:51:h32-eip-standard-violation"
-      - "x23:x23:1455:13:f-2024-6996"
-      - "x23:x23:816:28:erc20-underflow-check-can-prevent-allowance-decrease"
-      - "x23:x23:2677:2:standardtoken-decreaseallowance-missing-bounds-check"
-
-  - id: TKN-10
-    name: Transfer restriction (blacklist/whitelist/KYC) not enforced on every path or party
-    severity: high
-    root_cause: >
-      The restriction is checked in transfer() but not transferFrom(), not on
-      the spender, not on mint/burn/batch/bridge paths, or after an early
-      return for exempt addresses; or the blacklist is a role the user can
-      renounce. Restricted users still move tokens. The inverse also occurs:
-      the restriction hook blocks the admin's burn/seize path for restricted
-      accounts.
-    preconditions:
-      - The token has a blacklist, whitelist, KYC, trading-enabled or role-based transfer gate.
-    code_signals:
-      - "notBlacklisted(msg.sender) on transfer but not on transferFrom"
-      - "_beforeTokenTransfer checks from/to but skips when from == address(0) or to == address(0)"
-      - "if (isExempt[from] || isExempt[to]) return; placed before the blacklist check"
-      - "blacklist implemented via AccessControl role (renounceRole available to holder)"
-      - "safeBatchTransferFrom / redirect approvals path without the check"
-    questions:
-      - For each balance-changing path (transfer, transferFrom, batch, mint, burn, bridge, wrap), which of from, to and msg.sender are checked?
-      - Can an exemption early-return skip the restriction?
-      - Can a restricted user remove their own restriction (renounceRole) or route through an approved third party?
-      - Can the admin still burn/seize from restricted accounts if that is a documented power?
-    invariant: >
-      A restricted address can neither send, receive, nor cause a transfer of
-      tokens through any path, while admin enforcement actions on it still work.
-    false_positive_guards:
-      - The check lives in the single internal _update that all paths share and covers from, to and (if documented) the spender.
-      - Docs state only senders are restricted.
-    exploit_scenario: >
-      A sanctioned holder is blacklisted. transfer() reverts, but transferFrom
-      lacks the check; they approve a fresh address that calls
-      transferFrom(sanctioned, fresh, all) and exits.
-    poc_recipe:
-      - Blacklist an address holding tokens.
-      - Have it approve a helper, then call transferFrom from the helper (or renounce the role / use batch).
-      - Assert the tokens moved.
-    fix: >
-      Enforce restrictions in the shared _update hook for from, to and the
-      operator, before any exemption shortcut, and do not store restrictions in
-      self-renounceable roles; exempt admin burn/seize explicitly.
-    protocol_types: [stablecoin, rwa, any]
-    examples:
-      - "x23:x23:233:7:transferfrom-missing-whitelist-check-bypass"
-      - "x23:x23:1153:0:blacklisting-bypass-via-transferfrom-function"
-      - "x23:x23:2015:8:incomplete-blacklist-enforcement-in-transferfrom-allows-blacklisted-callers-to-bypass-transfer-restrictions"
-      - "sherlock:2023-06-dinari-judging:0:0:H-1"
-      - "sherlock:2024-05-midas-judging:0:0:H-1"
-      - "x23:x23:2015:3:blacklist-enforcement-bypassed-when-recipient-is-transaction-limit-exempt"
-      - "pashov:team/md/Sofamon-security-review-August.md:0:3:M-01"
-      - "code4rena:2023-09-ondo-findings:0:3:M-04"
-
-  - id: TKN-11
-    name: Max-wallet / max-tx anti-whale limits bypassable or blocking AMM sells
-    severity: medium
-    root_cause: >
-      Wallet limits are checked only in the buy path (not on plain transfers),
-      use an offset constant, or exempt the pair address entirely (skipping
-      per-tx limits too); if not exempted, the pair's growing balance hits
-      maxWallet and sells revert.
-    preconditions:
-      - The token has maxWallet/maxTx limits enforced in its transfer logic or a custom buy().
-    code_signals:
-      - "require(tokenAmount + _balances[msg.sender] <= maxWallet) only in buy()"
-      - "_balances[to] + amount <= maxWalletAmount + CONSTANT"
-      - "if (isExcludedFromLimits[from] || isExcludedFromLimits[to]) return;"
-      - "limits applied to the DEX pair as a recipient"
-    questions:
-      - Is the wallet limit checked on every incoming transfer to a non-exempt address?
-      - Does exempting the pair skip only the wallet check or every limit?
-      - Will sells revert once the pair's balance exceeds maxWallet?
-    invariant: >
-      No non-exempt address can hold more than maxWallet, and normal sells to
-      the pair never revert because of wallet limits.
-    false_positive_guards:
-      - The limits are explicitly launch-only and documented as advisory.
-    exploit_scenario: >
-      maxWallet is enforced only in buy(). A whale buys up to the limit with
-      many wallets and transfers everything into one address, holding 10x the
-      cap.
-    poc_recipe:
-      - Buy maxWallet with two addresses.
-      - Transfer from the second to the first.
-      - Assert balanceOf(first) > maxWallet (or that a sell to the pair reverts).
-    fix: >
-      Enforce wallet limits in the shared transfer hook on the recipient,
-      exempting the pair only from the wallet check.
-    protocol_types: [launchpad, meme-token, any]
-    examples:
-      - "pashov:team/md/EVTerminal-security-review.md:0:6:M-07"
-      - "x23:x23:1842:2:improper-wallet-limit-check-in-checklimits-for-dex-pair-address-enables-anti-whale-restriction-bypass-or-blocks-token-sales"
-      - "x23:x23:2259:8:maxwalletamount-check-in-transfer-does-not-reflect-the-maxwalletamount"
-      - "x23:x23:2015:7:incomplete-transfer-classification-causes-inconsistent-limit-and-tax-behavior"
-
-  - id: TKN-12
-    name: Transfer tax exemption or classification lets users avoid fees
-    severity: medium
-    root_cause: >
-      Fee exemption is granted if EITHER sender or recipient is exempt (so a
-      user routes through an exempt forwarder), the exemption list is
-      self-service or overlaps with the taxed list, tax applies only to known
-      pair addresses (new pairs or contract intermediaries escape it), or the
-      fee exemption flags are inverted relative to docs.
-    preconditions:
-      - The token charges a tax and decides who pays by address lists or pair detection.
-    code_signals:
-      - "if (_isExcluded[from] || _isExcluded[to]) { no fee }"
-      - "addExcluded(address) public without access control (or payable by anyone)"
-      - "isPair[to] ? sellFee : isPair[from] ? buyFee : 0 with a fixed pair set"
-      - "whitelist and taxed mappings that can both be true"
-      - "naming like isBlacklisted meaning fee-exempt"
-    questions:
-      - Can a user become exempt themselves or route through an existing exempt contract?
-      - Which transfers are classified as buy/sell, and can a user create a new pair or wrapper to avoid classification?
-      - Do the exemption flags behave as documented in every contract that uses them (transfer and transferFrom)?
-    invariant: >
-      Every transfer that the tokenomics say is taxable pays the configured
-      tax, regardless of routing.
-    false_positive_guards:
-      - Wallet-to-wallet transfers are intentionally untaxed and documented so.
-    exploit_scenario: >
-      Fees are skipped when either party is excluded. An attacker pays once to
-      exclude a forwarder contract; all users send tokens to the forwarder,
-      which forwards them fee-free, and the protocol loses all transfer-fee
-      revenue.
-    poc_recipe:
-      - Deploy a forwarder and get it excluded (or create a new pair).
-      - Transfer via the forwarder and directly.
-      - Assert the routed transfer paid zero fee.
-    fix: >
-      Exempt based on the sender only (or a documented rule), restrict
-      exemption management, and tax by transfer intent rather than a static
-      pair list where possible.
-    protocol_types: [meme-token, any]
-    examples:
-      - "code4rena:2021-04-vader-findings:0:20:H-21"
-      - "code4rena:2021-04-vader-findings:0:34:M-12"
-      - "x23:x23:2449:5:m-02-medxtoken-updatewhitelist-taxed-addresses-can-be-whitelisted"
-      - "x23:x23:2449:7:m-04-medxtoken-new-dex-pairs-can-avoid-taxes"
-      - "x23:x23:2458:11:n4ttoken-sol-determinefeebp-contract-wrapper-bypass-of-tax-logic"
-      - "x23:x23:1411:4:inconsistent-and-ambiguous-application-of-fees"
-
-  - id: TKN-13
-    name: Tax swap-back inside transfer reverts or is sandwichable
-    severity: medium
-    root_cause: >
-      Taxed tokens accumulated in the contract are swapped to ETH and
-      distributed inside _transfer (swapBack/swapAndLiquify). Division by a
-      zero fee total, failing router calls, or amountOutMin = 0 make every sell
-      revert (freezing trading) or let MEV bots sandwich the protocol's swap;
-      allocation by configured rates instead of actual accrued amounts
-      misroutes fees.
-    preconditions:
-      - The token performs swaps or liquidity adds from within its transfer hook.
-    code_signals:
-      - "swapBack() / swapAndLiquify() called in _transfer when contractBalance >= swapThreshold"
-      - "ethForDev = ethBalance * tokensForDev / totalTokensToSwap"
-      - "swapExactTokensForETHSupportingFeeOnTransferTokens(amount, 0, path, ...)"
-    questions:
-      - Can the denominator of any distribution division be zero (fees set to 0, counters reset)?
-      - If the internal swap reverts, does the user's transfer revert too?
-      - Is slippage protection present on swaps the token performs, and who controls when they trigger?
-    invariant: >
-      A user transfer or sell never reverts due to the token's internal fee
-      processing, and the fee swap receives a fair price.
-    false_positive_guards:
-      - The swap is wrapped in try/catch and division guards exist.
-      - Swap size is capped to a small threshold making sandwich profit negligible (still note).
-    exploit_scenario: >
-      The owner sets buy and sell fees to 0. tokensForDev + tokensForMarketing
-      becomes 0 while the contract still holds tokens above the threshold;
-      every sell triggers swapBack(), which divides by zero, freezing all
-      sells.
-    poc_recipe:
-      - Fork or deploy the token with a UniswapV2 pair and liquidity.
-      - Set fees to 0 after some tokens accumulated, then attempt a sell.
-      - Assert the sell reverts (or sandwich the swapBack and assert profit).
-    fix: >
-      Early-return when nothing is owed, guard divisions, use try/catch around
-      internal swaps, and set a computed minimum output.
-    protocol_types: [meme-token, any]
-    examples:
-      - "x23:x23:1796:1:division-by-zero-in-swapback-triggers-dos-and-freezes-sell-functionality"
-      - "x23:x23:1553:1:exposure-to-sandwich-attacks-in-swapback-due-to-zero-amountoutmin"
-      - "x23:x23:2528:9:pandatoken-swapandliquify-zero-slippage-sandwich-risk"
-      - "x23:x23:2015:5:fee-distribution-in-autoswapback-misallocates-between-marketing-and-liquidity"
-
-  - id: TKN-14
-    name: totalSupply desynchronised from balances on mint/burn/fee paths
-    severity: medium
-    root_cause: >
-      Alternate mint/burn helpers (transferMint, batch burn, L2 burn, fee burn)
-      change balances without updating totalSupply, a burn fee recurses on its
-      own burn transfer, reflection tokens exclude/burn so sum of balances
-      exceeds supply, per-id supply is decremented after the zero check, or a
-      rebasing token converts with the wrong cumulative index in transfer/burn.
-    preconditions:
-      - Supply is tracked manually, or there are several mint/burn code paths, or balances are derived from an index.
-    code_signals:
-      - "_balances[x] -= amount without _totalSupply -= amount"
-      - "_burn(...) inside _update/_transfer when transfer tax is enabled (recursion)"
-      - "_rOwned/_tOwned with excludeFromReward + burn"
-      - "if (_idTotalSupply[id] == 0) ... ; _idTotalSupply[id] -= amount;"
-      - "base = amount / cumulativeYield used in transfer while mint uses previousEpochCumulativeYield"
-    questions:
-      - For each function that changes a balance, does totalSupply change by the same net amount?
-      - Does a fee burn itself pass through the taxed transfer path?
-      - In index/reflection tokens, is the same index used for mint, burn and transfer conversions?
-    invariant: >
-      sum(balanceOf(all)) == totalSupply() after any operation (within
-      documented rounding).
-    false_positive_guards:
-      - The token deliberately reports circulating vs total supply and documents it, and nothing on-chain consumes the mismatched value.
-    exploit_scenario: >
-      An index token applies a transfer tax that burns part of the fee; burning
-      is also a transfer, so the burn is taxed again recursively. totalSupply
-      falls below the real sum of balances, inflating the per-share value used
-      by redemptions and letting late redeemers take more than their share.
-    poc_recipe:
-      - Track the sum of balances of all touched addresses in a handler-based invariant test.
-      - Exercise each mint/burn/transfer path (including taxed and excluded accounts).
-      - Assert sum(balances) == totalSupply() and find the path that breaks it.
-    fix: >
-      Centralise supply changes in _mint/_burn, exclude burns from tax
-      processing, use one conversion index consistently, and decrement per-id
-      supply before checking for zero.
-    protocol_types: [any]
-    examples:
-      - "x23:x23:4:0:burning-tokens-does-not-update-total-supply"
-      - "code4rena:2021-11-overlay-findings:0:5:M-04"
-      - "sherlock:2025-01-peapods-finance-judging:0:17:M-11"
-      - "x23:x23:534:60:user-balance-may-exceed-total-supply"
-      - "code4rena:2023-01-timeswap-findings:0:4:M-02"
-      - "x23:x23:703:0:c01-wrong-logic"
-      - "x23:x23:1825:1:burning-on-l2-not-reflected-in-total-supply"
-
-  - id: TKN-15
-    name: Per-holder side ledger (checkpoints, dividends, votes, mirrored balances) not updated on every balance change
-    severity: high
-    root_cause: >
-      A token keeps a second per-account ledger (reward checkpoints, dividend
-      debt, vote checkpoints, an EVM/bank mirror, aggregate token totals) that
-      is only updated in deposit/withdraw or some code paths, not in the
-      transfer hook (_update not overridden) or in all bank/mint/burn paths.
-      After a transfer the receiver has tokens but no checkpoint and the sender
-      keeps rewards for tokens they no longer hold.
-    preconditions:
-      - The token contract stores per-holder accounting derived from balances.
-      - The tokens are transferable (or used as collateral and moved by liquidators).
-    code_signals:
-      - "userCheckpoints[msg.sender] updated in deposit/withdraw but no _update/_transfer override"
-      - "_beforeTokenTransfer called with wrong (from, to) in _burn"
-      - "balance sync helper invoked from some but not all keeper/bank functions"
-      - "mint() that does not update the position state before minting LP tokens"
-    questions:
-      - Which per-holder variables depend on balance, and is each updated in the hook every transfer, mint and burn passes through?
-      - What happens to rewards/votes of the sender and receiver after a plain ERC20 transfer?
-      - Are the hook parameters correct for mint (from = 0) and burn (to = 0)?
-    invariant: >
-      For every account, side-ledger state is consistent with its current
-      balance after any transfer, mint or burn.
-    false_positive_guards:
-      - The token is non-transferable (soulbound) and only mint/burn paths exist, all of which update the ledger.
-    exploit_scenario: >
-      A staking wrapper token is used as Morpho collateral. Checkpoints only
-      update on deposit/withdraw. After liquidation the liquidator holds the
-      tokens but cannot redeem (checkpoint underflow), while the liquidated
-      borrower keeps claiming rewards on tokens they no longer own.
-    poc_recipe:
-      - Deposit to get tokens and accrue some rewards.
-      - Transfer the tokens to a second account.
-      - Assert the sender can still claim, and the receiver's withdraw/claim reverts or is zero.
-    fix: >
-      Override the token's single balance hook (_update) to settle and move
-      every side ledger for from and to; call sync helpers from the lowest
-      level balance setter.
-    protocol_types: [staking, yield, governance, any]
-    examples:
-      - "pashov:team/md/StakeDAO-security-review_2025-07-21.md:0:1:C-02"
-      - "code4rena:2024-11-nibiru-findings:0:2:H-03"
-      - "x23:x23:2769:19:incorrect-calculations-gas-deduction"
-      - "code4rena:2022-10-traderjoe-findings:0:6:M-02"
-      - "code4rena:2023-01-timeswap-findings:0:9:M-07"
-
-  - id: TKN-16
-    name: Mint/burn conversion uses supply or rate read after it was mutated
-    severity: high
-    root_cause: >
-      A redeem/mint formula that depends on totalSupply (backing rate, ib
-      ratio, invariant supply) is computed after the burn/fee-mint already
-      changed totalSupply, or uses a different supply variable than the
-      invariant, or the ratio is inverted. Users receive inconsistent amounts
-      and the last redeemers lose funds.
-    preconditions:
-      - Token amount minted or underlying returned depends on totalSupply or an internal supply variable.
-    code_signals:
-      - "_burn(msg.sender, amount); rate = backing / totalSupply();"
-      - "handleFees(startSupply) mints fee tokens, then newRatio = ratio * startSupply / (startSupply - amount)"
-      - "totalSupply() used where an internal invariant `supply` is expected"
-      - "amount * liquid / supply where supply / liquid is intended"
-    questions:
-      - Is every supply-dependent rate read before the operation's own mint/burn and after any fee mint it should include?
-      - Are there two notions of supply, and does each formula use the right one in its synced state?
-      - Re-derive each conversion ratio dimensionally; is it inverted?
-    invariant: >
-      Redeeming x tokens returns x/totalSupply of the backing, measured with
-      totalSupply before the redemption, for every user in any order.
-    false_positive_guards:
-      - The formula intentionally uses post-burn supply and compensates algebraically (e.g. backing_after / supply_after).
-    exploit_scenario: >
-      backingWithdraw() burns the user's tokens before computing the backing
-      rate from totalSupply; the denominator shrinks, so each redeemer gets
-      more than their share and the last holders cannot redeem.
-    poc_recipe:
-      - Create several holders with equal balances.
-      - Redeem sequentially and record payouts.
-      - Assert payouts differ for equal balances or the last redeem fails.
-    fix: >
-      Snapshot supply and rate before mutating supply, include fee mints in
-      the base, and use the protocol's canonical supply variable.
-    protocol_types: [index, vault-yield, stablecoin, any]
-    examples:
-      - "x23:x23:850:17:invalid-calculations-backingwithdrawl-order"
-      - "x23:x23:850:0:F-2023-0593"
-      - "code4rena:2021-12-defiprotocol-findings:0:3:M-03"
-      - "pashov:team/md/Lucidly-security-review.md:0:16:H-12"
-      - "x23:x23:1629:10:fix-review-incorrect-calculation-of-amount_to_burn-in-liquid_unstake"
+    '
+  false_positive_guards:
+  - >-
+    The token deliberately reports circulating vs total supply and documents it, and nothing on-chain
+    consumes the mismatched value.
+  exploit_scenario: >
+    An index token applies a transfer tax that burns part of the fee; burning is also a transfer, so the
+    burn is taxed again recursively. totalSupply falls below the real sum of balances, inflating the per-share
+    value used by redemptions and letting late redeemers take more than their share.
+  poc_recipe:
+  - Track the sum of balances of all touched addresses in a handler-based invariant test.
+  - Exercise each mint/burn/transfer path (including taxed and excluded accounts).
+  - Assert sum(balances) == totalSupply() and find the path that breaks it.
+  fix: >
+    Centralise supply changes in _mint/_burn, exclude burns from tax processing, use one conversion index
+    consistently, and decrement per-id supply before checking for zero.
+  protocol_types:
+  - any
+  examples:
+  - x23:x23:4:0:burning-tokens-does-not-update-total-supply
+  - code4rena:2021-11-overlay-findings:0:5:M-04
+  - sherlock:2025-01-peapods-finance-judging:0:17:M-11
+  - x23:x23:534:60:user-balance-may-exceed-total-supply
+  - code4rena:2023-01-timeswap-findings:0:4:M-02
+  - x23:x23:703:0:c01-wrong-logic
+  - x23:x23:1825:1:burning-on-l2-not-reflected-in-total-supply
+- id: TKN-15
+  name: >-
+    Per-holder side ledger (checkpoints, dividends, votes, mirrored balances) not updated on every balance
+    change
+  severity: high
+  root_cause: >
+    A token keeps a second per-account ledger (reward checkpoints, dividend debt, vote checkpoints, an
+    EVM/bank mirror, aggregate token totals) that is only updated in deposit/withdraw or some code paths,
+    not in the transfer hook (_update not overridden) or in all bank/mint/burn paths. After a transfer
+    the receiver has tokens but no checkpoint and the sender keeps rewards for tokens they no longer hold.
+  preconditions:
+  - The token contract stores per-holder accounting derived from balances.
+  - The tokens are transferable (or used as collateral and moved by liquidators).
+  code_signals:
+  - userCheckpoints[msg.sender] updated in deposit/withdraw but no _update/_transfer override
+  - _beforeTokenTransfer called with wrong (from, to) in _burn
+  - balance sync helper invoked from some but not all keeper/bank functions
+  - mint() that does not update the position state before minting LP tokens
+  - >-
+    ERC1155 _update/_afterTokenTransfer hook increments tierBalanceOf for every batch item without skipping
+    amounts[i] == 0
+  questions:
+  - >-
+    Which per-holder variables depend on balance, and is each updated in the hook every transfer, mint
+    and burn passes through?
+  - What happens to rewards/votes of the sender and receiver after a plain ERC20 transfer?
+  - Are the hook parameters correct for mint (from = 0) and burn (to = 0)?
+  - >-
+    Does the side-ledger hook update per-tier counts based on item presence rather than on the transferred
+    amount, so zero-amount batch entries inflate the receiver?
+  invariant: >
+    For every account, side-ledger state is consistent with its current balance after any transfer, mint
+    or burn.
+  false_positive_guards:
+  - >-
+    The token is non-transferable (soulbound) and only mint/burn paths exist, all of which update the
+    ledger.
+  - hook updates the ledger by amounts[i] (zero leaves it unchanged)
+  exploit_scenario: >
+    A staking wrapper token is used as Morpho collateral. Checkpoints only update on deposit/withdraw.
+    After liquidation the liquidator holds the tokens but cannot redeem (checkpoint underflow), while
+    the liquidated borrower keeps claiming rewards on tokens they no longer own.
+  poc_recipe:
+  - Deposit to get tokens and accrue some rewards.
+  - Transfer the tokens to a second account.
+  - Assert the sender can still claim, and the receiver's withdraw/claim reverts or is zero.
+  fix: >
+    Override the token's single balance hook (_update) to settle and move every side ledger for from and
+    to; call sync helpers from the lowest level balance setter.
+  protocol_types:
+  - staking
+  - yield
+  - governance
+  - any
+  examples:
+  - pashov:team/md/StakeDAO-security-review_2025-07-21.md:0:1:C-02
+  - code4rena:2024-11-nibiru-findings:0:2:H-03
+  - x23:x23:2769:19:incorrect-calculations-gas-deduction
+  - code4rena:2022-10-traderjoe-findings:0:6:M-02
+  - code4rena:2023-01-timeswap-findings:0:9:M-07
+  - defihacklabs:20260623:RoyalRoyalties
+  incidents:
+  - uid: defihacklabs:20260623:RoyalRoyalties
+    note: >-
+      Royal1155LDA incremented tier balances for zero-amount batch items, so a zero-balance sender gave
+      a fresh receiver 100x apparent tier ownership and claimed 100x royalties (~261K USDC).
+- id: TKN-16
+  name: Mint/burn conversion uses supply or rate read after it was mutated
+  severity: high
+  root_cause: >
+    A redeem/mint formula that depends on totalSupply (backing rate, ib ratio, invariant supply) is computed
+    after the burn/fee-mint already changed totalSupply, or uses a different supply variable than the
+    invariant, or the ratio is inverted. Users receive inconsistent amounts and the last redeemers lose
+    funds.
+  preconditions:
+  - Token amount minted or underlying returned depends on totalSupply or an internal supply variable.
+  code_signals:
+  - _burn(msg.sender, amount); rate = backing / totalSupply();
+  - >-
+    handleFees(startSupply) mints fee tokens, then newRatio = ratio * startSupply / (startSupply - amount)
+  - totalSupply() used where an internal invariant `supply` is expected
+  - amount * liquid / supply where supply / liquid is intended
+  questions:
+  - >-
+    Is every supply-dependent rate read before the operation's own mint/burn and after any fee mint it
+    should include?
+  - Are there two notions of supply, and does each formula use the right one in its synced state?
+  - Re-derive each conversion ratio dimensionally; is it inverted?
+  invariant: >
+    Redeeming x tokens returns x/totalSupply of the backing, measured with totalSupply before the redemption,
+    for every user in any order.
+  false_positive_guards:
+  - >-
+    The formula intentionally uses post-burn supply and compensates algebraically (e.g. backing_after
+    / supply_after).
+  exploit_scenario: >
+    backingWithdraw() burns the user's tokens before computing the backing rate from totalSupply; the
+    denominator shrinks, so each redeemer gets more than their share and the last holders cannot redeem.
+  poc_recipe:
+  - Create several holders with equal balances.
+  - Redeem sequentially and record payouts.
+  - Assert payouts differ for equal balances or the last redeem fails.
+  fix: >
+    Snapshot supply and rate before mutating supply, include fee mints in the base, and use the protocol's
+    canonical supply variable.
+  protocol_types:
+  - index
+  - vault-yield
+  - stablecoin
+  - any
+  examples:
+  - x23:x23:850:17:invalid-calculations-backingwithdrawl-order
+  - x23:x23:850:0:F-2023-0593
+  - code4rena:2021-12-defiprotocol-findings:0:3:M-03
+  - pashov:team/md/Lucidly-security-review.md:0:16:H-12
+  - x23:x23:1629:10:fix-review-incorrect-calculation-of-amount_to_burn-in-liquid_unstake

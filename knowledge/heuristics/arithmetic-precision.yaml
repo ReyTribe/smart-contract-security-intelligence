@@ -1,1030 +1,1321 @@
 family: arithmetic-precision
 version: 1
 summary: >
-  Bugs where the integer arithmetic does not compute the number the protocol
-  thinks it computes: amounts in mismatched decimals or fixed-point scales,
-  rounding in the wrong direction or down to zero, division before
-  multiplication, silent truncation on downcasts and signed/unsigned
-  conversions, overflow in unchecked/assembly/custom wide math, broken
-  exponent/log/pow helpers, transcription errors in formulas, and checked
-  arithmetic that reverts (DoS) when an assumed ordering between two
-  quantities does not hold.
+  Bugs where the integer arithmetic does not compute the number the protocol thinks it computes: amounts
+  in mismatched decimals or fixed-point scales, rounding in the wrong direction or down to zero, division
+  before multiplication, silent truncation on downcasts and signed/unsigned conversions, overflow in unchecked/assembly/custom
+  wide math, broken exponent/log/pow helpers, transcription errors in formulas, and checked arithmetic
+  that reverts (DoS) when an assumed ordering between two quantities does not hold.
 specialist_brief: >
-  Start by writing down a units table: for every stored variable and every
-  function parameter/return that carries an amount, price, rate or index,
-  record its token, its decimals (native token decimals, 1e18 WAD, 1e27 RAY,
-  Q96/Q128/X192, 1e6 Fixed6, bps) and whether it is signed. Then walk every
-  arithmetic expression on value paths (deposit, mint, redeem, borrow, repay,
-  liquidate, swap quote, claim, bridge in/out, limit checks) and re-derive
-  its units by dimensional analysis with a 6-decimal and an 18-decimal (and
-  a 24-decimal) token; every mismatch is a candidate. For each division, ask
-  which way it rounds and who benefits, whether it can reach zero while the
-  other side of the trade proceeds, and whether a multiplication follows it.
-  For each cast (uintN(x), int256(x), uint256(int)), ask whether the value is
-  bounded. For each subtraction on a value path, ask what guarantees the
-  ordering. Grep for unchecked blocks, inline assembly, FullMath/PRBMath/ABDK/
-  solmate/solady math, rpow/pow/exp/ln/log2/sqrt and 10 ** (a - b). Share
-  inflation/first-depositor rounding belongs to vault-share-accounting, feed
-  decimals to oracle, fee formulas to fees: report here only the generic
-  arithmetic shape. Ignore bare "use SafeMath", floating pragma, "division
-  before multiplication" or "unsafe cast" warnings unless you can show a
-  reachable input that changes value or blocks a function.
+  Start by writing down a units table: for every stored variable and every function parameter/return that
+  carries an amount, price, rate or index, record its token, its decimals (native token decimals, 1e18
+  WAD, 1e27 RAY, Q96/Q128/X192, 1e6 Fixed6, bps) and whether it is signed. Then walk every arithmetic
+  expression on value paths (deposit, mint, redeem, borrow, repay, liquidate, swap quote, claim, bridge
+  in/out, limit checks) and re-derive its units by dimensional analysis with a 6-decimal and an 18-decimal
+  (and a 24-decimal) token; every mismatch is a candidate. For each division, ask which way it rounds
+  and who benefits, whether it can reach zero while the other side of the trade proceeds, and whether
+  a multiplication follows it. For each cast (uintN(x), int256(x), uint256(int)), ask whether the value
+  is bounded. For each subtraction on a value path, ask what guarantees the ordering. Grep for unchecked
+  blocks, inline assembly, FullMath/PRBMath/ABDK/ solmate/solady math, rpow/pow/exp/ln/log2/sqrt and 10
+  ** (a - b). Share inflation/first-depositor rounding belongs to vault-share-accounting, feed decimals
+  to oracle, fee formulas to fees: report here only the generic arithmetic shape. Ignore bare "use SafeMath",
+  floating pragma, "division before multiplication" or "unsafe cast" warnings unless you can show a reachable
+  input that changes value or blocks a function.
 triggers:
-  - "decimals() / 10 ** decimals / 10 ** (18 - decimals)"
-  - "1e18 / 1e6 / 1e12 / 1e27 / WAD / RAY / PRECISION constants"
-  - "mulDiv / mulDivUp / mulDivDown / mulWad / divWad / rayDiv / wmul / wdiv"
-  - "FullMath / FixedPointMathLib / PRBMath UD60x18 / SD59x18 / ABDKMath64x64 / ABDKMathQuad"
-  - "unchecked {"
-  - "assembly { ... add( / mul( / sub( / slt( }"
-  - "uint128( / uint96( / uint64( / uint40( / uint160( / uint192( downcasts"
-  - "int256( / uint256(int / SafeCast"
-  - "rpow / pow / expWad / wExp / ln / log2 / sqrt"
-  - "sqrtPriceX96 / priceX96 / X128 / X192 fixed-point"
-  - "normalizeDecimals / denormalizeDecimals / toDecimals / ld2sd / sd2ld / sharedDecimals"
-  - "abs( / diff( / difference( helpers"
+- decimals() / 10 ** decimals / 10 ** (18 - decimals)
+- 1e18 / 1e6 / 1e12 / 1e27 / WAD / RAY / PRECISION constants
+- mulDiv / mulDivUp / mulDivDown / mulWad / divWad / rayDiv / wmul / wdiv
+- FullMath / FixedPointMathLib / PRBMath UD60x18 / SD59x18 / ABDKMath64x64 / ABDKMathQuad
+- unchecked {
+- assembly { ... add( / mul( / sub( / slt( }
+- uint128( / uint96( / uint64( / uint40( / uint160( / uint192( downcasts
+- int256( / uint256(int / SafeCast
+- rpow / pow / expWad / wExp / ln / log2 / sqrt
+- sqrtPriceX96 / priceX96 / X128 / X192 fixed-point
+- normalizeDecimals / denormalizeDecimals / toDecimals / ld2sd / sd2ld / sharedDecimals
+- abs( / diff( / difference( helpers
 variants:
-  - id: MTH-01
-    name: Token decimals assumed (18 or 6) instead of read per token
-    severity: high
-    root_cause: >
-      Pricing, purchase, reward or accounting math treats every ERC20 amount
-      as if it had a fixed number of decimals (18 for "tokens", 6 for
-      "stablecoins") and combines amounts of different tokens with a single
-      PRECISION constant. When a token with other decimals is accepted
-      (USDC/USDT 6, WBTC 8, BSC USDT 18, tokens with 0 or 24 decimals) the
-      computed amounts are off by 10**(difference), so users underpay,
-      overpay or receive dust.
-    preconditions:
-      - The contract accepts more than one token, or a configurable payment/deposit/reward token.
-      - The arithmetic uses literal scaling (1e18, 1e6, PRECISION) instead of each token's decimals(), and nothing enforces the assumed decimals at listing time.
-    code_signals:
-      - "amount * PRECISION / price where amount is a payment token of unknown decimals"
-      - "constant STABLE_COIN_DECIMALS = 6 or BASE_DECIMALS = 18 used for every payment token"
-      - "_computeTokens(amountUSDC, price) returning amountUSDC * 1e18 / price with no scaling to the sale token"
-      - "two token amounts compared or capped against each other (reward > totalAmount) where tokens differ"
-      - "decimals() fetched on every call for an arbitrary user-supplied token (decimals can change or be malicious)"
-    questions:
-      - For each formula mixing two tokens, what decimals does each operand carry, and does the result come out in the decimals of the token that is transferred?
-      - Which tokens can reach this function (whitelist, factory parameter, user input), and is decimals() validated or used for each of them?
-      - What does the function return for the same dollar value paid in a 6-decimal token versus an 18-decimal token?
-      - Is a cap or comparison (min, max, reward > amount) applied between quantities denominated in different tokens?
-      - If the same stablecoin is deployed on several chains, does the code assume one decimals value for all of them?
-    invariant: >
-      Paying or depositing the same economic value in any supported token
-      yields the same economic result, independent of that token's decimals.
-    false_positive_guards:
-      - setToken/addPool/constructor requires decimals() == the assumed value, so another token cannot be configured.
-      - The contract only ever handles one hardcoded token whose decimals match the constant.
-      - Decimals are read per token and stored at listing, and every formula uses the stored value.
-    exploit_scenario: >
-      A presale prices tokens as amount * PRECISION / price assuming 18-decimal
-      payment tokens. The owner enables USDC (6 decimals). A buyer paying
-      1,000 USDC (1e9 units) is allocated 1e12 times fewer tokens than intended,
-      or, in the reverse case, a buyer paying with an 18-decimal token where 6
-      was assumed receives 1e12 times too many tokens and drains the sale.
-    poc_recipe:
-      - Deploy two mock ERC20s with 6 and 18 decimals and configure both as accepted payment tokens.
-      - Call the purchase/deposit function with amounts representing the same USD value (1_000e6 and 1_000e18).
-      - Assert the allocations/credited values differ by a factor of 1e12.
-      - Show the profitable direction by buying with the overvalued token and claiming/selling the allocation.
-    fix: >
-      Read and store decimals() per token at listing, normalise every amount to
-      one internal precision before arithmetic, and scale back to the output
-      token's decimals; or enforce the assumed decimals on-chain at listing.
-    protocol_types: [launchpad, presale, staking, dex, any]
-    examples:
-      - "x23:x23:1684:8:inconsistent-decimal-handling-in-token-price-calculations"
-      - "x23:x23:1282:14:incorrect-definition-of-stablecoins-decimal"
-      - "x23:x23:1282:13:incorrect-decimal-assumption-for-erc20-tokens-causes-calculation-errors"
-      - "pashov:team/md/DefiApp-security-review_2025-01-08.md:0:0:H-01"
-      - "pashov:team/md/Dumont-security-review.md:0:0:C-01"
-      - "code4rena:2022-05-factorydao-findings:0:18:M-16"
-      - "code4rena:2023-01-astaria-findings:0:48:M-28"
-      - "x23:x23:774:10:f-2023-0436-unverified-interaction-critical"
+- id: MTH-01
+  name: Token decimals assumed (18 or 6) instead of read per token
+  severity: high
+  root_cause: >
+    Pricing, purchase, reward or accounting math treats every ERC20 amount as if it had a fixed number
+    of decimals (18 for "tokens", 6 for "stablecoins") and combines amounts of different tokens with a
+    single PRECISION constant. When a token with other decimals is accepted (USDC/USDT 6, WBTC 8, BSC
+    USDT 18, tokens with 0 or 24 decimals) the computed amounts are off by 10**(difference), so users
+    underpay, overpay or receive dust.
+  preconditions:
+  - The contract accepts more than one token, or a configurable payment/deposit/reward token.
+  - >-
+    The arithmetic uses literal scaling (1e18, 1e6, PRECISION) instead of each token's decimals(), and
+    nothing enforces the assumed decimals at listing time.
+  code_signals:
+  - amount * PRECISION / price where amount is a payment token of unknown decimals
+  - constant STABLE_COIN_DECIMALS = 6 or BASE_DECIMALS = 18 used for every payment token
+  - >-
+    _computeTokens(amountUSDC, price) returning amountUSDC * 1e18 / price with no scaling to the sale
+    token
+  - two token amounts compared or capped against each other (reward > totalAmount) where tokens differ
+  - >-
+    decimals() fetched on every call for an arbitrary user-supplied token (decimals can change or be malicious)
+  - >-
+    prop-AMM / RFQ wrapper quote(tokenIn, amountIn, tokenOut) computed in a USD/USDC 6-decimal scale and
+    returned unconverted as tokenOut units
+  - >-
+    multi-route wrapper where only the USDC leg was tested; WETH->cbBTC (8 decimals) reuses the same formula
+  questions:
+  - >-
+    For each formula mixing two tokens, what decimals does each operand carry, and does the result come
+    out in the decimals of the token that is transferred?
+  - >-
+    Which tokens can reach this function (whitelist, factory parameter, user input), and is decimals()
+    validated or used for each of them?
+  - >-
+    What does the function return for the same dollar value paid in a 6-decimal token versus an 18-decimal
+    token?
+  - >-
+    Is a cap or comparison (min, max, reward > amount) applied between quantities denominated in different
+    tokens?
+  - >-
+    If the same stablecoin is deployed on several chains, does the code assume one decimals value for
+    all of them?
+  - >-
+    For every (tokenIn, tokenOut) pair a wrapper accepts, is amountOut scaled by 10**decimals(tokenOut)
+    / 10**priceDecimals, and is there a test for an output token that is not the quote currency?
+  - Does the swap apply a sanity check that output value is within x% of input value at an oracle price?
+  invariant: >
+    Paying or depositing the same economic value in any supported token yields the same economic result,
+    independent of that token's decimals.
+  false_positive_guards:
+  - >-
+    setToken/addPool/constructor requires decimals() == the assumed value, so another token cannot be
+    configured.
+  - The contract only ever handles one hardcoded token whose decimals match the constant.
+  - Decimals are read per token and stored at listing, and every formula uses the stored value.
+  exploit_scenario: >
+    A presale prices tokens as amount * PRECISION / price assuming 18-decimal payment tokens. The owner
+    enables USDC (6 decimals). A buyer paying 1,000 USDC (1e9 units) is allocated 1e12 times fewer tokens
+    than intended, or, in the reverse case, a buyer paying with an 18-decimal token where 6 was assumed
+    receives 1e12 times too many tokens and drains the sale.
+  poc_recipe:
+  - Deploy two mock ERC20s with 6 and 18 decimals and configure both as accepted payment tokens.
+  - >-
+    Call the purchase/deposit function with amounts representing the same USD value (1_000e6 and 1_000e18).
+  - Assert the allocations/credited values differ by a factor of 1e12.
+  - >-
+    Show the profitable direction by buying with the overvalued token and claiming/selling the allocation.
+  fix: >
+    Read and store decimals() per token at listing, normalise every amount to one internal precision before
+    arithmetic, and scale back to the output token's decimals; or enforce the assumed decimals on-chain
+    at listing.
+  protocol_types:
+  - launchpad
+  - presale
+  - staking
+  - dex
+  - any
+  examples:
+  - x23:x23:1684:8:inconsistent-decimal-handling-in-token-price-calculations
+  - x23:x23:1282:14:incorrect-definition-of-stablecoins-decimal
+  - x23:x23:1282:13:incorrect-decimal-assumption-for-erc20-tokens-causes-calculation-errors
+  - pashov:team/md/DefiApp-security-review_2025-01-08.md:0:0:H-01
+  - pashov:team/md/Dumont-security-review.md:0:0:C-01
+  - code4rena:2022-05-factorydao-findings:0:18:M-16
+  - code4rena:2023-01-astaria-findings:0:48:M-28
+  - x23:x23:774:10:f-2023-0436-unverified-interaction-critical
+  - defihacklabs:20260421:KipseliPropAMM
+  incidents:
+  - uid: defihacklabs:20260421:KipseliPropAMM
+    note: >-
+      A swap wrapper returned a quote computed in the quote-currency decimal scale and transferred it
+      as output-token units for a pair it had not been tested with, overpaying by orders of magnitude.
+- id: MTH-02
+  name: Broken decimal-conversion helper (reversed, wrong variable, off-by-one exponent, >18 underflow)
+  severity: high
+  root_cause: >
+    A dedicated normalise/denormalise or rate helper exists but is wrong: the two directions are swapped,
+    the decimals of the wrong token (or the LP/cToken instead of the underlying) are used, the exponent
+    is off by one, a default is applied to the wrong variable, or 10 ** (18 - decimals) underflows for
+    tokens with more than 18 decimals. Every caller inherits the error, typically by orders of magnitude,
+    or the helper reverts and the token cannot be used.
+  preconditions:
+  - >-
+    Amounts cross between a token's native decimals and an internal precision through a helper or precomputed
+    rate.
+  - The helper is reachable with tokens of varying decimals.
+  code_signals:
+  - _normalizeDecimals / _denormalizeDecimals with * and / that look swapped
+  - 10 ** (18 - decimals) or 10 ** (decimals - sharedDecimals) without a branch for the other sign
+  - 10 ** (decimals() - 1) or similar off-by-one constant
+  - if (decimal0 == 0) { decimal1 = 18; } copy-paste on the wrong variable
+  - exchangeRate scaled with cToken / LP decimals where the underlying decimals are needed
+  - helper called on some paths (deposit) but missing on the symmetric path (withdraw, bridge)
+  questions:
+  - >-
+    Plug a 6-decimal and a 24-decimal token into the helper by hand; do both directions round-trip to
+    the original amount?
+  - >-
+    Is every path that moves the amount across the boundary (deposit, withdraw, bridge in, bridge out,
+    callbacks) calling the helper exactly once and in the right direction?
+  - >-
+    Which token's decimals does each call read: the underlying, the wrapper/LP/cToken, or the vault share?
+  - >-
+    Can decimals exceed the target precision, and if so does 10 ** (target - decimals) underflow and revert
+    or wrap?
+  - Are default values (decimals == 0 means 18) applied to the variable that was actually checked?
+  invariant: >
+    denormalize(normalize(x)) == x for every supported token, and the normalised amount equals x * 10**(target
+    - decimals) for decimals both below and above target.
+  false_positive_guards:
+  - >-
+    The protocol restricts listed tokens to decimals <= 18 on-chain, so the underflow branch is unreachable
+    (still note it if listing is permissionless).
+  - >-
+    The apparent swap is intentional because the helper is named from the other side's perspective and
+    all call sites are consistent with it.
+  exploit_scenario: >
+    A bridge agent normalises deposits to 18 decimals, but normalise and denormalise are swapped. A user
+    deposits 1,000 USDC (1e9); the helper divides instead of multiplying, crediting 0 hTokens, while for
+    an 18-decimal-plus token it overscales and mints far more than deposited, which the attacker redeems
+    on another chain.
+  poc_recipe:
+  - Deploy mock tokens with 6, 18 and 24 decimals.
+  - Call the helper (or the public deposit/withdraw that uses it) with 1 whole token of each.
+  - >-
+    Assert the internal accounting equals 1e18 for each and that the round-trip returns the original amount;
+    show the mismatch or revert.
+  - For the >18 case, assert the call reverts (DoS) or returns a wrapped value.
+  fix: >
+    Implement one tested pair of conversion functions that handle both decimals < target and decimals
+    > target, read decimals from the token whose amount is converted, and call them on every boundary
+    crossing.
+  protocol_types:
+  - bridge
+  - yield-aggregator
+  - dex
+  - lending
+  - any
+  examples:
+  - code4rena:2023-05-maia-findings:0:4:H-05
+  - code4rena:2024-07-basin-findings:0:1:H-02
+  - pashov:team/md/LayerZeroZROClaim-security-review.md:0:0:C-01
+  - x23:x23:1972:8:tokens-with-decimals-over-18-cause-arithmetic-issues
+  - pashov:team/md/StationX-security-review.md:0:20:M-06
+  - sherlock:2023-01-derby-judging:0:9:H-10
+  - sherlock:2023-01-derby-judging:0:10:H-11
+  - sherlock:2022-08-sentiment-judging:0:3:H-4
+- id: MTH-03
+  name: Amount passed across a function or chain boundary in the wrong unit
+  severity: high
+  root_cause: >
+    A caller passes an amount in one unit (native token decimals, shares, normalised balance, a different
+    chain's decimals) to a callee that expects another (18-decimal internal precision, underlying amount,
+    collateral precision). Each function is correct in isolation; the composition is not. Typical sites
+    are deposit-and-allocate combos, cross-chain messages carrying raw amounts, gas-token value computed
+    in 18 decimals, and staking wrappers that return shares instead of tokens.
+  preconditions:
+  - >-
+    Two code paths or contracts use different units for the same quantity (native vs internal precision,
+    shares vs assets, chain A vs chain B decimals).
+  - A value computed in one unit is forwarded without conversion.
+  code_signals:
+  - >-
+    deposit(amount) scales to 18 decimals internally but depositAndX(amount) forwards the raw amount to
+    X
+  - LayerZero/CCIP payloads carrying raw uint256 amounts for tokens whose decimals differ per chain
+  - msg.value or gas cost computed in 1e18 and withdrawn from a non-18-decimal gas token
+  - callee NatSpec says (collateral precision) but caller divides by precisionDelta first
+  - external deposit() returning shares (eETH, stETH-style) used as token amount
+  - ERC20 transfer(amount) where storage tracks normalised balances
+  - >-
+    fee = abs(delta) * feeRateWad / 1e18 (token units) passed to FeeManager.addFee(feeBasisPoints) that
+    interprets it as bps/weight
+  - changePosition(deltaAsset, deltaStable, stableBound) with no bound on resulting fee parameter
+  questions:
+  - >-
+    For each internal function that takes an amount, what unit does its NatSpec/implementation expect,
+    and what unit does every caller pass?
+  - >-
+    When the same token exists on several chains, are amounts normalised to shared decimals before being
+    encoded into a message and denormalised on receipt?
+  - >-
+    Does any external call return shares or a rebasing-normalised amount that the code treats as a token
+    amount?
+  - >-
+    In combined entry points (depositAndAllocate, zap, multicall), is the conversion done once in the
+    combo the same way as in the standalone functions?
+  - >-
+    At every call into another module, is the argument's unit (token amount, bps, WAD, shares) the one
+    the callee's NatSpec/name expects?
+  - What happens if a value that should be <= 10,000 bps is a token amount in the hundreds of millions?
+  invariant: >
+    Every amount has exactly one unit at every program point; a function receiving X token units always
+    receives the same economic value regardless of which entry point or chain it came from.
+  false_positive_guards:
+  - The token has identical decimals on every supported chain and the bridge only supports that token.
+  - The callee itself normalises its input (check it is not normalised twice).
+  exploit_scenario: >
+    A cross-chain lending router sends borrow amounts in raw units. A user supplies collateral on Base
+    where USDC has 18 decimals in that deployment and borrows on Ethereum where USDC has 6; the message
+    carries 1e18 units, which the destination treats as 1e12 USDC, draining the market (or the reverse
+    loses user funds).
+  poc_recipe:
+  - >-
+    Deploy the two contracts (or two chain-side instances) with mock tokens whose decimals differ (6 vs
+    18).
+  - >-
+    Execute the combined/bridged flow with a known amount and record the credited amount on the receiving
+    side.
+  - Assert the credited economic value differs from the sent value by 10**(decimal difference).
+  - Where profitable, withdraw/borrow the over-credited amount.
+  fix: >
+    Define the unit of each interface explicitly, convert at exactly one boundary, normalise to shared
+    decimals in cross-chain payloads, and use balance deltas instead of return values of share-based deposit
+    calls.
+  protocol_types:
+  - bridge
+  - cross-chain
+  - perps
+  - lending
+  - staking
+  - any
+  examples:
+  - sherlock:2023-06-symmetrical-judging:0:4:H-5
+  - sherlock:2025-05-lend-audit-contest-judging:0:10:H-11
+  - pashov:team/md/Spicenet-security-review_2026-04-06.md:0:0:H-01
+  - x23:x23:1726:12:wrong-scaling-for-amount-of-gas-tokens
+  - pashov:team/md/GainsNetwork-security-review-February.md:0:0:C-01
+  - pashov:team/md/IonProtocol-security-review.md:0:0:C-01
+  - sherlock:2024-05-sophon-judging:0:0:H-1
+  - sherlock:2024-11-autonomint-judging:0:67:M-31
+  - defihacklabs:20260110:FutureSwap
+  incidents:
+  - uid: defihacklabs:20260110:FutureSwap
+    note: >-
+      A fee computed in token units was passed to a fee module that interprets the value as basis points/shares,
+      letting crafted positions credit absurd fee balances and withdraw the victim's inventory (~$433k).
+- id: MTH-04
+  name: Fixed-point scale factor missing, doubled or wrong (WAD/RAY/Q-format)
+  severity: high
+  root_cause: >
+    In fixed-point math, a product of two scaled numbers must be divided by the scale and a quotient must
+    be pre-multiplied by it. The code forgets one of these, applies it twice, uses raw `*` where wmul
+    is needed, writes 18 instead of 1e18, or feeds unscaled integers into a typed fixed-point library
+    (UD60x18). Results are off by 1e18 (or by the Q-format factor): prices inflated to 1e36, health factors
+    that make every position liquidatable, slippage bounds of zero, or underflow reverts.
+  preconditions:
+  - The code uses fixed-point quantities (1e18, 1e27, 2**96/2**128, Fixed6).
+  - At least one expression mixes scaled and unscaled operands or omits the rescale.
+  code_signals:
+  - a * b where both a and b are 1e18-scaled and no / 1e18 follows
+  - a / b where both are 1e18-scaled and no * 1e18 precedes (result is a plain integer)
+  - x * 18 / y (literal 18 instead of 1e18)
+  - balance * convertToAssets(1e18) without / 1e18
+  - ud(x) / UD60x18.wrap(x) on an integer that was never multiplied by 1e18
+  - (BASE - w) * fee where _mul/wmul is used elsewhere in the same library
+  - existing._initAcc * 1e18 / N where _initAcc is already 1e18
+  questions:
+  - >-
+    For each multiplication and division on this path, what is the scale of each operand and of the result,
+    and does the result match the scale the consumer expects?
+  - >-
+    Where a typed fixed-point library is used, are all inputs wrapped from values that were scaled by
+    the library unit?
+  - >-
+    Does a value computed as a ratio (price, health factor, rate) carry 18 decimals when it is compared
+    against a 1e18 threshold?
+  - Is the same quantity rescaled again downstream (double scaling)?
+  invariant: >
+    Every fixed-point variable holds value * SCALE for its documented SCALE; health factor of a position
+    with collateral twice its debt reads 2e18.
+  false_positive_guards:
+  - The library function (mulWad, rayMul, FullMath.mulDiv(a, b, 1e18)) already performs the rescale.
+  - The variable is documented and consumed as an unscaled integer everywhere.
+  exploit_scenario: >
+    A lending fork computes healthFactor = collateralValue / debtValue without * 1e18 and compares it
+    to 1e18 in liquidationCall. Every healthy position (ratio 1.5, computed as 1) appears below 1e18;
+    a liquidator liquidates all borrowers and collects the bonus.
+  poc_recipe:
+  - Set up a position with known values (collateral 150, debt 100 in 1e18 units).
+  - Call the view that computes the ratio/price and assert it returns 1 or 1.5e36 instead of 1.5e18.
+  - Call the consumer (liquidate, mint, swap with slippage check) and show the wrong branch is taken.
+  - Assert value transferred to the attacker or the revert that blocks users.
+  fix: >
+    Use named fixed-point helpers (mulWad/divWad, rayMul/rayDiv, mulDiv with an explicit scale) for every
+    scaled operation and annotate units; add unit tests with non-trivial values.
+  protocol_types:
+  - lending
+  - lst
+  - amm
+  - staking
+  - any
+  examples:
+  - x23:x23:1336:20:the-value-of-ethvalueinwithdrawal-is-not-normalised-to-18-decimals
+  - x23:x23:2971:14:precision-issue-in-health-factor-calculation
+  - pashov:team/md/Elytra-security-review_2025-07-10.md:0:4:H-02
+  - pashov:team/md/Elytra-security-review_2025-07-10.md:0:5:H-03
+  - sherlock:2023-06-tokemak-judging:0:8:H-9
+  - pashov:team/md/ULTI-security-review-November.md:0:0:C-01
+  - pashov:team/md/Nexus-security-review_2024-11-29.md:0:1:C-02
+  - shieldify:Guanciale-Stake-Security-Review.md:0:0:C-01
+  - code4rena:2021-09-sushitrident-findings:0:14:H-15
+- id: MTH-05
+  name: Rounding direction favours the user on amounts owed to the protocol
+  severity: medium
+  root_cause: >
+    Integer division rounds toward zero. When the result is an amount the user must pay, burn or owe (input
+    quote, shares burned on withdraw, collateral required, debt), rounding down under-collects; for negative
+    signed values, rounding toward zero reduces debt. Each operation leaks up to one unit, which becomes
+    material with low-decimal tokens, large exchange rates, or many repetitions, and can make some quotes
+    free.
+  preconditions:
+  - A computed amount flows from the user to the protocol (or reduces the user's liability).
+  - The division is floor (or toward zero for signed) instead of ceiling.
+  code_signals:
+  - buyQuote / getAmountIn / previewMint / previewWithdraw using plain / or mulDivDown
+  - redeemTokens = redeemAmount / exchangeRate (shares burned rounded down)
+  - signed debt (negative int) * factor / divisor without explicit rounding away from zero
+  - roundUpDivision applied to a divisor (which actually rounds the quotient down)
+  - a single rounding flag reused for nested divisions
+  - >-
+    ComposableStablePool _swapGivenOut: amountOutScaled = mulDown(amountOut, scalingFactor) (rounds in
+    the trader's favour) with rate-provider scaling factors != 1e18
+  - batchSwap allowing hundreds of steps against the same pool in one call with deferred settlement
+  questions:
+  - >-
+    For each division, who pays the remainder, the protocol or the caller, and is that the intended direction?
+  - For signed values, does the code round negative balances (debts) away from zero?
+  - >-
+    Where rounding mode is a parameter, does every nested division use the mode that makes the final result
+    round the intended way (divisors rounded opposite)?
+  - >-
+    Can the user choose inputs (tiny amounts, low-decimal tokens) that make the required payment round
+    to zero, and can they repeat it in one transaction?
+  - >-
+    In every swap direction (given-in and given-out) and every scaling step, does rounding favour the
+    pool, especially when scaling factors (token rates) are non-integer multiples of 1e18?
+  - >-
+    Can a single batch of many tiny swaps accumulate rounding error to shrink the invariant, and is BPT
+    then priced off that invariant?
+  invariant: >
+    For every user operation, value received by the protocol >= the exact real-number amount owed, so
+    the protocol's backing never decreases because of rounding.
+  false_positive_guards:
+  - >-
+    The rounding error is bounded by 1 wei of an 18-decimal token per operation and each operation costs
+    far more gas than the gain, with no path to make the base large.
+  - The function is a view not used in state-changing paths.
+  - Rounding is down but a later check (minimum amount, ceil-adjusted transfer) compensates.
+  exploit_scenario: >
+    An NFT AMM quotes buys as outputAmount * 1000 * baseReserve / ((fractionalReserve - outputAmount)
+    * 997). With WBTC (8 decimals) as the base and 1e25 fractional reserves, buying 0.9 fractional tokens
+    requires 0 WBTC. The attacker repeatedly buys small amounts for free and sells them back.
+  poc_recipe:
+  - >-
+    Deploy the pool with a low-decimal base token (6 or 8) and a high exchange rate/large opposite reserve.
+  - Search (fuzz) for the largest input that yields a zero or under-rounded payment.
+  - >-
+    Loop the operation N times in one test and then exit; assert attacker profit > 0 and protocol reserves
+    decreased.
+  - Compare against the exact computation done with ceilDiv to show the per-op leak.
+  fix: >
+    Round up every amount the user pays, burns or owes (mulDivUp, ceilDiv, round away from zero for negatives),
+    round down amounts paid out, and invert the rounding mode for divisors.
+  protocol_types:
+  - dex
+  - lending
+  - vault
+  - perps
+  - any
+  examples:
+  - code4rena:2022-12-caviar-findings:0:5:M-03
+  - sherlock:2025-07-malda-judging:0:1:M-1
+  - sherlock:2023-03-notional-judging:0:13:M-3
+  - sherlock:2023-04-gmx-judging:0:6:M-2
+  - x23:x23:1070:8:TOB-ADFX-17
+  - x23:x23:1439:12:connectors-special-withdraw-rounding-favors-user
+  - shieldify:HarmonixFinance-Hyperliquid-Security-Review.md:0:1:C-02
+  - x23:x23:1357:19:rounding-direction-for-secondsdebtdeltax96-should-depend-on-sign-of-liquiditydelta
+  - defihacklabs:20251103:BalancerV2
+  incidents:
+  - uid: defihacklabs:20251103:BalancerV2
+    note: >-
+      Given-out swap scaling rounded in the trader's favour with non-unit rate-provider scaling factors;
+      many crafted swaps in one batch accumulated the error to shrink the invariant and BPT price (~$120M).
+- id: MTH-06
+  name: Conversion rounds to zero on one side while the other side still executes
+  severity: high
+  root_cause: >
+    A two-sided operation computes one side from the other (shares from assets, wrapped from underlying,
+    token delta from liquidity delta) and that computed side can round to zero for small inputs while
+    the other side proceeds: liquidity added with zero token deposited, a withdrawal that burns zero wrapped
+    tokens, or a transfer that moves zero shares while reporting the full amount. Repeating it extracts
+    value.
+  preconditions:
+  - One leg of the operation is user-chosen and the other is derived by division.
+  - There is no require(derived > 0) or ceil rounding on the derived leg.
+  code_signals:
+  - _wusdaAmount = usdaAmount * MAX_SUPPLY / totalSupply with no zero check before burn/mint
+  - getAmounts() scaling from WAD down to token decimals with floor, then transferFrom(deltaAsset)
+  - getSharesBy...(amount) returning 0 when total is 0 or amount is small, then shares transferred
+  - fallback 'if (shares == 0) shares = amount' intended only for empty supply
+  - >-
+    PositiveDecimal / fixed-point amount truncated to integer token units before transfer but credited
+    untruncated
+  - >-
+    joinswapPoolAmountOut enforces only tokenAmountIn != 0 / <= maxAmountIn / <= balance*MAX_IN_RATIO
+    - no minimum-effective-input or relative-error check
+  - >-
+    calcSingleInGivenPoolOut in 18-dp math rounds the required 8-dp WBTC input DOWN to 1 satoshi once
+    the reserve is compressed to dust, while full BPT still mints
+  questions:
+  - >-
+    For each pair (amount in, amount out), can the derived amount be zero while the user-chosen amount
+    is positive?
+  - Is there a require(derived != 0) or a ceil rounding on the leg the user pays?
+  - Does a zero result trigger a fallback branch (1:1 assumption) meant only for the empty state?
+  - Is the credited amount the truncated amount actually transferred, or the pre-truncation value?
+  - >-
+    Can a reserve be compressed by ordinary swaps until the required input for a sizeable share output
+    rounds down to one base unit while the share still mints in full?
+  - >-
+    Is there a minimum-input or relative-error guard on single-asset joins, or only MIN_BALANCE at bind
+    time?
+  invariant: >
+    No operation credits a positive amount to a user without debiting a positive amount of corresponding
+    value from them.
+  false_positive_guards:
+  - The derived leg is checked to be non-zero or the operation reverts on zero.
+  - >-
+    The rounded-away value per call is smaller than the gas cost and cannot be scaled up by manipulating
+    the ratio.
+  exploit_scenario: >
+    A wrapper converts underlying to wrapped as amount * MAX_WRAPPED / totalUnderlying. When totalUnderlying
+    is large, withdrawing a small underlying amount burns 0 wrapped tokens; the attacker loops withdraw()
+    to pull underlying without burning anything.
+  poc_recipe:
+  - Bring the ratio to a state where small inputs round to zero (large supply, low-decimal token).
+  - >-
+    Call the operation with the largest input that makes the derived leg 0; assert the user still received/was
+    credited value.
+  - Loop it and assert cumulative profit and protocol loss.
+  fix: >
+    Revert when the derived leg is zero, round the user-paid leg up, and only use 1:1 fallbacks when the
+    relevant supply is exactly zero.
+  protocol_types:
+  - stablecoin
+  - amm
+  - lst
+  - perps
+  - any
+  examples:
+  - code4rena:2023-07-amphora-findings:0:2:H-03
+  - x23:x23:693:19:rounding-error-allows-liquidity-to-be-added-without-depositing-tokens
+  - pashov:team/md/Rivus-security-review.md:0:0:C-01
+  - code4rena:2023-06-lybra-findings:0:5:H-06
+  - x23:x23:1841:24:precision-loss-in-transfer
+  - defihacklabs:20260831:BalancerV1BPool
+  incidents:
+  - uid: defihacklabs:20260831:BalancerV1BPool
+    note: >-
+      Compress the WBTC reserve to ~2 satoshi with public swaps, loop joinswapPoolAmountOut (1-satoshi
+      input, large BPT) + exitswapPoolAmountIn to keep the reserve at dust and accumulate ~all BPT for
+      dust, then exitPool to drain the proportional share of every reserve.
+- id: MTH-07
+  name: Precision loss truncates a user's entitlement to zero or a fraction
+  severity: high
+  root_cause: >
+    A payout, claim, reward accrual or output amount is computed with a division whose numerator is usually
+    smaller than its denominator (time elapsed * rate / totalWeight, volume / price, share / globalShare)
+    or at too low a precision. The result truncates to zero or loses a large fraction, so users permanently
+    lose rewards, bids or fractions while the remainder stays stuck in the contract.
+  preconditions:
+  - >-
+    The quotient is small relative to 1 in realistic conditions (frequent updates, large totals, low-decimal
+    tokens, small trades).
+  - >-
+    No extra precision factor (1e18, 1e12 accumulator scale) is applied before the division, and the remainder
+    is not carried or refunded.
+  code_signals:
+  - accRewardPerShare += reward / totalStaked without a 1e12/1e18 multiplier
+  - (block.timestamp - last) * rate / totalWeight updated every block
+  - volume / price for bids where purchase token decimals < reserve token decimals
+  - result of division stored and remainder discarded (no refund of volume - claim * price)
+  - fractionPrice = buyoutPrice / totalSupply where totalSupply can be set low
+  questions:
+  - >-
+    For realistic parameters (update every block, total in 1e24, low-decimal token), what is the typical
+    numerator/denominator ratio of each division?
+  - Is there an accumulator precision factor, and is it large enough for the token decimals involved?
+  - 'Where does the truncated remainder go: refunded, carried forward, or stuck?'
+  - >-
+    Can someone trigger updates frequently (cheap poke) to make every increment round to zero for everyone?
+  invariant: >
+    Summed over all users, distributed amounts equal the amount allocated minus at most a negligible per-operation
+    dust; no user's entitlement truncates to zero when the real value is non-negligible.
+  false_positive_guards:
+  - An accumulator precision of at least 1e18 (or scaled to token decimals) is applied before division.
+  - The remainder is carried into the next period (lastUpdate only advanced proportionally) or refunded.
+  exploit_scenario: >
+    A staking contract accrues accumulated += elapsed * rate / totalWeight. With totalWeight in 1e24 and
+    rate 1e18 per second, any update within a few days adds 0; an attacker (or ordinary activity) calls
+    stake(1) every block, and no rewards ever accrue for any staker.
+  poc_recipe:
+  - Configure realistic totals (e.g., 1e6 tokens staked, rate in 18 decimals).
+  - Call the update function every block for N blocks with vm.roll/vm.warp(+12).
+  - Assert the accumulator or claimable amount did not increase although rewards were funded.
+  - Compare with a single update after N blocks to show the lost amount.
+  fix: >
+    Scale numerators by a large precision factor before dividing, store high-precision accumulators, carry
+    remainders forward or refund them, and enforce minimum sizes where truncation is inherent.
+  protocol_types:
+  - staking
+  - rewards
+  - auction
+  - fractional-nft
+  - any
+  examples:
+  - pashov:solo/md/TopiaStaking-security-review.md:0:0:C-01
+  - pashov:solo/md/RollingDutchAuction-security-review.md:0:1:C-02
+  - pashov:solo/md/RollingDutchAuction-security-review.md:0:3:H-01
+  - x23:x23:1941:11:h-01-sio2adapter-harvestrewards-precision-loss-acc-collateral-rewards-per-share
+  - code4rena:2022-07-fractional-findings:0:3:H-04
+  - code4rena:2022-07-fractional-findings:0:10:H-11
+  - code4rena:2022-04-pooltogether-findings:0:1:M-01
+  - code4rena:2024-01-opus-findings:0:1:H-02
+- id: MTH-08
+  name: Division before multiplication with material impact
+  severity: medium
+  root_cause: >
+    An intermediate quotient is truncated and then multiplied, amplifying the truncation error by the
+    multiplier: (a / b) * c instead of a * c / b. When a < b the whole result is zero; otherwise up to
+    c - 1 units are lost. Impact is real when the truncated term is a per-share rate, a user share of
+    a pool, a scale-down by a large precision constant, or a slippage bound.
+  preconditions:
+  - A division result feeds a later multiplication on a value-bearing path.
+  - >-
+    The divisor is large relative to the dividend in realistic states (or is a precision constant like
+    1e30).
+  code_signals:
+  - (share / totalShares) * poolValue
+  - perShare = total / totalShares; owed = shares * perShare
+  - (size / FLOAT_PRECISION) * duration * factor
+  - integer division by SCALE before entering fixed-point curve math
+  - minOut = (amount / price) * (1e18 - slippage)
+  questions:
+  - >-
+    Is any quotient multiplied afterwards, and what is the maximum value lost (multiplier - 1 units of
+    the quotient)?
+  - In realistic states is the dividend smaller than the divisor, making the result zero?
+  - >-
+    Does the truncated value feed a slippage bound, a withdrawal limit, a bonding-curve price or a per-share
+    rate?
+  - Could the expression be rewritten as a single mulDiv without overflow?
+  invariant: 'The computed amount differs from the real-number result by at most one unit of the output
+    token.
 
-  - id: MTH-02
-    name: Broken decimal-conversion helper (reversed, wrong variable, off-by-one exponent, >18 underflow)
-    severity: high
-    root_cause: >
-      A dedicated normalise/denormalise or rate helper exists but is wrong:
-      the two directions are swapped, the decimals of the wrong token (or the
-      LP/cToken instead of the underlying) are used, the exponent is off by
-      one, a default is applied to the wrong variable, or 10 ** (18 - decimals)
-      underflows for tokens with more than 18 decimals. Every caller inherits
-      the error, typically by orders of magnitude, or the helper reverts and
-      the token cannot be used.
-    preconditions:
-      - Amounts cross between a token's native decimals and an internal precision through a helper or precomputed rate.
-      - The helper is reachable with tokens of varying decimals.
-    code_signals:
-      - "_normalizeDecimals / _denormalizeDecimals with * and / that look swapped"
-      - "10 ** (18 - decimals) or 10 ** (decimals - sharedDecimals) without a branch for the other sign"
-      - "10 ** (decimals() - 1) or similar off-by-one constant"
-      - "if (decimal0 == 0) { decimal1 = 18; } copy-paste on the wrong variable"
-      - "exchangeRate scaled with cToken / LP decimals where the underlying decimals are needed"
-      - "helper called on some paths (deposit) but missing on the symmetric path (withdraw, bridge)"
-    questions:
-      - Plug a 6-decimal and a 24-decimal token into the helper by hand; do both directions round-trip to the original amount?
-      - Is every path that moves the amount across the boundary (deposit, withdraw, bridge in, bridge out, callbacks) calling the helper exactly once and in the right direction?
-      - "Which token's decimals does each call read: the underlying, the wrapper/LP/cToken, or the vault share?"
-      - Can decimals exceed the target precision, and if so does 10 ** (target - decimals) underflow and revert or wrap?
-      - Are default values (decimals == 0 means 18) applied to the variable that was actually checked?
-    invariant: >
-      denormalize(normalize(x)) == x for every supported token, and the
-      normalised amount equals x * 10**(target - decimals) for decimals both
-      below and above target.
-    false_positive_guards:
-      - The protocol restricts listed tokens to decimals <= 18 on-chain, so the underflow branch is unreachable (still note it if listing is permissionless).
-      - The apparent swap is intentional because the helper is named from the other side's perspective and all call sites are consistent with it.
-    exploit_scenario: >
-      A bridge agent normalises deposits to 18 decimals, but normalise and
-      denormalise are swapped. A user deposits 1,000 USDC (1e9); the helper
-      divides instead of multiplying, crediting 0 hTokens, while for an
-      18-decimal-plus token it overscales and mints far more than deposited,
-      which the attacker redeems on another chain.
-    poc_recipe:
-      - Deploy mock tokens with 6, 18 and 24 decimals.
-      - Call the helper (or the public deposit/withdraw that uses it) with 1 whole token of each.
-      - Assert the internal accounting equals 1e18 for each and that the round-trip returns the original amount; show the mismatch or revert.
-      - For the >18 case, assert the call reverts (DoS) or returns a wrapped value.
-    fix: >
-      Implement one tested pair of conversion functions that handle both
-      decimals < target and decimals > target, read decimals from the token
-      whose amount is converted, and call them on every boundary crossing.
-    protocol_types: [bridge, yield-aggregator, dex, lending, any]
-    examples:
-      - "code4rena:2023-05-maia-findings:0:4:H-05"
-      - "code4rena:2024-07-basin-findings:0:1:H-02"
-      - "pashov:team/md/LayerZeroZROClaim-security-review.md:0:0:C-01"
-      - "x23:x23:1972:8:tokens-with-decimals-over-18-cause-arithmetic-issues"
-      - "pashov:team/md/StationX-security-review.md:0:20:M-06"
-      - "sherlock:2023-01-derby-judging:0:9:H-10"
-      - "sherlock:2023-01-derby-judging:0:10:H-11"
-      - "sherlock:2022-08-sentiment-judging:0:3:H-4"
+    '
+  false_positive_guards:
+  - >-
+    The divisor is a power of ten that the dividend is always an exact multiple of (amounts pre-scaled
+    by the same factor).
+  - The loss is bounded to dust (one wei of an 18-decimal token) and does not compound.
+  - Pure style reports without a concrete state where the loss matters are hygiene.
+  exploit_scenario: >
+    A withdrawal queue computes withdrawablePerShare = totalWithdrawable / totalShares and available =
+    shares * withdrawablePerShare. With 1.9e18 assets and 1e18 shares, perShare truncates to 1, so holders
+    can withdraw only about half of their assets and the rest stays locked.
+  poc_recipe:
+  - Choose state values where dividend / divisor has a large fractional part (e.g., 1.9).
+  - Call the function and assert the result equals floor(a/b)*c rather than a*c/b.
+  - >-
+    Show the economic effect (locked funds, zero payout, insufficient slippage bound causing sandwich
+    loss).
+  fix: >
+    Multiply before dividing (use mulDiv for overflow safety) and keep per-share rates in high precision.
+  protocol_types:
+  - any
+  examples:
+  - pashov:solo/md/LizardStarking-security-review.md:0:1:C-02
+  - code4rena:2022-06-illuminate-findings:0:1:H-02
+  - code4rena:2024-04-gondi-findings:0:1:H-02
+  - x23:x23:1853:1:F-2025-11651
+  - sherlock:2023-02-gmx-judging:0:52:M-32
+  - code4rena:2024-03-abracadabra-money-findings:0:16:M-13
+  - code4rena:2023-03-asymmetry-findings:0:8:M-01
+  - sherlock:2023-06-bond-judging:0:8:M-7
+- id: MTH-09
+  name: Coarse precision in limits and thresholds lets checks be bypassed
+  severity: medium
+  root_cause: >
+    A limit, deviation or flow check converts amounts to coarse units (whole tokens, whole percent) before
+    comparing. Values just below the next unit are truncated, so each operation counts as up to ~50% less
+    than it is (2 - epsilon counts as 1) and deviations under one whole percent read as zero. Splitting
+    operations or choosing amounts at unit boundaries bypasses the limit.
+  preconditions:
+  - A protective check (trading limit, max deviation, cap) uses a low-precision unit.
+  - The user controls the amount and can repeat or size operations.
+  code_signals:
+  - deltaFlowUnits = deltaFlow / 10 ** decimals
+  - PERCENTAGE_DECIMALS = 100 used for deviation in percent
+  - rounds up only when the truncated value is exactly zero
+  questions:
+  - What unit does the check compare in, and how much real value can hide in one truncated unit?
+  - Can a user split or size operations so each is under-counted (e.g., 1.999 tokens counted as 1)?
+  - Is rounding applied in the direction that makes the check stricter?
+  invariant: >
+    The cumulative amount counted against a limit is >= the real amount moved, and a deviation above the
+    threshold is always detected.
+  false_positive_guards:
+  - The check rounds up (ceil) for amounts counted against the limit.
+  - The unit granularity is negligible relative to the limit (e.g., limits in 1e18 units).
+  exploit_scenario: >
+    A trading-limit library counts flow in whole tokens. A trader swaps 1.999e18 tokens per call, each
+    counted as 1 token, so they can move almost twice the configured limit per window.
+  poc_recipe:
+  - Configure a limit L in whole tokens.
+  - Execute swaps of (2 * 10**decimals - 1) repeatedly until the limit check fails.
+  - Assert the total moved is close to 2L.
+  fix: >
+    Compare in full token precision, or round amounts counted against limits up; use high-precision (1e18
+    or bps * 1e?) deviation math.
+  protocol_types:
+  - stablecoin
+  - dex
+  - oracle-guard
+  - any
+  examples:
+  - sherlock:2024-10-mento-update-judging:0:3:M-4
+  - sherlock:2023-12-notional-update-5-judging:0:7:M-5
+  - code4rena:2021-09-sushitrident-findings:0:23:M-08
+- id: MTH-10
+  name: Unsafe downcast silently truncates amounts
+  severity: high
+  root_cause: >
+    Solidity >= 0.8 checks arithmetic but not explicit narrowing casts. uintN(x) keeps the low N bits,
+    so a value >= 2**N wraps to a small number. When the truncated value is what gets transferred, stored
+    or checked while the untruncated value is used elsewhere, a user records a huge order or deposit while
+    paying almost nothing, or storage silently loses value.
+  preconditions:
+  - >-
+    A uint256 that the user influences (amount, epoch id, duration, tier param) is cast to a narrower
+    type.
+  - No SafeCast/bounds check, and the truncated and untruncated values diverge in use.
+  code_signals:
+  - uint160(amount) for Permit2 transferFrom while the order stores uint256 amount
+  - uint128(netInputAmount - fees) added to packed reserves
+  - uint192(mulDiv(...)) on user-supplied issue amount
+  - uint64(epochDuration * epochId) timestamps
+  - uint40(value) stored while validation uses type(uint48).max
+  - += uint128(_amount) into a smaller-typed balance
+  questions:
+  - >-
+    For every narrowing cast, can the input exceed the target type's max with attacker-chosen or long-lived
+    values?
+  - >-
+    Is the truncated value used for the transfer while the full value is used for accounting (or vice
+    versa)?
+  - Does the validation bound match the storage type (uint48 check, uint40 store)?
+  - Is a multiple of 2**N a valid input that truncates to exactly zero?
+  invariant: >
+    The amount recorded for a user always equals the amount actually transferred and stored; narrowing
+    never changes a value.
+  false_positive_guards:
+  - SafeCast (or an explicit require(x <= type(uintN).max)) precedes the cast.
+  - The value is bounded by construction (e.g., derived from a uint96 total supply).
+  exploit_scenario: >
+    An order contract pulls tokens with Permit2 using uint160(amountIn) but stores amountIn as uint256.
+    The attacker submits amountIn = 2**160 + 1: only 1 wei is pulled, the order records 2**160 + 1, and
+    modifying or cancelling the order refunds the recorded amount, draining the contract.
+  poc_recipe:
+  - Call the entry point with amount = 2**N + small (or k * 2**N).
+  - Assert the token transfer pulled only the small value while storage recorded the large one.
+  - Cancel/modify/withdraw and assert the attacker receives more than paid.
+  fix: >
+    Use SafeCast for every narrowing conversion (write a custom one for uint192 etc.), keep validation
+    and storage types aligned, and transfer exactly the value that is recorded.
+  protocol_types:
+  - any
+  examples:
+  - sherlock:2024-11-oku-judging:0:0:H-1
+  - code4rena:2023-04-caviar-findings:0:2:H-03
+  - x23:x23:1291:11:spe-4-use-of-unsafe-cast-operation-may-lead-to-incorrect-accounting
+  - sherlock:2022-09-harpie-judging:0:6:M-7
+  - code4rena:2023-01-reserve-findings:0:11:M-10
+  - code4rena:2022-10-juicebox-findings:0:6:M-02
+  - code4rena:2021-12-pooltogether-findings:0:10:M-04
+  - sherlock:2023-10-perennial-judging:0:15:M-12
+- id: MTH-11
+  name: Signed/unsigned conversion of negative values or subtraction before the cast
+  severity: high
+  root_cause: >
+    A negative int is cast to uint (wraps to ~2**256), a large uint is cast to int (becomes negative),
+    or uint subtraction is done before converting to int (int256(a - b) reverts or wraps when b > a).
+    Signed amounts (deltas, PnL, pool value, oracle answers, split amounts) therefore turn into enormous
+    unsigned values, flip direction, or brick the function.
+  preconditions:
+  - >-
+    Values that can legitimately be negative (PnL, deltas, price differences, pool value after losses,
+    unspecified swap amounts) are converted between signed and unsigned.
+  - >-
+    The sign is not checked before the conversion, or the subtraction is performed in unsigned arithmetic.
+  code_signals:
+  - uint256(int256Value) without require(value >= 0)
+  - int256(a - b) with a, b uint
+  - int128(uint128(_amount)) followed by value - splitAmount on int128
+  - uint128(int128 amountSpecified) for the negative branch
+  - int256(-x) where x is uint
+  questions:
+  - >-
+    Which signed values on this path can be negative in realistic states (losses, bankruptcy, exact-output
+    swaps), and what happens when each is cast to uint?
+  - >-
+    Is every uint difference that may be negative computed as int256(a) - int256(b) rather than int256(a
+    - b)?
+  - >-
+    Can a user-supplied uint exceed the input bounds of the signed type it is cast to, or make a signed
+    subtraction go negative (e.g., split more than locked)?
+  - After the cast, is the value used in a comparison or transfer that a wrapped huge number would pass?
+  invariant: >
+    Conversions between signed and unsigned never change the mathematical value; negative quantities are
+    handled by explicit branches.
+  false_positive_guards:
+  - SafeCast.toUint256/toInt256 or explicit sign checks guard every conversion.
+  - >-
+    The signed value is provably non-negative (e.g., validated oracle answer > 0 earlier in the same function).
+  exploit_scenario: >
+    A voting-escrow split takes _amount as uint, casts to int128 and sets the first NFT to locked - amount
+    and the second to amount, without checking amount <= locked. Splitting a 1-token lock with amount
+    = 1e24 creates one NFT with a negative balance and one with 1e24 voting power.
+  poc_recipe:
+  - Drive the signed quantity negative (losses, price drop, oversize split, exact-output swap).
+  - >-
+    Call the function and log the post-cast value; assert it equals 2**256 - |x| or that the call reverts.
+  - >-
+    Show the economic effect (inflated margin/withdrawal, bypassed penalty, permanent revert of market
+    updates).
+  fix: >
+    Perform signed math in signed types, convert with SafeCast, branch explicitly on negative values (e.g.,
+    bankruptcy handling), and bound user inputs before signed subtraction.
+  protocol_types:
+  - perps
+  - ve-token
+  - amm-hooks
+  - yield
+  - any
+  examples:
+  - x23:x23:1185:32:unsafe-casting-of-int256-to-uint256
+  - sherlock:2023-01-derby-judging:0:4:H-5
+  - x23:x23:1799:10:integer-underflow-in-gettargetoutput-due-to-improper-type-casting
+  - pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:0:C-01
+  - code4rena:2021-06-gro-findings:0:0:H-01
+  - sherlock:2022-11-float-capital-judging:0:0:M-1
+  - x23:x23:849:2:F-2023-1443
+  - x23:x23:280:20:unsafe-casts-potentially-leading-to-overflows
+- id: MTH-12
+  name: Broken abs / difference / sign-handling helper
+  severity: medium
+  root_cause: >
+    Small math helpers that handle signs are wrong: abs() evaluates the ternary but never assigns it,
+    difference(a, b) only handles one ordering, an approximation formula omits abs() on a term, or an
+    exponent sign is discarded (|expo| used where expo < 0 needs division). Callers then get huge values,
+    wrong comparisons (within1), or prices inverted in magnitude.
+  preconditions:
+  - A custom helper computes abs, absolute difference, sign-dependent scaling or a signed approximation.
+  - The helper is reached with negative inputs or the "other" ordering.
+  code_signals:
+  - 'function _abs(int256 x) { x >= 0 ? x : -x; return uint256(x); }'
+  - difference(a, b) with only an if (a > b) branch or unchecked b - a
+  - '10 ** (expo > 0 ? expo : -expo) always multiplied'
+  - approximation formula using a where |a| is required for negative input
+  questions:
+  - >-
+    Evaluate the helper by hand for a negative input / for a > b and a < b; does it return the mathematically
+    correct value?
+  - >-
+    Where an exponent can be negative (Pyth expo, decimals difference), does the code divide instead of
+    multiply for negative values?
+  - >-
+    Which callers depend on the helper (convergence checks, decimals scaling, deviation checks) and what
+    do they do with a wrong value?
+  invariant: >
+    abs(x) >= 0 and abs(x) == abs(-x); difference(a, b) == difference(b, a); scaling by 10**expo divides
+    when expo < 0.
+  false_positive_guards:
+  - The helper is from a well-tested library (OpenZeppelin SignedMath, solady) and used as documented.
+  - The negative branch is unreachable because inputs are validated non-negative.
+  exploit_scenario: >
+    A relayer computes MULTIPLIER = 18 - quoteDecimals and scales with 10 ** _abs(MULTIPLIER). For a 24-decimal
+    quote token MULTIPLIER is -6; the broken _abs returns 2**256 - 6, 10 ** that overflows, and every
+    price read reverts, blocking the system that depends on it.
+  poc_recipe:
+  - >-
+    Write a unit test calling the helper with negative inputs and both orderings; assert expected values.
+  - >-
+    Configure the real caller with a parameter that produces the negative branch (24-decimal token, negative
+    expo).
+  - Assert the downstream revert or the wrong price/convergence result.
+  fix: >
+    Use audited signed-math helpers, test both signs and orderings, and branch explicitly on negative
+    exponents.
+  protocol_types:
+  - oracle
+  - amm
+  - any
+  examples:
+  - pashov:team/md/OpenDollar-security-review.md:0:0:M-01
+  - code4rena:2021-09-sushitrident-findings:0:11:H-12
+  - code4rena:2021-05-fairside-findings:0:7:H-08
+  - sherlock:2023-07-perennial-judging:0:3:H-4
+- id: MTH-13
+  name: Overflow undetected in unchecked blocks, assembly or custom wide-math
+  severity: high
+  root_cause: >
+    Arithmetic inside unchecked { } or inline assembly does not revert on overflow, and hand-written overflow
+    detection is wrong: 512-bit add/mul carry checks miss the equality case, slt on 256-bit words cannot
+    detect 128-bit overflow, memory offsets computed in assembly overflow and overwrite data, or polynomial
+    approximations in Yul use sdiv/unchecked ops outside their domain. Values wrap and corrupt balances,
+    liquidity or prices.
+  preconditions:
+  - The arithmetic is in unchecked/assembly code or a custom FullMath/512-bit library.
+  - Inputs can reach the overflow region (user amounts, accumulated values, attacker-chosen offsets).
+  code_signals:
+  - assembly { sum := add(a, b) } followed by a comparison-based overflow check
+  - addSignedDelta(uint128, int128) implemented in Yul with slt
+  - add512 / mul512 / sub512 custom implementations
+  - unchecked { balance += amount } on user-controlled amounts
+  - assembly mstore(add(data, offset), ...) with user-supplied offset
+  - erf/cdf/exp approximations in Yul
+  - >-
+    an ERC-1155 fCash transfer is booked as a minted PAIR (CASH_PAYER on from, CASH_RECEIVER on to) even
+    when `from` never held the token
+  - >-
+    escrow nets each account's fCash in a uint128 cash ladder; a ~2^128 short overflows the ladder, leaving
+    an unbacked long as a withdrawable claim
+  - >-
+    pre-0.8 bonding curve getPurchasePrice() using SafeMath for products but a raw `+` when summing numerator
+    terms (v12 + v9)
+  - price = (200*A*R*T + 100*A^2*R) / ((100 - theta) * T^2) with attacker-chosen A
+  - >-
+    Vyper weighted-stableswap invariant solver (_calc_supply / _calc_vb_prod) using unsafe_sub / unsafe_mul
+    / unsafe_div in Newton iterations
+  - >-
+    pool state reachable where the product term or a virtual balance becomes 0 after remove_liquidity
+    of the full supply
+  questions:
+  - >-
+    For each unchecked/assembly operation, what is the maximum input size, and is it constrained before
+    the block?
+  - >-
+    For sub-256-bit types handled in assembly, is overflow detected at the narrow width (masking/compare
+    to type(uintN).max) rather than at 256 bits?
+  - Does the custom carry/borrow check handle the equality edge case (a1 == sum1 with carry)?
+  - Can a user-controlled offset or length make a memory write land outside the intended slot?
+  - >-
+    Does a transfer mint an offsetting debt/claim pair without checking the sender actually holds the
+    position?
+  - >-
+    Can a near-2^128 value overflow a fixed-width (uint128) netting ladder so a short wraps and the counterparty
+    long is left unbacked?
+  - >-
+    In pre-0.8 or unchecked code, is every addition and multiplication on a user-influenced amount checked,
+    including the final sum of separately-checked terms?
+  - >-
+    Can an attacker choose an input that makes the price wrap to near zero, then sell at the correct curve
+    price?
+  - >-
+    Which unsafe_* or unchecked operations in the invariant solver can underflow when balances are pushed
+    to extreme ratios or zero, and is each one preceded by an explicit bound check?
+  - >-
+    Does add_liquidity into a pool with near-zero supply mint according to the solver output without sanity
+    checks (max mint per deposit)?
+  invariant: >
+    For all inputs accepted without revert, the wide-math or assembly result equals the mathematically
+    exact result (or the code reverts).
+  false_positive_guards:
+  - >-
+    The unchecked operation is mathematically bounded (loop counter, value already compared against the
+    other operand).
+  - >-
+    The library is a verbatim copy of an audited version for the same compiler semantics (e.g., Uniswap
+    0.8 branch, solady).
+  exploit_scenario: >
+    A pool updates liquidity with addSignedDelta(uint128 liq, int128 delta) in Yul and checks slt(output,
+    input) for overflow. Because Yul works on 256-bit words, liq + delta above 2**128 never wraps at 256
+    bits and the check passes; the stored uint128 is truncated or interpreted wrong, and the attacker
+    allocates/unallocates to withdraw more than deposited.
+  poc_recipe:
+  - Fuzz the helper against a reference implementation in checked Solidity (forge fuzz with bound()).
+  - Find an input where results differ without a revert; reproduce it through a public entry point.
+  - Assert balances/liquidity after the call exceed what was deposited and withdraw the excess.
+  fix: >
+    Prefer checked high-level Solidity; in assembly mask to the intended width and compare against type(uintN).max,
+    fix carry checks, bound user offsets, and differential-fuzz custom math against a reference.
+  protocol_types:
+  - amm
+  - any
+  examples:
+  - code4rena:2023-01-timeswap-findings:0:7:M-05
+  - x23:x23:693:17:risk-of-token-theft-due-to-possible-integer-underflow-in-slt
+  - x23:x23:693:18:risk-of-token-theft-due-to-unchecked-type-conversion
+  - x23:x23:693:8:lack-of-proper-bound-handling-for-solstat-functions
+  - sherlock:2023-10-real-wagmi-judging:0:6:M-3
+  - x23:x23:640:23:invalid-calculations-overflow-due-to-floating-pragma
+  - defihacklabs:20260903:NotionalFinance
+  - defihacklabs:20260109:Truebit
+  - defihacklabs:20251201:yETH
+  incidents:
+  - uid: defihacklabs:20260903:NotionalFinance
+    note: >-
+      Mint a ~2^128 fCash pair through a mule that holds no near-maturity fCash; the uint128 cash-ladder
+      netting wraps so the mule reads over-collateralized and the unbacked longs on helper accounts settle
+      at maturity as real DAI/USDC claims sized to the escrow balance, which are then withdrawn.
+  - uid: defihacklabs:20260109:Truebit
+    note: >-
+      A pre-0.8 bonding-curve price summed two separately checked terms with an unchecked addition, so
+      a chosen purchase amount wrapped the price to near zero and buy/sell loops drained the reserve (8,540
+      ETH).
+  - uid: defihacklabs:20251201:yETH
+    note: >-
+      Unsafe arithmetic in the weighted-stableswap supply solver could underflow at extreme or empty pool
+      states, so after driving the pool to that state a tiny deposit minted a huge supply (~$9M).
+- id: MTH-14
+  name: Library ported to Solidity 0.8 that relies on intentional wraparound
+  severity: high
+  root_cause: >
+    Code written for Solidity < 0.8 (Uniswap v2 oracle library, Uniswap v3 FullMath/TickMath, fee-growth
+    math) intentionally relies on overflow and underflow wrapping. Compiled with >= 0.8 without unchecked
+    blocks, those operations revert: TWAP reads revert once cumulative prices overflow, mulDiv reverts
+    on phantom overflow it was designed to handle, and fee-growth-inside underflows brick position operations.
+  preconditions:
+  - The project copies or re-implements Uniswap-style math and compiles it with >= 0.8.
+  - The wrapping operations are not wrapped in unchecked { }.
+  code_signals:
+  - pragma solidity ^0.8 in FullMath.sol / TickMath.sol / UniswapV2OracleLibrary.sol copies
+  - comments like 'overflow is desired' or 'subtraction overflow is desired' outside unchecked
+  - feeGrowthInside = feeGrowthGlobal - feeGrowthBelow - feeGrowthAbove in checked arithmetic
+  - price0Cumulative += ... * timeElapsed in checked arithmetic
+  questions:
+  - >-
+    Which imported math libraries were written for < 0.8, and are their wrapping sections inside unchecked
+    blocks in this copy?
+  - >-
+    Does the code compute Uniswap v3 fee growth inside a range (which legitimately underflows) with checked
+    arithmetic?
+  - >-
+    Can mulDiv be called with a * b > 2**256 (phantom overflow) on this path, and does it revert instead
+    of returning the exact result?
+  invariant: 'The ported library returns the same results as the original for all inputs the original
+    accepted.
 
-  - id: MTH-03
-    name: Amount passed across a function or chain boundary in the wrong unit
-    severity: high
-    root_cause: >
-      A caller passes an amount in one unit (native token decimals, shares,
-      normalised balance, a different chain's decimals) to a callee that
-      expects another (18-decimal internal precision, underlying amount,
-      collateral precision). Each function is correct in isolation; the
-      composition is not. Typical sites are deposit-and-allocate combos,
-      cross-chain messages carrying raw amounts, gas-token value computed in
-      18 decimals, and staking wrappers that return shares instead of tokens.
-    preconditions:
-      - Two code paths or contracts use different units for the same quantity (native vs internal precision, shares vs assets, chain A vs chain B decimals).
-      - A value computed in one unit is forwarded without conversion.
-    code_signals:
-      - "deposit(amount) scales to 18 decimals internally but depositAndX(amount) forwards the raw amount to X"
-      - "LayerZero/CCIP payloads carrying raw uint256 amounts for tokens whose decimals differ per chain"
-      - "msg.value or gas cost computed in 1e18 and withdrawn from a non-18-decimal gas token"
-      - "callee NatSpec says (collateral precision) but caller divides by precisionDelta first"
-      - "external deposit() returning shares (eETH, stETH-style) used as token amount"
-      - "ERC20 transfer(amount) where storage tracks normalised balances"
-    questions:
-      - For each internal function that takes an amount, what unit does its NatSpec/implementation expect, and what unit does every caller pass?
-      - When the same token exists on several chains, are amounts normalised to shared decimals before being encoded into a message and denormalised on receipt?
-      - Does any external call return shares or a rebasing-normalised amount that the code treats as a token amount?
-      - In combined entry points (depositAndAllocate, zap, multicall), is the conversion done once in the combo the same way as in the standalone functions?
-    invariant: >
-      Every amount has exactly one unit at every program point; a function
-      receiving X token units always receives the same economic value
-      regardless of which entry point or chain it came from.
-    false_positive_guards:
-      - The token has identical decimals on every supported chain and the bridge only supports that token.
-      - The callee itself normalises its input (check it is not normalised twice).
-    exploit_scenario: >
-      A cross-chain lending router sends borrow amounts in raw units. A user
-      supplies collateral on Base where USDC has 18 decimals in that deployment
-      and borrows on Ethereum where USDC has 6; the message carries 1e18 units,
-      which the destination treats as 1e12 USDC, draining the market (or the
-      reverse loses user funds).
-    poc_recipe:
-      - Deploy the two contracts (or two chain-side instances) with mock tokens whose decimals differ (6 vs 18).
-      - Execute the combined/bridged flow with a known amount and record the credited amount on the receiving side.
-      - Assert the credited economic value differs from the sent value by 10**(decimal difference).
-      - Where profitable, withdraw/borrow the over-credited amount.
-    fix: >
-      Define the unit of each interface explicitly, convert at exactly one
-      boundary, normalise to shared decimals in cross-chain payloads, and use
-      balance deltas instead of return values of share-based deposit calls.
-    protocol_types: [bridge, cross-chain, perps, lending, staking, any]
-    examples:
-      - "sherlock:2023-06-symmetrical-judging:0:4:H-5"
-      - "sherlock:2025-05-lend-audit-contest-judging:0:10:H-11"
-      - "pashov:team/md/Spicenet-security-review_2026-04-06.md:0:0:H-01"
-      - "x23:x23:1726:12:wrong-scaling-for-amount-of-gas-tokens"
-      - "pashov:team/md/GainsNetwork-security-review-February.md:0:0:C-01"
-      - "pashov:team/md/IonProtocol-security-review.md:0:0:C-01"
-      - "sherlock:2024-05-sophon-judging:0:0:H-1"
-      - "sherlock:2024-11-autonomint-judging:0:67:M-31"
+    '
+  false_positive_guards:
+  - >-
+    The copy is taken from the official 0.8 branch (Uniswap v3-core 0.8, v4) which already uses unchecked.
+  - >-
+    The wrapping case is unreachable for the involved values within the protocol's lifetime (show the
+    bound).
+  exploit_scenario: >
+    A lending vault values Uniswap v3 positions with a copied PositionValue routine compiled under 0.8.
+    When a position's range sits where feeGrowthBelow + feeGrowthAbove > feeGrowthGlobal (normal for Uniswap),
+    the subtraction reverts and the position can no longer be repaid, liquidated or closed.
+  poc_recipe:
+  - >-
+    Fork mainnet at a block where a real pool has feeGrowthOutside values that make the inside computation
+    wrap, or a pair whose cumulative price is near 2**256.
+  - Call the protocol function that uses the ported library.
+  - >-
+    Assert it reverts with arithmetic panic (0x11), while the original library (or an unchecked copy)
+    returns a value.
+  fix: >
+    Use the official 0.8-compatible versions of the libraries or wrap the intentionally overflowing sections
+    in unchecked blocks.
+  protocol_types:
+  - amm
+  - lending
+  - oracle
+  - any
+  examples:
+  - code4rena:2022-04-phuture-findings:0:1:H-02
+  - sherlock:2023-01-uxd-judging:0:15:M-10
+  - code4rena:2023-12-particle-findings:0:3:H-04
+  - pashov:team/md/ULTI-security-review-November.md:0:5:M-01
+- id: MTH-15
+  name: Intermediate overflow in large products reverts (phantom overflow)
+  severity: medium
+  root_cause: >
+    An expression multiplies large values (sqrtPriceX96 squared times 1e18, amount * decimals scaling
+    * time, priceX192 * 1e18) or scales by constants without mulDiv, so the intermediate product exceeds
+    2**256 or a narrow type cap (uint112/uint96/uint128) for reachable inputs. Checked arithmetic reverts,
+    blocking withdrawals, deposits, accrual or price checks; custom clamps that guard against it use the
+    wrong bound.
+  preconditions:
+  - A product of two or more large quantities, or an accumulator stored in a narrow type.
+  - >-
+    Reachable inputs (high prices, high-decimal or low-price tokens, long elapsed time) push it past the
+    bound.
+  code_signals:
+  - priceX192 * 1e18 >> 192 or sqrtPriceX96 * sqrtPriceX96 * 10**decimals
+  - amount * 1e18 * 1e16 / price
+  - type(uint112).max / type(uint96).max storage caps with values pre-multiplied by decimals
+  - clamp accrued to type(uint128).max - cap instead of - current
+  - mul(x, 1 ether) on unbounded order amounts
+  questions:
+  - >-
+    What is the largest realistic value of each factor (price range of the pool, token supply in raw units,
+    elapsed time), and does the product fit?
+  - Is mulDiv (512-bit intermediate) used where the final result fits but the product may not?
+  - >-
+    For narrow storage types, does maxDeposit/cap account for every amount that is later added (fees,
+    interest)?
+  - Do overflow-preventing clamps use the current value or a static cap?
+  invariant: >
+    Every operation that should succeed for in-range user values does not revert due to intermediate overflow.
+  false_positive_guards:
+  - Inputs are bounded such that the product provably fits (show the bound with realistic max values).
+  - FullMath.mulDiv or equivalent 512-bit math is used for the product.
+  exploit_scenario: >
+    A token's spot price is computed as priceX192 * 1e18 >> 192. When the token is token0 and its price
+    rises enough that priceX192 > 2**256 / 1e18, the multiplication overflows and every deposit and pump
+    that checks the spot price reverts.
+  poc_recipe:
+  - >-
+    Set the pool or state to the extreme but reachable value (high sqrtPriceX96, large balance in a low-price
+    18-decimal token, long elapsed time).
+  - Call the user-facing function and assert it reverts with panic 0x11.
+  - Show that a mulDiv-based computation returns a valid value for the same state.
+  fix: >
+    Use FullMath.mulDiv / mulDivUp for products with a known divisor, reorder to divide earlier only when
+    precision allows, size storage types with headroom, and clamp against the current value.
+  protocol_types:
+  - amm
+  - staking
+  - lending
+  - vault
+  - any
+  examples:
+  - pashov:team/md/ULTI-security-review-November.md:0:6:M-02
+  - code4rena:2023-08-goodentry-findings:0:2:H-03
+  - code4rena:2021-11-streaming-findings:0:8:H-09
+  - sherlock:2024-02-tapioca-judging:0:19:M-5
+  - code4rena:2024-03-pooltogether-findings:0:7:M-07
+  - code4rena:2022-05-rubicon-findings:0:34:M-25
+- id: MTH-16
+  name: Exponent, pow, exp and log helpers wrong on their domain
+  severity: high
+  root_cause: >
+    Power and transcendental functions are used outside their valid domain or implemented wrongly: integer-only
+    rpow used for fractional exponents, pow applied to an absolute value instead of a ratio, an exp upper
+    bound that admits overflow, missing parentheses (scale * e^x - 1 vs scale * (e^x - 1)), log2 comparison
+    off by one (>= vs >), 0^0 returning 0, or a compiler/library exponent check that lets overflow pass.
+    AMM invariants, auction curves and bonding curves then return wrong prices or always revert.
+  preconditions:
+  - The protocol computes x ** y, exp, ln, log2 or weighted-pool power functions.
+  - >-
+    Inputs reachable in normal use hit the faulty region (weights ratio > 10, fractional exponents, large
+    time coefficients, zero bases).
+  code_signals:
+  - FixedPointMathLib.rpow(x, n, ONE) where n is a WAD-scaled weight
+  - _powDown((x + dx) * PRECISION, w) instead of ((x + dx) * PRECISION / x)
+  - require(x <= 177.44 ether) bounds in wExp / expWad wrappers
+  - scalingFactor * expWad(x) - WAD
+  - custom pow returning 0 when base == 0 regardless of exponent
+  - weightRatio passed to pow without dividing by BASE**exp
+  questions:
+  - >-
+    Is the exponent argument an integer or a fixed-point number, and does the chosen pow function accept
+    that kind?
+  - >-
+    Is the power applied to a dimensionless ratio (balance after / balance before) as the invariant requires?
+  - >-
+    What is the maximum input for which the exp/pow result fits in the output type, and is the validation
+    bound at or below it?
+  - >-
+    Does the formula match the specification's parenthesisation, and what does it return at the boundary
+    (t = 0, x = 0, exponent = 0)?
+  invariant: >
+    For every input accepted without revert, the helper returns the mathematically correct value within
+    a documented error bound, and at t = 0 a price curve returns its initial price.
+  false_positive_guards:
+  - The exponent is always a small integer and rpow is used as intended.
+  - Inputs are clamped well below the overflow bound before the call.
+  exploit_scenario: >
+    A weighted pool calls rpow(base, weight) where weight is a WAD fraction (0.5e18). rpow treats it as
+    an integer exponent of 5e17 and overflows, so every swap and liquidity operation in non-trivial pools
+    reverts; in another pool, pow applied to the absolute balance deflates the stored product, letting
+    traders swap at heavily wrong rates.
+  poc_recipe:
+  - >-
+    Unit test the helper against a high-precision reference (e.g., ffi to Python mpmath or a known table)
+    across the reachable domain.
+  - Identify boundary inputs (weights 1:10, t = 0, exponent fractional, x just below the bound).
+  - >-
+    Reproduce through the pool/auction entry point and assert revert or price deviation beyond tolerance.
+  fix: >
+    Use a real-exponent pow (exp(y * ln(x))) from a vetted library for fractional exponents, apply powers
+    to ratios, set conservative domain bounds, follow the specification's parenthesisation, and fuzz against
+    a reference.
+  protocol_types:
+  - amm
+  - auction
+  - bonding-curve
+  - any
+  examples:
+  - pashov:team/md/Lucidly-security-review.md:0:11:H-07
+  - pashov:team/md/Lucidly-security-review.md:0:3:C-04
+  - code4rena:2021-09-sushitrident-findings:0:2:H-03
+  - code4rena:2021-09-sushitrident-findings:0:13:H-14
+  - x23:x23:863:14:incorrect-upper-bound-check-in-wexp-overflow
+  - sherlock:2023-06-Index-judging:0:1:M-2
+  - code4rena:2021-05-yield-findings:0:2:H-03
+  - code4rena:2024-09-kakarot-findings:0:10:M-05
+- id: MTH-17
+  name: Formula transcription error (precedence, wrong operator, wrong constant)
+  severity: high
+  root_cause: >
+    The implemented expression differs from the intended formula because of operator precedence or misplaced
+    parentheses (x << (128 / y)), the wrong operator (^ for exponentiation, = for -), a wrong constant
+    (2 * 128 - 1 as a mask), or a misplaced factor (reserveOut - amountOut * 997). The code compiles and
+    often passes happy-path tests while producing values far from the specification.
+  preconditions:
+  - A non-trivial closed-form formula, mask or constant is implemented by hand.
+  - Tests do not compare against an independently computed reference.
+  code_signals:
+  - a << (b / c) or a * b - c where the spec says a * (b - c)
+  - 10^18 or 2^128 written with ^ (bitwise XOR in Solidity)
+  - x = y = z chained assignment where a subtraction was intended
+  - MASK = 2 * 128 - 1
+  - (reserveIn * amountOut * 1000) / (reserveOut - amountOut * 997)
+  - sumUSD * decimals / sumNative where units do not cancel
+  questions:
+  - >-
+    Rewrite the formula from the spec/whitepaper/comments and compare term by term with the code, including
+    parenthesisation; do they match?
+  - Are there any ^ operators or constants that should be powers of two/ten?
+  - Do the units of the final expression match the documented output (dimensional analysis)?
+  - What does the function return for simple hand-computable inputs (1 wei, equal reserves, t = 0)?
+  invariant: 'For reference inputs, the on-chain formula equals the specification''s value computed off-chain.
 
-  - id: MTH-04
-    name: Fixed-point scale factor missing, doubled or wrong (WAD/RAY/Q-format)
-    severity: high
-    root_cause: >
-      In fixed-point math, a product of two scaled numbers must be divided by
-      the scale and a quotient must be pre-multiplied by it. The code forgets
-      one of these, applies it twice, uses raw `*` where wmul is needed, writes
-      18 instead of 1e18, or feeds unscaled integers into a typed fixed-point
-      library (UD60x18). Results are off by 1e18 (or by the Q-format factor):
-      prices inflated to 1e36, health factors that make every position
-      liquidatable, slippage bounds of zero, or underflow reverts.
-    preconditions:
-      - The code uses fixed-point quantities (1e18, 1e27, 2**96/2**128, Fixed6).
-      - At least one expression mixes scaled and unscaled operands or omits the rescale.
-    code_signals:
-      - "a * b where both a and b are 1e18-scaled and no / 1e18 follows"
-      - "a / b where both are 1e18-scaled and no * 1e18 precedes (result is a plain integer)"
-      - "x * 18 / y (literal 18 instead of 1e18)"
-      - "balance * convertToAssets(1e18) without / 1e18"
-      - "ud(x) / UD60x18.wrap(x) on an integer that was never multiplied by 1e18"
-      - "(BASE - w) * fee where _mul/wmul is used elsewhere in the same library"
-      - "existing._initAcc * 1e18 / N where _initAcc is already 1e18"
-    questions:
-      - For each multiplication and division on this path, what is the scale of each operand and of the result, and does the result match the scale the consumer expects?
-      - Where a typed fixed-point library is used, are all inputs wrapped from values that were scaled by the library unit?
-      - Does a value computed as a ratio (price, health factor, rate) carry 18 decimals when it is compared against a 1e18 threshold?
-      - Is the same quantity rescaled again downstream (double scaling)?
-    invariant: >
-      Every fixed-point variable holds value * SCALE for its documented SCALE;
-      health factor of a position with collateral twice its debt reads 2e18.
-    false_positive_guards:
-      - The library function (mulWad, rayMul, FullMath.mulDiv(a, b, 1e18)) already performs the rescale.
-      - The variable is documented and consumed as an unscaled integer everywhere.
-    exploit_scenario: >
-      A lending fork computes healthFactor = collateralValue / debtValue
-      without * 1e18 and compares it to 1e18 in liquidationCall. Every healthy
-      position (ratio 1.5, computed as 1) appears below 1e18; a liquidator
-      liquidates all borrowers and collects the bonus.
-    poc_recipe:
-      - Set up a position with known values (collateral 150, debt 100 in 1e18 units).
-      - Call the view that computes the ratio/price and assert it returns 1 or 1.5e36 instead of 1.5e18.
-      - Call the consumer (liquidate, mint, swap with slippage check) and show the wrong branch is taken.
-      - Assert value transferred to the attacker or the revert that blocks users.
-    fix: >
-      Use named fixed-point helpers (mulWad/divWad, rayMul/rayDiv, mulDiv with
-      an explicit scale) for every scaled operation and annotate units; add
-      unit tests with non-trivial values.
-    protocol_types: [lending, lst, amm, staking, any]
-    examples:
-      - "x23:x23:1336:20:the-value-of-ethvalueinwithdrawal-is-not-normalised-to-18-decimals"
-      - "x23:x23:2971:14:precision-issue-in-health-factor-calculation"
-      - "pashov:team/md/Elytra-security-review_2025-07-10.md:0:4:H-02"
-      - "pashov:team/md/Elytra-security-review_2025-07-10.md:0:5:H-03"
-      - "sherlock:2023-06-tokemak-judging:0:8:H-9"
-      - "pashov:team/md/ULTI-security-review-November.md:0:0:C-01"
-      - "pashov:team/md/Nexus-security-review_2024-11-29.md:0:1:C-02"
-      - "shieldify:Guanciale-Stake-Security-Review.md:0:0:C-01"
-      - "code4rena:2021-09-sushitrident-findings:0:14:H-15"
-
-  - id: MTH-05
-    name: Rounding direction favours the user on amounts owed to the protocol
-    severity: medium
-    root_cause: >
-      Integer division rounds toward zero. When the result is an amount the
-      user must pay, burn or owe (input quote, shares burned on withdraw,
-      collateral required, debt), rounding down under-collects; for negative
-      signed values, rounding toward zero reduces debt. Each operation leaks
-      up to one unit, which becomes material with low-decimal tokens, large
-      exchange rates, or many repetitions, and can make some quotes free.
-    preconditions:
-      - A computed amount flows from the user to the protocol (or reduces the user's liability).
-      - The division is floor (or toward zero for signed) instead of ceiling.
-    code_signals:
-      - "buyQuote / getAmountIn / previewMint / previewWithdraw using plain / or mulDivDown"
-      - "redeemTokens = redeemAmount / exchangeRate (shares burned rounded down)"
-      - "signed debt (negative int) * factor / divisor without explicit rounding away from zero"
-      - "roundUpDivision applied to a divisor (which actually rounds the quotient down)"
-      - "a single rounding flag reused for nested divisions"
-    questions:
-      - For each division, who pays the remainder, the protocol or the caller, and is that the intended direction?
-      - For signed values, does the code round negative balances (debts) away from zero?
-      - Where rounding mode is a parameter, does every nested division use the mode that makes the final result round the intended way (divisors rounded opposite)?
-      - Can the user choose inputs (tiny amounts, low-decimal tokens) that make the required payment round to zero, and can they repeat it in one transaction?
-    invariant: >
-      For every user operation, value received by the protocol >= the exact
-      real-number amount owed, so the protocol's backing never decreases
-      because of rounding.
-    false_positive_guards:
-      - The rounding error is bounded by 1 wei of an 18-decimal token per operation and each operation costs far more gas than the gain, with no path to make the base large.
-      - The function is a view not used in state-changing paths.
-      - Rounding is down but a later check (minimum amount, ceil-adjusted transfer) compensates.
-    exploit_scenario: >
-      An NFT AMM quotes buys as outputAmount * 1000 * baseReserve /
-      ((fractionalReserve - outputAmount) * 997). With WBTC (8 decimals) as the
-      base and 1e25 fractional reserves, buying 0.9 fractional tokens requires
-      0 WBTC. The attacker repeatedly buys small amounts for free and sells
-      them back.
-    poc_recipe:
-      - Deploy the pool with a low-decimal base token (6 or 8) and a high exchange rate/large opposite reserve.
-      - Search (fuzz) for the largest input that yields a zero or under-rounded payment.
-      - Loop the operation N times in one test and then exit; assert attacker profit > 0 and protocol reserves decreased.
-      - Compare against the exact computation done with ceilDiv to show the per-op leak.
-    fix: >
-      Round up every amount the user pays, burns or owes (mulDivUp, ceilDiv,
-      round away from zero for negatives), round down amounts paid out, and
-      invert the rounding mode for divisors.
-    protocol_types: [dex, lending, vault, perps, any]
-    examples:
-      - "code4rena:2022-12-caviar-findings:0:5:M-03"
-      - "sherlock:2025-07-malda-judging:0:1:M-1"
-      - "sherlock:2023-03-notional-judging:0:13:M-3"
-      - "sherlock:2023-04-gmx-judging:0:6:M-2"
-      - "x23:x23:1070:8:TOB-ADFX-17"
-      - "x23:x23:1439:12:connectors-special-withdraw-rounding-favors-user"
-      - "shieldify:HarmonixFinance-Hyperliquid-Security-Review.md:0:1:C-02"
-      - "x23:x23:1357:19:rounding-direction-for-secondsdebtdeltax96-should-depend-on-sign-of-liquiditydelta"
-
-  - id: MTH-06
-    name: Conversion rounds to zero on one side while the other side still executes
-    severity: high
-    root_cause: >
-      A two-sided operation computes one side from the other (shares from
-      assets, wrapped from underlying, token delta from liquidity delta) and
-      that computed side can round to zero for small inputs while the other
-      side proceeds: liquidity added with zero token deposited, a withdrawal
-      that burns zero wrapped tokens, or a transfer that moves zero shares
-      while reporting the full amount. Repeating it extracts value.
-    preconditions:
-      - One leg of the operation is user-chosen and the other is derived by division.
-      - There is no require(derived > 0) or ceil rounding on the derived leg.
-    code_signals:
-      - "_wusdaAmount = usdaAmount * MAX_SUPPLY / totalSupply with no zero check before burn/mint"
-      - "getAmounts() scaling from WAD down to token decimals with floor, then transferFrom(deltaAsset)"
-      - "getSharesBy...(amount) returning 0 when total is 0 or amount is small, then shares transferred"
-      - "fallback 'if (shares == 0) shares = amount' intended only for empty supply"
-      - "PositiveDecimal / fixed-point amount truncated to integer token units before transfer but credited untruncated"
-    questions:
-      - For each pair (amount in, amount out), can the derived amount be zero while the user-chosen amount is positive?
-      - Is there a require(derived != 0) or a ceil rounding on the leg the user pays?
-      - Does a zero result trigger a fallback branch (1:1 assumption) meant only for the empty state?
-      - Is the credited amount the truncated amount actually transferred, or the pre-truncation value?
-    invariant: >
-      No operation credits a positive amount to a user without debiting a
-      positive amount of corresponding value from them.
-    false_positive_guards:
-      - The derived leg is checked to be non-zero or the operation reverts on zero.
-      - The rounded-away value per call is smaller than the gas cost and cannot be scaled up by manipulating the ratio.
-    exploit_scenario: >
-      A wrapper converts underlying to wrapped as amount * MAX_WRAPPED /
-      totalUnderlying. When totalUnderlying is large, withdrawing a small
-      underlying amount burns 0 wrapped tokens; the attacker loops withdraw()
-      to pull underlying without burning anything.
-    poc_recipe:
-      - Bring the ratio to a state where small inputs round to zero (large supply, low-decimal token).
-      - Call the operation with the largest input that makes the derived leg 0; assert the user still received/was credited value.
-      - Loop it and assert cumulative profit and protocol loss.
-    fix: >
-      Revert when the derived leg is zero, round the user-paid leg up, and
-      only use 1:1 fallbacks when the relevant supply is exactly zero.
-    protocol_types: [stablecoin, amm, lst, perps, any]
-    examples:
-      - "code4rena:2023-07-amphora-findings:0:2:H-03"
-      - "x23:x23:693:19:rounding-error-allows-liquidity-to-be-added-without-depositing-tokens"
-      - "pashov:team/md/Rivus-security-review.md:0:0:C-01"
-      - "code4rena:2023-06-lybra-findings:0:5:H-06"
-      - "x23:x23:1841:24:precision-loss-in-transfer"
-
-  - id: MTH-07
-    name: Precision loss truncates a user's entitlement to zero or a fraction
-    severity: high
-    root_cause: >
-      A payout, claim, reward accrual or output amount is computed with a
-      division whose numerator is usually smaller than its denominator (time
-      elapsed * rate / totalWeight, volume / price, share / globalShare) or
-      at too low a precision. The result truncates to zero or loses a large
-      fraction, so users permanently lose rewards, bids or fractions while the
-      remainder stays stuck in the contract.
-    preconditions:
-      - The quotient is small relative to 1 in realistic conditions (frequent updates, large totals, low-decimal tokens, small trades).
-      - No extra precision factor (1e18, 1e12 accumulator scale) is applied before the division, and the remainder is not carried or refunded.
-    code_signals:
-      - "accRewardPerShare += reward / totalStaked without a 1e12/1e18 multiplier"
-      - "(block.timestamp - last) * rate / totalWeight updated every block"
-      - "volume / price for bids where purchase token decimals < reserve token decimals"
-      - "result of division stored and remainder discarded (no refund of volume - claim * price)"
-      - "fractionPrice = buyoutPrice / totalSupply where totalSupply can be set low"
-    questions:
-      - For realistic parameters (update every block, total in 1e24, low-decimal token), what is the typical numerator/denominator ratio of each division?
-      - Is there an accumulator precision factor, and is it large enough for the token decimals involved?
-      - "Where does the truncated remainder go: refunded, carried forward, or stuck?"
-      - Can someone trigger updates frequently (cheap poke) to make every increment round to zero for everyone?
-    invariant: >
-      Summed over all users, distributed amounts equal the amount allocated
-      minus at most a negligible per-operation dust; no user's entitlement
-      truncates to zero when the real value is non-negligible.
-    false_positive_guards:
-      - An accumulator precision of at least 1e18 (or scaled to token decimals) is applied before division.
-      - The remainder is carried into the next period (lastUpdate only advanced proportionally) or refunded.
-    exploit_scenario: >
-      A staking contract accrues accumulated += elapsed * rate / totalWeight.
-      With totalWeight in 1e24 and rate 1e18 per second, any update within
-      a few days adds 0; an attacker (or ordinary activity) calls stake(1)
-      every block, and no rewards ever accrue for any staker.
-    poc_recipe:
-      - Configure realistic totals (e.g., 1e6 tokens staked, rate in 18 decimals).
-      - Call the update function every block for N blocks with vm.roll/vm.warp(+12).
-      - Assert the accumulator or claimable amount did not increase although rewards were funded.
-      - Compare with a single update after N blocks to show the lost amount.
-    fix: >
-      Scale numerators by a large precision factor before dividing, store
-      high-precision accumulators, carry remainders forward or refund them,
-      and enforce minimum sizes where truncation is inherent.
-    protocol_types: [staking, rewards, auction, fractional-nft, any]
-    examples:
-      - "pashov:solo/md/TopiaStaking-security-review.md:0:0:C-01"
-      - "pashov:solo/md/RollingDutchAuction-security-review.md:0:1:C-02"
-      - "pashov:solo/md/RollingDutchAuction-security-review.md:0:3:H-01"
-      - "x23:x23:1941:11:h-01-sio2adapter-harvestrewards-precision-loss-acc-collateral-rewards-per-share"
-      - "code4rena:2022-07-fractional-findings:0:3:H-04"
-      - "code4rena:2022-07-fractional-findings:0:10:H-11"
-      - "code4rena:2022-04-pooltogether-findings:0:1:M-01"
-      - "code4rena:2024-01-opus-findings:0:1:H-02"
-
-  - id: MTH-08
-    name: Division before multiplication with material impact
-    severity: medium
-    root_cause: >
-      An intermediate quotient is truncated and then multiplied, amplifying the
-      truncation error by the multiplier: (a / b) * c instead of a * c / b.
-      When a < b the whole result is zero; otherwise up to c - 1 units are
-      lost. Impact is real when the truncated term is a per-share rate, a
-      user share of a pool, a scale-down by a large precision constant, or a
-      slippage bound.
-    preconditions:
-      - A division result feeds a later multiplication on a value-bearing path.
-      - The divisor is large relative to the dividend in realistic states (or is a precision constant like 1e30).
-    code_signals:
-      - "(share / totalShares) * poolValue"
-      - "perShare = total / totalShares; owed = shares * perShare"
-      - "(size / FLOAT_PRECISION) * duration * factor"
-      - "integer division by SCALE before entering fixed-point curve math"
-      - "minOut = (amount / price) * (1e18 - slippage)"
-    questions:
-      - Is any quotient multiplied afterwards, and what is the maximum value lost (multiplier - 1 units of the quotient)?
-      - In realistic states is the dividend smaller than the divisor, making the result zero?
-      - Does the truncated value feed a slippage bound, a withdrawal limit, a bonding-curve price or a per-share rate?
-      - Could the expression be rewritten as a single mulDiv without overflow?
-    invariant: >
-      The computed amount differs from the real-number result by at most one
-      unit of the output token.
-    false_positive_guards:
-      - The divisor is a power of ten that the dividend is always an exact multiple of (amounts pre-scaled by the same factor).
-      - The loss is bounded to dust (one wei of an 18-decimal token) and does not compound.
-      - Pure style reports without a concrete state where the loss matters are hygiene.
-    exploit_scenario: >
-      A withdrawal queue computes withdrawablePerShare = totalWithdrawable /
-      totalShares and available = shares * withdrawablePerShare. With 1.9e18
-      assets and 1e18 shares, perShare truncates to 1, so holders can withdraw
-      only about half of their assets and the rest stays locked.
-    poc_recipe:
-      - Choose state values where dividend / divisor has a large fractional part (e.g., 1.9).
-      - Call the function and assert the result equals floor(a/b)*c rather than a*c/b.
-      - Show the economic effect (locked funds, zero payout, insufficient slippage bound causing sandwich loss).
-    fix: >
-      Multiply before dividing (use mulDiv for overflow safety) and keep
-      per-share rates in high precision.
-    protocol_types: [any]
-    examples:
-      - "pashov:solo/md/LizardStarking-security-review.md:0:1:C-02"
-      - "code4rena:2022-06-illuminate-findings:0:1:H-02"
-      - "code4rena:2024-04-gondi-findings:0:1:H-02"
-      - "x23:x23:1853:1:F-2025-11651"
-      - "sherlock:2023-02-gmx-judging:0:52:M-32"
-      - "code4rena:2024-03-abracadabra-money-findings:0:16:M-13"
-      - "code4rena:2023-03-asymmetry-findings:0:8:M-01"
-      - "sherlock:2023-06-bond-judging:0:8:M-7"
-
-  - id: MTH-09
-    name: Coarse precision in limits and thresholds lets checks be bypassed
-    severity: medium
-    root_cause: >
-      A limit, deviation or flow check converts amounts to coarse units
-      (whole tokens, whole percent) before comparing. Values just below the
-      next unit are truncated, so each operation counts as up to ~50% less
-      than it is (2 - epsilon counts as 1) and deviations under one whole
-      percent read as zero. Splitting operations or choosing amounts at unit
-      boundaries bypasses the limit.
-    preconditions:
-      - A protective check (trading limit, max deviation, cap) uses a low-precision unit.
-      - The user controls the amount and can repeat or size operations.
-    code_signals:
-      - "deltaFlowUnits = deltaFlow / 10 ** decimals"
-      - "PERCENTAGE_DECIMALS = 100 used for deviation in percent"
-      - "rounds up only when the truncated value is exactly zero"
-    questions:
-      - What unit does the check compare in, and how much real value can hide in one truncated unit?
-      - Can a user split or size operations so each is under-counted (e.g., 1.999 tokens counted as 1)?
-      - Is rounding applied in the direction that makes the check stricter?
-    invariant: >
-      The cumulative amount counted against a limit is >= the real amount
-      moved, and a deviation above the threshold is always detected.
-    false_positive_guards:
-      - The check rounds up (ceil) for amounts counted against the limit.
-      - The unit granularity is negligible relative to the limit (e.g., limits in 1e18 units).
-    exploit_scenario: >
-      A trading-limit library counts flow in whole tokens. A trader swaps
-      1.999e18 tokens per call, each counted as 1 token, so they can move almost
-      twice the configured limit per window.
-    poc_recipe:
-      - Configure a limit L in whole tokens.
-      - Execute swaps of (2 * 10**decimals - 1) repeatedly until the limit check fails.
-      - Assert the total moved is close to 2L.
-    fix: >
-      Compare in full token precision, or round amounts counted against limits
-      up; use high-precision (1e18 or bps * 1e?) deviation math.
-    protocol_types: [stablecoin, dex, oracle-guard, any]
-    examples:
-      - "sherlock:2024-10-mento-update-judging:0:3:M-4"
-      - "sherlock:2023-12-notional-update-5-judging:0:7:M-5"
-      - "code4rena:2021-09-sushitrident-findings:0:23:M-08"
-
-  - id: MTH-10
-    name: Unsafe downcast silently truncates amounts
-    severity: high
-    root_cause: >
-      Solidity >= 0.8 checks arithmetic but not explicit narrowing casts.
-      uintN(x) keeps the low N bits, so a value >= 2**N wraps to a small
-      number. When the truncated value is what gets transferred, stored or
-      checked while the untruncated value is used elsewhere, a user records a
-      huge order or deposit while paying almost nothing, or storage silently
-      loses value.
-    preconditions:
-      - A uint256 that the user influences (amount, epoch id, duration, tier param) is cast to a narrower type.
-      - No SafeCast/bounds check, and the truncated and untruncated values diverge in use.
-    code_signals:
-      - "uint160(amount) for Permit2 transferFrom while the order stores uint256 amount"
-      - "uint128(netInputAmount - fees) added to packed reserves"
-      - "uint192(mulDiv(...)) on user-supplied issue amount"
-      - "uint64(epochDuration * epochId) timestamps"
-      - "uint40(value) stored while validation uses type(uint48).max"
-      - "+= uint128(_amount) into a smaller-typed balance"
-    questions:
-      - For every narrowing cast, can the input exceed the target type's max with attacker-chosen or long-lived values?
-      - Is the truncated value used for the transfer while the full value is used for accounting (or vice versa)?
-      - Does the validation bound match the storage type (uint48 check, uint40 store)?
-      - Is a multiple of 2**N a valid input that truncates to exactly zero?
-    invariant: >
-      The amount recorded for a user always equals the amount actually
-      transferred and stored; narrowing never changes a value.
-    false_positive_guards:
-      - SafeCast (or an explicit require(x <= type(uintN).max)) precedes the cast.
-      - The value is bounded by construction (e.g., derived from a uint96 total supply).
-    exploit_scenario: >
-      An order contract pulls tokens with Permit2 using uint160(amountIn) but
-      stores amountIn as uint256. The attacker submits amountIn = 2**160 + 1:
-      only 1 wei is pulled, the order records 2**160 + 1, and modifying or
-      cancelling the order refunds the recorded amount, draining the contract.
-    poc_recipe:
-      - Call the entry point with amount = 2**N + small (or k * 2**N).
-      - Assert the token transfer pulled only the small value while storage recorded the large one.
-      - Cancel/modify/withdraw and assert the attacker receives more than paid.
-    fix: >
-      Use SafeCast for every narrowing conversion (write a custom one for
-      uint192 etc.), keep validation and storage types aligned, and transfer
-      exactly the value that is recorded.
-    protocol_types: [any]
-    examples:
-      - "sherlock:2024-11-oku-judging:0:0:H-1"
-      - "code4rena:2023-04-caviar-findings:0:2:H-03"
-      - "x23:x23:1291:11:spe-4-use-of-unsafe-cast-operation-may-lead-to-incorrect-accounting"
-      - "sherlock:2022-09-harpie-judging:0:6:M-7"
-      - "code4rena:2023-01-reserve-findings:0:11:M-10"
-      - "code4rena:2022-10-juicebox-findings:0:6:M-02"
-      - "code4rena:2021-12-pooltogether-findings:0:10:M-04"
-      - "sherlock:2023-10-perennial-judging:0:15:M-12"
-
-  - id: MTH-11
-    name: Signed/unsigned conversion of negative values or subtraction before the cast
-    severity: high
-    root_cause: >
-      A negative int is cast to uint (wraps to ~2**256), a large uint is cast
-      to int (becomes negative), or uint subtraction is done before converting
-      to int (int256(a - b) reverts or wraps when b > a). Signed amounts
-      (deltas, PnL, pool value, oracle answers, split amounts) therefore turn
-      into enormous unsigned values, flip direction, or brick the function.
-    preconditions:
-      - Values that can legitimately be negative (PnL, deltas, price differences, pool value after losses, unspecified swap amounts) are converted between signed and unsigned.
-      - The sign is not checked before the conversion, or the subtraction is performed in unsigned arithmetic.
-    code_signals:
-      - "uint256(int256Value) without require(value >= 0)"
-      - "int256(a - b) with a, b uint"
-      - "int128(uint128(_amount)) followed by value - splitAmount on int128"
-      - "uint128(int128 amountSpecified) for the negative branch"
-      - "int256(-x) where x is uint"
-    questions:
-      - Which signed values on this path can be negative in realistic states (losses, bankruptcy, exact-output swaps), and what happens when each is cast to uint?
-      - Is every uint difference that may be negative computed as int256(a) - int256(b) rather than int256(a - b)?
-      - Can a user-supplied uint exceed the input bounds of the signed type it is cast to, or make a signed subtraction go negative (e.g., split more than locked)?
-      - After the cast, is the value used in a comparison or transfer that a wrapped huge number would pass?
-    invariant: >
-      Conversions between signed and unsigned never change the mathematical
-      value; negative quantities are handled by explicit branches.
-    false_positive_guards:
-      - SafeCast.toUint256/toInt256 or explicit sign checks guard every conversion.
-      - The signed value is provably non-negative (e.g., validated oracle answer > 0 earlier in the same function).
-    exploit_scenario: >
-      A voting-escrow split takes _amount as uint, casts to int128 and sets
-      the first NFT to locked - amount and the second to amount, without
-      checking amount <= locked. Splitting a 1-token lock with amount = 1e24
-      creates one NFT with a negative balance and one with 1e24 voting power.
-    poc_recipe:
-      - Drive the signed quantity negative (losses, price drop, oversize split, exact-output swap).
-      - Call the function and log the post-cast value; assert it equals 2**256 - |x| or that the call reverts.
-      - Show the economic effect (inflated margin/withdrawal, bypassed penalty, permanent revert of market updates).
-    fix: >
-      Perform signed math in signed types, convert with SafeCast, branch
-      explicitly on negative values (e.g., bankruptcy handling), and bound
-      user inputs before signed subtraction.
-    protocol_types: [perps, ve-token, amm-hooks, yield, any]
-    examples:
-      - "x23:x23:1185:32:unsafe-casting-of-int256-to-uint256"
-      - "sherlock:2023-01-derby-judging:0:4:H-5"
-      - "x23:x23:1799:10:integer-underflow-in-gettargetoutput-due-to-improper-type-casting"
-      - "pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:0:C-01"
-      - "code4rena:2021-06-gro-findings:0:0:H-01"
-      - "sherlock:2022-11-float-capital-judging:0:0:M-1"
-      - "x23:x23:849:2:F-2023-1443"
-      - "x23:x23:280:20:unsafe-casts-potentially-leading-to-overflows"
-
-  - id: MTH-12
-    name: Broken abs / difference / sign-handling helper
-    severity: medium
-    root_cause: >
-      Small math helpers that handle signs are wrong: abs() evaluates the
-      ternary but never assigns it, difference(a, b) only handles one
-      ordering, an approximation formula omits abs() on a term, or an exponent
-      sign is discarded (|expo| used where expo < 0 needs division). Callers
-      then get huge values, wrong comparisons (within1), or prices inverted
-      in magnitude.
-    preconditions:
-      - A custom helper computes abs, absolute difference, sign-dependent scaling or a signed approximation.
-      - The helper is reached with negative inputs or the "other" ordering.
-    code_signals:
-      - "function _abs(int256 x) { x >= 0 ? x : -x; return uint256(x); }"
-      - "difference(a, b) with only an if (a > b) branch or unchecked b - a"
-      - "10 ** (expo > 0 ? expo : -expo) always multiplied"
-      - "approximation formula using a where |a| is required for negative input"
-    questions:
-      - Evaluate the helper by hand for a negative input / for a > b and a < b; does it return the mathematically correct value?
-      - Where an exponent can be negative (Pyth expo, decimals difference), does the code divide instead of multiply for negative values?
-      - Which callers depend on the helper (convergence checks, decimals scaling, deviation checks) and what do they do with a wrong value?
-    invariant: >
-      abs(x) >= 0 and abs(x) == abs(-x); difference(a, b) == difference(b, a);
-      scaling by 10**expo divides when expo < 0.
-    false_positive_guards:
-      - The helper is from a well-tested library (OpenZeppelin SignedMath, solady) and used as documented.
-      - The negative branch is unreachable because inputs are validated non-negative.
-    exploit_scenario: >
-      A relayer computes MULTIPLIER = 18 - quoteDecimals and scales with
-      10 ** _abs(MULTIPLIER). For a 24-decimal quote token MULTIPLIER is -6;
-      the broken _abs returns 2**256 - 6, 10 ** that overflows, and every
-      price read reverts, blocking the system that depends on it.
-    poc_recipe:
-      - Write a unit test calling the helper with negative inputs and both orderings; assert expected values.
-      - Configure the real caller with a parameter that produces the negative branch (24-decimal token, negative expo).
-      - Assert the downstream revert or the wrong price/convergence result.
-    fix: >
-      Use audited signed-math helpers, test both signs and orderings, and
-      branch explicitly on negative exponents.
-    protocol_types: [oracle, amm, any]
-    examples:
-      - "pashov:team/md/OpenDollar-security-review.md:0:0:M-01"
-      - "code4rena:2021-09-sushitrident-findings:0:11:H-12"
-      - "code4rena:2021-05-fairside-findings:0:7:H-08"
-      - "sherlock:2023-07-perennial-judging:0:3:H-4"
-
-  - id: MTH-13
-    name: Overflow undetected in unchecked blocks, assembly or custom wide-math
-    severity: high
-    root_cause: >
-      Arithmetic inside unchecked { } or inline assembly does not revert on
-      overflow, and hand-written overflow detection is wrong: 512-bit
-      add/mul carry checks miss the equality case, slt on 256-bit words
-      cannot detect 128-bit overflow, memory offsets computed in assembly
-      overflow and overwrite data, or polynomial approximations in Yul use
-      sdiv/unchecked ops outside their domain. Values wrap and corrupt
-      balances, liquidity or prices.
-    preconditions:
-      - The arithmetic is in unchecked/assembly code or a custom FullMath/512-bit library.
-      - Inputs can reach the overflow region (user amounts, accumulated values, attacker-chosen offsets).
-    code_signals:
-      - "assembly { sum := add(a, b) } followed by a comparison-based overflow check"
-      - "addSignedDelta(uint128, int128) implemented in Yul with slt"
-      - "add512 / mul512 / sub512 custom implementations"
-      - "unchecked { balance += amount } on user-controlled amounts"
-      - "assembly mstore(add(data, offset), ...) with user-supplied offset"
-      - "erf/cdf/exp approximations in Yul"
-    questions:
-      - For each unchecked/assembly operation, what is the maximum input size, and is it constrained before the block?
-      - For sub-256-bit types handled in assembly, is overflow detected at the narrow width (masking/compare to type(uintN).max) rather than at 256 bits?
-      - Does the custom carry/borrow check handle the equality edge case (a1 == sum1 with carry)?
-      - Can a user-controlled offset or length make a memory write land outside the intended slot?
-    invariant: >
-      For all inputs accepted without revert, the wide-math or assembly result
-      equals the mathematically exact result (or the code reverts).
-    false_positive_guards:
-      - The unchecked operation is mathematically bounded (loop counter, value already compared against the other operand).
-      - The library is a verbatim copy of an audited version for the same compiler semantics (e.g., Uniswap 0.8 branch, solady).
-    exploit_scenario: >
-      A pool updates liquidity with addSignedDelta(uint128 liq, int128 delta)
-      in Yul and checks slt(output, input) for overflow. Because Yul works on
-      256-bit words, liq + delta above 2**128 never wraps at 256 bits and the
-      check passes; the stored uint128 is truncated or interpreted wrong, and
-      the attacker allocates/unallocates to withdraw more than deposited.
-    poc_recipe:
-      - Fuzz the helper against a reference implementation in checked Solidity (forge fuzz with bound()).
-      - Find an input where results differ without a revert; reproduce it through a public entry point.
-      - Assert balances/liquidity after the call exceed what was deposited and withdraw the excess.
-    fix: >
-      Prefer checked high-level Solidity; in assembly mask to the intended
-      width and compare against type(uintN).max, fix carry checks, bound user
-      offsets, and differential-fuzz custom math against a reference.
-    protocol_types: [amm, any]
-    examples:
-      - "code4rena:2023-01-timeswap-findings:0:7:M-05"
-      - "x23:x23:693:17:risk-of-token-theft-due-to-possible-integer-underflow-in-slt"
-      - "x23:x23:693:18:risk-of-token-theft-due-to-unchecked-type-conversion"
-      - "x23:x23:693:8:lack-of-proper-bound-handling-for-solstat-functions"
-      - "sherlock:2023-10-real-wagmi-judging:0:6:M-3"
-      - "x23:x23:640:23:invalid-calculations-overflow-due-to-floating-pragma"
-
-  - id: MTH-14
-    name: Library ported to Solidity 0.8 that relies on intentional wraparound
-    severity: high
-    root_cause: >
-      Code written for Solidity < 0.8 (Uniswap v2 oracle library, Uniswap v3
-      FullMath/TickMath, fee-growth math) intentionally relies on overflow and
-      underflow wrapping. Compiled with >= 0.8 without unchecked blocks, those
-      operations revert: TWAP reads revert once cumulative prices overflow,
-      mulDiv reverts on phantom overflow it was designed to handle, and
-      fee-growth-inside underflows brick position operations.
-    preconditions:
-      - The project copies or re-implements Uniswap-style math and compiles it with >= 0.8.
-      - The wrapping operations are not wrapped in unchecked { }.
-    code_signals:
-      - "pragma solidity ^0.8 in FullMath.sol / TickMath.sol / UniswapV2OracleLibrary.sol copies"
-      - "comments like 'overflow is desired' or 'subtraction overflow is desired' outside unchecked"
-      - "feeGrowthInside = feeGrowthGlobal - feeGrowthBelow - feeGrowthAbove in checked arithmetic"
-      - "price0Cumulative += ... * timeElapsed in checked arithmetic"
-    questions:
-      - Which imported math libraries were written for < 0.8, and are their wrapping sections inside unchecked blocks in this copy?
-      - Does the code compute Uniswap v3 fee growth inside a range (which legitimately underflows) with checked arithmetic?
-      - Can mulDiv be called with a * b > 2**256 (phantom overflow) on this path, and does it revert instead of returning the exact result?
-    invariant: >
-      The ported library returns the same results as the original for all
-      inputs the original accepted.
-    false_positive_guards:
-      - The copy is taken from the official 0.8 branch (Uniswap v3-core 0.8, v4) which already uses unchecked.
-      - The wrapping case is unreachable for the involved values within the protocol's lifetime (show the bound).
-    exploit_scenario: >
-      A lending vault values Uniswap v3 positions with a copied PositionValue
-      routine compiled under 0.8. When a position's range sits where
-      feeGrowthBelow + feeGrowthAbove > feeGrowthGlobal (normal for Uniswap),
-      the subtraction reverts and the position can no longer be repaid,
-      liquidated or closed.
-    poc_recipe:
-      - Fork mainnet at a block where a real pool has feeGrowthOutside values that make the inside computation wrap, or a pair whose cumulative price is near 2**256.
-      - Call the protocol function that uses the ported library.
-      - Assert it reverts with arithmetic panic (0x11), while the original library (or an unchecked copy) returns a value.
-    fix: >
-      Use the official 0.8-compatible versions of the libraries or wrap the
-      intentionally overflowing sections in unchecked blocks.
-    protocol_types: [amm, lending, oracle, any]
-    examples:
-      - "code4rena:2022-04-phuture-findings:0:1:H-02"
-      - "sherlock:2023-01-uxd-judging:0:15:M-10"
-      - "code4rena:2023-12-particle-findings:0:3:H-04"
-      - "pashov:team/md/ULTI-security-review-November.md:0:5:M-01"
-
-  - id: MTH-15
-    name: Intermediate overflow in large products reverts (phantom overflow)
-    severity: medium
-    root_cause: >
-      An expression multiplies large values (sqrtPriceX96 squared times 1e18,
-      amount * decimals scaling * time, priceX192 * 1e18) or scales by
-      constants without mulDiv, so the intermediate product exceeds 2**256 or
-      a narrow type cap (uint112/uint96/uint128) for reachable inputs. Checked
-      arithmetic reverts, blocking withdrawals, deposits, accrual or price
-      checks; custom clamps that guard against it use the wrong bound.
-    preconditions:
-      - A product of two or more large quantities, or an accumulator stored in a narrow type.
-      - Reachable inputs (high prices, high-decimal or low-price tokens, long elapsed time) push it past the bound.
-    code_signals:
-      - "priceX192 * 1e18 >> 192 or sqrtPriceX96 * sqrtPriceX96 * 10**decimals"
-      - "amount * 1e18 * 1e16 / price"
-      - "type(uint112).max / type(uint96).max storage caps with values pre-multiplied by decimals"
-      - "clamp accrued to type(uint128).max - cap instead of - current"
-      - "mul(x, 1 ether) on unbounded order amounts"
-    questions:
-      - What is the largest realistic value of each factor (price range of the pool, token supply in raw units, elapsed time), and does the product fit?
-      - Is mulDiv (512-bit intermediate) used where the final result fits but the product may not?
-      - For narrow storage types, does maxDeposit/cap account for every amount that is later added (fees, interest)?
-      - Do overflow-preventing clamps use the current value or a static cap?
-    invariant: >
-      Every operation that should succeed for in-range user values does not
-      revert due to intermediate overflow.
-    false_positive_guards:
-      - Inputs are bounded such that the product provably fits (show the bound with realistic max values).
-      - FullMath.mulDiv or equivalent 512-bit math is used for the product.
-    exploit_scenario: >
-      A token's spot price is computed as priceX192 * 1e18 >> 192. When the
-      token is token0 and its price rises enough that priceX192 > 2**256 /
-      1e18, the multiplication overflows and every deposit and pump that
-      checks the spot price reverts.
-    poc_recipe:
-      - Set the pool or state to the extreme but reachable value (high sqrtPriceX96, large balance in a low-price 18-decimal token, long elapsed time).
-      - Call the user-facing function and assert it reverts with panic 0x11.
-      - Show that a mulDiv-based computation returns a valid value for the same state.
-    fix: >
-      Use FullMath.mulDiv / mulDivUp for products with a known divisor, reorder
-      to divide earlier only when precision allows, size storage types with
-      headroom, and clamp against the current value.
-    protocol_types: [amm, staking, lending, vault, any]
-    examples:
-      - "pashov:team/md/ULTI-security-review-November.md:0:6:M-02"
-      - "code4rena:2023-08-goodentry-findings:0:2:H-03"
-      - "code4rena:2021-11-streaming-findings:0:8:H-09"
-      - "sherlock:2024-02-tapioca-judging:0:19:M-5"
-      - "code4rena:2024-03-pooltogether-findings:0:7:M-07"
-      - "code4rena:2022-05-rubicon-findings:0:34:M-25"
-
-  - id: MTH-16
-    name: Exponent, pow, exp and log helpers wrong on their domain
-    severity: high
-    root_cause: >
-      Power and transcendental functions are used outside their valid
-      domain or implemented wrongly: integer-only rpow used for fractional
-      exponents, pow applied to an absolute value instead of a ratio, an
-      exp upper bound that admits overflow, missing parentheses
-      (scale * e^x - 1 vs scale * (e^x - 1)), log2 comparison off by one
-      (>= vs >), 0^0 returning 0, or a compiler/library exponent check that
-      lets overflow pass. AMM invariants, auction curves and bonding curves
-      then return wrong prices or always revert.
-    preconditions:
-      - The protocol computes x ** y, exp, ln, log2 or weighted-pool power functions.
-      - Inputs reachable in normal use hit the faulty region (weights ratio > 10, fractional exponents, large time coefficients, zero bases).
-    code_signals:
-      - "FixedPointMathLib.rpow(x, n, ONE) where n is a WAD-scaled weight"
-      - "_powDown((x + dx) * PRECISION, w) instead of ((x + dx) * PRECISION / x)"
-      - "require(x <= 177.44 ether) bounds in wExp / expWad wrappers"
-      - "scalingFactor * expWad(x) - WAD"
-      - "custom pow returning 0 when base == 0 regardless of exponent"
-      - "weightRatio passed to pow without dividing by BASE**exp"
-    questions:
-      - Is the exponent argument an integer or a fixed-point number, and does the chosen pow function accept that kind?
-      - Is the power applied to a dimensionless ratio (balance after / balance before) as the invariant requires?
-      - What is the maximum input for which the exp/pow result fits in the output type, and is the validation bound at or below it?
-      - Does the formula match the specification's parenthesisation, and what does it return at the boundary (t = 0, x = 0, exponent = 0)?
-    invariant: >
-      For every input accepted without revert, the helper returns the
-      mathematically correct value within a documented error bound, and at
-      t = 0 a price curve returns its initial price.
-    false_positive_guards:
-      - The exponent is always a small integer and rpow is used as intended.
-      - Inputs are clamped well below the overflow bound before the call.
-    exploit_scenario: >
-      A weighted pool calls rpow(base, weight) where weight is a WAD fraction
-      (0.5e18). rpow treats it as an integer exponent of 5e17 and overflows,
-      so every swap and liquidity operation in non-trivial pools reverts; in
-      another pool, pow applied to the absolute balance deflates the stored
-      product, letting traders swap at heavily wrong rates.
-    poc_recipe:
-      - Unit test the helper against a high-precision reference (e.g., ffi to Python mpmath or a known table) across the reachable domain.
-      - Identify boundary inputs (weights 1:10, t = 0, exponent fractional, x just below the bound).
-      - Reproduce through the pool/auction entry point and assert revert or price deviation beyond tolerance.
-    fix: >
-      Use a real-exponent pow (exp(y * ln(x))) from a vetted library for
-      fractional exponents, apply powers to ratios, set conservative domain
-      bounds, follow the specification's parenthesisation, and fuzz against a
-      reference.
-    protocol_types: [amm, auction, bonding-curve, any]
-    examples:
-      - "pashov:team/md/Lucidly-security-review.md:0:11:H-07"
-      - "pashov:team/md/Lucidly-security-review.md:0:3:C-04"
-      - "code4rena:2021-09-sushitrident-findings:0:2:H-03"
-      - "code4rena:2021-09-sushitrident-findings:0:13:H-14"
-      - "x23:x23:863:14:incorrect-upper-bound-check-in-wexp-overflow"
-      - "sherlock:2023-06-Index-judging:0:1:M-2"
-      - "code4rena:2021-05-yield-findings:0:2:H-03"
-      - "code4rena:2024-09-kakarot-findings:0:10:M-05"
-
-  - id: MTH-17
-    name: Formula transcription error (precedence, wrong operator, wrong constant)
-    severity: high
-    root_cause: >
-      The implemented expression differs from the intended formula because of
-      operator precedence or misplaced parentheses (x << (128 / y)), the wrong
-      operator (^ for exponentiation, = for -), a wrong constant (2 * 128 - 1
-      as a mask), or a misplaced factor (reserveOut - amountOut * 997). The
-      code compiles and often passes happy-path tests while producing values
-      far from the specification.
-    preconditions:
-      - A non-trivial closed-form formula, mask or constant is implemented by hand.
-      - Tests do not compare against an independently computed reference.
-    code_signals:
-      - "a << (b / c) or a * b - c where the spec says a * (b - c)"
-      - "10^18 or 2^128 written with ^ (bitwise XOR in Solidity)"
-      - "x = y = z chained assignment where a subtraction was intended"
-      - "MASK = 2 * 128 - 1"
-      - "(reserveIn * amountOut * 1000) / (reserveOut - amountOut * 997)"
-      - "sumUSD * decimals / sumNative where units do not cancel"
-    questions:
-      - Rewrite the formula from the spec/whitepaper/comments and compare term by term with the code, including parenthesisation; do they match?
-      - Are there any ^ operators or constants that should be powers of two/ten?
-      - Do the units of the final expression match the documented output (dimensional analysis)?
-      - What does the function return for simple hand-computable inputs (1 wei, equal reserves, t = 0)?
-    invariant: >
-      For reference inputs, the on-chain formula equals the specification's
-      value computed off-chain.
-    false_positive_guards:
-      - The odd-looking expression is algebraically equivalent to the spec (simplify both).
-      - The constant is unused or only used in a non-value path.
-    exploit_scenario: >
-      In removeLiquiditySingle, the developer wrote
-      change = prev = current instead of change = prev - current. Removing
-      1 wei of liquidity computes the change as the entire remaining virtual
-      balance, and the attacker withdraws the whole pool.
-    poc_recipe:
-      - Compute the expected output for chosen inputs off-chain (or in a Solidity reference function written from the spec).
-      - Call the contract function with the same inputs and assert the mismatch.
-      - Turn the mismatch into a profit or DoS through the public entry point (drain, overpay, revert).
-    fix: >
-      Implement formulas exactly as specified with explicit parentheses, use **
-      for powers, derive masks as type(uintN).max, and test against an
-      independent reference implementation.
-    protocol_types: [amm, any]
-    examples:
-      - "pashov:team/md/Burve-security-review_2025-01-29.md:0:0:C-01"
-      - "pashov:team/md/Lucidly-security-review.md:0:4:C-05"
-      - "pashov:team/md/Lucidly-security-review.md:0:14:H-10"
-      - "x23:x23:930:12:h01-incorrect-calculation-of-maxese-due-to-bitwise-xor-operator-misapplication-instead-of-exponentiation-operator"
-      - "code4rena:2022-10-traderjoe-findings:0:3:H-04"
-      - "code4rena:2021-11-vader-findings:0:27:H-28"
-      - "pashov:team/md/Sofamon-security-review.md:0:0:H-01"
-
-  - id: MTH-18
-    name: Checked subtraction underflow reverts because an assumed ordering does not hold
-    severity: medium
-    root_cause: >
-      A subtraction a - b assumes a >= b, but rounding drift, a missing
-      state update, a different bucket being debited, market movements, swap
-      outputs, or a wrong ordering of operands lets b exceed a. Under Solidity
-      0.8 the transaction reverts; when the expression sits on withdraw,
-      liquidation, snapshot or rebalance paths, funds are stuck or core
-      operations are permanently blocked.
-    preconditions:
-      - A checked subtraction on a critical path where the operands are maintained by different code paths or computed with independent rounding.
-      - A reachable state (rounding, slashing, rebase, yield, swap slippage, mixed-direction tokens) makes the subtrahend larger.
-    code_signals:
-      - "totalDeposited -= amount where amount includes yield"
-      - "require(amount <= a + b); a -= amount;"
-      - "x - convertToAssets(balanceOf(user)) after rounding"
-      - "node.balance - node.creditedETH where a slash path forgets to update creditedETH"
-      - "borrowedAmount - holdTokenBalance when either can be larger"
-      - "comment 'guaranteed to be greater' above a subtraction on rescaled inputs"
-    questions:
-      - For each subtraction on withdraw/liquidate/rebalance/snapshot paths, which invariant guarantees a >= b, and which functions can break it (rounding, slash, rebase, rounding in convertTo*)?
-      - Are a and b updated together on every path (including slash, rebase, emergency and fee paths)?
-      - Do the operands come from computations with different rounding (convert there and back) that can make b exceed a by 1 wei?
-      - If the check combines two buckets, does the debit also draw from both?
-      - Is there a division by a value that can be zero at range boundaries or for small inputs?
-    invariant: >
-      Every user-facing operation that is economically valid succeeds; no
-      reachable state makes a checked subtraction or division revert on
-      withdraw/liquidation paths.
-    false_positive_guards:
-      - The ordering is enforced by a require earlier on the same path with the same values.
-      - The underflowing state is only reachable by the admin misconfiguring and is recoverable.
-    exploit_scenario: >
-      A vault tracks totalDeposited and subtracts the withdrawn underlying.
-      After the underlying strategy earns yield, the last withdrawer redeems
-      more than totalDeposited; the subtraction underflows and their
-      withdrawal reverts forever. An attacker can also force the state by
-      donating or by causing a 1-wei rounding mismatch.
-    poc_recipe:
-      - Reach the drifted state (accrue yield, slash, rebase, round-trip conversions, swap with favourable output).
-      - Call the user-facing function and assert it reverts with panic 0x11 (or 0x12 for division by zero).
-      - Show there is no alternative path to recover funds.
-    fix: >
-      Clamp subtractions where the state can legitimately drift (saturating
-      sub), keep paired variables updated on every path, avoid round-trip
-      conversions, debit the same buckets that were checked, and guard
-      denominators that can be zero.
-    protocol_types: [vault, lst, lending, perps, restaking, any]
-    examples:
-      - "sherlock:2024-11-autonomint-judging:0:1:H-2"
-      - "pashov:team/md/Rivus-security-review-October.md:0:0:H-01"
-      - "pashov:team/md/Karak-security-review-June.md:0:1:H-02"
-      - "code4rena:2024-07-karak-findings:0:2:H-03"
-      - "x23:x23:1717:16:rounding-errors-in-forcerepay-corrode-account-state-and-sync-underflow"
-      - "x23:x23:1003:108:totaldeposited-underflow-stuck-funds"
-      - "sherlock:2023-10-real-wagmi-judging:0:8:M-5"
-      - "sherlock:2023-06-tokemak-judging:0:18:M-3"
-      - "code4rena:2023-12-ethereumcreditguild-findings:0:26:M-23"
-      - "code4rena:2024-01-salty-findings:0:30:M-25"
-      - "pashov:team/md/GammaSwap-security-review_2024-12-30.md:0:7:M-05"
-      - "sherlock:2022-09-knox-judging:0:9:M-6"
+    '
+  false_positive_guards:
+  - The odd-looking expression is algebraically equivalent to the spec (simplify both).
+  - The constant is unused or only used in a non-value path.
+  exploit_scenario: >
+    In removeLiquiditySingle, the developer wrote change = prev = current instead of change = prev - current.
+    Removing 1 wei of liquidity computes the change as the entire remaining virtual balance, and the attacker
+    withdraws the whole pool.
+  poc_recipe:
+  - >-
+    Compute the expected output for chosen inputs off-chain (or in a Solidity reference function written
+    from the spec).
+  - Call the contract function with the same inputs and assert the mismatch.
+  - Turn the mismatch into a profit or DoS through the public entry point (drain, overpay, revert).
+  fix: >
+    Implement formulas exactly as specified with explicit parentheses, use ** for powers, derive masks
+    as type(uintN).max, and test against an independent reference implementation.
+  protocol_types:
+  - amm
+  - any
+  examples:
+  - pashov:team/md/Burve-security-review_2025-01-29.md:0:0:C-01
+  - pashov:team/md/Lucidly-security-review.md:0:4:C-05
+  - pashov:team/md/Lucidly-security-review.md:0:14:H-10
+  - >-
+    x23:x23:930:12:h01-incorrect-calculation-of-maxese-due-to-bitwise-xor-operator-misapplication-instead-of-exponentiation-operator
+  - code4rena:2022-10-traderjoe-findings:0:3:H-04
+  - code4rena:2021-11-vader-findings:0:27:H-28
+  - pashov:team/md/Sofamon-security-review.md:0:0:H-01
+- id: MTH-18
+  name: Checked subtraction underflow reverts because an assumed ordering does not hold
+  severity: medium
+  root_cause: >
+    A subtraction a - b assumes a >= b, but rounding drift, a missing state update, a different bucket
+    being debited, market movements, swap outputs, or a wrong ordering of operands lets b exceed a. Under
+    Solidity 0.8 the transaction reverts; when the expression sits on withdraw, liquidation, snapshot
+    or rebalance paths, funds are stuck or core operations are permanently blocked.
+  preconditions:
+  - >-
+    A checked subtraction on a critical path where the operands are maintained by different code paths
+    or computed with independent rounding.
+  - >-
+    A reachable state (rounding, slashing, rebase, yield, swap slippage, mixed-direction tokens) makes
+    the subtrahend larger.
+  code_signals:
+  - totalDeposited -= amount where amount includes yield
+  - require(amount <= a + b); a -= amount;
+  - x - convertToAssets(balanceOf(user)) after rounding
+  - node.balance - node.creditedETH where a slash path forgets to update creditedETH
+  - borrowedAmount - holdTokenBalance when either can be larger
+  - comment 'guaranteed to be greater' above a subtraction on rescaled inputs
+  - >-
+    vestedBalance = assetBalance - getUnvestedAmount() where assetBalance can be reduced by burns/redemptions
+    queued before the reward was transferred in
+  - getUnvestedAmount() using ceil-division so it can exceed the remaining balance by 1
+  questions:
+  - >-
+    For each subtraction on withdraw/liquidate/rebalance/snapshot paths, which invariant guarantees a
+    >= b, and which functions can break it (rounding, slash, rebase, rounding in convertTo*)?
+  - Are a and b updated together on every path (including slash, rebase, emergency and fee paths)?
+  - >-
+    Do the operands come from computations with different rounding (convert there and back) that can make
+    b exceed a by 1 wei?
+  - If the check combines two buckets, does the debit also draw from both?
+  - Is there a division by a value that can be zero at range boundaries or for small inputs?
+  - >-
+    After rewards are transferred in and vest linearly, can a redemption that was sized against the pre-reward
+    balance reduce assets below the unvested amount, making every conversion/withdraw revert until vesting
+    ends?
+  - >-
+    Where two independent tolerances (price and amount) are applied to the same conversion, what is the
+    compounded worst case (1 - (1-t)/(1+t))?
+  invariant: >
+    Every user-facing operation that is economically valid succeeds; no reachable state makes a checked
+    subtraction or division revert on withdraw/liquidation paths.
+  false_positive_guards:
+  - The ordering is enforced by a require earlier on the same path with the same values.
+  - The underflowing state is only reachable by the admin misconfiguring and is recoverable.
+  - >-
+    Subtraction is floored at zero (balance > unvested ? balance - unvested : 0) or burns are bounded
+    by vested balance.
+  exploit_scenario: >
+    A vault tracks totalDeposited and subtracts the withdrawn underlying. After the underlying strategy
+    earns yield, the last withdrawer redeems more than totalDeposited; the subtraction underflows and
+    their withdrawal reverts forever. An attacker can also force the state by donating or by causing a
+    1-wei rounding mismatch.
+  poc_recipe:
+  - >-
+    Reach the drifted state (accrue yield, slash, rebase, round-trip conversions, swap with favourable
+    output).
+  - Call the user-facing function and assert it reverts with panic 0x11 (or 0x12 for division by zero).
+  - Show there is no alternative path to recover funds.
+  fix: >
+    Clamp subtractions where the state can legitimately drift (saturating sub), keep paired variables
+    updated on every path, avoid round-trip conversions, debit the same buckets that were checked, and
+    guard denominators that can be zero.
+  protocol_types:
+  - vault
+  - lst
+  - lending
+  - perps
+  - restaking
+  - any
+  examples:
+  - sherlock:2024-11-autonomint-judging:0:1:H-2
+  - pashov:team/md/Rivus-security-review-October.md:0:0:H-01
+  - pashov:team/md/Karak-security-review-June.md:0:1:H-02
+  - code4rena:2024-07-karak-findings:0:2:H-03
+  - x23:x23:1717:16:rounding-errors-in-forcerepay-corrode-account-state-and-sync-underflow
+  - x23:x23:1003:108:totaldeposited-underflow-stuck-funds
+  - sherlock:2023-10-real-wagmi-judging:0:8:M-5
+  - sherlock:2023-06-tokemak-judging:0:18:M-3
+  - code4rena:2023-12-ethereumcreditguild-findings:0:26:M-23
+  - code4rena:2024-01-salty-findings:0:30:M-25
+  - pashov:team/md/GammaSwap-security-review_2024-12-30.md:0:7:M-05
+  - sherlock:2022-09-knox-judging:0:9:M-6
+  - defihacklabs:20260414:Saturn Protocol
+  incidents:
+  - uid: defihacklabs:20260414:Saturn Protocol
+    note: >-
+      Disclosure: a subtraction of unvested rewards from the asset balance can underflow after queued
+      redemptions sized against the pre-reward balance, freezing withdrawals for the vesting period; independent
+      price and amount tolerances also compound to ~33% extractable value.

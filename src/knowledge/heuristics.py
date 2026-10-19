@@ -41,6 +41,8 @@ VARIANT_FIELDS = {
     "questions": list, "invariant": str, "false_positive_guards": list, "exploit_scenario": str,
     "poc_recipe": list, "fix": str, "protocol_types": list, "examples": list,
 }
+# Real incidents attached by `kb heuristics apply-proposals`: [{uid, note}].
+OPTIONAL_FIELDS = {"incidents"}
 MIN_ITEMS = {"preconditions": 1, "code_signals": 1, "questions": 3, "false_positive_guards": 1,
              "poc_recipe": 2, "protocol_types": 1, "examples": 2}
 
@@ -85,7 +87,7 @@ def validate(family: str, conn: sqlite3.Connection | None = None) -> Report:
                     report.errors.append(f"{where}: {name} needs at least {MIN_ITEMS.get(name, 1)} items")
                 if name != "variants" and not all(isinstance(item, str) and item.strip() for item in value):
                     report.errors.append(f"{where}: {name} items must be non-empty strings")
-        for extra in set(obj) - set(fields):
+        for extra in set(obj) - set(fields) - OPTIONAL_FIELDS:
             report.warnings.append(f"{where}: unknown field {extra}")
 
     if not isinstance(data, dict):
@@ -120,6 +122,8 @@ def validate(family: str, conn: sqlite3.Connection | None = None) -> Report:
             if isinstance(question, str) and not question.rstrip().endswith("?"):
                 report.errors.append(f"{where}: question is not a question: {question[:60]!r}")
         uids.extend((where, uid) for uid in variant.get("examples") or [] if isinstance(uid, str))
+        uids.extend((where, item.get("uid")) for item in variant.get("incidents") or []
+                    if isinstance(item, dict) and isinstance(item.get("uid"), str))
     report.variants = len(ids)
 
     if conn is not None and uids:

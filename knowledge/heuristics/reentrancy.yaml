@@ -1,764 +1,963 @@
 family: reentrancy
 version: 1
 summary: >
-  Bugs where control flow leaves the contract (ETH send, token transfer with
-  hooks, ERC721/1155 receiver checks, protocol callbacks, calls to
-  user-supplied contracts) while the contract's own state is half-updated,
-  and the external party re-enters the same function, a sibling function,
-  another contract of the protocol, or a view that others price from. Also
-  covers reentrancy guards that are bypassable, compiled wrongly, misplaced,
-  or so broad that they block legitimate nested calls and cause loss.
+  Bugs where control flow leaves the contract (ETH send, token transfer with hooks, ERC721/1155 receiver
+  checks, protocol callbacks, calls to user-supplied contracts) while the contract's own state is half-updated,
+  and the external party re-enters the same function, a sibling function, another contract of the protocol,
+  or a view that others price from. Also covers reentrancy guards that are bypassable, compiled wrongly,
+  misplaced, or so broad that they block legitimate nested calls and cause loss.
 specialist_brief: >
-  First enumerate every point where control can leave the contract: low-level
-  .call{value:}, send/transfer, ERC20 transfer/transferFrom on non-whitelisted
-  or hooked tokens (ERC777, ERC1363, fee/hook tokens, any token address the
-  user supplies), _safeMint/_mint on ERC721/ERC1155 (onERC721Received /
-  onERC1155Received), safeTransferFrom of NFTs, Uniswap/flash-style callbacks
-  to msg.sender, Curve remove_liquidity with native ETH, and calls to
-  user-supplied router/market/token/collection addresses. For each, write
-  down which storage the function still writes AFTER that point, and which
-  values were read BEFORE it and cached in memory. Then ask, for the callee:
-  (1) can it call this same function again; (2) which other external
-  functions (in this contract and in sister contracts sharing state) are not
-  under the same lock; (3) which public views or oracles read the
-  inconsistent state. Check the guard itself: shared slot across facets and
-  contracts, ad-hoc flags that other functions can reset, Vyper 0.2.15-0.3.0,
-  nonReentrant on internal helpers instead of entry points, and guards that
-  block a legitimate nested callback (receive(), message relays). Ignore
-  generic "CEI violated / add nonReentrant" items unless you can name the
-  re-entry path and the state that is stale at that moment; trusted callees
-  (WETH, USDC, the protocol's own immutable contracts) do not hand over
-  control.
+  First enumerate every point where control can leave the contract: low-level .call{value:}, send/transfer,
+  ERC20 transfer/transferFrom on non-whitelisted or hooked tokens (ERC777, ERC1363, fee/hook tokens, any
+  token address the user supplies), _safeMint/_mint on ERC721/ERC1155 (onERC721Received / onERC1155Received),
+  safeTransferFrom of NFTs, Uniswap/flash-style callbacks to msg.sender, Curve remove_liquidity with native
+  ETH, and calls to user-supplied router/market/token/collection addresses. For each, write down which
+  storage the function still writes AFTER that point, and which values were read BEFORE it and cached
+  in memory. Then ask, for the callee: (1) can it call this same function again; (2) which other external
+  functions (in this contract and in sister contracts sharing state) are not under the same lock; (3)
+  which public views or oracles read the inconsistent state. Check the guard itself: shared slot across
+  facets and contracts, ad-hoc flags that other functions can reset, Vyper 0.2.15-0.3.0, nonReentrant
+  on internal helpers instead of entry points, and guards that block a legitimate nested callback (receive(),
+  message relays). Ignore generic "CEI violated / add nonReentrant" items unless you can name the re-entry
+  path and the state that is stale at that moment; trusted callees (WETH, USDC, the protocol's own immutable
+  contracts) do not hand over control.
 triggers:
-  - ".call{value:"
-  - "payable(...).transfer( / .send("
-  - "_safeMint( / safeTransferFrom( / _mintBatch( / _checkOnERC721Received"
-  - "onERC721Received / onERC1155Received / tokensReceived (ERC777)"
-  - "nonReentrant / ReentrancyGuard / lock modifier / @nonreentrant"
-  - "uniswapV3SwapCallback / uniswapV2Call / executeOperation / onFlashLoan / custom Callback.*("
-  - "balanceOf(address(this)) before and after an external call"
-  - "remove_liquidity / get_virtual_price / Curve or Balancer pool price reads"
-  - "user-supplied token, collection, market, router or target address that is called"
+- '.call{value:'
+- payable(...).transfer( / .send(
+- _safeMint( / safeTransferFrom( / _mintBatch( / _checkOnERC721Received
+- onERC721Received / onERC1155Received / tokensReceived (ERC777)
+- nonReentrant / ReentrancyGuard / lock modifier / @nonreentrant
+- uniswapV3SwapCallback / uniswapV2Call / executeOperation / onFlashLoan / custom Callback.*(
+- balanceOf(address(this)) before and after an external call
+- remove_liquidity / get_virtual_price / Curve or Balancer pool price reads
+- user-supplied token, collection, market, router or target address that is called
 variants:
-  - id: REE-01
-    name: Value sent before the debited state is written (single-function reentrancy)
-    severity: critical
-    root_cause: >
-      A withdraw/refund/claim/unstake/cancel/borrow function computes what the
-      caller is owed, sends ETH or a hook-capable token, and only afterwards
-      zeroes the balance, deletes the lock/vest/subscription, increments the
-      nonce or records the debt. The recipient re-enters the same function
-      from receive()/fallback/token hook while the old state still says the
-      payout is due, and is paid again until the contract is drained.
-    preconditions:
-      - The function makes an external call to an address the caller controls (msg.sender, a recipient argument, a fee receiver) or transfers a token with transfer hooks.
-      - The storage write that makes the entitlement fail a second time (balance = 0, delete record, nonce++, debt +=, banned = true) happens after that call.
-      - The function (and every path into it) lacks a working nonReentrant guard.
-    code_signals:
-      - "(bool ok,) = to.call{value: amt}(\"\"); followed by balances[to] = 0 / delete x[id]"
-      - "_transferToken(...) twice, then delete vests[vestId]"
-      - "sendSonic/sendEth(msg.sender, amount) before Loans[msg.sender] = ..."
-      - "rawExecute(recipient, \"\", 4 ether) before bannedKeys[key] = ..."
-      - "incrementNonce() after _performOperation() / executing user calls"
-      - "distribute() loop paying receivers (receiveRewards hook) with no lock"
-    questions:
-      - Which storage write makes a second identical call fail, and does it happen before or after the first external call or token transfer?
-      - Who controls the recipient of the external call, and can it be a contract with receive()/fallback or a token hook?
-      - If the call re-enters, which require checks will it face, and do they read only state that has not been updated yet?
-      - For signed-operation executors, is the nonce/used flag bumped before the operation's calls run?
-      - For loops that pay several parties, can one recipient re-enter and take the others' share before the loop ends?
-    invariant: >
-      For each user and record, the total paid out across any nested call
-      sequence is at most the entitlement that existed at the start of the
-      outermost call.
-    false_positive_guards:
-      - The function (and all functions that can be reached from the callee and share the state) is nonReentrant using one shared lock.
-      - The only external call is to a trusted, hook-free token (WETH, USDC, DAI) or uses transfer/send with 2300 gas and no state is reachable within the stipend (still note EIP-1283-style assumptions).
-      - The entitlement is already zeroed before the call even if other bookkeeping (events, counters with no value impact) comes after.
-    exploit_scenario: >
-      A lock keeper's cancelLock() transfers the locked amount to the
-      recipient and then deletes the lock. The attacker's recipient contract
-      calls cancelLock() again from receive(); the lock still exists so it is
-      paid again, recursing until the keeper is empty. The same shape drains
-      a lending contract whose borrowMore() sends native coin before writing
-      the new loan, and a smart-wallet gateway that increments the nonce only
-      after executing the signed operation.
-    poc_recipe:
-      - Deploy an attacker contract whose receive()/fallback (or token hook) calls the vulnerable function again while a counter is below N.
-      - Fund the victim contract with other users' deposits (deal / vm.deal) and give the attacker one legitimate entitlement.
-      - Call the vulnerable function from the attacker contract once.
-      - Assert the attacker received more than its entitlement (e.g. N x amount) and the contract balance is below the sum of remaining users' balances.
-    fix: >
-      Apply checks-effects-interactions: zero/delete/mark the entitlement and
-      bump nonces before any external call, and add a shared nonReentrant
-      guard on every external function that touches the same state. Prefer
-      pull payments for multi-recipient distributions.
-    protocol_types: [any, staking, vesting, lending, wallet, presale]
-    examples:
-      - "x23:x23:1172:15:reentrancy-vulnerabilities-may-drain-tokens"
-      - "x23:x23:913:17:f-2023-0925"
-      - "x23:x23:1954:20:reentrancy-vulnerability-during-lock-cancelations"
-      - "x23:x23:1564:11:the-contract-can-be-drained-of-its-sonic-via-reentrancy"
-      - "code4rena:2022-11-stakehouse-findings:0:4:H-05"
-      - "code4rena:2022-06-canto-findings:0:20:M-07"
-      - "code4rena:2021-05-nftx-findings:0:6:M-03"
-      - "x23:x23:1131:6:operations-are-vulnerable-to-signature-replay-via-reentrancy"
+- id: REE-01
+  name: Value sent before the debited state is written (single-function reentrancy)
+  severity: critical
+  root_cause: >
+    A withdraw/refund/claim/unstake/cancel/borrow function computes what the caller is owed, sends ETH
+    or a hook-capable token, and only afterwards zeroes the balance, deletes the lock/vest/subscription,
+    increments the nonce or records the debt. The recipient re-enters the same function from receive()/fallback/token
+    hook while the old state still says the payout is due, and is paid again until the contract is drained.
+  preconditions:
+  - >-
+    The function makes an external call to an address the caller controls (msg.sender, a recipient argument,
+    a fee receiver) or transfers a token with transfer hooks.
+  - >-
+    The storage write that makes the entitlement fail a second time (balance = 0, delete record, nonce++,
+    debt +=, banned = true) happens after that call.
+  - The function (and every path into it) lacks a working nonReentrant guard.
+  code_signals:
+  - '(bool ok,) = to.call{value: amt}(""); followed by balances[to] = 0 / delete x[id]'
+  - _transferToken(...) twice, then delete vests[vestId]
+  - sendSonic/sendEth(msg.sender, amount) before Loans[msg.sender] = ...
+  - rawExecute(recipient, "", 4 ether) before bannedKeys[key] = ...
+  - incrementNonce() after _performOperation() / executing user calls
+  - distribute() loop paying receivers (receiveRewards hook) with no lock
+  - >-
+    removeLiquidityViaContract: router.removeLiquidity, WBNB.withdraw, to.call{value:}, then lpInfo[user].lpAmount
+    -= liquidity
+  questions:
+  - >-
+    Which storage write makes a second identical call fail, and does it happen before or after the first
+    external call or token transfer?
+  - >-
+    Who controls the recipient of the external call, and can it be a contract with receive()/fallback
+    or a token hook?
+  - >-
+    If the call re-enters, which require checks will it face, and do they read only state that has not
+    been updated yet?
+  - For signed-operation executors, is the nonce/used flag bumped before the operation's calls run?
+  - >-
+    For loops that pay several parties, can one recipient re-enter and take the others' share before the
+    loop ends?
+  - >-
+    In token-embedded LP custody functions, is the user's lpAmount decremented before the native payout
+    call?
+  invariant: >
+    For each user and record, the total paid out across any nested call sequence is at most the entitlement
+    that existed at the start of the outermost call.
+  false_positive_guards:
+  - >-
+    The function (and all functions that can be reached from the callee and share the state) is nonReentrant
+    using one shared lock.
+  - >-
+    The only external call is to a trusted, hook-free token (WETH, USDC, DAI) or uses transfer/send with
+    2300 gas and no state is reachable within the stipend (still note EIP-1283-style assumptions).
+  - >-
+    The entitlement is already zeroed before the call even if other bookkeeping (events, counters with
+    no value impact) comes after.
+  exploit_scenario: >
+    A lock keeper's cancelLock() transfers the locked amount to the recipient and then deletes the lock.
+    The attacker's recipient contract calls cancelLock() again from receive(); the lock still exists so
+    it is paid again, recursing until the keeper is empty. The same shape drains a lending contract whose
+    borrowMore() sends native coin before writing the new loan, and a smart-wallet gateway that increments
+    the nonce only after executing the signed operation.
+  poc_recipe:
+  - >-
+    Deploy an attacker contract whose receive()/fallback (or token hook) calls the vulnerable function
+    again while a counter is below N.
+  - >-
+    Fund the victim contract with other users' deposits (deal / vm.deal) and give the attacker one legitimate
+    entitlement.
+  - Call the vulnerable function from the attacker contract once.
+  - >-
+    Assert the attacker received more than its entitlement (e.g. N x amount) and the contract balance
+    is below the sum of remaining users' balances.
+  fix: >
+    Apply checks-effects-interactions: zero/delete/mark the entitlement and bump nonces before any external
+    call, and add a shared nonReentrant guard on every external function that touches the same state.
+    Prefer pull payments for multi-recipient distributions.
+  protocol_types:
+  - any
+  - staking
+  - vesting
+  - lending
+  - wallet
+  - presale
+  examples:
+  - x23:x23:1172:15:reentrancy-vulnerabilities-may-drain-tokens
+  - x23:x23:913:17:f-2023-0925
+  - x23:x23:1954:20:reentrancy-vulnerability-during-lock-cancelations
+  - x23:x23:1564:11:the-contract-can-be-drained-of-its-sonic-via-reentrancy
+  - code4rena:2022-11-stakehouse-findings:0:4:H-05
+  - code4rena:2022-06-canto-findings:0:20:M-07
+  - code4rena:2021-05-nftx-findings:0:6:M-03
+  - x23:x23:1131:6:operations-are-vulnerable-to-signature-replay-via-reentrancy
+  - defihacklabs:20260527:Joe Agent
+  incidents:
+  - uid: defihacklabs:20260527:Joe Agent
+    note: >-
+      Joe Agent sent BNB before reducing lpInfo[user].lpAmount, so the attacker re-entered 25 times on
+      one LP position and burned other depositors' LP (~$45K).
+- id: REE-02
+  name: Mint receiver hook re-enters before supply or claim counters are updated
+  severity: critical
+  root_cause: >
+    An ERC721 _safeMint / ERC1155 _mint or _mintBatch calls onERC721Received / onERC1155Received on the
+    recipient before the function records how much was minted or claimed (claimed[id] += n, tokenValues[id]
+    = left, totalSupply += n, counters, newShares). The recipient re-enters the mint/claim/split path
+    and passes the eligibility or cap check again using the stale counters.
+  preconditions:
+  - >-
+    The minting function uses a safe mint/transfer variant whose recipient can be a contract chosen by
+    the caller.
+  - >-
+    A cap, allowance, remaining value or claim counter that limits minting is written after the mint call.
+  code_signals:
+  - _mintHoneyJar(...); claimed[bundleId] += numClaim;  (state after mint)
+  - _mintBatch(account, ids, amounts, ""); tokenValues[tokenId] = valueLeft;
+  - _safeMint(to, qty) inside deposit()/purchase()/claim() before share/claim bookkeeping
+  - ERC1155 _mint(...) then tokenMetadata[id].supply += amount
+  - ERC721A _safeMint in a loop with per-wallet limits checked at the top
+  questions:
+  - >-
+    Which counters gate this mint (per-user cap, per-gate maxClaimable, remaining value, max supply),
+    and are they written before or after the safe mint call?
+  - Can the recipient be the caller's own contract (to = msg.sender or a caller-chosen address)?
+  - >-
+    If the hook re-enters a different entry point (deposit -> withdraw, claim -> transfer), what state
+    will that path read?
+  - >-
+    Does an external gatekeeper/registry get updated only after the mint, so its own limits are also stale
+    during the callback?
+  invariant: >
+    The number of tokens/units minted to any account never exceeds the cap or remaining value that existed
+    before the outermost call.
+  false_positive_guards:
+  - >-
+    All accounting is written before _safeMint, or the function is nonReentrant and no unguarded sibling
+    reads the stale counter.
+  - The mint uses _mint (no receiver check) for ERC721, so no callback occurs.
+  - >-
+    The cap is enforced by a value that the nested call cannot pass (e.g. msg.value per unit required
+    and actually paid each time).
+  exploit_scenario: >
+    A game lets eligible users claim one free NFT per gate. claim() checks eligibility, calls batchMint
+    (safeMint) and only then increments claimed[bundle] and the gatekeeper's count. The attacker's onERC721Received
+    re-enters claim() until the max supply is minted for free. Similarly, splitting a semi-fungible token
+    mints fractions via _mintBatch before reducing tokenValues, so re-entering split mints unbounded units.
+  poc_recipe:
+  - >-
+    Write an attacker contract implementing onERC721Received/onERC1155Received that calls the claim/mint/split
+    function again until a limit.
+  - >-
+    Make the attacker eligible for exactly one unit (whitelist/merkle/allowance) via the protocol's setup
+    functions.
+  - Trigger the mint from the attacker contract.
+  - >-
+    Assert balanceOf(attacker) and totalSupply exceed the allowed cap, or the split units exceed the original
+    value.
+  fix: >
+    Update all claim/supply/value bookkeeping (including external gatekeepers) before calling the safe
+    mint, or add nonReentrant to every mint/claim/deposit path; use _mint where receiver checks are not
+    required.
+  protocol_types:
+  - nft
+  - gaming
+  - vault
+  - any
+  examples:
+  - pashov:solo/md/BearCave-security-review.md:0:1:C-02
+  - pashov:solo/md/Hypercerts-security-review.md:0:0:C-01
+  - code4rena:2022-01-sandclock-findings:0:3:H-04
+  - code4rena:2022-01-timeswap-findings:0:13:M-07
+  - x23:x23:1258:1:checks-effects-interactions-pattern-not-enforced-exposing-the-system-to-reentrancies
+  - x23:x23:1225:35:reentrancy-attack-to-duplicate-nft-tier-to-other-contracts
+- id: REE-03
+  name: Marketplace or escrow transfer callback re-enters the listing lifecycle
+  severity: high
+  root_cause: >
+    buy/settle/endAuction/acceptOffer/openPacket flows transfer the NFT (or pay the seller/royalty receiver)
+    before the listing, offer or burn request is marked completed. The buyer/seller/royalty receiver re-enters
+    list/cancel/relist/cancelBurn/deleteListing and changes the object the outer call is about to finalise,
+    so proceeds go to the wrong party or the same item is delivered twice.
+  preconditions:
+  - >-
+    The settlement transfers an NFT with safeTransferFrom or sends ETH to a counterparty before writing
+    the listing/offer/burn state.
+  - >-
+    Functions that mutate the same listing or item are callable during that callback (not all share one
+    lock).
+  code_signals:
+  - 'buy(): IERC721.safeTransferFrom(seller, buyer, id) then payout and delete listing'
+  - >-
+    _sendFunds(royaltyRecipient) inside nonReentrant swap() while deleteListing()/setRoyalty() lack the
+    guard
+  - 'authorizedOpenPacket(): safeTransferFrom(cards) then finalizeOpen(packet)'
+  - endAuction()/acceptOffer() transferring before cancelling the other offers
+  questions:
+  - >-
+    At the moment the item or funds leave the contract, is the listing/offer/request already marked sold,
+    cancelled or completed?
+  - >-
+    Which functions can the counterparty call from onERC721Received/receive() that touch the same listing,
+    item id or packet (relist, cancel, cancelBurn, initiateBurn, setRoyalty)?
+  - >-
+    When control returns, does the outer function re-read state or rely on values cached before the call?
+  - Are royalty and fee recipients treated as untrusted callees?
+  invariant: >
+    Each listing, offer or burn request settles exactly once, delivering one item to one buyer and the
+    proceeds to the seller recorded at settlement start.
+  false_positive_guards:
+  - >-
+    All lifecycle functions share a single nonReentrant lock, or the listing is deleted/marked filled
+    before any transfer.
+  - NFTs are moved with transferFrom (no receiver hook) and payments use pull-based withdrawals.
+  exploit_scenario: >
+    A fixed-price sale sends the NFT to the buyer with safeTransferFrom and then pays the seller. The
+    buyer's onERC721Received re-lists the same NFT, rewriting the sale record, so the outer buy() pays
+    the attacker as the "seller". In a card-pack game, the card transfer callback cancels the pending
+    open request and instantly opens the same pack again, receiving two card sets.
+  poc_recipe:
+  - Create a listing/pack owned by an attacker contract or have the attacker be buyer/royalty receiver.
+  - In the attacker's onERC721Received/receive(), call relist/cancel/initiate on the same item id.
+  - Execute the settlement call (buy/endAuction/openPacket) as the operator or attacker.
+  - >-
+    Assert the attacker ends with both the item(s) and the proceeds, or duplicate deliveries, and the
+    listing state is inconsistent.
+  fix: >
+    Mark listings/offers/requests completed before any transfer, use a single lock across all lifecycle
+    functions (including admin-ish ones a payee can reach), and prefer transferFrom plus pull payments.
+  protocol_types:
+  - marketplace
+  - nft
+  - gaming
+  - auction
+  examples:
+  - x23:x23:939:22:reentrancy-vulnerability-in-fixedsaleupgradable-contract
+  - x23:x23:823:15:possible-re-entrancy-in-auction-contract
+  - pashov:team/md/RipIt-security-review_2025-05-10.md:0:0:C-01
+  - x23:x23:740:16:re-entrancy-possible-in-certain-settings
+  - x23:x23:939:23:reorder-interactions-and-effects-for-correct-function-execution
+- id: REE-04
+  name: Hook-capable token re-enters deposit, sell or reward accounting
+  severity: high
+  root_cause: >
+    The protocol assumes ERC20 transfers do not hand over control, but the configured or user-chosen asset
+    is ERC777/ERC1363/hooked. Shares are minted before transferFrom, rewards are paid before the user's
+    liquidity or reward debt is updated, or a refund is paid before a cost/price model is updated. The
+    token hook re-enters and the nested call reads inflated shares, stale totals or a stale price.
+  preconditions:
+  - >-
+    The deposit/reward/payment token can call back into sender or receiver (tokensToSend/tokensReceived,
+    transfer hook, or a malicious token).
+  - >-
+    State that prices the operation (shares, totalSupply, usersLiquidity, rewardDebt, cost model) is updated
+    on the other side of the token transfer.
+  code_signals:
+  - _mint(shares) before token.safeTransferFrom(msg.sender, ...)
+  - _claimReward() / rewardToken.transfer() before rewardDebt / incentive totals update
+  - refund transfer to receiver_ before costModel.update()
+  - flashAction()/deposit with arbitrary ERC20 asset and no guard
+  - comments like 'tokens are standard ERC20' with no token whitelist
+  - >-
+    token receive() forwards into Core.addPoolAndSell with no reentrancy guard; sell branch refunds BNB
+    to the caller BEFORE _sellToken, and _sellToken refunds before burnLP
+  - >-
+    Core is transfer-tax-whitelisted; burnLP burns ORB out of the pair's own reserve + sync() (capped
+    at 20% per call)
+  - >-
+    extcodesize-only EOA gate bypassed by depositing inside a helper's own constructor; 'buy as remove'
+    misclassification lets a deposited helper buy GDC out of the pair via raw pair.swap
+  - >-
+    swapSellAward pays referral via raw call while swapping==true (taxed branch skipped), and _burnSellAgainstPair
+    burns the FULL nominal while only 30% is forwarded, collapsing the reserve
+  questions:
+  - >-
+    Can the asset in this market/pool be an ERC777 or other hook token (by configuration, permissionless
+    listing, or user input)?
+  - Between the token transfer and the end of the function, which accounting variables are still stale?
+  - >-
+    From a token hook, can the attacker call deposit/withdraw/claim/sell on this contract, and would they
+    be priced off stale values?
+  - >-
+    Are reward payouts and the user's reward debt/stake updated in the same order in every path (stake,
+    unstake, claim)?
+  - >-
+    Are there refund/send points before the state (reserve, balance) they depend on is finalized, reachable
+    by the recipient's receive()?
+  - >-
+    Does reentrancy ordering let the big buy run before the reserve-shrinking burns, so unwinding happens
+    against an emptied pool?
+  - >-
+    Does a mid-sell referral/reward callback run inside a window where transfer tax is disabled (swapping==true),
+    letting the callee dump tax-free?
+  - Is a constructor-time deposit able to bypass an extcodesize-based EOA check?
+  invariant: >
+    Shares/rewards issued in any nested sequence equal those issued if the same operations were executed
+    sequentially in separate transactions.
+  false_positive_guards:
+  - The token set is fixed to known non-hook tokens and cannot be changed permissionlessly.
+  - Transfers are pulled in before any accounting and all entry points share a nonReentrant guard.
+  exploit_scenario: >
+    A yield source mints shares and then pulls the ERC777 deposit. In tokensToSend the attacker calls
+    supplyTokenTo again; the nested call sees the increased share supply but not the incoming tokens,
+    mints at a stale rate, and the attacker redeems for more than deposited. In a staking contract, the
+    claim transfer hook re-enters to claim other incentives while usersLiquidity is already inflated.
+  poc_recipe:
+  - >-
+    Deploy an ERC777-like mock (or use OZ ERC777 with ERC1820 registry) as the asset, and register the
+    attacker as hook implementer.
+  - Seed the pool with honest deposits.
+  - From the hook, re-enter deposit/claim/sell once; then complete the outer call.
+  - >-
+    Assert attacker's withdrawable value or rewards exceed what a sequential execution yields (compare
+    with a control test without re-entry).
+  fix: >
+    Pull tokens before minting shares, update reward debt and totals before paying, update price/cost
+    models before refunds, and guard all entry points; or whitelist non-hook tokens.
+  protocol_types:
+  - vault
+  - staking
+  - lending
+  - insurance
+  - yield
+  examples:
+  - x23:x23:174:8:yearn-re-entrancy-attack-during-deposit
+  - x23:x23:689:6:certain-cost-models-may-be-exploited-with-callback-tokens
+  - x23:x23:390:4:potential-re-entrancy
+  - x23:x23:1173:8:reentrancy-vulnerability-allows-draining-all-funds
+  - code4rena:2022-02-concur-findings:0:31:M-21
+  - sherlock:2023-12-arcadia-judging:0:1:H-2
+  - x23:x23:908:9:possible-reentrancy-attacks
+  - defihacklabs:20260911:ORB
+  - defihacklabs:20260911:GDC
+  incidents:
+  - uid: defihacklabs:20260911:ORB
+    note: >-
+      With flash-loaned + Venus-borrowed capital, re-enter at the two unguarded refund points so the deepest
+      level buys out almost all pool ORB and the burnLP calls on the way up grind the tiny remaining ORB
+      down against the inflated WBNB reserve; a final small sell drains the WBNB; repay all legs.
+  - uid: defihacklabs:20260911:GDC
+    note: >-
+      Deploy helpers that deposit in-constructor to pass the EOA gate and wire a referral tree; a flash-loaned
+      hub buys GDC out of the pair to a helper that sells, triggering the mid-sell referral callback (swapping==true)
+      in which a second helper buys/dumps tax-free against the burn-collapsed reserve across two windows,
+      netting the WBNB backing of the burned GDC.
+- id: REE-05
+  name: Balance-delta accounting counted twice by a nested call
+  severity: high
+  root_cause: >
+    The function measures what it received as balanceOf(this) after - before around an external call (swap,
+    sale, bridge adapter) rather than tracking amounts explicitly. A re-entrant nested execution of the
+    same (or a sibling) function makes a real payment that lands inside both measurement windows, so the
+    outer call also credits it and one payment satisfies two checks or is withdrawn twice.
+  preconditions:
+  - Received or sold amounts are derived from contract balance differences across an external call.
+  - >-
+    The external call reaches attacker code (arbitrary swap target, NFT collection, adapter, token) and
+    the function is re-enterable.
+  code_signals:
+  - >-
+    uint256 before = token.balanceOf(address(this)); _executeSwaps(...); uint256 received = balanceOf(this)
+    - before;
+  - address(this).balance - ethBefore - wethBefore != amount
+  - sweep of the whole tokenTo balance to the caller after the trade
+  questions:
+  - >-
+    Which external calls happen between the 'before' and 'after' balance reads, and can any of them reach
+    attacker-controlled code?
+  - >-
+    If the same function is entered recursively, would the inner call's incoming funds also appear in
+    the outer call's delta?
+  - >-
+    Does the function send the entire contract balance (not the computed amount) to the caller at the
+    end?
+  invariant: 'Every unit of incoming value is credited to exactly one operation.
 
-  - id: REE-02
-    name: Mint receiver hook re-enters before supply or claim counters are updated
-    severity: critical
-    root_cause: >
-      An ERC721 _safeMint / ERC1155 _mint or _mintBatch calls
-      onERC721Received / onERC1155Received on the recipient before the
-      function records how much was minted or claimed (claimed[id] += n,
-      tokenValues[id] = left, totalSupply += n, counters, newShares). The
-      recipient re-enters the mint/claim/split path and passes the
-      eligibility or cap check again using the stale counters.
-    preconditions:
-      - The minting function uses a safe mint/transfer variant whose recipient can be a contract chosen by the caller.
-      - A cap, allowance, remaining value or claim counter that limits minting is written after the mint call.
-    code_signals:
-      - "_mintHoneyJar(...); claimed[bundleId] += numClaim;  (state after mint)"
-      - "_mintBatch(account, ids, amounts, \"\"); tokenValues[tokenId] = valueLeft;"
-      - "_safeMint(to, qty) inside deposit()/purchase()/claim() before share/claim bookkeeping"
-      - "ERC1155 _mint(...) then tokenMetadata[id].supply += amount"
-      - "ERC721A _safeMint in a loop with per-wallet limits checked at the top"
-    questions:
-      - Which counters gate this mint (per-user cap, per-gate maxClaimable, remaining value, max supply), and are they written before or after the safe mint call?
-      - Can the recipient be the caller's own contract (to = msg.sender or a caller-chosen address)?
-      - If the hook re-enters a different entry point (deposit -> withdraw, claim -> transfer), what state will that path read?
-      - Does an external gatekeeper/registry get updated only after the mint, so its own limits are also stale during the callback?
-    invariant: >
-      The number of tokens/units minted to any account never exceeds the
-      cap or remaining value that existed before the outermost call.
-    false_positive_guards:
-      - All accounting is written before _safeMint, or the function is nonReentrant and no unguarded sibling reads the stale counter.
-      - The mint uses _mint (no receiver check) for ERC721, so no callback occurs.
-      - The cap is enforced by a value that the nested call cannot pass (e.g. msg.value per unit required and actually paid each time).
-    exploit_scenario: >
-      A game lets eligible users claim one free NFT per gate. claim() checks
-      eligibility, calls batchMint (safeMint) and only then increments
-      claimed[bundle] and the gatekeeper's count. The attacker's
-      onERC721Received re-enters claim() until the max supply is minted for
-      free. Similarly, splitting a semi-fungible token mints fractions via
-      _mintBatch before reducing tokenValues, so re-entering split mints
-      unbounded units.
-    poc_recipe:
-      - Write an attacker contract implementing onERC721Received/onERC1155Received that calls the claim/mint/split function again until a limit.
-      - Make the attacker eligible for exactly one unit (whitelist/merkle/allowance) via the protocol's setup functions.
-      - Trigger the mint from the attacker contract.
-      - Assert balanceOf(attacker) and totalSupply exceed the allowed cap, or the split units exceed the original value.
-    fix: >
-      Update all claim/supply/value bookkeeping (including external
-      gatekeepers) before calling the safe mint, or add nonReentrant to every
-      mint/claim/deposit path; use _mint where receiver checks are not
-      required.
-    protocol_types: [nft, gaming, vault, any]
-    examples:
-      - "pashov:solo/md/BearCave-security-review.md:0:1:C-02"
-      - "pashov:solo/md/Hypercerts-security-review.md:0:0:C-01"
-      - "code4rena:2022-01-sandclock-findings:0:3:H-04"
-      - "code4rena:2022-01-timeswap-findings:0:13:M-07"
-      - "x23:x23:1258:1:checks-effects-interactions-pattern-not-enforced-exposing-the-system-to-reentrancies"
-      - "x23:x23:1225:35:reentrancy-attack-to-duplicate-nft-tier-to-other-contracts"
+    '
+  false_positive_guards:
+  - >-
+    All functions that use balance deltas share one nonReentrant lock (across diamond facets, the same
+    storage slot).
+  - Swap targets/adapters are whitelisted and cannot call back.
+  exploit_scenario: >
+    A lending NFT protocol checks a sale by requiring the contract's ETH balance to grow by the sale amount.
+    The attacker supplies a fake NFT whose safeTransferFrom re-enters sellNftToMarket for a second lien
+    that genuinely receives 10 ETH; when the outer call resumes, the same 10 ETH satisfies its check too,
+    so one payment closes two liens.
+  poc_recipe:
+  - >-
+    Deploy a malicious token/collection/swap target whose transfer or execute hook re-enters the function.
+  - Arrange for the inner call to receive real funds X and the outer call to receive nothing.
+  - >-
+    Assert both calls succeed and the attacker is credited 2X (or extracts X from other users' balances).
+  fix: >
+    Add a shared nonReentrant guard to every balance-delta function, track expected amounts explicitly,
+    and transfer only computed amounts.
+  protocol_types:
+  - dex-aggregator
+  - bridge
+  - lending
+  - nft-finance
+  examples:
+  - code4rena:2023-05-particle-findings:0:3:H-04
+  - code4rena:2022-03-lifinance-findings:0:9:M-08
+  - x23:x23:72:16:reentrancy-vulnerability-in-metaswap-swap
+- id: REE-06
+  name: Protocol callback to the caller before state is finalised
+  severity: high
+  root_cause: >
+    Uniswap-style pairs, flash-action and lending primitives call back into msg.sender (borrow/lend/pay
+    callbacks, flash action targets, manager data hooks) in the middle of the function, while reserves,
+    debt, collateral or risk checks are written afterwards. The local lock stops re-entering the same
+    function, but the callback can interact with other functions or contracts that read the not-yet-written
+    reserves or run liquidation/risk logic against the mid-flight state.
+  preconditions:
+  - >-
+    A function invokes an arbitrary callback (Callback.borrow, flashAction actionTarget, managerData receiver)
+    before writing all state.
+  - >-
+    Some reachable function (same contract under a different lock, or a sister contract) reads that state.
+  code_signals:
+  - Callback.borrow(collateral, ...); reserves.collateral += ...  (after callback)
+  - 'flashAction(): mint debt, transfer to actionTarget, then health check at the end'
+  - submitTransfer -> _processManagerData -> receiver.call(...) before risk checks
+  questions:
+  - >-
+    Which storage writes and checks come after the callback, and what can be read or exploited in the
+    meantime?
+  - >-
+    Does the lock cover only this function or pair, while other contracts (liquidator, router, auction)
+    act on the same accounts?
+  - >-
+    Can the callback start a liquidation/auction or move collateral/liabilities of the account whose risk
+    check is deferred?
+  invariant: >
+    Any state observable or actionable during the callback is identical to the state after the function
+    completes, or the action is blocked.
+  false_positive_guards:
+  - >-
+    All state is updated before the callback and only the final balance/invariant check follows (Uniswap
+    V2 swap pattern with K check).
+  - >-
+    A protocol-wide lock prevents every state-changing entry point (including liquidator contracts) during
+    the callback.
+  exploit_scenario: >
+    During a sub-account transfer, the manager data hook calls an attacker contract before risk checks.
+    The attacker starts and completes a liquidation auction on the now-insolvent account, moving its liabilities
+    to a third account without a risk check, then the original transfer passes its check and the counterparty
+    withdraws fictitious profit.
+  poc_recipe:
+  - >-
+    Implement the callback interface in an attacker contract that, when called, invokes another protocol
+    entry point (liquidate, withdraw, swap) acting on stale state.
+  - >-
+    Call the function that issues the callback with parameters that make the mid-flight state exploitable
+    (e.g. temporarily insolvent).
+  - Assert protocol solvency or reserve invariants are broken after the outer call returns.
+  fix: >
+    Move callbacks to the end after all writes (keep only the final invariant check after it), whitelist
+    hook targets, and use a protocol-wide lock shared by liquidators and auctions.
+  protocol_types:
+  - dex
+  - lending
+  - derivatives
+  - margin
+  examples:
+  - code4rena:2022-01-timeswap-findings:0:5:H-06
+  - code4rena:2022-01-timeswap-findings:0:4:H-05
+  - code4rena:2022-01-timeswap-findings:0:6:H-07
+  - sherlock:2023-12-arcadia-judging:0:1:H-2
+  - >-
+    x23:x23:1367:13:funds-can-be-drained-from-the-protocol-by-liquidating-an-account-during-an-asset-transfer
+- id: REE-07
+  name: Cross-function reentrancy into an unguarded sibling sharing state
+  severity: high
+  root_cause: >
+    Only some entry points carry nonReentrant (or a lock), or the lock is per-function/per-contract, while
+    other external functions mutate the same records. During an external call in a guarded function the
+    attacker calls an unguarded sibling (claim, cancel, challenge, createX, setX) that reads or overwrites
+    the half-updated state.
+  preconditions:
+  - A function hands over control (refund, payout, transfer) with stale state.
+  - >-
+    At least one other external function touching that state is callable during the call (no guard or
+    a different guard).
+  code_signals:
+  - nonReentrant on swap()/buy() but not on deleteListing()/cancel()/claimAccountRewards()
+  - refund of excess msg.value inside createCred()/buyShares() before credIdCounter++
+  - settlement loop deleting requests but updating lastFinalizedIndex at the end
+  - lock modifier present on some bridge functions (retrySettlement lacking it)
+  questions:
+  - >-
+    List every external function that writes or reads the state the current function leaves stale; which
+    of them are callable during the external call?
+  - Is the guard storage slot shared across all those functions (and across facets/proxies)?
+  - >-
+    Can re-entering the sibling overwrite a record (by id/counter) that the outer function will then use?
+  - >-
+    Can the sibling trigger a protocol-wide mode change (exodus, pause, challenge) because indices are
+    not yet updated?
+  invariant: >
+    No external function can observe or modify a record while another external call on that record is
+    in progress.
+  false_positive_guards:
+  - Every function touching the shared state is guarded by the same lock.
+  - >-
+    The sibling's effect is harmless with the stale state (e.g. it only reads a value that is already
+    final).
+  exploit_scenario: >
+    createCred() buys the creator's first share and refunds excess ETH before incrementing credIdCounter.
+    In the refund callback the attacker calls createCred() again with a different bonding curve, overwriting
+    the cred data under the same id; shares bought on the cheap curve are later sold on the expensive
+    one, draining the contract. In another case, a vault's reward payout during redemption lets the attacker
+    call the unguarded claimAccountRewards() with the pre-redemption share count and claim twice.
+  poc_recipe:
+  - Map shared state and identify an unguarded sibling.
+  - Attacker contract re-enters the sibling from receive()/hook during the guarded function.
+  - >-
+    Assert overwritten records, double claims, or the triggered mode, comparing against sequential execution.
+  fix: >
+    Put one shared nonReentrant on all functions that touch the state, update counters/ids before any
+    external call, and restore CEI.
+  protocol_types:
+  - any
+  - marketplace
+  - social-fi
+  - vault
+  - bridge
+  - l2
+  examples:
+  - code4rena:2024-08-phi-findings:0:5:H-06
+  - sherlock:2024-06-leveraged-vaults-judging:0:7:H-8
+  - pashov:team/md/Nume-security-review.md:0:1:C-02
+  - x23:x23:740:16:re-entrancy-possible-in-certain-settings
+  - code4rena:2023-05-maia-findings:0:17:H-18
+- id: REE-08
+  name: Cross-contract reentrancy with cached state written back
+  severity: high
+  root_cause: >
+    A function loads a global struct (or values from a sister contract) into memory, hands over control,
+    and at the end writes the memory copy back. During the callback the attacker uses a different contract
+    of the protocol (which has its own or no lock) to update the same global state; the outer function
+    then overwrites those changes with the stale copy, or acts on stale cross-contract values.
+  preconditions:
+  - Shared state lives in a common storage/contract accessed by several protocol contracts.
+  - >-
+    A function caches it in memory, performs an external call to an untrusted address, then writes the
+    cache back or makes decisions from it.
+  code_signals:
+  - OmniChainData memory data = global.getData(); ... to.call{value:}(...); global.setData(data);
+  - nonReentrant on each contract separately (different locks) over shared state
+  - functions in Packet and Pool contracts calling each other during NFT transfers
+  questions:
+  - Which memory copies of shared state are written back after an external call?
+  - Which other protocol contracts can mutate that state, and are they behind the same lock?
+  - If those changes are overwritten, which invariant (total collateral, debt, liquidity) breaks?
+  invariant: >
+    Updates made by any protocol contract during a call are never lost or contradicted by values cached
+    before the call.
+  false_positive_guards:
+  - >-
+    A single protocol-wide lock (shared storage or lock contract) covers all contracts that write the
+    state.
+  - The cached values are re-read after the external call before writing.
+  exploit_scenario: >
+    A CDS withdraw caches omniChainData, sends ETH via call to the user, and writes the cached struct
+    back at the end. In receive(), the user deposits into the borrowing contract, which updates omniChainData;
+    the outer withdraw overwrites it with the old copy, corrupting global collateral accounting and blocking
+    later withdrawals.
+  poc_recipe:
+  - Deploy the full set of interacting contracts in a fork or local test.
+  - In the attacker's receive()/hook, call a sister contract that changes the shared state.
+  - >-
+    Assert the shared state after the outer call equals the pre-callback snapshot, losing the sister contract's
+    update, and show the resulting accounting mismatch.
+  fix: >
+    Write shared state before the external call or re-read it afterwards, and use a protocol-wide reentrancy
+    lock across contracts.
+  protocol_types:
+  - stablecoin
+  - cross-chain
+  - lending
+  - nft-finance
+  - yield-aggregator
+  examples:
+  - sherlock:2024-11-autonomint-judging:0:23:H-24
+  - pashov:team/md/RipIt-security-review_2025-05-10.md:0:0:C-01
+  - x23:x23:857:12:PRL-20
+  - x23:x23:2732:4:defense-in-depth-to-avoid-reentrancy
+- id: REE-09
+  name: Authorisation or eligibility checked once, then invalidated during a callback
+  severity: high
+  root_cause: >
+    A function verifies ownership, holdings or eligibility at entry and then performs a series of external
+    calls (loop of withdrawals, mint with receiver hook, transfer hooks). During a callback the attacker
+    gives away or transfers the asset that granted the right (basket NFT, tier tokens, account health),
+    yet the remaining iterations or the final effect still execute as if the right were held.
+  preconditions:
+  - An authorisation/eligibility check precedes multiple external calls or a hook-bearing transfer.
+  - The asset backing that right can be moved by the attacker during the callback.
+  code_signals:
+  - require(_isApprovedOrOwner(msg.sender, 0)); for (...) IERC721(tokens[i]).safeTransferFrom(...)
+  - tier/whitelist checks based on balanceOf before _checkERC1155Received
+  - risk/solvency check performed only at the very end of a multi-step transfer
+  questions:
+  - Is the authorisation re-validated after each external call, or only once at entry?
+  - >-
+    Can the caller-controlled callee transfer the ownership/holding token (or worsen health) mid-execution?
+  - Does the attacker keep both the value from giving away the right and the effect it authorised?
+  invariant: 'Every effect executes only while its authorising condition holds.
 
-  - id: REE-03
-    name: Marketplace or escrow transfer callback re-enters the listing lifecycle
-    severity: high
-    root_cause: >
-      buy/settle/endAuction/acceptOffer/openPacket flows transfer the NFT (or
-      pay the seller/royalty receiver) before the listing, offer or burn
-      request is marked completed. The buyer/seller/royalty receiver re-enters
-      list/cancel/relist/cancelBurn/deleteListing and changes the object the
-      outer call is about to finalise, so proceeds go to the wrong party or
-      the same item is delivered twice.
-    preconditions:
-      - The settlement transfers an NFT with safeTransferFrom or sends ETH to a counterparty before writing the listing/offer/burn state.
-      - Functions that mutate the same listing or item are callable during that callback (not all share one lock).
-    code_signals:
-      - "buy(): IERC721.safeTransferFrom(seller, buyer, id) then payout and delete listing"
-      - "_sendFunds(royaltyRecipient) inside nonReentrant swap() while deleteListing()/setRoyalty() lack the guard"
-      - "authorizedOpenPacket(): safeTransferFrom(cards) then finalizeOpen(packet)"
-      - "endAuction()/acceptOffer() transferring before cancelling the other offers"
-    questions:
-      - At the moment the item or funds leave the contract, is the listing/offer/request already marked sold, cancelled or completed?
-      - Which functions can the counterparty call from onERC721Received/receive() that touch the same listing, item id or packet (relist, cancel, cancelBurn, initiateBurn, setRoyalty)?
-      - When control returns, does the outer function re-read state or rely on values cached before the call?
-      - Are royalty and fee recipients treated as untrusted callees?
-    invariant: >
-      Each listing, offer or burn request settles exactly once, delivering
-      one item to one buyer and the proceeds to the seller recorded at
-      settlement start.
-    false_positive_guards:
-      - All lifecycle functions share a single nonReentrant lock, or the listing is deleted/marked filled before any transfer.
-      - NFTs are moved with transferFrom (no receiver hook) and payments use pull-based withdrawals.
-    exploit_scenario: >
-      A fixed-price sale sends the NFT to the buyer with safeTransferFrom and
-      then pays the seller. The buyer's onERC721Received re-lists the same
-      NFT, rewriting the sale record, so the outer buy() pays the attacker as
-      the "seller". In a card-pack game, the card transfer callback cancels
-      the pending open request and instantly opens the same pack again,
-      receiving two card sets.
-    poc_recipe:
-      - Create a listing/pack owned by an attacker contract or have the attacker be buyer/royalty receiver.
-      - In the attacker's onERC721Received/receive(), call relist/cancel/initiate on the same item id.
-      - Execute the settlement call (buy/endAuction/openPacket) as the operator or attacker.
-      - Assert the attacker ends with both the item(s) and the proceeds, or duplicate deliveries, and the listing state is inconsistent.
-    fix: >
-      Mark listings/offers/requests completed before any transfer, use a
-      single lock across all lifecycle functions (including admin-ish ones a
-      payee can reach), and prefer transferFrom plus pull payments.
-    protocol_types: [marketplace, nft, gaming, auction]
-    examples:
-      - "x23:x23:939:22:reentrancy-vulnerability-in-fixedsaleupgradable-contract"
-      - "x23:x23:823:15:possible-re-entrancy-in-auction-contract"
-      - "pashov:team/md/RipIt-security-review_2025-05-10.md:0:0:C-01"
-      - "x23:x23:740:16:re-entrancy-possible-in-certain-settings"
-      - "x23:x23:939:23:reorder-interactions-and-effects-for-correct-function-execution"
+    '
+  false_positive_guards:
+  - The authorising asset is escrowed/locked for the duration of the call.
+  - Transfers of the authorising asset are blocked by a shared lock while the function runs.
+  exploit_scenario: >
+    A basket owner calls withdrawMultipleERC721 with the first token being an attacker contract. In its
+    transfer call, the attacker sells basket NFT id 0 by creating a vault and taking buyers' funds; the
+    loop then continues and withdraws every token from the basket, leaving buyers with an empty basket.
+  poc_recipe:
+  - Put an attacker-controlled token first in the batch, or make the attacker the hook recipient.
+  - In the callback, transfer away the authorising asset (sell, deposit into vault, move tier tokens).
+  - Assert the batch completes and the attacker holds both proceeds and the withdrawn assets.
+  fix: >
+    Re-check authorisation inside loops or lock the authorising asset; add a guard that blocks transfers
+    of it during the operation; finish all state before hooks.
+  protocol_types:
+  - nft
+  - fractionalization
+  - derivatives
+  - any
+  examples:
+  - code4rena:2022-06-nibbl-findings:0:9:M-10
+  - x23:x23:1225:35:reentrancy-attack-to-duplicate-nft-tier-to-other-contracts
+  - >-
+    x23:x23:1367:13:funds-can-be-drained-from-the-protocol-by-liquidating-an-account-during-an-asset-transfer
+- id: REE-10
+  name: Read-only reentrancy (views priced from mid-update pool state)
+  severity: high
+  root_cause: >
+    An external pool or token updates part of its state (burns LP, mints ERC1155 bonds) and then hands
+    control to the caller (native ETH transfer, ERC1155 receiver) before updating the rest (balances,
+    supply). A dependent protocol prices collateral or shares from that pool's view functions (get_virtual_price,
+    balances/totalSupply, tokenMetadata supply) and reads an inconsistent value during the callback. Reentrancy
+    checks for this are often wrongly scoped (ETH-sentinel only, not WETH) or revert on certain pools.
+  preconditions:
+  - >-
+    Pricing reads from an external or own contract that hands over control mid-update (Curve pools with
+    native ETH, Balancer vault, ERC1155 mint before supply update).
+  - The consuming function (borrow, liquidate, mint against collateral) is callable from that callback.
+  code_signals:
+  - price = totalBalancesValue() / lpToken.totalSupply() for a Curve plain pool with ETH
+  - get_virtual_price() / remove_liquidity used in oracles
+  - checkReentrancy only when tokens include 0xEeee...EEeE (misses WETH-based V2 pools)
+  - _checkReentrancyContext calling remove_liquidity(0, [0,0]) on pools that revert
+  - public mapping supply updated after _mint with ERC1155 callback
+  questions:
+  - >-
+    Which external pool views feed this price, and can that pool make an external call while its storage
+    is inconsistent?
+  - >-
+    Is there a reentrancy-lock probe (e.g. claim_admin_fees / remove_liquidity(0) / Balancer manageUserBalance)
+    on every pool type actually used, including WETH-based Curve V2 pools?
+  - Does the probe itself revert on some pools, blocking liquidations?
+  - Does this contract expose views that third parties use, while it updates them after a callback?
+  invariant: >
+    Prices consumed by state-changing functions equal the prices observed outside any callback of the
+    source pool.
+  false_positive_guards:
+  - >-
+    The pool has no native-ETH leg and no hook token, or the protocol calls a working lock probe for that
+    exact pool type before reading.
+  - The value is only used in views not consumed on-chain.
+  exploit_scenario: >
+    A protocol prices Curve ETH/stETH LP as total underlying value / LP supply. The attacker removes liquidity;
+    the pool burns LP and sends ETH first, so in receive() the supply is reduced but stETH balance is
+    not, inflating the LP price. The attacker borrows against inflated collateral or mints at the inflated
+    price.
+  poc_recipe:
+  - Fork mainnet at a block with the target pool (vm.createSelectFork).
+  - >-
+    Attacker adds liquidity, then calls remove_liquidity; in receive() call the victim function that reads
+    the price.
+  - >-
+    Log the price inside and outside the callback and assert the victim action uses the inflated value
+    (excess borrow or mint).
+  fix: >
+    Call the pool's nonreentrant lock probe for every supported pool type (and verify it does not revert),
+    or use manipulation-resistant pricing; update own public state before callbacks.
+  protocol_types:
+  - lending
+  - cdp
+  - vault
+  - oracle
+  - bonds
+  examples:
+  - code4rena:2023-07-reserve-findings:0:3:M-01
+  - sherlock:2023-06-tokemak-judging:0:4:H-5
+  - sherlock:2023-02-notional-judging:0:0:H-1
+  - sherlock:2022-11-bond-judging:0:3:M-3
+- id: REE-11
+  name: Reentrancy guard that does not actually protect
+  severity: high
+  root_cause: >
+    A guard exists but is ineffective: an ad-hoc flag reused from business state that another (privileged
+    or public) function can reset; Vyper 0.2.15/0.2.16/0.3.0 @nonreentrant compiled to no protection;
+    the modifier placed on an internal helper rather than the external entry; an initializer without the
+    initializer modifier re-entered via a token callback; or reliance on the 2300-gas stipend of transfer/send,
+    which gas repricings (EIP-1283) can break.
+  preconditions:
+  - The code relies on a guard or stipend to stop re-entry at a call that hands over control.
+  - >-
+    The guard's state can be changed, is compiled away, does not wrap the entry point, or is absent from
+    initialize().
+  code_signals:
+  - delete rageQuitTimestamp; // used as reentrancy guard  (with setRageQuit() able to reset it)
+  - '# @version 0.2.15 / 0.2.16 / 0.3.0 with @nonreentrant'
+  - nonReentrant on internal/private helper, external wrapper unguarded
+  - initialize() on clones without initializer modifier calling token.approve()
+  - comments relying on transfer()/send() 2300 gas to prevent reentry
+  questions:
+  - >-
+    What exactly is the guard variable, and which functions can write it while the guarded function is
+    executing?
+  - Which compiler and version builds this contract, and is the guard construct known-broken there?
+  - >-
+    Is the guard on the externally reachable function, or on something it calls after the dangerous external
+    call?
+  - Can initialize()/setup functions be re-entered before their one-time flag is set?
+  invariant: >
+    While a guarded function is executing, no path can re-enter any function protected by the same guard.
+  false_positive_guards:
+  - A dedicated OZ/Solady ReentrancyGuard (or transient-storage lock) wraps the external entry points.
+  - The function that could reset an ad-hoc flag is not callable by any party that can receive control.
+  exploit_scenario: >
+    rageQuit() zeroes rageQuitTimestamp as a guard and restores it at the end. A host receiving ETH during
+    rageQuit calls setRageQuit(now+1) and re-enters rageQuit, burning and withdrawing more than its share.
+    A Vyper 0.2.16 pool marked @nonreentrant is drained by plain reentrancy.
+  poc_recipe:
+  - Identify the guard mechanism and the function or condition that defeats it.
+  - >-
+    In the attacker's callback, reset/bypass the guard (call the setter, use the unguarded wrapper, re-call
+    initialize).
+  - Re-enter the target and assert the double effect (extra payout, altered critical addresses).
+  fix: >
+    Use a dedicated, standard reentrancy lock on external entry points, upgrade broken compilers, protect
+    initializers with initializer, and do not rely on gas stipends for safety.
+  protocol_types:
+  - any
+  - dao
+  - amm
+  - index
+  examples:
+  - code4rena:2023-05-party-findings:0:6:M-06
+  - pashov:solo/md/veTenet-security-review.md:0:1:C-02
+  - x23:x23:11:0:eip1283-reentrancy-via-2300-stipend-broken
+  - x23:x23:26:9:reentrancy-misplaced-guard-tokens
+  - code4rena:2021-12-defiprotocol-findings:0:4:M-04
+- id: REE-12
+  name: Reentrancy guard blocks a legitimate nested call (DoS or lost message)
+  severity: high
+  root_cause: >
+    nonReentrant is applied to a function that must be callable while another guarded function of the
+    same contract is executing: receive() that gets ETH during a guarded withdrawal, a lender hook called
+    during a guarded liquidation, a cross-chain fill handler, or a message relay. The nested call reverts;
+    if the caller swallows the failure (portal xsubmit, relayMessage marking failure), funds or messages
+    are lost and an attacker can deliberately trigger the collision.
+  preconditions:
+  - >-
+    Two code paths share one lock and one legitimately calls the other (directly or via an external contract).
+  - >-
+    Or an attacker can arrange to be executing inside the lock when a critical message/finalisation arrives.
+  code_signals:
+  - receive() external payable nonReentrant
+  - liquidate() nonReentrant -> lender.notifyLoanMatured() nonReentrant (same contract lock)
+  - markFilled() nonReentrant called by portal that ignores failures
+  - relayMessage() nonReentrant + finalizeWithdrawalTransaction setting finalized before call
+  questions:
+  - >-
+    Does any guarded function (directly or via an external protocol) call back into another function under
+    the same lock?
+  - >-
+    If that nested call reverts, does the outer caller revert too, or record the message as failed/finalised
+    (losing it)?
+  - >-
+    Can an attacker time their own guarded execution so that someone else's message is delivered inside
+    it?
+  invariant: >
+    Legitimate funds and messages delivered during a guarded operation are either processed or remain
+    retryable.
+  false_positive_guards:
+  - The nested call is to a different contract with its own lock and the shared state is safe.
+  - Failures bubble up so the whole transaction reverts and can be retried.
+  exploit_scenario: >
+    An L1 withdrawal finalisation marks the withdrawal finalized and then calls the messenger's relayMessage.
+    The attacker's own relayed message re-enters finalizeWithdrawalTransaction for the victim's withdrawal
+    while relayMessage's guard is held; the inner relay fails, the victim's withdrawal is marked finalized,
+    and the funds are lost.
+  poc_recipe:
+  - >-
+    Locate a guarded function whose execution hands control to the attacker (relayed message, token callback).
+  - From that context, trigger the victim's processing path that needs the same lock.
+  - >-
+    Assert the victim's operation is recorded as done/failed with no funds delivered and cannot be retried;
+    or that ETH sent to receive() during withdrawal reverts the whole flow.
+  fix: >
+    Remove the guard from functions that must be re-entrant (receive, hooks, handlers), keep a single
+    guard per call chain, and make failure handling retryable.
+  protocol_types:
+  - l2
+  - bridge
+  - restaking
+  - lending
+  - intent
+  examples:
+  - sherlock:2023-01-optimism-judging:0:2:H-3
+  - x23:x23:1653:11:unnecessary-reentrancy-protection-in-markfilled-function-allows-fund-theft
+  - x23:x23:1265:14:re-entrancy-modifier-misuse-causes-lost-eth
+  - x23:x23:1334:11:two-nonreentrancy-modifiers-prevent-liquidate-execution
+- id: REE-13
+  name: Callback or privileged execution window reachable by injected calls
+  severity: critical
+  root_cause: >
+    A contract grants elevated rights for the duration of an operation (flash-loan wrapper may execute
+    actions on the user's proxy; a swapper callback may pull/sends funds; a time-lock forwarder executes
+    scripts) but does not bind those rights to the specific in-progress call. Any external call made during
+    the window, or anyone at any time, can enter the privileged entry point and inject actions.
+  preconditions:
+  - >-
+    A function intended only as a callback (executeOperation, swapper callback, forward) is callable with
+    weak context checks (e.g. "is msg.sender any registered swapper").
+  - >-
+    Or permissions/approvals granted for the window are not tied to the initiating call and remain usable
+    by nested calls.
+  code_signals:
+  - verifyCallback() returning factory.isSwapper(msg.sender) only
+  - DSProxy permit given to flash-loan wrapper until recipe end; executeAction callable during recipe
+  - forward(evmScript) allowing calls back to the forwarder or lock token
+  questions:
+  - >-
+    What prevents a contract called during the window from calling the privileged/callback function itself?
+  - >-
+    Is the expected callback sender and request id stored in transient state and checked, or only a generic
+    membership check?
+  - >-
+    Can the injected call target the forwarder, its lock token, or the user's proxy with arbitrary actions?
+  invariant: >
+    Privileged callback entry points execute only the actions of the initiating request and only while
+    that request is in progress.
+  false_positive_guards:
+  - >-
+    The callback checks msg.sender == expected pool AND a stored in-progress flag/request hash set by
+    the initiator.
+  - The entire callback path is under a mutex and arbitrary targets cannot be called during it.
+  exploit_scenario: >
+    During a flash-loan recipe the wrapper is authorised on the user's DSProxy. One recipe step calls
+    a malicious token, which re-enters the wrapper's executeAction and injects a task transferring the
+    proxy's funds and approved tokens to the attacker.
+  poc_recipe:
+  - Build a recipe/swap/script that includes a call to an attacker contract.
+  - From the attacker, call the privileged callback entry with injected actions.
+  - Assert the victim's proxy/contract funds moved to the attacker.
+  fix: >
+    Mutex the entire callback path, record the expected caller and request in (transient) storage and
+    verify it, and blacklist self/lock-token as targets in forwarders.
+  protocol_types:
+  - defi-automation
+  - dex
+  - governance
+  - payments
+  examples:
+  - x23:x23:136:5:random-task-execution
+  - x23:x23:1972:6:random-task-execution-reentrancy-in-flash-loan-callback
+  - sherlock:2023-04-splits-judging:0:0:M-1
+  - x23:x23:33:10:timelock-spam-prevention-can-be-bypassed
+- id: REE-14
+  name: Attacker-supplied contract address gives the attacker control flow
+  severity: high
+  root_cause: >
+    The function calls a token, NFT collection, pool, router, bridge agent or gauge address that the caller
+    supplies (or can register permissionlessly), assuming it behaves like a standard implementation. The
+    fake contract re-enters the protocol at the worst moment, turning an otherwise "trusted token" assumption
+    into a reentrancy entry point.
+  preconditions:
+  - >-
+    An address that will be called is taken from user input or a permissionless registry (createBridgeAgent,
+    listing, pool creation).
+  - The function lacks a guard and has stale state across that call.
+  code_signals:
+  - purchase(address token, ...) calling IERC20(token).transferFrom without whitelist
+  - IERC721(collection).safeTransferFrom with collection from user input
+  - factory.create...() without access control, adding new agents/routers
+  - empty or unvalidated callbackParams/gauge addresses
+  questions:
+  - Which addresses called in this function come from arguments or permissionless registries?
+  - >-
+    Assuming that address is attacker code, at which point does it receive control and what state is stale
+    then?
+  - Is there a whitelist or registry check binding the address to a vetted implementation?
+  invariant: 'Unvetted contract addresses cannot execute code while protocol state is inconsistent.
 
-  - id: REE-04
-    name: Hook-capable token re-enters deposit, sell or reward accounting
-    severity: high
-    root_cause: >
-      The protocol assumes ERC20 transfers do not hand over control, but the
-      configured or user-chosen asset is ERC777/ERC1363/hooked. Shares are
-      minted before transferFrom, rewards are paid before the user's
-      liquidity or reward debt is updated, or a refund is paid before a
-      cost/price model is updated. The token hook re-enters and the nested
-      call reads inflated shares, stale totals or a stale price.
-    preconditions:
-      - The deposit/reward/payment token can call back into sender or receiver (tokensToSend/tokensReceived, transfer hook, or a malicious token).
-      - State that prices the operation (shares, totalSupply, usersLiquidity, rewardDebt, cost model) is updated on the other side of the token transfer.
-    code_signals:
-      - "_mint(shares) before token.safeTransferFrom(msg.sender, ...)"
-      - "_claimReward() / rewardToken.transfer() before rewardDebt / incentive totals update"
-      - "refund transfer to receiver_ before costModel.update()"
-      - "flashAction()/deposit with arbitrary ERC20 asset and no guard"
-      - "comments like 'tokens are standard ERC20' with no token whitelist"
-    questions:
-      - Can the asset in this market/pool be an ERC777 or other hook token (by configuration, permissionless listing, or user input)?
-      - Between the token transfer and the end of the function, which accounting variables are still stale?
-      - From a token hook, can the attacker call deposit/withdraw/claim/sell on this contract, and would they be priced off stale values?
-      - Are reward payouts and the user's reward debt/stake updated in the same order in every path (stake, unstake, claim)?
-    invariant: >
-      Shares/rewards issued in any nested sequence equal those issued if the
-      same operations were executed sequentially in separate transactions.
-    false_positive_guards:
-      - The token set is fixed to known non-hook tokens and cannot be changed permissionlessly.
-      - Transfers are pulled in before any accounting and all entry points share a nonReentrant guard.
-    exploit_scenario: >
-      A yield source mints shares and then pulls the ERC777 deposit. In
-      tokensToSend the attacker calls supplyTokenTo again; the nested call
-      sees the increased share supply but not the incoming tokens, mints at a
-      stale rate, and the attacker redeems for more than deposited. In a
-      staking contract, the claim transfer hook re-enters to claim other
-      incentives while usersLiquidity is already inflated.
-    poc_recipe:
-      - Deploy an ERC777-like mock (or use OZ ERC777 with ERC1820 registry) as the asset, and register the attacker as hook implementer.
-      - Seed the pool with honest deposits.
-      - From the hook, re-enter deposit/claim/sell once; then complete the outer call.
-      - Assert attacker's withdrawable value or rewards exceed what a sequential execution yields (compare with a control test without re-entry).
-    fix: >
-      Pull tokens before minting shares, update reward debt and totals before
-      paying, update price/cost models before refunds, and guard all entry
-      points; or whitelist non-hook tokens.
-    protocol_types: [vault, staking, lending, insurance, yield]
-    examples:
-      - "x23:x23:174:8:yearn-re-entrancy-attack-during-deposit"
-      - "x23:x23:689:6:certain-cost-models-may-be-exploited-with-callback-tokens"
-      - "x23:x23:390:4:potential-re-entrancy"
-      - "x23:x23:1173:8:reentrancy-vulnerability-allows-draining-all-funds"
-      - "code4rena:2022-02-concur-findings:0:31:M-21"
-      - "sherlock:2023-12-arcadia-judging:0:1:H-2"
-      - "x23:x23:908:9:possible-reentrancy-attacks"
-
-  - id: REE-05
-    name: Balance-delta accounting counted twice by a nested call
-    severity: high
-    root_cause: >
-      The function measures what it received as
-      balanceOf(this) after - before around an external call (swap, sale,
-      bridge adapter) rather than tracking amounts explicitly. A re-entrant
-      nested execution of the same (or a sibling) function makes a real
-      payment that lands inside both measurement windows, so the outer call
-      also credits it and one payment satisfies two checks or is withdrawn
-      twice.
-    preconditions:
-      - Received or sold amounts are derived from contract balance differences across an external call.
-      - The external call reaches attacker code (arbitrary swap target, NFT collection, adapter, token) and the function is re-enterable.
-    code_signals:
-      - "uint256 before = token.balanceOf(address(this)); _executeSwaps(...); uint256 received = balanceOf(this) - before;"
-      - "address(this).balance - ethBefore - wethBefore != amount"
-      - "sweep of the whole tokenTo balance to the caller after the trade"
-    questions:
-      - Which external calls happen between the 'before' and 'after' balance reads, and can any of them reach attacker-controlled code?
-      - If the same function is entered recursively, would the inner call's incoming funds also appear in the outer call's delta?
-      - Does the function send the entire contract balance (not the computed amount) to the caller at the end?
-    invariant: >
-      Every unit of incoming value is credited to exactly one operation.
-    false_positive_guards:
-      - All functions that use balance deltas share one nonReentrant lock (across diamond facets, the same storage slot).
-      - Swap targets/adapters are whitelisted and cannot call back.
-    exploit_scenario: >
-      A lending NFT protocol checks a sale by requiring the contract's ETH
-      balance to grow by the sale amount. The attacker supplies a fake NFT
-      whose safeTransferFrom re-enters sellNftToMarket for a second lien
-      that genuinely receives 10 ETH; when the outer call resumes, the same
-      10 ETH satisfies its check too, so one payment closes two liens.
-    poc_recipe:
-      - Deploy a malicious token/collection/swap target whose transfer or execute hook re-enters the function.
-      - Arrange for the inner call to receive real funds X and the outer call to receive nothing.
-      - Assert both calls succeed and the attacker is credited 2X (or extracts X from other users' balances).
-    fix: >
-      Add a shared nonReentrant guard to every balance-delta function, track
-      expected amounts explicitly, and transfer only computed amounts.
-    protocol_types: [dex-aggregator, bridge, lending, nft-finance]
-    examples:
-      - "code4rena:2023-05-particle-findings:0:3:H-04"
-      - "code4rena:2022-03-lifinance-findings:0:9:M-08"
-      - "x23:x23:72:16:reentrancy-vulnerability-in-metaswap-swap"
-
-  - id: REE-06
-    name: Protocol callback to the caller before state is finalised
-    severity: high
-    root_cause: >
-      Uniswap-style pairs, flash-action and lending primitives call back into
-      msg.sender (borrow/lend/pay callbacks, flash action targets, manager
-      data hooks) in the middle of the function, while reserves, debt,
-      collateral or risk checks are written afterwards. The local lock stops
-      re-entering the same function, but the callback can interact with
-      other functions or contracts that read the not-yet-written reserves or
-      run liquidation/risk logic against the mid-flight state.
-    preconditions:
-      - A function invokes an arbitrary callback (Callback.borrow, flashAction actionTarget, managerData receiver) before writing all state.
-      - Some reachable function (same contract under a different lock, or a sister contract) reads that state.
-    code_signals:
-      - "Callback.borrow(collateral, ...); reserves.collateral += ...  (after callback)"
-      - "flashAction(): mint debt, transfer to actionTarget, then health check at the end"
-      - "submitTransfer -> _processManagerData -> receiver.call(...) before risk checks"
-    questions:
-      - Which storage writes and checks come after the callback, and what can be read or exploited in the meantime?
-      - Does the lock cover only this function or pair, while other contracts (liquidator, router, auction) act on the same accounts?
-      - Can the callback start a liquidation/auction or move collateral/liabilities of the account whose risk check is deferred?
-    invariant: >
-      Any state observable or actionable during the callback is identical to
-      the state after the function completes, or the action is blocked.
-    false_positive_guards:
-      - All state is updated before the callback and only the final balance/invariant check follows (Uniswap V2 swap pattern with K check).
-      - A protocol-wide lock prevents every state-changing entry point (including liquidator contracts) during the callback.
-    exploit_scenario: >
-      During a sub-account transfer, the manager data hook calls an attacker
-      contract before risk checks. The attacker starts and completes a
-      liquidation auction on the now-insolvent account, moving its
-      liabilities to a third account without a risk check, then the original
-      transfer passes its check and the counterparty withdraws fictitious
-      profit.
-    poc_recipe:
-      - Implement the callback interface in an attacker contract that, when called, invokes another protocol entry point (liquidate, withdraw, swap) acting on stale state.
-      - Call the function that issues the callback with parameters that make the mid-flight state exploitable (e.g. temporarily insolvent).
-      - Assert protocol solvency or reserve invariants are broken after the outer call returns.
-    fix: >
-      Move callbacks to the end after all writes (keep only the final
-      invariant check after it), whitelist hook targets, and use a
-      protocol-wide lock shared by liquidators and auctions.
-    protocol_types: [dex, lending, derivatives, margin]
-    examples:
-      - "code4rena:2022-01-timeswap-findings:0:5:H-06"
-      - "code4rena:2022-01-timeswap-findings:0:4:H-05"
-      - "code4rena:2022-01-timeswap-findings:0:6:H-07"
-      - "sherlock:2023-12-arcadia-judging:0:1:H-2"
-      - "x23:x23:1367:13:funds-can-be-drained-from-the-protocol-by-liquidating-an-account-during-an-asset-transfer"
-
-  - id: REE-07
-    name: Cross-function reentrancy into an unguarded sibling sharing state
-    severity: high
-    root_cause: >
-      Only some entry points carry nonReentrant (or a lock), or the lock is
-      per-function/per-contract, while other external functions mutate the
-      same records. During an external call in a guarded function the
-      attacker calls an unguarded sibling (claim, cancel, challenge,
-      createX, setX) that reads or overwrites the half-updated state.
-    preconditions:
-      - A function hands over control (refund, payout, transfer) with stale state.
-      - At least one other external function touching that state is callable during the call (no guard or a different guard).
-    code_signals:
-      - "nonReentrant on swap()/buy() but not on deleteListing()/cancel()/claimAccountRewards()"
-      - "refund of excess msg.value inside createCred()/buyShares() before credIdCounter++"
-      - "settlement loop deleting requests but updating lastFinalizedIndex at the end"
-      - "lock modifier present on some bridge functions (retrySettlement lacking it)"
-    questions:
-      - List every external function that writes or reads the state the current function leaves stale; which of them are callable during the external call?
-      - Is the guard storage slot shared across all those functions (and across facets/proxies)?
-      - Can re-entering the sibling overwrite a record (by id/counter) that the outer function will then use?
-      - Can the sibling trigger a protocol-wide mode change (exodus, pause, challenge) because indices are not yet updated?
-    invariant: >
-      No external function can observe or modify a record while another
-      external call on that record is in progress.
-    false_positive_guards:
-      - Every function touching the shared state is guarded by the same lock.
-      - The sibling's effect is harmless with the stale state (e.g. it only reads a value that is already final).
-    exploit_scenario: >
-      createCred() buys the creator's first share and refunds excess ETH
-      before incrementing credIdCounter. In the refund callback the attacker
-      calls createCred() again with a different bonding curve, overwriting
-      the cred data under the same id; shares bought on the cheap curve are
-      later sold on the expensive one, draining the contract. In another
-      case, a vault's reward payout during redemption lets the attacker call
-      the unguarded claimAccountRewards() with the pre-redemption share
-      count and claim twice.
-    poc_recipe:
-      - Map shared state and identify an unguarded sibling.
-      - Attacker contract re-enters the sibling from receive()/hook during the guarded function.
-      - Assert overwritten records, double claims, or the triggered mode, comparing against sequential execution.
-    fix: >
-      Put one shared nonReentrant on all functions that touch the state,
-      update counters/ids before any external call, and restore CEI.
-    protocol_types: [any, marketplace, social-fi, vault, bridge, l2]
-    examples:
-      - "code4rena:2024-08-phi-findings:0:5:H-06"
-      - "sherlock:2024-06-leveraged-vaults-judging:0:7:H-8"
-      - "pashov:team/md/Nume-security-review.md:0:1:C-02"
-      - "x23:x23:740:16:re-entrancy-possible-in-certain-settings"
-      - "code4rena:2023-05-maia-findings:0:17:H-18"
-
-  - id: REE-08
-    name: Cross-contract reentrancy with cached state written back
-    severity: high
-    root_cause: >
-      A function loads a global struct (or values from a sister contract)
-      into memory, hands over control, and at the end writes the memory copy
-      back. During the callback the attacker uses a different contract of
-      the protocol (which has its own or no lock) to update the same global
-      state; the outer function then overwrites those changes with the stale
-      copy, or acts on stale cross-contract values.
-    preconditions:
-      - Shared state lives in a common storage/contract accessed by several protocol contracts.
-      - A function caches it in memory, performs an external call to an untrusted address, then writes the cache back or makes decisions from it.
-    code_signals:
-      - "OmniChainData memory data = global.getData(); ... to.call{value:}(...); global.setData(data);"
-      - "nonReentrant on each contract separately (different locks) over shared state"
-      - "functions in Packet and Pool contracts calling each other during NFT transfers"
-    questions:
-      - Which memory copies of shared state are written back after an external call?
-      - Which other protocol contracts can mutate that state, and are they behind the same lock?
-      - If those changes are overwritten, which invariant (total collateral, debt, liquidity) breaks?
-    invariant: >
-      Updates made by any protocol contract during a call are never lost or
-      contradicted by values cached before the call.
-    false_positive_guards:
-      - A single protocol-wide lock (shared storage or lock contract) covers all contracts that write the state.
-      - The cached values are re-read after the external call before writing.
-    exploit_scenario: >
-      A CDS withdraw caches omniChainData, sends ETH via call to the user,
-      and writes the cached struct back at the end. In receive(), the user
-      deposits into the borrowing contract, which updates omniChainData; the
-      outer withdraw overwrites it with the old copy, corrupting global
-      collateral accounting and blocking later withdrawals.
-    poc_recipe:
-      - Deploy the full set of interacting contracts in a fork or local test.
-      - In the attacker's receive()/hook, call a sister contract that changes the shared state.
-      - Assert the shared state after the outer call equals the pre-callback snapshot, losing the sister contract's update, and show the resulting accounting mismatch.
-    fix: >
-      Write shared state before the external call or re-read it afterwards,
-      and use a protocol-wide reentrancy lock across contracts.
-    protocol_types: [stablecoin, cross-chain, lending, nft-finance, yield-aggregator]
-    examples:
-      - "sherlock:2024-11-autonomint-judging:0:23:H-24"
-      - "pashov:team/md/RipIt-security-review_2025-05-10.md:0:0:C-01"
-      - "x23:x23:857:12:PRL-20"
-      - "x23:x23:2732:4:defense-in-depth-to-avoid-reentrancy"
-
-  - id: REE-09
-    name: Authorisation or eligibility checked once, then invalidated during a callback
-    severity: high
-    root_cause: >
-      A function verifies ownership, holdings or eligibility at entry and
-      then performs a series of external calls (loop of withdrawals, mint
-      with receiver hook, transfer hooks). During a callback the attacker
-      gives away or transfers the asset that granted the right (basket NFT,
-      tier tokens, account health), yet the remaining iterations or the
-      final effect still execute as if the right were held.
-    preconditions:
-      - An authorisation/eligibility check precedes multiple external calls or a hook-bearing transfer.
-      - The asset backing that right can be moved by the attacker during the callback.
-    code_signals:
-      - "require(_isApprovedOrOwner(msg.sender, 0)); for (...) IERC721(tokens[i]).safeTransferFrom(...)"
-      - "tier/whitelist checks based on balanceOf before _checkERC1155Received"
-      - "risk/solvency check performed only at the very end of a multi-step transfer"
-    questions:
-      - Is the authorisation re-validated after each external call, or only once at entry?
-      - Can the caller-controlled callee transfer the ownership/holding token (or worsen health) mid-execution?
-      - Does the attacker keep both the value from giving away the right and the effect it authorised?
-    invariant: >
-      Every effect executes only while its authorising condition holds.
-    false_positive_guards:
-      - The authorising asset is escrowed/locked for the duration of the call.
-      - Transfers of the authorising asset are blocked by a shared lock while the function runs.
-    exploit_scenario: >
-      A basket owner calls withdrawMultipleERC721 with the first token being
-      an attacker contract. In its transfer call, the attacker sells basket
-      NFT id 0 by creating a vault and taking buyers' funds; the loop then
-      continues and withdraws every token from the basket, leaving buyers
-      with an empty basket.
-    poc_recipe:
-      - Put an attacker-controlled token first in the batch, or make the attacker the hook recipient.
-      - In the callback, transfer away the authorising asset (sell, deposit into vault, move tier tokens).
-      - Assert the batch completes and the attacker holds both proceeds and the withdrawn assets.
-    fix: >
-      Re-check authorisation inside loops or lock the authorising asset; add a
-      guard that blocks transfers of it during the operation; finish all
-      state before hooks.
-    protocol_types: [nft, fractionalization, derivatives, any]
-    examples:
-      - "code4rena:2022-06-nibbl-findings:0:9:M-10"
-      - "x23:x23:1225:35:reentrancy-attack-to-duplicate-nft-tier-to-other-contracts"
-      - "x23:x23:1367:13:funds-can-be-drained-from-the-protocol-by-liquidating-an-account-during-an-asset-transfer"
-
-  - id: REE-10
-    name: Read-only reentrancy (views priced from mid-update pool state)
-    severity: high
-    root_cause: >
-      An external pool or token updates part of its state (burns LP, mints
-      ERC1155 bonds) and then hands control to the caller (native ETH
-      transfer, ERC1155 receiver) before updating the rest (balances,
-      supply). A dependent protocol prices collateral or shares from that
-      pool's view functions (get_virtual_price, balances/totalSupply,
-      tokenMetadata supply) and reads an inconsistent value during the
-      callback. Reentrancy checks for this are often wrongly scoped
-      (ETH-sentinel only, not WETH) or revert on certain pools.
-    preconditions:
-      - Pricing reads from an external or own contract that hands over control mid-update (Curve pools with native ETH, Balancer vault, ERC1155 mint before supply update).
-      - The consuming function (borrow, liquidate, mint against collateral) is callable from that callback.
-    code_signals:
-      - "price = totalBalancesValue() / lpToken.totalSupply() for a Curve plain pool with ETH"
-      - "get_virtual_price() / remove_liquidity used in oracles"
-      - "checkReentrancy only when tokens include 0xEeee...EEeE (misses WETH-based V2 pools)"
-      - "_checkReentrancyContext calling remove_liquidity(0, [0,0]) on pools that revert"
-      - "public mapping supply updated after _mint with ERC1155 callback"
-    questions:
-      - Which external pool views feed this price, and can that pool make an external call while its storage is inconsistent?
-      - Is there a reentrancy-lock probe (e.g. claim_admin_fees / remove_liquidity(0) / Balancer manageUserBalance) on every pool type actually used, including WETH-based Curve V2 pools?
-      - Does the probe itself revert on some pools, blocking liquidations?
-      - Does this contract expose views that third parties use, while it updates them after a callback?
-    invariant: >
-      Prices consumed by state-changing functions equal the prices observed
-      outside any callback of the source pool.
-    false_positive_guards:
-      - The pool has no native-ETH leg and no hook token, or the protocol calls a working lock probe for that exact pool type before reading.
-      - The value is only used in views not consumed on-chain.
-    exploit_scenario: >
-      A protocol prices Curve ETH/stETH LP as total underlying value / LP
-      supply. The attacker removes liquidity; the pool burns LP and sends ETH
-      first, so in receive() the supply is reduced but stETH balance is not,
-      inflating the LP price. The attacker borrows against inflated
-      collateral or mints at the inflated price.
-    poc_recipe:
-      - Fork mainnet at a block with the target pool (vm.createSelectFork).
-      - Attacker adds liquidity, then calls remove_liquidity; in receive() call the victim function that reads the price.
-      - Log the price inside and outside the callback and assert the victim action uses the inflated value (excess borrow or mint).
-    fix: >
-      Call the pool's nonreentrant lock probe for every supported pool type
-      (and verify it does not revert), or use manipulation-resistant pricing;
-      update own public state before callbacks.
-    protocol_types: [lending, cdp, vault, oracle, bonds]
-    examples:
-      - "code4rena:2023-07-reserve-findings:0:3:M-01"
-      - "sherlock:2023-06-tokemak-judging:0:4:H-5"
-      - "sherlock:2023-02-notional-judging:0:0:H-1"
-      - "sherlock:2022-11-bond-judging:0:3:M-3"
-
-  - id: REE-11
-    name: Reentrancy guard that does not actually protect
-    severity: high
-    root_cause: >
-      A guard exists but is ineffective: an ad-hoc flag reused from business
-      state that another (privileged or public) function can reset; Vyper
-      0.2.15/0.2.16/0.3.0 @nonreentrant compiled to no protection; the
-      modifier placed on an internal helper rather than the external entry;
-      an initializer without the initializer modifier re-entered via a token
-      callback; or reliance on the 2300-gas stipend of transfer/send, which
-      gas repricings (EIP-1283) can break.
-    preconditions:
-      - The code relies on a guard or stipend to stop re-entry at a call that hands over control.
-      - The guard's state can be changed, is compiled away, does not wrap the entry point, or is absent from initialize().
-    code_signals:
-      - "delete rageQuitTimestamp; // used as reentrancy guard  (with setRageQuit() able to reset it)"
-      - "# @version 0.2.15 / 0.2.16 / 0.3.0 with @nonreentrant"
-      - "nonReentrant on internal/private helper, external wrapper unguarded"
-      - "initialize() on clones without initializer modifier calling token.approve()"
-      - "comments relying on transfer()/send() 2300 gas to prevent reentry"
-    questions:
-      - What exactly is the guard variable, and which functions can write it while the guarded function is executing?
-      - Which compiler and version builds this contract, and is the guard construct known-broken there?
-      - Is the guard on the externally reachable function, or on something it calls after the dangerous external call?
-      - Can initialize()/setup functions be re-entered before their one-time flag is set?
-    invariant: >
-      While a guarded function is executing, no path can re-enter any
-      function protected by the same guard.
-    false_positive_guards:
-      - A dedicated OZ/Solady ReentrancyGuard (or transient-storage lock) wraps the external entry points.
-      - The function that could reset an ad-hoc flag is not callable by any party that can receive control.
-    exploit_scenario: >
-      rageQuit() zeroes rageQuitTimestamp as a guard and restores it at the
-      end. A host receiving ETH during rageQuit calls setRageQuit(now+1) and
-      re-enters rageQuit, burning and withdrawing more than its share. A Vyper
-      0.2.16 pool marked @nonreentrant is drained by plain reentrancy.
-    poc_recipe:
-      - Identify the guard mechanism and the function or condition that defeats it.
-      - In the attacker's callback, reset/bypass the guard (call the setter, use the unguarded wrapper, re-call initialize).
-      - Re-enter the target and assert the double effect (extra payout, altered critical addresses).
-    fix: >
-      Use a dedicated, standard reentrancy lock on external entry points,
-      upgrade broken compilers, protect initializers with initializer, and do
-      not rely on gas stipends for safety.
-    protocol_types: [any, dao, amm, index]
-    examples:
-      - "code4rena:2023-05-party-findings:0:6:M-06"
-      - "pashov:solo/md/veTenet-security-review.md:0:1:C-02"
-      - "x23:x23:11:0:eip1283-reentrancy-via-2300-stipend-broken"
-      - "x23:x23:26:9:reentrancy-misplaced-guard-tokens"
-      - "code4rena:2021-12-defiprotocol-findings:0:4:M-04"
-
-  - id: REE-12
-    name: Reentrancy guard blocks a legitimate nested call (DoS or lost message)
-    severity: high
-    root_cause: >
-      nonReentrant is applied to a function that must be callable while
-      another guarded function of the same contract is executing: receive()
-      that gets ETH during a guarded withdrawal, a lender hook called during
-      a guarded liquidation, a cross-chain fill handler, or a message relay.
-      The nested call reverts; if the caller swallows the failure (portal
-      xsubmit, relayMessage marking failure), funds or messages are lost and
-      an attacker can deliberately trigger the collision.
-    preconditions:
-      - Two code paths share one lock and one legitimately calls the other (directly or via an external contract).
-      - Or an attacker can arrange to be executing inside the lock when a critical message/finalisation arrives.
-    code_signals:
-      - "receive() external payable nonReentrant"
-      - "liquidate() nonReentrant -> lender.notifyLoanMatured() nonReentrant (same contract lock)"
-      - "markFilled() nonReentrant called by portal that ignores failures"
-      - "relayMessage() nonReentrant + finalizeWithdrawalTransaction setting finalized before call"
-    questions:
-      - Does any guarded function (directly or via an external protocol) call back into another function under the same lock?
-      - If that nested call reverts, does the outer caller revert too, or record the message as failed/finalised (losing it)?
-      - Can an attacker time their own guarded execution so that someone else's message is delivered inside it?
-    invariant: >
-      Legitimate funds and messages delivered during a guarded operation are
-      either processed or remain retryable.
-    false_positive_guards:
-      - The nested call is to a different contract with its own lock and the shared state is safe.
-      - Failures bubble up so the whole transaction reverts and can be retried.
-    exploit_scenario: >
-      An L1 withdrawal finalisation marks the withdrawal finalized and then
-      calls the messenger's relayMessage. The attacker's own relayed message
-      re-enters finalizeWithdrawalTransaction for the victim's withdrawal
-      while relayMessage's guard is held; the inner relay fails, the
-      victim's withdrawal is marked finalized, and the funds are lost.
-    poc_recipe:
-      - Locate a guarded function whose execution hands control to the attacker (relayed message, token callback).
-      - From that context, trigger the victim's processing path that needs the same lock.
-      - Assert the victim's operation is recorded as done/failed with no funds delivered and cannot be retried; or that ETH sent to receive() during withdrawal reverts the whole flow.
-    fix: >
-      Remove the guard from functions that must be re-entrant (receive,
-      hooks, handlers), keep a single guard per call chain, and make failure
-      handling retryable.
-    protocol_types: [l2, bridge, restaking, lending, intent]
-    examples:
-      - "sherlock:2023-01-optimism-judging:0:2:H-3"
-      - "x23:x23:1653:11:unnecessary-reentrancy-protection-in-markfilled-function-allows-fund-theft"
-      - "x23:x23:1265:14:re-entrancy-modifier-misuse-causes-lost-eth"
-      - "x23:x23:1334:11:two-nonreentrancy-modifiers-prevent-liquidate-execution"
-
-  - id: REE-13
-    name: Callback or privileged execution window reachable by injected calls
-    severity: critical
-    root_cause: >
-      A contract grants elevated rights for the duration of an operation
-      (flash-loan wrapper may execute actions on the user's proxy; a swapper
-      callback may pull/sends funds; a time-lock forwarder executes scripts)
-      but does not bind those rights to the specific in-progress call. Any
-      external call made during the window, or anyone at any time, can enter
-      the privileged entry point and inject actions.
-    preconditions:
-      - A function intended only as a callback (executeOperation, swapper callback, forward) is callable with weak context checks (e.g. "is msg.sender any registered swapper").
-      - Or permissions/approvals granted for the window are not tied to the initiating call and remain usable by nested calls.
-    code_signals:
-      - "verifyCallback() returning factory.isSwapper(msg.sender) only"
-      - "DSProxy permit given to flash-loan wrapper until recipe end; executeAction callable during recipe"
-      - "forward(evmScript) allowing calls back to the forwarder or lock token"
-    questions:
-      - What prevents a contract called during the window from calling the privileged/callback function itself?
-      - Is the expected callback sender and request id stored in transient state and checked, or only a generic membership check?
-      - Can the injected call target the forwarder, its lock token, or the user's proxy with arbitrary actions?
-    invariant: >
-      Privileged callback entry points execute only the actions of the
-      initiating request and only while that request is in progress.
-    false_positive_guards:
-      - The callback checks msg.sender == expected pool AND a stored in-progress flag/request hash set by the initiator.
-      - The entire callback path is under a mutex and arbitrary targets cannot be called during it.
-    exploit_scenario: >
-      During a flash-loan recipe the wrapper is authorised on the user's
-      DSProxy. One recipe step calls a malicious token, which re-enters the
-      wrapper's executeAction and injects a task transferring the proxy's
-      funds and approved tokens to the attacker.
-    poc_recipe:
-      - Build a recipe/swap/script that includes a call to an attacker contract.
-      - From the attacker, call the privileged callback entry with injected actions.
-      - Assert the victim's proxy/contract funds moved to the attacker.
-    fix: >
-      Mutex the entire callback path, record the expected caller and request
-      in (transient) storage and verify it, and blacklist self/lock-token as
-      targets in forwarders.
-    protocol_types: [defi-automation, dex, governance, payments]
-    examples:
-      - "x23:x23:136:5:random-task-execution"
-      - "x23:x23:1972:6:random-task-execution-reentrancy-in-flash-loan-callback"
-      - "sherlock:2023-04-splits-judging:0:0:M-1"
-      - "x23:x23:33:10:timelock-spam-prevention-can-be-bypassed"
-
-  - id: REE-14
-    name: Attacker-supplied contract address gives the attacker control flow
-    severity: high
-    root_cause: >
-      The function calls a token, NFT collection, pool, router, bridge agent
-      or gauge address that the caller supplies (or can register
-      permissionlessly), assuming it behaves like a standard implementation.
-      The fake contract re-enters the protocol at the worst moment, turning
-      an otherwise "trusted token" assumption into a reentrancy entry point.
-    preconditions:
-      - An address that will be called is taken from user input or a permissionless registry (createBridgeAgent, listing, pool creation).
-      - The function lacks a guard and has stale state across that call.
-    code_signals:
-      - "purchase(address token, ...) calling IERC20(token).transferFrom without whitelist"
-      - "IERC721(collection).safeTransferFrom with collection from user input"
-      - "factory.create...() without access control, adding new agents/routers"
-      - "empty or unvalidated callbackParams/gauge addresses"
-    questions:
-      - Which addresses called in this function come from arguments or permissionless registries?
-      - Assuming that address is attacker code, at which point does it receive control and what state is stale then?
-      - Is there a whitelist or registry check binding the address to a vetted implementation?
-    invariant: >
-      Unvetted contract addresses cannot execute code while protocol state is
-      inconsistent.
-    false_positive_guards:
-      - Addresses are checked against an admin-managed whitelist or factory registry of known-good implementations.
-      - The call happens after all state updates and under a guard.
-    exploit_scenario: >
-      A bridge factory lets anyone create a root bridge agent with
-      attacker-supplied routers. The attacker's router re-enters
-      retrySettlement(), which has no lock, and replays the same settlement
-      repeatedly, minting/releasing assets each time.
-    poc_recipe:
-      - Deploy a malicious token/collection/router implementing the expected interface with re-entry in the called function.
-      - Register or pass it to the target function.
-      - Assert duplicated effects or theft compared to an honest implementation.
-    fix: >
-      Whitelist callees, add access control to registries, and guard
-      functions that call user-supplied addresses.
-    protocol_types: [bridge, dex, nft-finance, alm, any]
-    examples:
-      - "code4rena:2023-05-maia-findings:0:17:H-18"
-      - "x23:x23:87:9:unsafe-external-call-in-purchaseyfl"
-      - "x23:x23:1085:22:if-operatorflag-false-attacker-can-steal-all-nfts-within-the-contract"
-      - "code4rena:2023-05-particle-findings:0:3:H-04"
-      - "code4rena:2021-12-defiprotocol-findings:0:4:M-04"
+    '
+  false_positive_guards:
+  - >-
+    Addresses are checked against an admin-managed whitelist or factory registry of known-good implementations.
+  - The call happens after all state updates and under a guard.
+  exploit_scenario: >
+    A bridge factory lets anyone create a root bridge agent with attacker-supplied routers. The attacker's
+    router re-enters retrySettlement(), which has no lock, and replays the same settlement repeatedly,
+    minting/releasing assets each time.
+  poc_recipe:
+  - >-
+    Deploy a malicious token/collection/router implementing the expected interface with re-entry in the
+    called function.
+  - Register or pass it to the target function.
+  - Assert duplicated effects or theft compared to an honest implementation.
+  fix: >
+    Whitelist callees, add access control to registries, and guard functions that call user-supplied addresses.
+  protocol_types:
+  - bridge
+  - dex
+  - nft-finance
+  - alm
+  - any
+  examples:
+  - code4rena:2023-05-maia-findings:0:17:H-18
+  - x23:x23:87:9:unsafe-external-call-in-purchaseyfl
+  - x23:x23:1085:22:if-operatorflag-false-attacker-can-steal-all-nfts-within-the-contract
+  - code4rena:2023-05-particle-findings:0:3:H-04
+  - code4rena:2021-12-defiprotocol-findings:0:4:M-04
