@@ -16,18 +16,32 @@ def _stem(path: str) -> str:
     return path.rsplit("/", 1)[-1].removesuffix(".sol")
 
 
+# Folders whose contracts are test scaffolding, never audit scope.
+NON_SCOPE_DIRS = {"mocks", "mock", "test", "tests"}
+
+
 def entry_points(audit_dir: Path, scope_prefixes: tuple[str, ...] = ()) -> dict[str, set[str]]:
-    """Entry point -> names of the contracts whose code can implement it."""
+    """
+    Entry point -> names of the contracts whose code can implement it.
+    Functions inherited unchanged from a dependency (OpenZeppelin, solady:
+    "transferOwnership (from Ownable)" where Ownable is not a project
+    contract) are not project code and are left out.
+    """
     data = json.loads((audit_dir / "audit-map.json").read_text())
+    project = {contract["name"] for contract in data["contracts"]}
     points: dict[str, set[str]] = {}
     for contract in data["contracts"]:
         if contract["kind"] == "interface" or contract["abstract"]:
             continue
         if scope_prefixes and not contract["path"].startswith(scope_prefixes):
             continue
+        if NON_SCOPE_DIRS & set(contract["path"].split("/")[:-1]):
+            continue
         implementers = {contract["name"], _stem(contract["path"]), *contract.get("bases", [])}
         for name in contract.get("entry_points", []):
-            function = name.split(" (from ")[0]
+            function, _, base = name.partition(" (from ")
+            if base and base.rstrip(")") not in project:
+                continue
             points[f"{contract['path']}:{function}"] = implementers
     return points
 
