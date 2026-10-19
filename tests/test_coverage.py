@@ -1,6 +1,6 @@
 import json
 
-from src.audit.coverage import ledger, render
+from scsi.audit.coverage import ledger, render
 
 
 def test_ledger_credits_inherited_and_library_implementations(tmp_path):

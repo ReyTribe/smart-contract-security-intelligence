@@ -2,8 +2,8 @@ import json
 
 import yaml
 
-from src.knowledge import dossier, heuristics
-from src.knowledge.store import connect
+from scsi.knowledge import dossier, heuristics
+from scsi.knowledge.store import connect
 
 
 VARIANT = {
@@ -52,7 +52,7 @@ def test_exploit_uids_count_as_examples(tmp_path, monkeypatch):
 
 
 def test_apply_proposals_sharpens_variant_idempotently(tmp_path, monkeypatch):
-    from src.knowledge import proposals
+    from scsi.knowledge import proposals
 
     _write(tmp_path, monkeypatch, _family())
     proposal = tmp_path / "proposals" / "exploits-00.yaml"
@@ -92,7 +92,7 @@ def test_validator_catches_schema_and_evidence_problems(tmp_path, monkeypatch):
 
 def test_dossier_includes_cluster_findings_and_tagged_outsiders(monkeypatch, tmp_path):
     conn = connect()
-    from src.knowledge.cluster import SCHEMA
+    from scsi.knowledge.cluster import SCHEMA
     conn.executescript(SCHEMA)
     doc = conn.execute("INSERT INTO documents (source, external_id, url, content_hash, raw_path, fetched_at) "
                        "VALUES ('code4rena', 'd', 'u', 'h', 'p', 'now')").lastrowid

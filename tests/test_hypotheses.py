@@ -1,6 +1,6 @@
 import json
 
-from src.audit.hypotheses import build_report, load_hypotheses, merge
+from scsi.audit.hypotheses import build_report, load_hypotheses, merge
 
 
 def _h(id, family, title, location, severity="high", confidence="medium"):
@@ -33,7 +33,7 @@ def test_merge_keeps_most_severe_copy_and_records_others():
         _h("V1", "vault-share-accounting", "Reentrancy in withdraw() drains the vault", "src/Vault.sol:42"),
         _h("O1", "oracle", "Stale price accepted", "src/Oracle.sol:10"),
     ]
-    from src.audit.hypotheses import Hypothesis, HYPOTHESIS_FIELDS
+    from scsi.audit.hypotheses import Hypothesis, HYPOTHESIS_FIELDS
     merged = merge([Hypothesis(**{k: h[k] for k in HYPOTHESIS_FIELDS}) for h in hypotheses])
     assert [h.id for h in merged] == ["V1", "O1"]
     assert merged[0].also_found_by == ["reentrancy/R1"]
@@ -68,9 +68,9 @@ def test_unknown_ids_in_verdicts_are_reported(tmp_path):
 
 
 def test_groundtruth_permalinks_and_scoring():
-    from src.audit.evaluate import groundtruth, score
-    from src.audit.hypotheses import Hypothesis, HYPOTHESIS_FIELDS
-    from src.knowledge.store import connect
+    from scsi.audit.evaluate import groundtruth, score
+    from scsi.audit.hypotheses import Hypothesis, HYPOTHESIS_FIELDS
+    from scsi.knowledge.store import connect
 
     conn = connect()
     doc = conn.execute("INSERT INTO documents (source, external_id, url, content_hash, raw_path, fetched_at) "
@@ -94,7 +94,7 @@ def test_groundtruth_permalinks_and_scoring():
 
 
 def test_merge_uses_description_overlap_at_the_same_lines():
-    from src.audit.hypotheses import Hypothesis, HYPOTHESIS_FIELDS
+    from scsi.audit.hypotheses import Hypothesis, HYPOTHESIS_FIELDS
 
     def make(id, title, description, location):
         item = {**_h(id, "f", title, location), "description": description}

@@ -25,7 +25,7 @@ auditor (/scsi-audit skill)
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,ml]"
-python -m src.cli.main kb sync          # fetch/refresh the knowledge bank
+scsi kb sync          # fetch/refresh the knowledge bank
 ```
 
 Requires Foundry (`forge`) for recon and proofs of concept.
@@ -33,10 +33,10 @@ Requires Foundry (`forge`) for recon and proofs of concept.
 ## Knowledge bank
 
 ```bash
-python -m src.cli.main kb stats
-python -m src.cli.main kb search "first depositor donation" --category vault-yield --severity high
-python -m src.cli.main kb heuristics list oracle
-python -m src.cli.main kb heuristics show VLT-01
+scsi kb stats
+scsi kb search "first depositor donation" --category vault-yield --severity high
+scsi kb heuristics list oracle
+scsi kb heuristics show VLT-01
 ```
 
 Rebuilding the distilled layer: `kb dedup`, `kb cluster`, `kb dossier <family>`,
@@ -56,7 +56,7 @@ candidates into variants (`proposals/curation-log.md`). Current state: 31 famili
 ## Web app
 
 ```bash
-uvicorn src.web.api:app --port 8000          # API (knowledge bank, targets, jobs)
+uvicorn scsi.web.api:app --port 8000          # API (knowledge bank, targets, jobs)
 cd frontend && npm install && npm run dev    # UI at http://localhost:3000
 ```
 
@@ -65,7 +65,7 @@ New audit accepts a GitHub URL (+ branch/commit), a deployed address + chain
 proxies are followed), or a zip. Targets are made forge-buildable automatically.
 Audits run headless Claude Code (`claude -p "/scsi-audit ..."`) with a restricted
 tool allow-list, so the machine must have Claude Code installed and logged in.
-CLI equivalent: `python -m src.cli.main audit fetch <url|0x…|file.zip> [--chain …]`.
+CLI equivalent: `scsi audit fetch <url|0x…|file.zip> [--chain …]`.
 
 ## Auditing
 

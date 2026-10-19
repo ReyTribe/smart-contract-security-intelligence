@@ -2,9 +2,9 @@ import json
 
 import numpy as np
 
-from src.knowledge import cluster as clustering
-from src.knowledge.cluster import embedding_text, latest_run
-from src.knowledge.store import connect
+from scsi.knowledge import cluster as clustering
+from scsi.knowledge.cluster import embedding_text, latest_run
+from scsi.knowledge.store import connect
 
 
 def test_embedding_text_drops_code_links_and_urls():

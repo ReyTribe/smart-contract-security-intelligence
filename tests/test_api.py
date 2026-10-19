@@ -5,8 +5,8 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 
-from src.targets import ingest
-from src.web import api, jobs
+from scsi.targets import ingest
+from scsi.web import api, jobs
 
 
 @pytest.fixture
@@ -61,3 +61,11 @@ def test_upload_then_recon(client):
     target = client.get(f"/api/targets/{target_id}").json()
     assert target["audit"]["recon"] and target["audit_map"]["contracts"][0]["name"] == "Vault"
     assert client.get(f"/api/targets/{target_id}/results").json()["hypotheses"] == []
+
+
+def test_evaluations_list_and_detail(client):
+    items = client.get("/api/evaluations").json()
+    assert items and {"slug", "found_any", "official_total"} <= set(items[0])
+    detail = client.get(f"/api/evaluations/{items[0]['slug']}").json()
+    assert detail["notes_markdown"].startswith("## ") and detail["report_markdown"]
+    assert client.get("/api/evaluations/nope").status_code == 404

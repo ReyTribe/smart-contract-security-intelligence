@@ -1,21 +1,21 @@
 import json
 from pathlib import Path
 
-from src.knowledge import query
-from src.knowledge.markdown import (
+from scsi.knowledge import query
+from scsi.knowledge.markdown import (
     parse_bracket_findings,
     parse_c4_findings,
     parse_report_meta,
     parse_sherlock_findings,
 )
-from src.knowledge.sources.base import DocRef, ParsedDocument
-from src.knowledge.sources.checklists import CyfrinChecklistSource
-from src.knowledge.sources.contests import Code4renaSource
-from src.knowledge.sources.incidents import DeFiHackLabsSource
-from src.knowledge.sources.markdown_repos import PashovSource
-from src.knowledge.store import connect
-from src.knowledge.sync import parse_source, rebuild_search_index, SyncStats
-from src.knowledge.taxonomy import infer_categories, normalize_severity, tag_text
+from scsi.knowledge.sources.base import DocRef, ParsedDocument
+from scsi.knowledge.sources.checklists import CyfrinChecklistSource
+from scsi.knowledge.sources.contests import Code4renaSource
+from scsi.knowledge.sources.incidents import DeFiHackLabsSource
+from scsi.knowledge.sources.markdown_repos import PashovSource
+from scsi.knowledge.store import connect
+from scsi.knowledge.sync import parse_source, rebuild_search_index, SyncStats
+from scsi.knowledge.taxonomy import infer_categories, normalize_severity, tag_text
 
 
 FENCE = "```"
@@ -277,7 +277,7 @@ def test_offline_parse_store_and_search(tmp_path):
 
 
 def test_x23_groups_by_report_and_skips_directly_ingested_firms():
-    from src.knowledge.sources.x23 import SEPARATOR, X23Source
+    from scsi.knowledge.sources.x23 import SEPARATOR, X23Source
 
     reports = [
         {"report_id": "oz-1", "source_pdf_uri": "gs://0x23-audits/audits-data/openzeppelin/a.pdf",
@@ -328,7 +328,7 @@ The fee splitter does not update balances.
 
 
 def test_search_and_show_exclude_holdout_contests(tmp_path, monkeypatch):
-    from src.knowledge import dossier
+    from scsi.knowledge import dossier
     holdout = tmp_path / "holdout.json"
     holdout.write_text(json.dumps({"documents": [{"source": "pashov", "external_id": "team/md/Vaulty-security-review.md"}]}))
     monkeypatch.setattr(dossier, "HOLDOUT", holdout)
@@ -346,7 +346,7 @@ def test_search_and_show_exclude_holdout_contests(tmp_path, monkeypatch):
 
 
 def test_pdf_text_becomes_parseable_findings():
-    from src.knowledge.sources.markdown_repos import pdf_text_to_markdown
+    from scsi.knowledge.sources.markdown_repos import pdf_text_to_markdown
     text = """3 . About Vaulty
 Vaulty is a vault.
 6 . Findings Summary

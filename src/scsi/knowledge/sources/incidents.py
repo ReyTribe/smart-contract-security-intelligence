@@ -1,0 +1,72 @@
+"""
+DeFiHackLabs (Apache-2.0): real exploits with runnable Foundry PoCs.
+
+Entries look like:
+
+    ### 20261015 KolanHook - <root cause narrative>
+    ### Lost: 1.27 ETH ...
+    forge test --contracts src/test/2026-10/KolanHook_exp.sol ...
+"""
+
+import re
+
+from scsi.knowledge.http import Http, blob_url, raw_url
+from scsi.knowledge.sources.base import DocRef, ParsedDocument
+from scsi.knowledge.taxonomy import tag_text
+
+
+REPO = "SunWeb3Sec/DeFiHackLabs"
+BRANCH = "main"
+ENTRY_RE = re.compile(r"^###\s+(20\d{6})\s+(.+?)\s*$", re.MULTILINE)
+LOST_RE = re.compile(r"^#{3,4}\s+Lost:\s*(.+?)\s*$", re.MULTILINE)
+POC_RE = re.compile(r"--contracts\s+\.?/?(\S+?\.sol)")
+LINK_RE = re.compile(r"https?://\S+")
+
+
+class DeFiHackLabsSource:
+    name = "defihacklabs"
+    licence = "Apache-2.0"
+    version = "1"
+
+    def discover(self, http: Http):
+        paths = ["README.md"] + [f"past/{year}/README.md" for year in range(2017, 2031)]
+        tree = {item["path"]: item.get("sha") for item in http.github_tree(REPO, BRANCH)}
+        for path in paths:
+            if path in tree:
+                yield DocRef(
+                    external_id=path,
+                    fetch_url=raw_url(REPO, BRANCH, path),
+                    url=blob_url(REPO, BRANCH, path),
+                    title=path,
+                    version=tree[path],
+                )
+
+    def fetch(self, http: Http, ref: DocRef) -> str | None:
+        return http.text(ref.fetch_url)
+
+    def parse(self, ref: DocRef, content: str) -> ParsedDocument:
+        matches = list(ENTRY_RE.finditer(content))
+        exploits = []
+
+        for index, match in enumerate(matches):
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(content)
+            block = content[match.start(): end].strip()
+            date, heading = match.groups()
+            name, _, root_cause = heading.partition(" - ")
+            lost = LOST_RE.search(block)
+            poc = POC_RE.search(block)
+            poc_path = poc.group(1) if poc else None
+
+            exploits.append({
+                "uid": f"defihacklabs:{date}:{name.strip()}",
+                "incident_date": f"{date[:4]}-{date[4:6]}-{date[6:]}",
+                "name": name.strip(),
+                "root_cause": root_cause.strip() or None,
+                "loss": lost.group(1) if lost else None,
+                "poc_path": poc_path,
+                "poc_url": blob_url(REPO, BRANCH, poc_path) if poc_path else None,
+                "body": block,
+                "tags": tag_text(root_cause, block),
+            })
+
+        return ParsedDocument(exploits=exploits)

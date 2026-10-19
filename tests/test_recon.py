@@ -2,8 +2,8 @@ import shutil
 
 import pytest
 
-from src.audit.recon import recon, to_json, to_markdown
-from src.config import PROJECT_ROOT
+from scsi.audit.recon import recon, to_json, to_markdown
+from scsi.config import PROJECT_ROOT
 
 
 def _project(tmp_path):

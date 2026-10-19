@@ -12,7 +12,7 @@ deterministic commands; never hand-write the report.
 All commands run from the SCSI repo root:
 `/Users/ifureemmanueludo/Downloads/engineering excel /smart_contract_security_intelligence_v0`
 (quote the path; it contains a space). Python is `.venv/bin/python`. Below,
-`SCSI` means `.venv/bin/python -m src.cli.main`.
+`SCSI` means `.venv/bin/scsi`.
 
 ## Inputs
 
@@ -89,7 +89,7 @@ Launch all hunters in one message (parallel Agent calls), each with this
 prompt (fill the placeholders):
 
 > You are the **{FAMILY}** specialist in an automated smart-contract audit.
-> Repo root (for commands): `{SCSI_ROOT}`; run `.venv/bin/python -m src.cli.main ...` from there.
+> Repo root (for commands): `{SCSI_ROOT}`; run `.venv/bin/scsi ...` from there.
 > Target codebase: `{PROJECT}`. Audit directory: `{AUDIT}`.
 > {EVAL_NOTE: "Evaluation mode: every kb search must include --before {BEFORE}. Never run sqlite3 or open data/knowledge.db directly; use kb search (it prints uids) and kb show <uid>." or nothing}
 >
@@ -103,7 +103,7 @@ prompt (fill the placeholders):
 > 4. For each variant: decide whether its preconditions exist; if so, answer
 >    every question against the code with file:line evidence; apply each
 >    false-positive guard. Search for analogous past bugs when useful:
->    `.venv/bin/python -m src.cli.main kb search "<terms>" --kind finding -n 8`
+>    `.venv/bin/scsi kb search "<terms>" --kind finding -n 8`
 >    and cite matching uids in related_findings (`kb search` prints them;
 >    `kb show <uid>` prints a finding's full text).
 > 5. Report a hypothesis only with a concrete attack path an attacker could
@@ -129,7 +129,7 @@ prompt (fill the placeholders):
 > 9. Do not modify the target codebase. Reply with one line per hypothesis
 >    (id, severity, title) and anything that blocked you.
 
-Use family prefixes from `src/knowledge/heuristics.py` (`PREFIX`); gap hunters
+Use family prefixes from `src/scsi/knowledge/heuristics.py` (`PREFIX`); gap hunters
 use `GBL`, `GEC`, `GCP` (consistency) and `GLC` (lifecycle).
 
 Every hunter also writes `{AUDIT}/coverage/{FAMILY}.json`: a JSON list of

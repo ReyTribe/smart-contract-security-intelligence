@@ -1,0 +1,315 @@
+"""
+Audit bookkeeping: hypotheses in, tiered report out.
+
+Hunters write `hypotheses/<family>.json` (a list of hypotheses), skeptics
+write `verdicts/*.json`, PoC runs write `pocs/*.json`. Everything here is
+deterministic: validation, merging duplicates across specialists, applying
+verdicts and PoC results, and assigning report tiers.
+
+Tiers:
+  confirmed   a PoC ran against unmodified code and demonstrated the impact
+  likely      the skeptic could not refute it, but it is not proven
+  informational   low severity, or the skeptic downgraded it
+  rejected    refuted by the skeptic or by a protective revert (kept in an
+              appendix so nothing silently disappears)
+"""
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from scsi.knowledge.dedup import jaccard, normalize_title, trigrams, words
+
+
+SEVERITIES = ["critical", "high", "medium", "low", "info"]
+# Independent hunters (the finder plus merged duplicates) whose agreement a
+# single skeptic rejection cannot overrule without a failed PoC.
+CONSENSUS_HUNTERS = 3
+CONFIDENCE = {"high", "medium", "low"}
+VERDICTS = {"valid", "invalid", "needs-poc", "duplicate"}
+POC_STATUS = {"confirmed", "failed", "error", "not-attempted"}
+LOCATION_RE = re.compile(r"^[^:\s]+\.(sol|vy|rs|move|cairo|go|ts|js):\d+(-\d+)?$")
+LOCATION_PREFIX_RE = re.compile(r"^[^:\s]+\.(sol|vy|rs|move|cairo|go|ts|js):\d+(-\d+)?")
+
+HYPOTHESIS_FIELDS = {
+    "id": str, "family": str, "variant": str, "title": str, "severity": str, "confidence": str,
+    "locations": list, "description": str, "attack_path": list, "preconditions": list,
+    "impact": str, "poc_plan": str, "related_findings": list,
+}
+
+
+@dataclass
+class Hypothesis:
+    id: str
+    family: str
+    variant: str
+    title: str
+    severity: str
+    confidence: str
+    locations: list[str]
+    description: str
+    attack_path: list[str]
+    preconditions: list[str]
+    impact: str
+    poc_plan: str
+    related_findings: list[str]
+    also_found_by: list[str] = field(default_factory=list)
+    verdict: dict | None = None
+    poc: dict | None = None
+
+    @property
+    def final_severity(self) -> str:
+        if self.verdict and self.verdict.get("severity") in SEVERITIES:
+            return self.verdict["severity"]
+        return self.severity
+
+    @property
+    def contested(self) -> bool:
+        """
+        Several independent hunters raised it (medium+) but one skeptic
+        rejected it as invalid. Opinion does not overrule consensus: it stays
+        reportable until a PoC settles it either way.
+        """
+        return (
+            bool(self.verdict)
+            and self.verdict.get("verdict") == "invalid"
+            and 1 + len(self.also_found_by) >= CONSENSUS_HUNTERS
+            and SEVERITIES.index(self.severity) <= SEVERITIES.index("medium")
+            and not (self.poc and self.poc.get("status") == "failed")
+        )
+
+    @property
+    def tier(self) -> str:
+        if self.contested:
+            return "confirmed" if self.poc and self.poc.get("status") == "confirmed" else "likely"
+        if self.verdict and self.verdict.get("verdict") in {"invalid", "duplicate"}:
+            return "rejected"
+        if self.poc and self.poc.get("status") == "confirmed":
+            return "confirmed"
+        if self.final_severity in {"low", "info"}:
+            # A hunter's medium+ that the skeptic accepts as real but grades
+            # lower stays reportable: verifiers mostly lose real mediums by
+            # under-grading them, not by finding them false.
+            if self.severity_disputed:
+                return "likely"
+            return "informational"
+        return "likely"
+
+    @property
+    def severity_disputed(self) -> bool:
+        return (
+            bool(self.verdict)
+            and self.verdict.get("verdict") in {"valid", "needs-poc"}
+            and SEVERITIES.index(self.severity) <= SEVERITIES.index("medium")
+            and self.final_severity in {"low", "info"}
+        )
+
+
+def _normalize(item: dict) -> dict:
+    """
+    Accept harmless variations agents produce ("Medium", "Informational",
+    confidence 0.6) instead of discarding real findings over formatting.
+    """
+    item = dict(item)
+    severity = str(item.get("severity", "")).strip().lower()
+    item["severity"] = {"informational": "info", "crit": "critical"}.get(severity, severity)
+    confidence = item.get("confidence")
+    if isinstance(confidence, (int, float)) and not isinstance(confidence, bool):
+        item["confidence"] = "high" if confidence >= 0.7 else "medium" if confidence >= 0.4 else "low"
+    elif isinstance(confidence, str):
+        item["confidence"] = confidence.strip().lower()
+    for name in ("attack_path", "preconditions", "related_findings", "locations"):
+        if isinstance(item.get(name), str):
+            item[name] = [item[name]]
+    if isinstance(item.get("locations"), list):
+        # "src/A.sol:12 (in foo)" -> "src/A.sol:12"; drop entries with no line
+        # number as long as at least one usable location remains.
+        cleaned = [m.group(0) for loc in item["locations"] if isinstance(loc, str)
+                   for m in [LOCATION_PREFIX_RE.match(loc.strip())] if m]
+        if cleaned:
+            item["locations"] = list(dict.fromkeys(cleaned))
+    return item
+
+
+def _validate(item: dict, where: str) -> list[str]:
+    errors = []
+    for name, kind in HYPOTHESIS_FIELDS.items():
+        value = item.get(name)
+        if value is None or (value == "" and name not in {"poc_plan"}):
+            errors.append(f"{where}: missing {name}")
+        elif not isinstance(value, kind):
+            errors.append(f"{where}: {name} must be {kind.__name__}")
+    if item.get("severity") not in SEVERITIES:
+        errors.append(f"{where}: severity must be one of {SEVERITIES}")
+    if item.get("confidence") not in CONFIDENCE:
+        errors.append(f"{where}: confidence must be one of {sorted(CONFIDENCE)}")
+    for location in item.get("locations") or []:
+        if not isinstance(location, str) or not LOCATION_RE.match(location):
+            errors.append(f"{where}: location must look like src/File.sol:123 or :120-140, got {location!r}")
+    if isinstance(item.get("locations"), list) and not item["locations"]:
+        errors.append(f"{where}: at least one location is required")
+    return errors
+
+
+def load_hypotheses(audit_dir: Path) -> tuple[list[Hypothesis], list[str]]:
+    hypotheses, errors, ids = [], [], set()
+    for path in sorted((audit_dir / "hypotheses").glob("*.json")):
+        try:
+            items = json.loads(path.read_text())
+        except json.JSONDecodeError as exc:
+            errors.append(f"{path.name}: invalid JSON: {exc}")
+            continue
+        if not isinstance(items, list):
+            errors.append(f"{path.name}: must contain a JSON list")
+            continue
+        for index, item in enumerate(items):
+            where = f"{path.name}[{index}]"
+            if not isinstance(item, dict):
+                errors.append(f"{where}: must be an object")
+                continue
+            item = _normalize(item)
+            problems = _validate(item, where)
+            if item.get("id") in ids:
+                problems.append(f"{where}: duplicate id {item.get('id')}")
+            errors.extend(problems)
+            if not problems:
+                ids.add(item["id"])
+                hypotheses.append(Hypothesis(**{k: item[k] for k in HYPOTHESIS_FIELDS}))
+    return hypotheses, errors
+
+
+def _files(h: Hypothesis) -> set[str]:
+    return {location.split(":")[0] for location in h.locations}
+
+
+def _lines(h: Hypothesis) -> set[tuple[str, int]]:
+    result = set()
+    for location in h.locations:
+        path, _, span = location.partition(":")
+        start, _, end = span.partition("-")
+        for line in range(int(start), int(end or start) + 1):
+            result.add((path, line))
+    return result
+
+
+def same_issue(a: Hypothesis, b: Hypothesis) -> bool:
+    """Same root cause in the same place, reported by two specialists."""
+    if not _files(a) & _files(b):
+        return False
+    title = jaccard(trigrams(normalize_title(a.title)), trigrams(normalize_title(b.title)))
+    near = any(abs(la - lb) <= 3 for (fa, la) in _lines(a) for (fb, lb) in _lines(b) if fa == fb)
+    # Specialists word the same bug very differently, so titles alone miss
+    # it; at the same lines, overlapping explanations are the better signal.
+    # (Measured: duplicates share >= 0.30 of description words, distinct bugs
+    # at the same lines <= 0.12.)
+    description = jaccard(words(a.description, 300), words(b.description, 300))
+    return title >= 0.6 or (near and (title >= 0.35 or description >= 0.25))
+
+
+def merge(hypotheses: list[Hypothesis]) -> list[Hypothesis]:
+    """Keep the most severe, most confident copy; record who else found it."""
+    rank = lambda h: (SEVERITIES.index(h.severity), ["high", "medium", "low"].index(h.confidence))  # noqa: E731
+    merged: list[Hypothesis] = []
+    for h in sorted(hypotheses, key=rank):
+        for kept in merged:
+            if same_issue(kept, h):
+                kept.also_found_by.append(f"{h.family}/{h.id}")
+                kept.locations = list(dict.fromkeys(kept.locations + h.locations))
+                kept.related_findings = list(dict.fromkeys(kept.related_findings + h.related_findings))
+                break
+        else:
+            merged.append(h)
+    return merged
+
+
+def apply_results(audit_dir: Path, hypotheses: list[Hypothesis]) -> list[str]:
+    """
+    Attach skeptic verdicts and PoC results. Results may name a merged-away
+    id (reviewers saw an earlier merge); those count for the kept copy,
+    but a result aimed directly at the kept id always wins, and an alias
+    being called a "duplicate" never rejects its own primary.
+    """
+    direct = {h.id: h for h in hypotheses}
+    alias = {other.split("/", 1)[1]: h for h in hypotheses for other in h.also_found_by}
+    errors = []
+    for kind, folder, allowed in (("verdict", "verdicts", VERDICTS), ("poc", "pocs", POC_STATUS)):
+        key = "verdict" if kind == "verdict" else "status"
+        pending_alias = []
+        for path in sorted((audit_dir / folder).glob("*.json")):
+            try:
+                items = json.loads(path.read_text())
+            except json.JSONDecodeError as exc:
+                errors.append(f"{folder}/{path.name}: invalid JSON: {exc}")
+                continue
+            for item in items if isinstance(items, list) else [items]:
+                hid = str(item.get("id"))
+                if item.get(key) not in allowed:
+                    errors.append(f"{folder}/{path.name}: {hid}: {key} must be one of {sorted(allowed)}")
+                elif hid in direct:
+                    setattr(direct[hid], kind, item)
+                elif hid in alias:
+                    pending_alias.append((alias[hid], item))
+                else:
+                    errors.append(f"{folder}/{path.name}: unknown hypothesis id {hid}")
+        for target, item in pending_alias:
+            if getattr(target, kind) is None and item.get(key) != "duplicate":
+                setattr(target, kind, item)
+    return errors
+
+
+TIER_ORDER = ["confirmed", "likely", "informational", "rejected"]
+TIER_TITLES = {
+    "confirmed": "Confirmed (proof of concept passes)",
+    "likely": "Likely (survived skeptic review, not yet proven)",
+    "informational": "Informational / low",
+    "rejected": "Appendix: rejected hypotheses",
+}
+
+
+def render_report(project: str, hypotheses: list[Hypothesis]) -> str:
+    ordered = sorted(hypotheses, key=lambda h: (TIER_ORDER.index(h.tier), SEVERITIES.index(h.final_severity)))
+    counts = {tier: sum(h.tier == tier for h in hypotheses) for tier in TIER_ORDER}
+    lines = [f"# Security review: {project}", "",
+             "Generated by the SCSI automated auditor. Findings are hypotheses until proven: only the "
+             "Confirmed tier has an executable proof of concept.", "",
+             "| Tier | Count |", "|---|---|"]
+    lines += [f"| {TIER_TITLES[t]} | {counts[t]} |" for t in TIER_ORDER]
+    number = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
+    current = None
+    for h in ordered:
+        if h.tier != current:
+            current = h.tier
+            lines += ["", f"## {TIER_TITLES[current]}", ""]
+        number[h.final_severity] += 1
+        label = f"{h.final_severity[0].upper()}-{number[h.final_severity]:02d}"
+        lines += [f"### [{label}] {h.title}", "",
+                  f"- **Severity:** {h.final_severity}" + (f" (hunter said {h.severity})" if h.final_severity != h.severity else "")
+                  + (" (severity disputed: kept reportable)" if h.severity_disputed else "")
+                  + (f" (contested: skeptic rejected, {1 + len(h.also_found_by)} hunters agree; needs PoC)"
+                     if h.contested and not (h.poc and h.poc.get("status") == "confirmed") else ""),
+                  f"- **Family / variant:** {h.family} / {h.variant}",
+                  f"- **Locations:** {', '.join(h.locations)}"]
+        if h.also_found_by:
+            lines.append(f"- **Also raised by:** {', '.join(h.also_found_by)}")
+        if h.poc:
+            lines.append(f"- **PoC:** {h.poc.get('status')}" + (f" `{h.poc['test']}`" if h.poc.get("test") else "")
+                         + (f": {h.poc['notes']}" if h.poc.get("notes") else ""))
+        if h.verdict:
+            lines.append(f"- **Skeptic:** {h.verdict.get('verdict')}: {h.verdict.get('reason', '')}")
+        lines += ["", h.description, "", "**Attack path**", ""]
+        lines += [f"{i}. {step}" for i, step in enumerate(h.attack_path, 1)]
+        if h.preconditions:
+            lines += ["", "**Preconditions:** " + "; ".join(h.preconditions)]
+        lines += ["", f"**Impact:** {h.impact}"]
+        if h.related_findings:
+            lines += ["", "**Similar past findings:** " + ", ".join(f"`{uid}`" for uid in h.related_findings[:5])]
+        lines.append("")
+    return "\n".join(lines)
+
+
+def build_report(audit_dir: Path, project: str) -> tuple[str, list[str], list[Hypothesis]]:
+    hypotheses, errors = load_hypotheses(audit_dir)
+    merged = merge(hypotheses)
+    errors += apply_results(audit_dir, merged)
+    return render_report(project, merged), errors, merged

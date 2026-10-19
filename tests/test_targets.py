@@ -5,7 +5,7 @@ import zipfile
 
 import pytest
 
-from src.targets import ingest
+from scsi.targets import ingest
 
 
 @pytest.fixture(autouse=True)

@@ -16,6 +16,9 @@ dependencies = [
   "python-multipart>=0.0.9",
 ]
 
+[project.scripts]
+scsi = "scsi.cli:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 ml = [
@@ -24,6 +27,9 @@ ml = [
   "sentence-transformers>=2.6",
   "scikit-learn>=1.4",
 ]
+
+[tool.setuptools.packages.find]
+where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

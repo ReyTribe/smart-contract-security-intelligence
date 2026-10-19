@@ -1,9 +1,9 @@
 import pytest
 
-from src.knowledge import query
-from src.knowledge.dedup import deduplicate, normalize_title, protocol_key, title_id
-from src.knowledge.store import connect
-from src.knowledge.sync import rebuild_search_index
+from scsi.knowledge import query
+from scsi.knowledge.dedup import deduplicate, normalize_title, protocol_key, title_id
+from scsi.knowledge.store import connect
+from scsi.knowledge.sync import rebuild_search_index
 
 
 @pytest.mark.parametrize("title, expected_id, expected_title", [

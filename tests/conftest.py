@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from src.config import PROJECT_ROOT
+from scsi.config import PROJECT_ROOT
 
 
 REAL_KB = (PROJECT_ROOT / "data" / "knowledge.db").resolve()
@@ -18,7 +18,7 @@ def isolated_kb(tmp_path, monkeypatch):
     monkeypatch.setenv("SCSI_KB_PATH", str(tmp_path / "knowledge.db"))
     monkeypatch.setenv("SCSI_KB_RAW", str(tmp_path / "kb-raw"))
 
-    from src.config import kb_path
+    from scsi.config import kb_path
 
     assert kb_path() != REAL_KB, "test resolved to the real knowledge bank"
     yield
