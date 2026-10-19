@@ -90,7 +90,10 @@ def _evaluation_runs() -> list[Run]:
         contest = root.parent.name
         build_ok = _compiled(audit_dir)
         ecosystem = _ecosystem(root)
-        created = datetime.fromtimestamp(audit_dir.stat().st_ctime, timezone.utc).isoformat()
+        # Earliest artifact, not the folder's ctime (which moves when files are added).
+        artifacts = [p.stat().st_mtime for p in audit_dir.rglob("*.json") if "workspace" not in p.parts]
+        created = datetime.fromtimestamp(min(artifacts) if artifacts else audit_dir.stat().st_mtime,
+                                         timezone.utc).isoformat()
         runs.append(Run(id=f"eval-{contest}", kind="evaluation", label=contest, origin=contest, root=str(root),
                         created_at=created, ecosystem=ecosystem, build_ok=build_ok,
                         verification=_verification(ecosystem, build_ok),
@@ -155,8 +158,9 @@ def pipeline(run: Run, job_status: str | None = None) -> list[dict]:
         "ingest": (run.build_ok is not None or (audit / "audit-map.json").exists(),
                    [audit / "audit-map.json"],
                    {"build": "ok" if run.build_ok else ("failed" if run.build_ok is False else "unknown")}),
-        "recon": (bool(map_files), [audit / "audit-map.json", *map_files],
-                  {"recon": (audit / "audit-map.json").exists(), "functions_mapped": count(map_files)}),
+        "recon": ((audit / "audit-map.json").exists(), [audit / "audit-map.json", *map_files],
+                  {"recon": (audit / "audit-map.json").exists(), "system_map": bool(map_files),
+                   "functions_mapped": count(map_files)}),
         "context": ((audit / "context.md").exists(), [audit / "context.md", audit / "invariants.json"],
                     {"invariants": len(_json_list(audit / "invariants.json"))}),
         "investigate": (bool(hunter_files), hunter_files,
@@ -171,13 +175,17 @@ def pipeline(run: Run, job_status: str | None = None) -> list[dict]:
     }
     if run.build_ok is False:
         stages["ingest"] = (False, [], {"build": "failed"})
+    keys = [key for key, _ in STAGES]
     result, running_marked = [], False
     for key, title in STAGES:
         done, paths, detail = stages[key]
-        status = "done" if done else "pending"
+        later_done = any(stages[k][0] for k in keys[keys.index(key) + 1:])
+        # A stage with no output while later stages have output was not run in
+        # this audit (older pipeline, or skipped), which is not "pending".
+        status = "done" if done else ("skipped" if later_done else "pending")
         if run.build_ok is False and key == "ingest":
             status = "failed"
-        elif not done and not running_marked and job_status in {"running", "queued", "failed", "cancelled",
+        elif status == "pending" and not running_marked and job_status in {"running", "queued", "failed", "cancelled",
                                                                  "interrupted"}:
             status = {"running": "in_progress", "queued": "in_progress"}.get(job_status, job_status)
             running_marked = True

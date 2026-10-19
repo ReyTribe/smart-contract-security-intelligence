@@ -9,6 +9,7 @@ const COLUMNS = [
     links: [
       { href: "/how-it-works", label: "How it works" },
       { href: "/audit/new", label: "Start an audit" },
+      { href: "/app", label: "Workbench" },
       { href: "/audits", label: "Audits" },
     ],
   },
@@ -30,7 +31,7 @@ export function SiteFooter() {
           <Logo />
           <p className="mt-3 text-sm leading-relaxed text-muted">
             Smart Contract Security Intelligence. An automated auditor driven by a knowledge bank of past audit findings
-            and real exploits, with every serious finding proven by a Foundry test.
+            and real exploits. Medium-or-higher findings are tested with Foundry proofs of concept where the build allows it.
           </p>
         </div>
         {COLUMNS.map((column) => (
@@ -49,7 +50,10 @@ export function SiteFooter() {
         ))}
       </Container>
       <Container className="flex flex-col-reverse gap-4 border-t border-line py-6 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-xs text-faint">SCSI runs locally. Private code never leaves your machine unless you send it.</p>
+        <p className="max-w-xl text-xs text-faint">
+          The knowledge bank, builds, fuzzing and proofs of concept run on your machine. Audits run through Claude Code, so the
+          source files the agents read are sent to Anthropic&apos;s API under your Claude account.
+        </p>
         <ThemeToggle />
       </Container>
     </footer>

@@ -8,9 +8,9 @@ import { Container } from "@/components/section";
 
 export const NAV = [
   { href: "/how-it-works", label: "How it works" },
-  { href: "/audits", label: "Audits" },
-  { href: "/knowledge", label: "Knowledge bank" },
   { href: "/evaluations", label: "Evaluations" },
+  { href: "/knowledge", label: "Knowledge bank" },
+  { href: "/app", label: "Workbench" },
 ];
 
 export function Logo() {
@@ -32,7 +32,7 @@ export function SiteHeader() {
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
 
   return (
-    <header className="sticky top-0 z-40 border-b border-line bg-bg/90 backdrop-blur supports-[backdrop-filter]:bg-bg/75">
+    <header className="sticky top-0 z-40 border-b border-line bg-bg/95 backdrop-blur">
       <Container className="flex h-14 items-center gap-6">
         <Logo />
         <nav aria-label="Main" className="ml-auto hidden items-center gap-1 md:flex">
@@ -54,7 +54,7 @@ export function SiteHeader() {
         </Link>
         <button
           type="button"
-          className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded-md text-muted hover:bg-subtle hover:text-fg md:hidden"
+          className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded-md text-muted hover:bg-raised hover:text-fg md:hidden"
           aria-expanded={open}
           aria-controls="mobile-nav"
           aria-label={open ? "Close menu" : "Open menu"}

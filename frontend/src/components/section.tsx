@@ -5,7 +5,7 @@ export function Container({ children, className = "" }: { children: ReactNode; c
 }
 
 export function Eyebrow({ children }: { children: ReactNode }) {
-  return <p className="font-mono text-xs tracking-wide text-accent uppercase">{children}</p>;
+  return <p className="font-mono text-xs tracking-wide text-accent-text uppercase">{children}</p>;
 }
 
 /** A landing/marketing section with an optional eyebrow, heading and intro. */

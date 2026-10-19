@@ -5,7 +5,7 @@ import { useState, type FormEvent } from "react";
 import { JobStatus } from "@/components/badge";
 import { Button } from "@/components/button";
 import { LogBlock, Notice } from "@/components/card";
-import { PageBody, PageHeader } from "@/components/section";
+import { AppBody, AppHeader } from "@/components/app-page";
 import { TabPanel, Tabs } from "@/components/tabs";
 import { API_BASE, api, waitForJob, type Job } from "@/lib/api";
 
@@ -70,13 +70,12 @@ export default function NewAudit() {
 
   return (
     <>
-      <PageHeader
-        eyebrow="New audit"
-        title="Bring in the code to audit"
-        description="The code is cloned or fetched, made buildable with Foundry, and recorded with its exact origin. Recon and the audit run from the target page."
+      <AppHeader
+        title="New audit"
+        description="The code is cloned or fetched, built with Foundry where possible, and recorded with its exact origin. Recon and the audit are started from the run workspace."
       />
-      <PageBody>
-        <div className="mx-auto max-w-2xl">
+      <AppBody>
+        <div className="max-w-2xl">
           <form onSubmit={submit} className="rounded-lg border border-line bg-surface">
             <div className="px-5 pt-2">
               <Tabs items={TABS} value={tab} onChange={setTab} label="Source" idPrefix="source" />
@@ -126,9 +125,9 @@ export default function NewAudit() {
                   {tab === "upload" && (
                     <div>
                       <label htmlFor="zip" className={LABEL}>Project zip</label>
-                      <input id="zip" className={`${INPUT} file:mr-3 file:rounded file:border-0 file:bg-subtle file:px-2 file:py-1 file:text-sm file:text-fg`}
+                      <input id="zip" className={`${INPUT} file:mr-3 file:rounded file:border-0 file:bg-raised file:px-2 file:py-1 file:text-sm file:text-fg`}
                         type="file" accept=".zip" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-                      <p className={HINT}>A Foundry or Hardhat project. It stays on this machine.</p>
+                      <p className={HINT}>A Foundry or Hardhat project. The zip is stored locally; during an audit, the source files the agents read are sent to Anthropic&apos;s API through Claude Code.</p>
                     </div>
                   )}
                   <div className="flex items-center gap-3 border-t border-line pt-5">
@@ -149,7 +148,7 @@ export default function NewAudit() {
             {error && <Notice tone="error">{error}</Notice>}
           </div>
         </div>
-      </PageBody>
+      </AppBody>
     </>
   );
 }

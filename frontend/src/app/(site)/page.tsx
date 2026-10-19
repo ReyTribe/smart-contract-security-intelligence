@@ -14,7 +14,7 @@ const KB_PILLARS = [
   },
   {
     title: "Real exploits",
-    body: "Roughly 900 on-chain incidents with root causes and reproductions, so specialists know what has actually been exploited.",
+    body: "Roughly 900 on-chain incidents with root causes, most with a Foundry reproduction, so specialists know what has actually been exploited.",
   },
   {
     title: "Heuristic cards",
@@ -26,17 +26,17 @@ const FAQ = [
   {
     question: "Which languages and frameworks are supported?",
     answer:
-      "Solidity projects built with Foundry or Hardhat. Hardhat projects are made buildable with Foundry so that invariant tests and proofs of concept can run against them. Verified on-chain contracts are fetched as source and built the same way.",
+      "Solidity projects built with Foundry or Hardhat, and verified on-chain contracts fetched as source. Proofs of concept and invariant fuzzing need a Foundry build; when the build fails, the workbench says so and those verification methods are unavailable. Other ecosystems are not supported yet.",
   },
   {
     question: "Does my private code leave my machine?",
     answer:
-      "No. SCSI runs locally: the API, the knowledge bank and the build all live on your machine. Uploaded zips and cloned repositories are stored in the local workspace, and nothing is published unless you choose to share a report.",
+      "Partly. The knowledge bank, builds, fuzzing and proofs of concept run on your machine, but audits run through Claude Code, so the source files the agents read are sent to Anthropic's API under your Claude account. Nothing is published unless you share a report.",
   },
   {
     question: "How are findings verified?",
     answer:
-      "Every medium-or-higher finding gets a Foundry proof of concept. A finding is only marked Confirmed when its PoC test passes and demonstrates the impact. Before that, independent skeptic agents try to disprove each finding.",
+      "Independent skeptic agents first try to disprove each finding. Surviving medium-or-higher and contested findings then get a Foundry proof-of-concept attempt when the target builds. A finding is marked Confirmed only when its PoC test passes; that demonstrates the specific impact the test asserts, not that the rest of the code is safe.",
   },
   {
     question: "What does “Likely” mean?",
@@ -61,8 +61,8 @@ export default function Home() {
               Automated smart-contract audits that reason like an auditor
             </h1>
             <p className="mt-6 max-w-2xl text-lg leading-relaxed text-muted">
-              SCSI maps your system, hunts each vulnerability family with specialists trained on a knowledge bank of ~42k
-              past audit findings and 900 real exploits, and proves what it finds with Foundry proofs of concept.
+              SCSI maps your system, hunts each vulnerability family with specialists briefed from a knowledge bank of ~42k
+              past audit findings and 900 real exploits, and tests what it finds with Foundry proofs of concept.
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
               <ButtonLink href="/audit/new">
@@ -81,10 +81,10 @@ export default function Home() {
 
       <Section
         eyebrow="How it works"
-        title="Nine stages, from clone to proven finding"
+        title="Nine stages, from clone to tested finding"
         description="Recon builds a map of the system, specialists investigate it family by family, skeptics try to knock findings down, and Foundry settles what is left."
         actions={
-          <Link href="/how-it-works" className="inline-flex items-center gap-1.5 rounded text-sm font-medium text-accent hover:text-accent-hover">
+          <Link href="/how-it-works" className="inline-flex items-center gap-1.5 rounded text-sm font-medium text-accent-text hover:underline">
             Full pipeline <ArrowRight />
           </Link>
         }
@@ -97,7 +97,7 @@ export default function Home() {
         title="Specialists that have read the audits before yours"
         description="Every specialist is briefed with heuristic cards distilled from what auditors have found and attackers have exploited. The bank is searchable on its own."
         actions={
-          <Link href="/knowledge" className="inline-flex items-center gap-1.5 rounded text-sm font-medium text-accent hover:text-accent-hover">
+          <Link href="/knowledge" className="inline-flex items-center gap-1.5 rounded text-sm font-medium text-accent-text hover:underline">
             Browse the knowledge bank <ArrowRight />
           </Link>
         }
@@ -117,7 +117,7 @@ export default function Home() {
         title="Measured against real contests"
         description="SCSI is run blind on past audit contests and its report is compared with the official findings."
         actions={
-          <Link href="/evaluations" className="inline-flex items-center gap-1.5 rounded text-sm font-medium text-accent hover:text-accent-hover">
+          <Link href="/evaluations" className="inline-flex items-center gap-1.5 rounded text-sm font-medium text-accent-text hover:underline">
             All evaluations <ArrowRight />
           </Link>
         }

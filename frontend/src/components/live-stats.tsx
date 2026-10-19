@@ -10,7 +10,7 @@ function compact(n: number) {
   return n >= 10_000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : n.toLocaleString("en-US");
 }
 
-/** Knowledge-bank numbers pulled live from the API, with static fallbacks. */
+/** Knowledge-bank counts read from the API, with approximate fallbacks when it is offline. */
 export function LiveStats() {
   const [state, setState] = useState<State>({ stats: null, families: null, offline: false });
 
@@ -48,7 +48,7 @@ export function LiveStats() {
         <Stat label="Heuristic variants" value={variants ? variants.toLocaleString("en-US") : loading ? "…" : "—"} />
       </StatGrid>
       {offline && (
-        <p className="mt-3 text-xs text-faint">Live numbers unavailable: the SCSI API is not reachable. Showing approximate figures.</p>
+        <p className="mt-3 text-xs text-faint">Knowledge-bank counts unavailable: the SCSI API is not reachable. Showing approximate figures.</p>
       )}
     </div>
   );

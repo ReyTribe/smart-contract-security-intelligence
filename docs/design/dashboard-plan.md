@@ -43,3 +43,17 @@ Not added: PDF export (no reliable renderer yet), non-EVM workflows (no recon/Po
 ## Page structure
 
 Sidebar: Overview, Audits, New audit, Findings, Knowledge bank, Evaluations, Reports, System. The live workspace is the audit detail page (`/audits/[id]`), reached from Audits/Overview. Breadcrumbs on nested pages.
+
+## Status (2026-10-19)
+
+Implemented: app shell with sidebar (Overview `/app`, Audits, New audit, Findings,
+Knowledge bank, Evaluations, Reports, System), live audit workspace with the
+artifact-derived pipeline (stages without output while later stages have output
+are shown as "skipped"), findings explorer and detail with audit trail, knowledge
+search and item pages (findings and exploits), evaluation metric definitions,
+report export, system health, corrected privacy copy. CORS origins are set with
+`SCSI_CORS_ORIGINS` (default `http://localhost:3000`).
+
+Open: PDF export; live push (SSE) instead of polling; non-EVM verification
+workflows; relative links inside exploit write-ups; `recommendation` is only
+filled by audits run after 2026-10-19.

@@ -110,9 +110,11 @@ def test_runs_pipeline_and_findings_are_derived_from_artifacts(client, tmp_path,
     run = client.get(f"/api/runs/{run_id}").json()
     status = {stage["key"]: stage["status"] for stage in run["pipeline"]}
     assert status == {"ingest": "done", "recon": "done", "context": "done", "investigate": "done",
-                      "fuzz": "pending", "converge": "pending", "falsify": "done", "prove": "done",
+                      "fuzz": "skipped", "converge": "skipped", "falsify": "done", "prove": "done",
                       "report": "pending"}
-    assert run["current_stage"] == "fuzz" and run["tiers"] == {"confirmed": 1}
+    assert run["current_stage"] == "report" and run["tiers"] == {"confirmed": 1}
+    assert run["report_ready"] is False and run["unexplained_entry_points"] == []
+    assert run["audit_map"]["compiled"] is True
 
     rows = client.get("/api/findings").json()
     assert rows[0]["verification"] == "poc-confirmed" and rows[0]["discovery_stage"] == "investigate"

@@ -55,7 +55,7 @@ export function Tabs<T extends string>({
             }`}
           >
             {item.label}
-            {item.count !== undefined && <span className="rounded bg-subtle px-1.5 font-mono text-xs text-muted">{item.count}</span>}
+            {item.count !== undefined && <span className="num rounded bg-raised px-1.5 font-mono text-xs text-muted">{item.count}</span>}
           </button>
         );
       })}
@@ -93,12 +93,12 @@ export function FilterChips<T extends string>({
             type="button"
             aria-pressed={active}
             onClick={() => onChange(item.value)}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-sm transition-colors ${
-              active ? "border-fg bg-fg text-bg" : "border-line bg-surface text-muted hover:border-line-strong hover:text-fg"
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-sm transition-colors ${
+              active ? "border-accent bg-accent-soft text-fg" : "border-line bg-surface text-muted hover:border-line-strong hover:text-fg"
             }`}
           >
             {item.label}
-            {item.count !== undefined && <span className={`font-mono text-xs ${active ? "opacity-70" : "text-faint"}`}>{item.count}</span>}
+            {item.count !== undefined && <span className={`num font-mono text-xs ${active ? "text-muted" : "text-faint"}`}>{item.count}</span>}
           </button>
         );
       })}

@@ -10,6 +10,7 @@ everything else is local Python.
 """
 
 import json
+import os
 from contextlib import asynccontextmanager
 import shutil
 import subprocess
@@ -39,8 +40,9 @@ async def _lifespan(_: FastAPI):
 
 
 app = FastAPI(title="SCSI", version="0.2.0", lifespan=_lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000"], allow_methods=["*"],
-                   allow_headers=["*"])
+# Browser origins allowed to call the API (comma-separated SCSI_CORS_ORIGINS).
+CORS_ORIGINS = [o.strip() for o in os.environ.get("SCSI_CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
+app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"])
 
 FAMILIES_FILE = PROJECT_ROOT / "knowledge" / "families" / "families.yaml"
 # Tools the headless auditor may use. No arbitrary shell: only the build,
@@ -338,7 +340,8 @@ def _latest_audit_job(run: runs.Run) -> jobs.Job | None:
 def _run_summary(run: runs.Run) -> dict:
     job = _latest_audit_job(run)
     stages = runs.pipeline(run, job.status if job else None)
-    current = next((stage for stage in stages if stage["status"] != "done"), None)
+    current = next((stage for stage in stages if stage["status"] not in {"done", "skipped"}), None)
+    report_stage = stages[-1]
     tiers: dict[str, int] = {}
     for row in runs.findings(run):
         tiers[row["tier"]] = tiers.get(row["tier"], 0) + 1
@@ -351,6 +354,8 @@ def _run_summary(run: runs.Run) -> dict:
         "stage_count": len(stages),
         "tiers": tiers,
         "updated_at": updated,
+        "report_ready": report_stage["status"] == "done",
+        "report_updated_at": report_stage["updated_at"],
     }
 
 
@@ -364,10 +369,13 @@ def get_run(run_id: str) -> dict:
     run = _run_or_404(run_id)
     job = _latest_audit_job(run)
     data = _run_summary(run) | {"pipeline": runs.pipeline(run, job.status if job else None)}
+    data["unexplained_entry_points"] = None  # unknown until a system map exists
     if (run.audit_dir / "audit-map.json").exists():
-        from scsi.audit import system_map
-        _, _, unexplained = system_map.check(run.audit_dir)
-        data["unexplained_entry_points"] = unexplained
+        data["audit_map"] = json.loads((run.audit_dir / "audit-map.json").read_text())
+        if (run.audit_dir / "map").exists():
+            from scsi.audit import system_map
+            _, _, unexplained = system_map.check(run.audit_dir)
+            data["unexplained_entry_points"] = unexplained
     return data
 
 

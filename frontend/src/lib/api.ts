@@ -12,7 +12,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 export type Job = {
   id: string;
   kind: string;
-  status: "queued" | "running" | "done" | "failed" | "interrupted";
+  status: "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted";
   created_at: string;
   finished_at: string | null;
   error: string | null;
@@ -59,6 +59,91 @@ export type Hypothesis = {
   also_found_by: string[];
   verdict: { verdict: string; reason?: string; severity?: string } | null;
   poc: { status: string; test?: string; notes?: string } | null;
+  recommendation?: string | null;
+  poc_plan?: string | null;
+};
+
+/** A run: a fetched target or a held-out evaluation clone (GET /api/runs). */
+export type RunKind = "target" | "evaluation";
+export type RunStatus = "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted" | "complete" | "idle";
+export type Run = {
+  id: string;
+  kind: RunKind;
+  label: string;
+  origin: string;
+  root: string;
+  created_at: string;
+  ecosystem: string;
+  build_ok: boolean | null;
+  verification: string[];
+  commit: string | null;
+  chain: string | null;
+  notes: string[];
+  audit_dir: string;
+  status: RunStatus;
+  job_id: string | null;
+  current_stage: string | null;
+  stages_done: number;
+  stage_count: number;
+  tiers: Partial<Record<Tier, number>>;
+  updated_at: string | null;
+};
+
+export type StageStatus = "pending" | "in_progress" | "done" | "failed" | "cancelled" | "interrupted";
+export type PipelineStage = {
+  key: string;
+  title: string;
+  status: StageStatus;
+  updated_at: string | null;
+  detail: Record<string, unknown>;
+};
+
+/** GET /api/runs/{id} */
+export type RunDetail = Run & { pipeline: PipelineStage[]; unexplained_entry_points?: string[] };
+
+/** GET /api/findings and /api/runs/{id}/findings */
+export type FindingRow = Hypothesis & {
+  contested: boolean;
+  verification: string;
+  discovery_stage: string;
+  poc_status: string;
+  run_id: string;
+  run_label: string;
+  run_kind: RunKind;
+};
+
+/** GET /api/system */
+export type SystemInfo = {
+  tools: { forge: string | null; claude: string | null };
+  knowledge_bank: Record<string, number>;
+  cards: { families: number; variants: number; with_errors: string[] };
+  jobs: Record<string, number>;
+  privacy: string;
+};
+
+/** GET /api/kb/findings/{uid} */
+export type KbFinding = {
+  uid: string;
+  title: string;
+  severity: string | null;
+  body: string | null;
+  url: string | null;
+  firm: string | null;
+  protocol: string | null;
+  report_date: string | null;
+  document: string | null;
+};
+
+/** GET /api/kb/exploits/{uid} */
+export type KbExploit = {
+  uid: string;
+  name: string;
+  incident_date: string | null;
+  loss: string | null;
+  root_cause: string | null;
+  poc_url: string | null;
+  body: string | null;
+  poc_code: string | null;
 };
 
 /** GET /api/kb/stats (subset of fields used by the UI). */
@@ -86,6 +171,8 @@ export type SearchHit = {
   report_date: string | null;
   url: string | null;
   tags: string[] | null;
+  snippet?: string | null;
+  categories?: string[] | null;
 };
 
 /** A real exploit a heuristic variant was distilled from. */
@@ -146,6 +233,16 @@ export function evaluationResult(e: Pick<EvaluationSummary, "official_total" | "
   if (e.official_total > 0 && e.found_reported >= e.official_total) return "full";
   if (e.found_reported > 0) return "partial";
   return "none";
+}
+
+/** Knowledge-bank item route: uids may contain "/" so each segment is encoded. */
+export function kbItemHref(uid: string) {
+  return `/knowledge/item/${uid.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+/** Evaluation run ids are "eval-<contest slug>". */
+export function evaluationSlug(runId: string) {
+  return runId.startsWith("eval-") ? runId.slice(5) : null;
 }
 
 export async function waitForJob(jobId: string, onUpdate?: (job: Job) => void): Promise<Job> {

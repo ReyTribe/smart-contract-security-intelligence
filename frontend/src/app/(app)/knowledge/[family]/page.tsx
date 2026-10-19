@@ -4,10 +4,10 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { Badge, SEVERITY_ORDER, SeverityBadge, normalizeSeverity, type Severity } from "@/components/badge";
-import { Notice } from "@/components/card";
-import { PageBody, PageHeader } from "@/components/section";
+import { AppBody, AppHeader } from "@/components/app-page";
+import { EmptyState, ErrorState, SkeletonRows } from "@/components/states";
 import { FilterChips } from "@/components/tabs";
-import { api, type HeuristicFamily, type HeuristicVariant } from "@/lib/api";
+import { api, kbItemHref, type HeuristicFamily, type HeuristicVariant } from "@/lib/api";
 
 function List({ title, items, ordered = false }: { title: string; items?: string[]; ordered?: boolean }) {
   if (!items?.length) return null;
@@ -35,7 +35,7 @@ function Text({ title, children }: { title: string; children?: string }) {
 function VariantCard({ v }: { v: HeuristicVariant }) {
   return (
     <details className="group rounded-lg border border-line bg-surface">
-      <summary className="flex cursor-pointer items-start gap-3 rounded-lg p-4 hover:bg-subtle/50">
+      <summary className="flex cursor-pointer items-start gap-3 rounded-lg p-4 hover:bg-raised/60">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <SeverityBadge severity={v.severity} />
@@ -64,8 +64,8 @@ function VariantCard({ v }: { v: HeuristicVariant }) {
             <h4 className="text-xs font-medium tracking-wide text-faint uppercase">Real exploits</h4>
             <ul className="mt-2 space-y-2">
               {v.incidents.map((inc) => (
-                <li key={inc.uid} className="rounded-md border border-line bg-subtle px-3 py-2.5">
-                  <p className="font-mono text-xs break-all">{inc.uid}</p>
+                <li key={inc.uid} className="rounded-md border border-line bg-raised px-3 py-2.5">
+                  <Link href={kbItemHref(inc.uid)} className="font-mono text-xs break-all text-accent-text hover:underline">{inc.uid}</Link>
                   {inc.note && <p className="mt-1 text-sm leading-relaxed text-muted">{inc.note}</p>}
                 </li>
               ))}
@@ -75,7 +75,17 @@ function VariantCard({ v }: { v: HeuristicVariant }) {
         {(v.protocol_types?.length || v.examples?.length) ? (
           <div className="space-y-1 border-t border-line pt-4 text-xs text-muted">
             {v.protocol_types?.length ? <p>Protocol types: {v.protocol_types.join(", ")}</p> : null}
-            {v.examples?.length ? <p className="break-all">Examples: <span className="font-mono">{v.examples.join(", ")}</span></p> : null}
+            {v.examples?.length ? (
+              <p className="break-all">
+                Examples:{" "}
+                {v.examples.map((ex, i) => (
+                  <span key={ex}>
+                    {i > 0 && ", "}
+                    <Link href={kbItemHref(ex)} className="font-mono text-accent-text hover:underline">{ex}</Link>
+                  </span>
+                ))}
+              </p>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -104,19 +114,21 @@ export default function FamilyPage() {
     return out;
   }, [data]);
 
-  const breadcrumb = <Link href="/knowledge" className="hover:text-fg">Knowledge bank</Link>;
-
   if (!data)
     return (
       <>
-        <PageHeader eyebrow={breadcrumb} title={<span className="font-mono">{family}</span>} />
-        <PageBody>
+        <AppHeader title={<span className="font-mono">{family}</span>} />
+        <AppBody>
           {error ? (
-            <Notice>{error.startsWith("404") ? "No heuristic cards for this family yet." : `Could not load this family (${error}).`}</Notice>
+            error.startsWith("404") ? (
+              <EmptyState title="No heuristic cards for this family yet" />
+            ) : (
+              <ErrorState title="Could not load this family" error={error} onRetry={() => location.reload()} />
+            )
           ) : (
-            <p className="text-sm text-muted">Loading…</p>
+            <SkeletonRows rows={8} />
           )}
-        </PageBody>
+        </AppBody>
       </>
     );
 
@@ -124,17 +136,17 @@ export default function FamilyPage() {
 
   return (
     <>
-      <PageHeader eyebrow={breadcrumb} title={data.family} description={data.summary}>
+      <AppHeader title={data.family} description={data.summary}>
         {data.specialist_brief && (
-          <div className="mt-6 max-w-3xl rounded-lg border border-line bg-surface p-4">
+          <div className="mt-4 max-w-3xl rounded-lg border border-line bg-surface p-4">
             <h2 className="text-xs font-medium tracking-wide text-faint uppercase">Specialist brief</h2>
             <p className="mt-1.5 text-sm leading-relaxed">{data.specialist_brief}</p>
           </div>
         )}
-      </PageHeader>
-      <PageBody className="space-y-5">
+      </AppHeader>
+      <AppBody className="space-y-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <h2 className="text-lg font-semibold tracking-tight">{data.variants.length} variants</h2>
+          <h2 className="num text-sm font-semibold">{data.variants.length} variants</h2>
           <FilterChips<Severity | "all">
             label="Filter by severity"
             value={severity}
@@ -152,7 +164,7 @@ export default function FamilyPage() {
             </li>
           ))}
         </ul>
-      </PageBody>
+      </AppBody>
     </>
   );
 }

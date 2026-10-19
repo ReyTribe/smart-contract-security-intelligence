@@ -95,8 +95,8 @@ export const PIPELINE: Stage[] = [
     name: "Prove",
     summary: "Execution settles disputes.",
     bullets: [
-      "A Foundry proof of concept is written for every medium-or-higher finding.",
-      "A passing PoC confirms the finding; a failing one sends it back to the evidence.",
+      "A Foundry proof of concept is attempted for surviving medium-or-higher and contested findings, when the target builds.",
+      "A passing PoC confirms that specific impact; a failing one sends the finding back to the evidence.",
     ],
     inputs: "Surviving findings",
     outputs: "PoC tests and results",
@@ -106,7 +106,7 @@ export const PIPELINE: Stage[] = [
     name: "Report",
     summary: "Every finding lands in exactly one tier, with its evidence.",
     bullets: [
-      "Confirmed by PoC: a passing test demonstrates the impact.",
+      "Confirmed by PoC: a passing test demonstrates the asserted impact.",
       "Likely: survived the skeptics but has no passing PoC yet.",
       "Informational: low-impact or hygiene issues.",
       "Rejected: kept in an appendix with the reason, never silently dropped.",
