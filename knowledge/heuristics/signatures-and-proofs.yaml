@@ -1458,3 +1458,84 @@ variants:
   - shieldify:PearProtocol-Vault-Offchain-Security-Review.md:0:1:C-02
   - x23:x23:1075:7:public-rpc-methods-and-consent-management
   - x23:x23:720:10:off-chain-signature-schema-may-be-a-target-for-phishing
+- id: SIG-23
+  name: ZK circuit leaves a public input unconstrained that on-chain settlement relies on
+  severity: critical
+  root_cause: >
+    A value is exposed as a public input or output of the proof (proof id, calldata hash, recipient, transaction
+    type, fee, final hash) but the circuit never constrains it to the witness it is supposed to describe.
+    The verifier accepts the proof for any value of that field, while the settlement contract branches
+    on it (whether to debit a pending deposit, where to send funds, which external call to run). A prover
+    sets the unconstrained field to the value that skips the on-chain check while the constrained part
+    of the proof still mints notes or authorises a withdrawal.
+  preconditions:
+  - >-
+    The on-chain contract reads a field from the proof's public inputs and uses it for control flow or
+    fund routing.
+  - >-
+    The corresponding circuit wire is public but has no equality or range constraint tying it to the private
+    logic.
+  - The submission path (rollup, escape hatch, relayer) is reachable by an untrusted prover.
+  code_signals:
+  - 'circuit: public_witness_ct(&composer, ...) / signal input X with no constraint referencing X'
+  - >-
+    Solidity: if (proofId == 0 && (publicInput != 0 || publicOutput != 0)) { settle deposit } else { skip
+    }
+  - >-
+    calldataHash / externalActionHash in public inputs but not recomputed on-chain from the executed calldata
+  - escapeHatch / processRollup / transact entry points callable by anyone
+  - AIR/chip column constrained on every row except the last, where its value is consumed
+  questions:
+  - >-
+    For each public input the settlement contract reads, which circuit constraint binds it to the private
+    witness, and is there a negative test that mutates it and expects verification to fail?
+  - >-
+    Does any on-chain branch skip a deposit debit, signature check or recipient check based on a public
+    input the prover chooses?
+  - >-
+    Is a hash of the external calldata or recipient recomputed on-chain and compared with the proven hash,
+    rather than trusted from the proof?
+  invariant: >
+    Every public input that Solidity uses for control flow or value routing is either fully constrained
+    by the circuit or recomputed on-chain from the data actually executed; value minted in the shielded
+    system equals value debited on L1.
+  false_positive_guards:
+  - The field is recomputed on-chain from executed calldata and compared with the proof's value.
+  - >-
+    The circuit asserts the field equals a constant or a constrained witness, and the emitted constraint
+    system was checked (not just the source).
+  exploit_scenario: >
+    Aztec's escape-hatch circuit published the inner proof_id as a public witness without constraining
+    it; a prover published proof_id = 1 for a join-split with a large public input, so the rollup processor
+    skipped the pending-deposit debit (it only settles proofId == 0) and the unbacked note was later withdrawn.
+  poc_recipe:
+  - >-
+    Build a proof whose constrained statement mints a note funded by a public input, but set the unconstrained
+    public field to the value that bypasses settlement.
+  - >-
+    Submit it through the permissionless path and assert the verifier accepts it while no L1 deposit is
+    debited.
+  - Spend the forged note in a withdrawal proof and assert real tokens leave the contract.
+  fix: >
+    Constrain every public input in the circuit (explicit equality/range gates plus tests that mutate
+    each public input and expect failure), and recompute on-chain any value the contract acts on (calldata
+    hash, recipient, proof type) instead of trusting it.
+  protocol_types:
+  - zk-rollup
+  - privacy-pool
+  - bridge
+  - zkvm
+  examples:
+  - defihacklabs:20260622:Aztec Escape Hatch
+  - defihacklabs:20260617:Aztec V1
+  - x23:x23:2709:31:hnkl-32-unconstrained-calldatahash-allows-re-routing-funds
+  - x23:x23:1556:31:sha256-air-final-hash-unconstrained
+  incidents:
+  - uid: defihacklabs:20260622:Aztec Escape Hatch
+    note: >-
+      Whitehat reproduction: the escape-hatch circuit left proof_id unconstrained, so a deposit proof
+      labelled with another proof type skipped the pending-deposit debit in RollupProcessor.
+  - uid: defihacklabs:20260617:Aztec V1
+    note: >-
+      The permissionless escapeHatch accepted forged proofs whose settlement-relevant public fields were
+      not bound by the circuit, minting unbacked value that was withdrawn (~$2.2M).

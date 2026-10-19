@@ -92,7 +92,8 @@ def apply(paths: list[Path], write: bool = True) -> ApplyResult:
                 variant.setdefault("incidents", []).append({"uid": uid, "note": " ".join(str(note).split())})
             result.applied += 1
             result.changed_families.add(family)
-        for entry in data.get("new") or []:
+        # Curated files: new candidates already became variants (curation-log.md).
+        for entry in [] if data.get("curated") else data.get("new") or []:
             result.new.append({**entry, "batch": path.stem})
     if write:
         for family in result.changed_families:

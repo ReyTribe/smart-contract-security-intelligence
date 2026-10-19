@@ -481,6 +481,8 @@ variants:
   - >-
     totalAssets() adds quoted value of idle non-asset tokens (e.g. WETH held by a USDC vault) while redeem()
     also transfers those tokens pro-rata
+  - >-
+    meta-vault totalAssets() = sum of adapter totalAssets() where an adapter returns IERC4626(v).convertToAssets(IERC20(v).balanceOf(address(this)))
   questions:
   - >-
     List every component of totalAssets; for each, is it marked to market, and does it include losses
@@ -498,6 +500,9 @@ variants:
   - >-
     If totalAssets() counts a secondary token at its quoted value, does redeem pay that value in the asset
     only once, or both in asset and by transferring the secondary token itself?
+  - >-
+    Can tokens donated directly to a strategy adapter, or a third-party vault that values depegged collateral
+    at par, raise NAV within the same transaction as a redemption?
   invariant: >
     totalAssets() equals the amount of asset that would be returned if all positions were unwound for
     this vault alone (within oracle tolerance).
@@ -538,6 +543,7 @@ variants:
   - code4rena:2023-07-pooltogether-findings:0:8:H-09
   - defihacklabs:20260916:Flamincome
   - defihacklabs:20260629:Vault4626
+  - defihacklabs:20260706:SummerFi
   incidents:
   - uid: defihacklabs:20260916:Flamincome
     note: >-
@@ -548,6 +554,11 @@ variants:
     note: >-
       Vault4626 counted donated WETH in totalAssets() and then also handed the WETH itself to redeemers,
       so a deposit-donate-redeem paid the donation twice (~13.5 WETH).
+  - uid: defihacklabs:20260706:SummerFi
+    note: >-
+      SummerFi's FleetCommander NAV summed ark totalAssets() read from balanceOf of a third-party vault
+      share that counted depegged xUSD at par; donating cheaply bought vgUSDC to an empty ark inflated
+      NAV for a ~$6M redemption.
 - id: VLT-07
   name: Discrete share-price jumps can be sandwiched or front-run
   severity: medium
@@ -1376,3 +1387,73 @@ variants:
       On Venus zkSync the attacker donated wUSDM directly to the vwUSDM market, inflating its exchange
       rate past the supply cap, then borrowed WETH and self-liquidated positions costing the protocol
       ~86.7 WETH.
+- id: VLT-19
+  name: >-
+    Customised ERC4626 leaves an inherited entry point that mints or redeems without the customised payment
+    logic
+  severity: high
+  root_cause: >
+    A vault or liquid staking token inherits a standard ERC4626 implementation but changes how assets
+    move: native ETH instead of the asset token, a staking or deposit queue, fees, or a custom _deposit
+    that assumes the asset already arrived. The protocol updates the entry point it uses (deposit, depositETH)
+    but leaves another public inherited function (mint, withdraw, redeem) reachable. That function reaches
+    the overridden internal hook or the stock logic and mints shares (or releases assets) without collecting
+    the matching payment, or bypasses fees and limits.
+  preconditions:
+  - >-
+    The contract inherits ERC4626 (OZ, Solmate, custom) and overrides _deposit/_withdraw/totalAssets or
+    adds a native-ETH path.
+  - >-
+    Not all four public entry points (deposit, mint, withdraw, redeem) are overridden or disabled consistently.
+  - >-
+    The overridden internal hook assumes the caller already transferred value (msg.value or a prior transfer).
+  code_signals:
+  - >-
+    function _deposit(...) internal override { /* no asset.safeTransferFrom */ _mint(receiver, shares);
+    }
+  - depositETH()/stake() payable path added while the inherited mint(uint256,address) remains public
+  - deposit() overridden with fees/limits but mint() not overridden
+  - previewMint/maxMint not overridden alongside previewDeposit/maxDeposit
+  questions:
+  - >-
+    For each of deposit, mint, withdraw and redeem, which internal function does it reach, and does that
+    function actually pull the asset or ETH?
+  - >-
+    If _deposit was overridden to assume ETH arrived via msg.value, can the non-payable inherited mint()
+    reach it with no value?
+  - >-
+    Are fees, caps and pauses applied in the overridden entry points also applied to the inherited siblings?
+  invariant: >
+    Every public path that increases share supply transfers in at least convertToAssets(shares) of value
+    (rounded up), and every path applies the same fees and limits.
+  false_positive_guards:
+  - The unused inherited entry points are overridden to revert.
+  - Payment is pulled inside the shared internal hook that all four public functions reach.
+  exploit_scenario: >
+    A liquid staking token accepts ETH through a payable deposit path and overrides _deposit to skip the
+    asset transfer. The inherited mint(shares, receiver) still routes to that hook, so anyone mints shares
+    for free and sells them into the token's liquidity pools.
+  poc_recipe:
+  - Enumerate the vault's public ERC4626 functions and the internal hook each reaches.
+  - Call the non-customised entry point (e.g. mint) with zero payment.
+  - >-
+    Assert shares were minted while totalAssets did not increase correspondingly, then swap or redeem
+    the free shares to show realised loss.
+  fix: >
+    Override every ERC4626 entry point consistently or disable the ones the design does not support, and
+    keep the payment pull inside the common internal hook so no public path can mint without value.
+  protocol_types:
+  - vault
+  - liquid-staking
+  - yield-aggregator
+  examples:
+  - defihacklabs:20250617:MetaPool
+  - x23:x23:1105:17:public-erc4626-functions-bypass-the-protocol-intended-abi
+  - >-
+    x23:x23:1108:6:incomplete-implementation-of-erc-4626-base-contract-leading-to-asset-management-and-usability-issues
+  - code4rena:2022-02-tribe-turbo-findings:0:0:H-01
+  incidents:
+  - uid: defihacklabs:20250617:MetaPool
+    note: >-
+      mpETH overrode the ETH deposit path but left the inherited ERC4626 mint() reachable, which minted
+      shares without receiving ETH; the free mpETH was dumped into mpETH/ETH pools (~$25K).

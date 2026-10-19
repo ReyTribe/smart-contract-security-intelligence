@@ -2090,3 +2090,172 @@ variants:
   - x23:x23:1457:0:front-running-can-lead-to-stolen-validator-rewards
   - x23:x23:3224:48:various-deposit-state-transitions-can-be-front-run
   - code4rena:2021-11-vader-findings:0:10:H-11
+- id: MEV-22
+  name: >-
+    Swap or settlement credits the caller with value another party supplied (protocol injection or shared
+    net delta)
+  severity: high
+  root_cause: >
+    The swap or settlement infers what the caller paid from an aggregate - the pool's final balances,
+    or the net currency delta of a shared flash-accounting session - instead of from the caller's own
+    isolated contribution. If protocol code moves funds into that aggregate during the same operation
+    (a treasury price-recovery injection inside swap(), a hook's own burn credit inside the attacker's
+    open Uniswap v4 unlock, protocol fee transfers between sync and settle), those funds are counted as
+    the caller's input or used to cancel the caller's outstanding debt. The caller receives output, or
+    exits with an unsettled position, paid for by the protocol.
+  preconditions:
+  - >-
+    Payment or invariant checks are computed from pool balances or a net delta that other code can change
+    during the same operation.
+  - >-
+    Protocol logic (recovery, rebalance, hook liquidity op, fee collection) moves value into that aggregate
+    while the caller's operation is still open.
+  - >-
+    The caller can trigger that protocol logic in the same transaction (push the price below peg, wait
+    for a timer, swap to cross a tick) and can leave an open debt or tiny input.
+  code_signals:
+  - >-
+    swap() that calls a recovery/stabiliser hook transferring treasury funds INTO the pair before the
+    constant-product check on final balances
+  - >-
+    modifyLiquiditiesWithoutUnlock(BURN_POSITION + TAKE_PAIR, ...) called from beforeSwap/afterSwap, settling
+    on the PositionManager's net delta
+  - >-
+    hook rebalance triggered permissionlessly by any swap once block.timestamp - lastRebalance >= interval
+  - >-
+    no assertion that PoolManager/PositionManager currency deltas are zero before and after an internal
+    liquidity op
+  - >-
+    payment inferred as balanceOf(this) - reserve or via sync()/settle() while other transfers can occur
+    between the two reads
+  questions:
+  - >-
+    Does swap() or a hook it calls move protocol or treasury funds into the pool before the invariant
+    or payment check, and does that check separate the caller's own input from the injected funds?
+  - >-
+    Does a hook's internal liquidity operation settle inside an unlock the attacker opened, so its credit
+    nets against the attacker's open deltas?
+  - >-
+    Before and after the protocol's internal operation, are the relevant currency deltas asserted to be
+    zero (fully settled)?
+  - >-
+    Can the attacker force the triggering condition (below peg, rebalance timer, tick crossing) inside
+    the same transaction?
+  invariant: >
+    The value a caller receives is paid for only by assets the caller itself transferred in or settled;
+    funds the protocol moves during the same operation are never credited to the caller's input or used
+    to cancel the caller's debt.
+  false_positive_guards:
+  - >-
+    The invariant is checked against the caller's attributable transferred-in delta, measured before any
+    protocol injection.
+  - >-
+    The protocol operation runs in its own unlock/session (or in a separate transaction) and asserts zero
+    deltas before and after.
+  exploit_scenario: >
+    MALT: the attacker dumps MALT to push the pair below peg, sends 1 DAI and calls swap() for a large
+    MALT output; the recovery routine pulls treasury DAI into the pair and the K check on final balances
+    treats it as the attacker's input. GoldPesa: inside its own PoolManager.unlock the attacker mints
+    a position without settling, swaps to trigger the hook's timed rebalance, whose BURN credit is netted
+    against the attacker's open debt, and then burns and takes its own position for free.
+  poc_recipe:
+  - Fork before the incident and flash-borrow working capital.
+  - >-
+    Put the system into the triggering condition (below peg, rebalance due) and leave either a negligible
+    input (V2-style pair) or an unsettled negative delta (v4 unlock).
+  - >-
+    Execute the swap/settlement that runs the protocol's injection or internal liquidity op in the same
+    operation.
+  - >-
+    Assert the caller received output or closed its debt without paying for it, and that the treasury
+    or protocol position lost the difference.
+  fix: >
+    Compute invariants and payments from the caller's own isolated contribution; perform treasury injections
+    and hook-internal liquidity operations outside the caller's accounting (dedicated unlock, separate
+    call or transaction) and assert all deltas are settled before and after them.
+  protocol_types:
+  - dex
+  - amm-hook
+  - stablecoin
+  examples:
+  - defihacklabs:20261003:MALT
+  - defihacklabs:20261002:GoldPesa
+  - x23:x23:1311:2:TOB-UNI4-3
+  - x23:x23:1343:3:erc-20-representation-of-native-currency-can-be-used-to-drain-native-currency-pools
+  incidents:
+  - uid: defihacklabs:20261003:MALT
+    note: >-
+      MALT's pair ran its below-peg recovery inside swap(), pulling treasury DAI into the pool before
+      checking K on final balances, so a 1 DAI swap was credited with the injected DAI (~13.4K DAI net).
+  - uid: defihacklabs:20261002:GoldPesa
+    note: >-
+      The GPX v4 hook rebalanced via BURN + TAKE_PAIR inside the attacker's open unlock without checking
+      deltas were settled, so its burn credit paid off the attacker's unsettled mint debt (~115K USDC).
+- id: MEV-23
+  name: Path-dependent mint/redeem pricing is not split-invariant
+  severity: high
+  root_cause: >
+    The amount paid for a mint, redemption or withdrawal is computed from a curve that depends on state
+    the operation itself changes (average of current and post-trade price, a supply-dependent payout,
+    a per-call shrink or buffer factor), and the formula is not additive: executing X once pays less than
+    executing X/n n times in a row. Per-call state updates plus rounding toward the user compound the
+    gap, so splitting one large action into many small ones extracts more than the curve's integral at
+    the expense of remaining holders.
+  preconditions:
+  - >-
+    Payout is computed from a price that moves with the action (bonding curve, start/end price average,
+    function of totalSupply or lpSupply).
+  - >-
+    The formula is an approximation rather than the exact integral, or each call mutates a global factor
+    used by the next call.
+  - No per-block snapshot, minimum size or fee outweighs the gain from splitting.
+  code_signals:
+  - price = (currentPrice + estimatedFinalPrice) / 2; out = amount * price
+  - payout = amount * f(totalSupply) where totalSupply is reduced by this same call
+  - adjShrinkFactor / bufferFactor updated on every redeem call
+  - no test comparing one large operation against many small ones
+  questions:
+  - >-
+    Does the payout formula use a price evaluated at a single point or an average instead of the exact
+    integral over the amount?
+  - >-
+    Which global variables does each call update (supply, shrink factor, snapshot), and does splitting
+    the same total across calls in one block change the result?
+  - >-
+    Is there a per-block snapshot or fee that removes the benefit of splitting, and does rounding favour
+    the caller on each slice?
+  invariant: >
+    For any n, payout(X) >= sum of payout(X/n) over n consecutive calls: splitting an action never pays
+    more than executing it once.
+  false_positive_guards:
+  - >-
+    Pricing is the closed-form integral of the curve (exact for any split) with rounding toward the protocol.
+  - State used for pricing is snapshotted once per block/epoch and reused for all calls in that block.
+  - A per-call fee demonstrably exceeds the maximum split gain.
+  exploit_scenario: >
+    USM's defund() priced FUM redemptions at the mean of the current and estimated final FUM price and
+    shrank an internal factor per call; the attacker flash-funded a large FUM position and redeemed it
+    in 64 equal slices, receiving ~70.8 ETH more than it paid with no oracle movement.
+  poc_recipe:
+  - Snapshot state; mint a large position, redeem it in one call and record the payout.
+  - >-
+    Revert to the snapshot; mint the same position and redeem it in n equal slices, recording the total
+    payout.
+  - Assert the split payout exceeds both the single-call payout and the mint cost.
+  fix: >
+    Price actions with the exact integral of the curve (or a formula proven additive), round against the
+    user, snapshot supply-dependent inputs once per block, and add a fuzz test comparing single and split
+    execution.
+  protocol_types:
+  - stablecoin
+  - bonding-curve
+  - amm
+  - yield
+  examples:
+  - defihacklabs:20260809:USM
+  - x23:x23:1468:3:lps-can-split-their-liquidity-withdrawal-to-get-more-tokens
+  incidents:
+  - uid: defihacklabs:20260809:USM
+    note: >-
+      USM's defund() priced at an average of current and estimated final price and updated a factor per
+      call, so redeeming in 64 slices paid ~70.8 ETH more than one redemption.

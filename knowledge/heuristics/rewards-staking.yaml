@@ -189,7 +189,7 @@ variants:
     note: >-
       GoldReserve computed claimable profit from the caller's current ERC1155 balance and tracked claimed
       amounts per address; minting after a deposit and cycling the same NFTs through fresh addresses claimed
-      the same profit repeatedly (12.74 BNB). Related: NEW-sybil-eligibility.
+      the same profit repeatedly (12.74 BNB). Related: ACL-19.
 - id: RWD-02
   name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
   severity: medium

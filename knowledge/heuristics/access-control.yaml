@@ -241,8 +241,8 @@ variants:
       the token's pre-existing BNB through addLiquidityETH.
   - uid: defihacklabs:20250404:AIRWA
     note: >-
-      Public setBurnRate plus a pair-burning transfer hook (NEW-pair-burn-sync): the attacker set 98%,
-      made a zero transfer to the pair to burn its reserve, reset the rate and sold.
+      Public setBurnRate plus a pair-burning transfer hook (TKN-17): the attacker set 98%, made a zero
+      transfer to the pair to burn its reserve, reset the rate and sold.
 - id: ACL-02
   name: Unrestricted mint, or burn/transfer from an arbitrary holder
   severity: critical
@@ -342,7 +342,7 @@ variants:
   - uid: defihacklabs:20250713:UPENG
     note: >-
       UPENG exposed burn(address,uint256) to anyone, so the attacker burned the pair's UPENG down to 1
-      wei, synced, and sold a dust buy for the pair's WBNB (see NEW-pair-burn-sync).
+      wei, synced, and sold a dust buy for the pair's WBNB (see TKN-17).
   - uid: defihacklabs:20250429:FlyLong
     note: >-
       Balance-writing helpers were callable by any low-BNB caller; inside a flash swap the attacker forged
@@ -350,7 +350,7 @@ variants:
   - uid: defihacklabs:20250318:unverified
     note: >-
       SWT exposed an unauthenticated burn(address,uint256); the attacker burned the SWT/WAVAX pair's SWT
-      balance to 1 wei, synced, and swapped 10 SWT back for nearly all WAVAX. Pairs with NEW-pair-burn-sync.
+      balance to 1 wei, synced, and swapped 10 SWT back for nearly all WAVAX. Pairs with TKN-17.
 - id: ACL-03
   name: Flow-internal function or helper exposed externally
   severity: high
@@ -1910,3 +1910,214 @@ variants:
     note: >-
       Public setTrustedForwarder let the attacker become forwarder, spoof the owner to set a 100% deposit
       fee, spoof a staker to deposit, and route the fee into the pair for profit.
+- id: ACL-19
+  name: >-
+    Per-address limit, eligibility or EOA-only check used as a value control is bypassed with fresh or
+    constructor-time addresses
+  severity: high
+  root_cause: >
+    A function that pays out value from a shared pool (claim, faucet, first-buy bonus, fixed-price swap,
+    presale allocation, incentive mint) limits abuse with something tied only to the caller's address
+    or its current state: a once-per-address flag, a per-msg.sender cap or cooldown, an eligibility test
+    on the caller's current token balance, or an EOA-only check via extcodesize / address.code.length
+    == 0 / isContract(). Addresses are free and balances move instantly: an attacker contract can deploy
+    any number of helpers (which have no code while their constructor runs), fund each with the same flash-borrowed
+    capital, and have each claim once. A bounded per-address benefit is multiplied by an unbounded number
+    of identities in one transaction.
+  preconditions:
+  - >-
+    Each successful call yields positive value paid from a shared reserve (contract balance, presale,
+    reward or emission budget).
+  - >-
+    Abuse protection is keyed only on msg.sender (claimed[msg.sender], lastAction[msg.sender], deposited[msg.sender]
+    <= MAX), on the caller's current balance, or on extcodesize(msg.sender) == 0.
+  - >-
+    There is no identity cost: no allowlist signature or Merkle proof, no stake locked over time, no global
+    per-period cap, and principal is returned after the claim.
+  code_signals:
+  - >-
+    require(msg.sender.code.length == 0) / require(!isContract(msg.sender)) / extcodesize(caller()) ==
+    0 guarding a claim, mint or swap
+  - require(!claimed[msg.sender]); claimed[msg.sender] = true; payable(msg.sender).transfer(fixedAmount)
+  - require(block.timestamp - lastSwap[msg.sender] >= 1 days) on a fixed-output or discounted swap
+  - require(deposits[msg.sender] + amount <= MAX_PER_WALLET) as the only global limit on a presale
+  - if (amount >= MIN && rewardToken.balanceOf(msg.sender) < MAX) rewardToken.mint(msg.sender, bonus)
+  - reward = IERC20(qualifier).balanceOf(user) * rate with no snapshot and no per-holding claimed marker
+  - first-buy / welcome bonus minted on buyTokens(0) or any zero-payment call keyed on msg.sender
+  questions:
+  - >-
+    If an attacker contract deploys N helper contracts in one transaction, each calling this function
+    once with the same recycled capital, is the total extracted N times the per-address benefit?
+  - >-
+    Does any EOA-only check rely on extcodesize/code.length, which is 0 for a contract during its constructor
+    (and for EIP-7702-delegated EOAs is not a reliable identity signal either)?
+  - >-
+    Is eligibility or reward size read from the caller's current balance of a token they can buy, borrow
+    or receive in the same transaction, rather than from a snapshot or time-weighted stake?
+  - >-
+    Is there any cost per identity (allowlist proof, locked stake, payment) that exceeds the per-address
+    benefit, or a global per-period cap on total payouts?
+  invariant: >
+    The total value one actor can extract from a per-address-limited function is bounded by something
+    the actor cannot mint for free: N fresh addresses funded with the same capital must not yield N times
+    the benefit unless each pays a proportional, non-recoverable cost.
+  false_positive_guards:
+  - >-
+    Eligibility comes from an allowlist signature or Merkle proof bound to the address, so fresh addresses
+    are ineligible.
+  - >-
+    The benefit accrues on capital locked over time (reward per token-second, vesting of principal), so
+    splitting capital across addresses yields nothing extra.
+  - >-
+    A global per-period cap bounds total payouts to an amount the protocol accepts losing, and per-claim
+    value is below the gas cost of a helper deployment.
+  exploit_scenario: >
+    A contract pays a fixed amount on claim() once per address and rejects contract callers via extcodesize.
+    The attacker's contract deploys helpers in a loop; each helper calls claim() from its constructor
+    (passing the code-size check), forwards the payout and is discarded, draining the reserve in one transaction.
+    In the balance-gated variant (WUSD.fi, Aventa) each helper receives flash-borrowed capital, performs
+    the minimum qualifying action, collects the bonus, returns the capital and the next helper repeats.
+  poc_recipe:
+  - >-
+    Fork before the incident (or deploy the victim locally with a funded reserve) and record the reserve
+    balance.
+  - >-
+    Write a helper whose constructor performs the limited action (claim, buy, swap, wrap) and forwards
+    both proceeds and any borrowed capital back.
+  - >-
+    From one attacker contract, deploy helpers in a loop (optionally recycling one flash loan) until the
+    reserve is empty.
+  - Assert total proceeds exceed the per-address limit and that the reserve is drained.
+  fix: >
+    Bind eligibility to something costly or authenticated: allowlist signatures or Merkle proofs, stake
+    locked for a meaningful period, balance snapshots taken before the claim window, and a global per-period
+    cap. Never use extcodesize/isContract as a security control, and size per-claim value so splitting
+    across addresses gains nothing.
+  protocol_types:
+  - airdrop
+  - faucet
+  - presale
+  - fixed-price-swap
+  - rewards
+  - incentives
+  examples:
+  - defihacklabs:20250528:Unverified_91a1
+  - defihacklabs:20250519:BetaPresale
+  - defihacklabs:20250615:FixedTokenBSwap
+  - defihacklabs:20250427:AventaRewardClaim
+  - defihacklabs:20250311:DUCKVADER
+  - defihacklabs:20260525:WUSD.fi
+  - x23:x23:399:6:extcodesize-check-is-bypassable
+  - x23:x23:397:0:QSP-1
+  - x23:x23:173:8:iscontract-may-behave-unexpectedly
+  - x23:x23:735:16:boba-24-eoa-only-checks-can-be-bypassed
+  - pashov:team/md/ForgottenPlayland-security-review.md:0:10:L-05
+  - x23:x23:1088:4:possible-sybil-attack-circumventing-purchase-whitelist
+  incidents:
+  - uid: defihacklabs:20250528:Unverified_91a1
+    note: >-
+      claim() paid native ETH once per address and was guarded by caller code state, so helper contracts
+      calling it from their constructors drained the reserve one fresh address at a time.
+  - uid: defihacklabs:20250519:BetaPresale
+    note: >-
+      A per-sender presale cap was bypassed by recycling a flash loan through 70 fresh depositor contracts
+      (alongside a public setter that redirected proceeds).
+  - uid: defihacklabs:20250615:FixedTokenBSwap
+    note: >-
+      A one-swap-per-day gate keyed on msg.sender was bypassed with fresh senders, each taking a fixed-output
+      swap (combined with a caller-chosen pricing path).
+  - uid: defihacklabs:20250427:AventaRewardClaim
+    note: >-
+      Claims were sized from the claimant's current balance of a buyable token with no snapshot or claimed
+      marker, so fresh helpers bought, claimed and sold in one transaction, repeatedly.
+  - uid: defihacklabs:20250311:DUCKVADER
+    note: >-
+      buyTokens(0) minted a first-buy amount keyed on msg.sender with no payment, so many child contracts
+      each claimed it and the attacker consolidated and sold (~5 ETH).
+  - uid: defihacklabs:20260525:WUSD.fi
+    note: >-
+      wrap() minted GLOVE to any wrapper holding under 2 GLOVE with no per-identity ledger, so 80 flash-funded
+      fresh helpers per transaction each qualified (~$200K).
+- id: ACL-20
+  name: >-
+    Callback authentication reads a transient (or scratch) slot that another code path overwrites or leaves
+    set
+  severity: high
+  root_cause: >
+    The contract authenticates an external callback (uniswapV3SwapCallback, flash or lock callback) by
+    tload-ing an 'expected caller' from a fixed transient slot written at the start of the operation,
+    instead of recomputing it from trusted inputs. The same slot is also written elsewhere with unrelated,
+    user-influenced data (a minted amount, an intermediate result), or is not cleared after the operation.
+    An attacker shapes that value to equal an address they control (vanity CREATE2) or reuses a leftover
+    value, and then calls the callback directly; it accepts the attacker as the legitimate pool and pays
+    out.
+  preconditions:
+  - >-
+    Callback auth compares msg.sender with an address read via tload(slot) (or a scratch storage slot)
+    rather than with a factory-derived pool address.
+  - >-
+    The same slot is written by another code path with values of different meaning, or is left non-zero
+    after the operation completes.
+  - >-
+    The attacker can steer the stored value (amount, id) or deploy code at the resulting address (CREATE2
+    salt search).
+  code_signals:
+  - >-
+    assembly { tstore(1, pool) } ... require(msg.sender == address(uint160(tload(1)))) in a swap callback
+  - assembly { tstore(1, amount) } in a different function (mint/burn) using the same literal slot
+  - transient slots referenced by small numeric literals instead of unique keccak-derived constants
+  - no tstore(slot, 0) at the end of the operation or inside the callback after use
+  - callback pays tokens from the contract balance based on decoded calldata
+  questions:
+  - >-
+    List every tstore/sstore to the slot used for callback auth: do any two code paths write it with values
+    of different meaning?
+  - >-
+    Is the expected callback caller recomputed from trusted inputs (factory, token pair, fee) rather than
+    read from a mutable slot?
+  - >-
+    Is the auth slot cleared after the callback and at the end of the operation, so a later direct call
+    cannot pass with a leftover value?
+  - >-
+    Could a user-influenced uint written to the slot be interpreted as an address the attacker can deploy
+    to?
+  invariant: >
+    Between the operation that sets the callback-auth slot and the callback, the slot holds only the address
+    written for that operation; no other path writes it and it is cleared when the operation ends.
+  false_positive_guards:
+  - >-
+    The callback checks msg.sender == PoolAddress.computeAddress(factory, key) with the key validated
+    against a registry.
+  - Transient slots are namespaced keccak256 constants with a single writer and are cleared on exit.
+  exploit_scenario: >
+    A leveraged vault stores the Uniswap pool in transient slot 1 for callback validation, but its mint
+    path later stores the minted amount in slot 1. The attacker sizes a mint so the amount equals a vanity
+    CREATE2 address, deploys a contract there and calls uniswapV3SwapCallback directly, which pays out
+    the vault's tokens.
+  poc_recipe:
+  - Enumerate every tstore/tload slot in the contract and the functions that write each one.
+  - >-
+    Call the function that writes user-influenced data into the callback-auth slot and record the stored
+    value.
+  - >-
+    Deploy a helper at an address equal to that value (CREATE2 salt search in the test, or vm.etch) and
+    call the callback from it requesting a transfer.
+  - Assert the callback passed authentication and the contract's token balance decreased.
+  fix: >
+    Use unique keccak-derived transient slot constants with a single purpose; authenticate callbacks by
+    recomputing the pool address from factory and pool key; clear the slot at the end of the operation
+    and inside the callback after use.
+  protocol_types:
+  - leverage-vaults
+  - amm-integrations
+  - lending
+  - routers
+  examples:
+  - defihacklabs:20250330:LeverageSIR
+  - pashov:team/md/Clave-security-review_2024-12-23.md:0:4:L-01
+  incidents:
+  - uid: defihacklabs:20250330:LeverageSIR
+    note: >-
+      SIR authenticated uniswapV3SwapCallback via transient slot 1, which its mint path also wrote with
+      the minted amount; a mint sized to a vanity CREATE2 address let that contract call the callback
+      directly and take ~$354K.

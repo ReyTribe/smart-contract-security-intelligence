@@ -368,6 +368,9 @@ variants:
   - createPromotion(tokensPerEpoch * numberOfEpochs) without balance check
   - safeTransferFrom(...) followed by approve(next, amount) of the same amount
   - liquidity computed from nativeDeposit/foreignDeposit params after pulling them
+  - >-
+    ERC-404 style transfer(to, valueOrId) that reads small values as an NFT id and moves a fixed full
+    unit regardless of the number
   questions:
   - >-
     Does any accepted token take a fee on transfer, and what does the README say about fee-on-transfer
@@ -377,6 +380,9 @@ variants:
     If the delta is smaller, which later withdrawal, claim or bridge release becomes unbacked and who
     bears the shortfall?
   - Can a user repeatedly deposit and withdraw to extract the difference from other users?
+  - >-
+    Can the token move a different quantity than the numeric amount argument (e.g. an id/amount overload),
+    so a pool that accounts the nominal amount over- or under-pays?
   invariant: 'Sum of recorded user claims for a token <= tokens actually held by the contract for that
     purpose.
 
@@ -416,6 +422,13 @@ variants:
   - code4rena:2021-11-vader-findings:0:53:M-20
   - code4rena:2021-09-defiprotocol-findings:0:4:M-02
   - pashov:team/md/Astrolab-security-review.md:0:14:M-06
+  - defihacklabs:20260909:OMNI404
+  incidents:
+  - uid: defihacklabs:20260909:OMNI404
+    note: >-
+      OMNI404's transfer(to, valueOrId) treated values <= the NFT supply as ids and moved a full 1e18
+      unit, so Uniswap V3 exact-output swaps of a few wei paid out whole units the pool only accounted
+      as wei (~3 ETH).
 - id: TKI-07
   name: Exact-amount forwarding or strict received checks break with fee-on-transfer tokens
   severity: medium

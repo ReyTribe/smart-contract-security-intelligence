@@ -1024,7 +1024,7 @@ variants:
     note: >-
       Grizzifi counted team members by cumulative totalInvested, so a chain of 30 sybil referral contracts
       with minimum deposits unlocked referral and milestone bonuses that exceeded their cost (~$61k);
-      see also NEW-sybil-eligibility.
+      see also ACL-19.
 - id: FEE-18
   name: Fee push-payment to recipient blocks the core flow
   severity: medium

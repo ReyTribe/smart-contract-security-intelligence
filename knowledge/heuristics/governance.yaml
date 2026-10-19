@@ -1077,3 +1077,100 @@ variants:
     note: >-
       A holder of half the TOP snapshot supply created, voted and executed an Aragon vote minting 10B
       TOP in one tx, then sold it into the Balancer pool for ~944 WETH.
+- id: GOV-19
+  name: >-
+    Low-participation DAO captured by acquiring a majority of the tiny active (delegated or wrapped) voting
+    supply
+  severity: high
+  root_cause: >
+    Proposals pass on a support threshold and quorum measured against the voting power that is actually
+    armed - delegated, wrapped or locked - which is tiny because almost no holder performs that step,
+    or the quorum is set so low (or tied to a shrinking locked total) that it is trivially met. One actor
+    who buys and self-delegates, or wraps a handful of shares, holds both the proposal threshold and the
+    quorum alone and, with no opposition turning out and no veto, passes a single proposal that hands
+    over admin, mint rights or the treasury. This is a legitimate vote against a dormant electorate, not
+    a flash-loan snapshot bug.
+  preconditions:
+  - >-
+    Passage requires only forVotes > againstVotes and forVotes >= quorum, with quorum a small absolute
+    number or a fraction of armed (delegated/wrapped/locked) supply.
+  - Armed voting participation is very low relative to the value the governed contracts control.
+  - >-
+    Acquiring and arming voting power is permissionless and can be held across the voting period and timelock.
+  - >-
+    A single proposal can transfer admin, mint rights or treasury funds, with no veto, guardian or supermajority
+    requirement.
+  code_signals:
+  - >-
+    quorumVotes() returning a constant or proposalThreshold(), or a fraction of wrapped/delegated supply
+    rather than a total-supply snapshot
+  - state() defeats a proposal only if forVotes <= againstVotes || forVotes < quorum (no turnout floor)
+  - voting power requires delegate()/wrap into a GovernanceWrappedERC20 that few holders have done
+  - thresholds derived from totalLocked that falls as holders unlock
+  - >-
+    proposal actions calling setPendingAdmin / setDelay(0) / add_strategy / mint on governed contracts
+    with no guardian veto
+  questions:
+  - >-
+    Are quorum and pass thresholds measured against total eligible supply, or only against the small set
+    that delegated, wrapped or locked?
+  - >-
+    How much armed voting power exists today, and what would it cost one buyer to acquire a majority of
+    it compared with the value governance controls?
+  - >-
+    Can a single passed proposal transfer admin, mint rights or treasury, and is there a guardian veto
+    or higher bar for such actions?
+  - >-
+    Does any threshold fall automatically as participation falls (e.g. derived from totalLocked), making
+    capture cheaper over time?
+  invariant: >
+    No single independently acquired stake that is small relative to total supply can both propose and
+    pass an action transferring admin or treasury control; critical actions require a turnout floor or
+    an independent veto.
+  false_positive_guards:
+  - >-
+    Quorum is a meaningful percentage of a total-supply snapshot, so a dormant electorate makes proposals
+    fail rather than pass.
+  - >-
+    Admin- or treasury-transferring actions require a supermajority, a long timelock and a guardian/security-council
+    veto.
+  exploit_scenario: >
+    The attacker buys a few percent of supply (or wraps about one share into a governance token whose
+    wrapped supply is a fraction of a token), self-delegates, proposes a single setPendingAdmin / add-strategy
+    action, votes it through alone, waits out the timelock, executes and drains the governed vault or
+    farming contracts.
+  poc_recipe:
+  - Fork after the attacker could acquire the stake; record armed (delegated/wrapped) supply and quorum.
+  - >-
+    Acquire and arm voting power (delegate or wrap), create the single-action proposal and cast the deciding
+    vote.
+  - >-
+    Advance past the voting period and timelock, execute, and assert admin/treasury control moved and
+    funds can be withdrawn.
+  fix: >
+    Base quorum on a total-supply snapshot with a meaningful turnout floor, require a supermajority, longer
+    timelock and guardian veto for admin-transferring actions, and avoid designs where voting power must
+    be armed by a step almost no holder performs; wind down or freeze governance of dormant protocols.
+  protocol_types:
+  - governance
+  - dao
+  - vault
+  examples:
+  - defihacklabs:20260912:YamFinance
+  - defihacklabs:20260823:TermFinance
+  - defihacklabs:20220214:BuildFinance
+  - x23:x23:82:2:low-quorum-requirement
+  - x23:x23:1137:7:dxd-08-low-totallocked-may-result-in-guild-takeover
+  incidents:
+  - uid: defihacklabs:20260912:YamFinance
+    note: >-
+      A dormant Yam DAO's quorum was reachable by one buyer who self-delegated and passed a proposal taking
+      over legacy UMA farming contracts (~$121K).
+  - uid: defihacklabs:20260823:TermFinance
+    note: >-
+      Almost no one had wrapped shares into Term's Aragon governance token, so wrapping a tiny amount
+      gave majority voting power and a proposal handed over the ETH meta-vault (~2,842 WETH).
+  - uid: defihacklabs:20220214:BuildFinance
+    note: >-
+      Build Finance's low-participation DAO was captured by an actor who acquired enough BUILD to pass
+      a proposal granting itself control of the token and treasury (~$470K).

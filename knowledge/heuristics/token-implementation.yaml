@@ -278,7 +278,7 @@ variants:
     note: >-
       BBX burned a percentage of the pair's token balance on every transfer once the burn gap had elapsed
       but never advanced lastBurnTime; 500 zero-value self transfers burned the pair's BBX away and the
-      attacker sold into the inflated price. See also NEW-pair-burn-sync.
+      attacker sold into the inflated price. See also TKN-17.
 - id: TKN-05
   name: Self-transfer (from == to) inflates balance or shares
   severity: high
@@ -966,3 +966,267 @@ variants:
   - code4rena:2021-12-defiprotocol-findings:0:3:M-03
   - pashov:team/md/Lucidly-security-review.md:0:16:H-12
   - x23:x23:1629:10:fix-review-incorrect-calculation-of-amount_to_burn-in-liquid_unstake
+- id: TKN-17
+  name: >-
+    Token logic debits its own AMM pair's balance (burn, move or extra tax) and syncs, collapsing the
+    reserve
+  severity: high
+  root_cause: >
+    A tax, deflationary or 'price-support' token contains side logic that reduces its own liquidity pair's
+    token balance without the pair initiating a transfer: a burn-from-pair on sells, a deferred/accumulated
+    burn (pendingBurn, scheduledDestruction, recycle) executed by a later transfer, a public auto-burn
+    trigger, a fee or tax charged from the pair on top of the swapped amount, a fee-share array summing
+    above 100%, or a mutable balance-scaling factor. It then calls pair.sync() (or leaves the pair to
+    a public sync/skim), sometimes before the current sell's net tokens are credited. The constant-product
+    invariant is only enforced inside swap(), so the token-side reserve drops without any quote asset
+    leaving; whoever can trigger or size the debit pushes the token reserve towards zero and buys the
+    quote reserve with dust (or swaps directly against the stale, too-small stored reserve).
+  preconditions:
+  - >-
+    The token stores its DEX pair address(es) and its _transfer/_update or a separate function can decrease
+    balanceOf(pair) or rewrite _balances[pair].
+  - >-
+    The debit is followed by IUniswapV2Pair(pair).sync() inside the token, or the pair's public sync()/skim()
+    lets anyone latch the reduced balance.
+  - >-
+    The size or timing of the debit is controlled by an unprivileged caller (sell size, accumulated counter,
+    public trigger, fee percentages, transfer to a special address).
+  - >-
+    The pair holds a valuable quote asset (USDT, WBNB, WETH) that can be extracted once the token reserve
+    collapses.
+  code_signals:
+  - >-
+    _burn(uniswapV2Pair, x) / super._update(pair, address(0), x) / _balances[pair] -= x inside _transfer
+    or _update
+  - IUniswapV2Pair(pair).sync() called from the token contract
+  - >-
+    sell branch (to == pair) that burns or moves pair-held tokens to dead/treasury BEFORE super._transfer(from,
+    pair, netAmount)
+  - >-
+    pendingBurn / scheduledDestruction / recycle amount accumulated on sells and burned from the pair
+    by any later (even zero-value) transfer
+  - >-
+    public triggerAutoBurn() / burnPair() / deflate() / removeLiquidityWhenKIncreases() touching the pair
+    balance
+  - >-
+    buy tax charged by debiting extra tokens from the pair (from == pair) instead of deducting it from
+    the amount delivered
+  - fee split loop over shares[] without require(sum(shares) <= 100) where the payer can be the pair
+  - balanceOf(pair) scaled by a mutable decimals/decay/rebase factor
+  - >-
+    _transfer branch for to == address(this) or a special deposit contract that removes an equivalent
+    amount from the pair and syncs
+  - >-
+    burn-on-transfer to the pair combined with permissionless skim()/sync() cycles (transfer, skim, sync
+    repeated)
+  - >-
+    function(pair, to, amount, taxModule) that moves tokens out of the pair when the caller passes the
+    tax-module address as an argument
+  questions:
+  - >-
+    Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
+    and who can reach each of them (any seller, any transfer, a public function, a caller-supplied parameter)?
+  - >-
+    Is pair.sync() called by the token after it modifies the pair's balance, and is that sync before or
+    after the current transfer's net amount reaches the pair?
+  - >-
+    What is the largest fraction of the pair's token reserve one transaction can remove, including accumulated
+    or deferred burns triggered after several flash-funded sells or from fresh addresses?
+  - >-
+    Is any buy/sell tax or fee taken from the pair's existing balance (in addition to the swapped amount)
+    rather than from the tokens in flight?
+  - >-
+    After the reserve collapses, can a balance bought earlier, or a direct pair.swap() against the stale
+    stored reserve, take most of the quote asset?
+  - >-
+    Does the token treat a pair-initiated transfer out (skim, swap output) as a liquidity event and debit
+    the pair a second time?
+  - >-
+    Is a function that moves tokens out of the pair authorised by msg.sender, or by an address argument
+    the caller can simply supply?
+  - >-
+    Is the pair-side burn bounded per block or per transaction, or can repeated buy/sell loops compound
+    it?
+  invariant: >
+    Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
+    its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
+    must not drop between two swaps, and stored reserves are never synced to a balance that excludes tokens
+    the same operation is depositing.
+  false_positive_guards:
+  - >-
+    Burns and fees are taken from the transferred amount (tokens in flight) before they are credited to
+    the pair, never from the pair's existing balance.
+  - >-
+    Any pair debit is executed only by a trusted, timelocked keeper, capped to a tiny fraction of reserves
+    per period, and also removes the paired asset (e.g. by burning protocol-owned LP).
+  - >-
+    The token never calls sync() and the pool is not a V2-style pair with public sync/skim (it recomputes
+    from balances with an invariant check on every swap).
+  exploit_scenario: >
+    An attacker flash-borrows the quote asset and buys most of the token reserve. It then triggers the
+    pair-debit path: a small sell whose hook burns the pair's remaining tokens and syncs (CrowdRingCircle,
+    FPC, IPC), a later transfer that executes an accumulated scheduledDestruction (BCE), or a transfer
+    into the pair whose sell path burns the pair side and syncs before crediting the net amount (SKYDAO).
+    The pair now records a token reserve near zero against an untouched quote reserve, so selling the
+    bought tokens (or calling pair.swap() directly against the stale reserve) returns almost the entire
+    quote side; the flash loan is repaid from the proceeds.
+  poc_recipe:
+  - >-
+    Fork at a block where the pair is funded; record getReserves() and k, plus the token's pending-burn/recycle
+    state.
+  - >-
+    Flash-borrow the quote asset and buy a large share of the token reserve through the router (handle
+    the buy tax).
+  - >-
+    Trigger the pair-debit path (sell, transfer into the pair or token contract, public trigger, zero-value
+    transfer) and assert the token reserve dropped while the quote reserve did not.
+  - >-
+    Sell the held tokens or call pair.swap() directly against the stale reserve, repay the loan, and assert
+    profit and that reserve0 * reserve1 fell below its starting value.
+  fix: >
+    Never modify the pair's balance from token code: apply burns and fees to the amount being transferred
+    before it is credited, take taxes from the tokens delivered, bound fee-share arrays to at most 100%,
+    and remove sync() calls from the token. If supply reduction from the pool is a design goal, remove
+    liquidity through the pair (burn protocol-owned LP) so both sides shrink, or buy back through the
+    router with protocol funds, and gate any keeper trigger with rate limits.
+  protocol_types:
+  - token
+  - dex
+  - meme-token
+  - bsc-tax-token
+  examples:
+  - defihacklabs:20260930:SKYDAO
+  - defihacklabs:20260825:FHToken
+  - defihacklabs:20260827:CashCowCoin
+  - defihacklabs:20260716:CrowdRingCircle
+  - defihacklabs:20260628:AIDC
+  - defihacklabs:20260604:BYToken
+  - defihacklabs:20260606:BOSS
+  - defihacklabs:20260620:OLPC
+  - defihacklabs:20260604:ATM Token
+  - defihacklabs:20260616:DIP
+  - defihacklabs:20260803:AIC
+  - defihacklabs:20260428:JUDAO
+  - defihacklabs:20260323:BCE
+  - defihacklabs:20260216:XDKRecycle
+  - defihacklabs:20260327:EST Token
+  - defihacklabs:20260112:MTToken
+  - x23:x23:1624:16:repeated-forced-burns-from-the-liquidity-pool-deter-and-harm-lps
+  - defihacklabs:20250918:NGP
+  - defihacklabs:20250717:WETC
+  - defihacklabs:20250705:RANT
+  - defihacklabs:20250702:FPC
+  - defihacklabs:20250526:YDT
+  - defihacklabs:20250318:DCFToken
+  - defihacklabs:20250107:IPC Incorrect burn pairs
+  - defihacklabs:20250224:INVISTECH
+  - defihacklabs:20250101:LAURAToken
+  - defihacklabs:20250121:Ast
+  incidents:
+  - uid: defihacklabs:20260930:SKYDAO
+    note: >-
+      SKYDAO's sell path burned the pair's own SKYDAO and called sync() before the net sell was credited,
+      latching a near-zero reserve that a direct pair.swap() drained for the entire USDT side (~$60K net).
+  - uid: defihacklabs:20260825:FHToken
+    note: >-
+      FHToken's sell-tax path synced the pair mid-sell, before the seller's net tokens arrived, so stored
+      reserves sat far below the real balance and a direct swap took ~$20K USDT.
+  - uid: defihacklabs:20260827:CashCowCoin
+    note: >-
+      A controller-only burn of the pair's balance plus sync() was reachable from the public sell path,
+      collapsing the token reserve and draining ~165 WBNB.
+  - uid: defihacklabs:20260716:CrowdRingCircle
+    note: >-
+      Any non-exempt sell burned CRC straight out of the pair and synced; after buying most of the reserve
+      the attacker triggered the burn and swapped dust for ~$201K USDT.
+  - uid: defihacklabs:20260628:AIDC
+    note: >-
+      Fresh-helper sells accumulated a pending burn that later ordinary transfers executed against the
+      AIDC/WBNB pair with sync(), deflating the reserve (220 WBNB).
+  - uid: defihacklabs:20260604:BYToken
+    note: >-
+      A permissionless triggerAutoBurn() debited the pair's balance and synced, letting anyone ratchet
+      the reserve down before selling (~146 WBNB).
+  - uid: defihacklabs:20260606:BOSS
+    note: >-
+      BOSS helper mint/burn calls cut the pair's BOSS side to a few tokens, after which repeated small
+      transfers and swaps extracted ~10K USDT.
+  - uid: defihacklabs:20260620:OLPC
+    note: >-
+      A mutable decimals/decay factor made dust transfers shrink the pair's OLPC balance, and repeated
+      sync/skim cycles let a zero-input swap drain ~$1.1M.
+  - uid: defihacklabs:20260604:ATM Token
+    note: >-
+      ATM's transfer logic burned tokens from the pair on buys (to DEAD) and auto-dumped contract reserves
+      on sells, so a long buy ratchet doubled the price before a ~$243K sell-off.
+  - uid: defihacklabs:20260616:DIP
+    note: >-
+      DIP's sell fee combined with a double router transfer let skim/sync shrink the DIP reserve of the
+      DIP/AIC pair, after which the remaining DIP bought nearly all the AIC side (~$111K).
+  - uid: defihacklabs:20260803:AIC
+    note: >-
+      Fee-on-transfer AIC/NEX behaviour plus public skim()+sync() let the attacker collapse the NEX reserve
+      of the NEX/AIC pair to ~1 and drain it (~32 BNB).
+  - uid: defihacklabs:20260428:JUDAO
+    note: >-
+      JUDAO's sell hook removed tokens from its pair and synced, so the attacker collapsed the reserve
+      and sold a pre-bought balance for 205K USDT + 36 BNB.
+  - uid: defihacklabs:20260323:BCE
+    note: >-
+      BCE recorded a scheduledDestruction on sells that a later ordinary transfer burned from the pair
+      with sync(), leaving almost no BCE reserve (~$800K USDT drained).
+  - uid: defihacklabs:20260216:XDKRecycle
+    note: >-
+      XDK's recycle path moved XDK out of its pair and synced; repeated triggers after chunked buys let
+      the attacker sell back for the pair's GPC (6.84 WBNB).
+  - uid: defihacklabs:20260327:EST Token
+    note: >-
+      EST's burn logic, driven by repeated transfer-to-pair plus skim() cycles routed through its deposit
+      contract, shrank the pair's EST side so a sale into the distorted reserve took ~150 WBNB.
+  - uid: defihacklabs:20260112:MTToken
+    note: >-
+      MT split transfer fees over an unbounded percentage list, so a transfer could debit the pair far
+      more than the amount; the attacker drained its MT, synced and sold dust (~37K USDT).
+  - uid: defihacklabs:20250918:NGP
+    note: >-
+      NGP's transfer hook removed tokens from the USDT pair and called sync() during a sell, so after
+      a flash-funded buy-to-dead the attacker's sell triggered a sync that collapsed the token reserve
+      and drained ~$2M USDT.
+  - uid: defihacklabs:20250717:WETC
+    note: >-
+      WETC's burn logic interacted with transfers into the BUSD pair so that transfer+skim+sync cycles
+      shrank the WETC reserve, after which a swap drained ~$101k BUSD.
+  - uid: defihacklabs:20250705:RANT
+    note: >-
+      Transferring RANT to the token contract triggered removal of RANT from the pair plus sync(), collapsing
+      the RANT reserve so the attacker sold into a mispriced pool (~$204k).
+  - uid: defihacklabs:20250702:FPC
+    note: >-
+      FPC burned tokens out of the pair on every sell, so after a large flash-funded buy a seller received
+      USDT priced against an artificially shrunken FPC reserve (~$4.7M).
+  - uid: defihacklabs:20250526:YDT
+    note: >-
+      A YDT function moved tokens from the pair to the caller when given the tax-module address as a parameter
+      (authorisation from caller data, ACL-11), followed by a public sync() and a sell.
+  - uid: defihacklabs:20250318:DCFToken
+    note: >-
+      On transfers into the BUSD/DCF pair DCF burned roughly half the transferred amount from the pair's
+      own balance and synced, so a large flash-funded position plus one transfer pumped DCF (and the linked
+      DCT) and ~442k BUSD was extracted.
+  - uid: defihacklabs:20250107:IPC Incorrect burn pairs
+    note: >-
+      Every IPC sell burned tokens from the pair, so 16 flash-funded buy/sell rounds each shrank the IPC
+      reserve and the attacker captured ~590k USDT.
+  - uid: defihacklabs:20250224:INVISTECH
+    note: >-
+      INVISTECH charged its buy tax from the pair's balance in addition to the swapped amount, so each
+      buy removed extra tokens from the pool without compensation and a flash-loan buy/sell cycle drained
+      5 WBNB.
+  - uid: defihacklabs:20250101:LAURAToken
+    note: >-
+      LAURA exposed removeLiquidityWhenKIncreases; after a flash-funded swap+addLiquidity raised k, calling
+      it pulled LAURA out of the pair so the remaining WETH could be swapped out (12.34 ETH).
+  - uid: defihacklabs:20250121:Ast
+    note: >-
+      AST's transfer logic treated tokens skimmed out of the BUSD/AST pair as a liquidity removal and
+      deducted them twice, leaving 1 wei of AST after sync; the attacker sold the skimmed AST for ~65k.

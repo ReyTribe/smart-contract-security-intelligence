@@ -518,6 +518,9 @@ variants:
   - >-
     redeem/lend(-amount) checks health factor using the user's collateral value before the shares are
     burned (or with the pre-update pool state)
+  - >-
+    cook(actions[], values[], datas[]) with status = _additionalCookAction(...) or a default branch that
+    replaces the status struct before the final if (status.needsSolvencyCheck) check
   questions:
   - >-
     For every path that increases debt or removes collateral, where is the solvency check and does it
@@ -533,6 +536,9 @@ variants:
   - >-
     Is the solvency check run after collateral is removed and debt is added, using the post-operation
     balances?
+  - >-
+    In a batch/multicall entry point, can a later action, default branch or extension hook overwrite (not
+    just OR into) the flag that triggers the end-of-batch solvency check?
   invariant: >
     After any borrow or collateral removal completes, the account's risk-adjusted collateral value is
     at least its total debt across all markets and chains.
@@ -573,11 +579,17 @@ variants:
   - code4rena:2024-04-noya-findings:0:16:H-17
   - code4rena:2024-06-badger-findings:0:0:M-01
   - defihacklabs:20250112:Unilend
+  - defihacklabs:20251004:MIMSpell3
   incidents:
   - uid: defihacklabs:20250112:Unilend
     note: >-
       Unilend's health-factor check evaluated the position before the redemption took effect, so the attacker
       redeemed 60M USDC of collateral and borrowed the entire stETH side in the same flow (60 stETH).
+  - uid: defihacklabs:20251004:MIMSpell3
+    note: >-
+      A cauldron cook() batch deferred its solvency check behind a status flag that a later no-op action
+      overwrote with a fresh status, so borrow-then-action-0 skipped the check and MIM was borrowed with
+      no collateral (~$1.7M).
 - id: LND-08
   name: Decimal or unit mismatch in collateral and debt valuation
   severity: high
@@ -1525,3 +1537,67 @@ variants:
       In a Liquity-v2 fork, shutdown-only urgentRedemption let anyone redeem flash-sourced BOLD against
       hand-picked undercollateralized troves for collateral plus bonus, extracting trove owners' remaining
       collateral.
+- id: LND-22
+  name: >-
+    One collateral deposit credited to several positions (collateral keyed by owner or registered in multiple
+    lists)
+  severity: high
+  root_cause: >
+    The collateral wrapper or manager attributes deposited collateral to an owner-level key (minter, account
+    owner, NFT id) or lets the same collateral source be registered in two collateral lists, while borrowing
+    power is computed per position or vault. Every position that resolves to the same key sees the full
+    collateral, so one deposit backs N independent borrows and the protocol is left with bad debt.
+  preconditions:
+  - A user can open many positions/vaults cheaply.
+  - >-
+    Collateral value for a position is computed through a lookup key shared across positions (owner, minter,
+    tokenId), or the same vault/asset can sit in more than one collateral list.
+  - Borrowing from one position does not reduce or lock the collateral seen by sibling positions.
+  code_signals:
+  - >-
+    balanceOf(vaultId) { address minter = vaultController.vaultMinter(vaultId); for (positions of minter)
+    total += value; }
+  - collateral mapping keyed by msg.sender/owner while debt mapping is keyed by vaultId/positionId
+  - >-
+    the same vault address addable via two registries (e.g. a special-collateral manager and a general
+    licenser) and both iterated in getTotalValue
+  - deposit(tokenId, vaultId) where vaultId is not stored with the deposit
+  questions:
+  - >-
+    For the function that returns a position's collateral value, what is the lookup key, and can two different
+    positions resolve to the same key?
+  - If I open N vaults and deposit once, what does the borrowing-power function return for each of them?
+  - >-
+    Can the same collateral asset or vault be registered in more than one collateral list counted for
+    the same position?
+  - When one position borrows, is the shared collateral locked or reduced for the others?
+  invariant: >
+    Sum over positions of the collateral value credited to each position is at most the collateral actually
+    deposited; each unit of collateral backs exactly one debt position.
+  false_positive_guards:
+  - Deposits are stored per (positionId, asset/tokenId) and a position's value reads only that mapping.
+  - Registration functions reject a source already present in any other collateral list.
+  exploit_scenario: >
+    Univ3CollateralToken valued Uniswap V3 positions by the vault's minter, so one deposited LP NFT counted
+    as collateral for every vault the attacker minted; the attacker opened several vaults and borrowed
+    USDC/USDI against the same position from each.
+  poc_recipe:
+  - Open several positions from one account and deposit collateral into only one of them.
+  - >-
+    Assert each sibling position reports non-zero collateral/borrowing power, then borrow from each and
+    assert total debt exceeds deposited collateral times LTV.
+  fix: >
+    Key collateral by the position that holds it, compute value only from that position's own deposits,
+    and enforce that a collateral source can be registered in exactly one list.
+  protocol_types:
+  - lending
+  - cdp
+  - stablecoin
+  examples:
+  - defihacklabs:20260324:Univ3CollateralToken
+  - code4rena:2024-04-dyad-findings:0:0:H-01
+  incidents:
+  - uid: defihacklabs:20260324:Univ3CollateralToken
+    note: >-
+      Uni V3 collateral was valued by vault minter rather than by vault, so one deposited position backed
+      borrows from every vault the attacker owned (~$57K).

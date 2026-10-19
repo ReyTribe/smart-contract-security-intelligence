@@ -270,6 +270,7 @@ variants:
   - Math.sqrt(540 * SCALER) where the other operand is in seconds
   - blockhash(block.timestamp - 1) / setLatestBlock(block.timestamp)
   - block.number on Arbitrum or Optimism used as a time proxy
+  - epoch += 1 every N units of cumulative deposit/wrap volume; vested = f(currentEpoch - userEpoch)
   questions:
   - For every duration constant, what is its value in seconds and does it match the comment/spec?
   - >-
@@ -278,6 +279,9 @@ variants:
   - >-
     Is block.number used for timing on an L2 where it is the L1 number or has a different cadence, or
     is block.timestamp passed where a block number is expected?
+  - >-
+    Is the vesting clock measured in time, or in a counter (volume, deposits, wraps) that the claimant
+    can advance within one transaction?
   invariant: >
     Every time comparison and every time-based formula operates on seconds of the same clock as block.timestamp,
     and each constant equals its documented duration.
@@ -314,6 +318,13 @@ variants:
     x23:x23:2570:1:basefeediscounthook-checkattestations-incorrect-expiry-check-for-attestation-validation
   - sherlock:2023-02-gmx-judging:0:3:H-4
   - pashov:team/md/ForgottenPlayland-security-review.md:0:4:M-01
+  - defihacklabs:20260525:WUSD.fi
+  incidents:
+  - uid: defihacklabs:20260525:WUSD.fi
+    note: >-
+      GLOVE vested by a global epoch counter advanced per 100,000 WUSD wrapped, so the claimant advanced
+      100 epochs by cycling its own flash-borrowed capital and fully vested in one transaction (see ACL-19
+      for the eligibility side).
 - id: TIM-05
   name: Third party can create, top up or extend a lock on a victim's behalf
   severity: high
@@ -854,12 +865,18 @@ variants:
   - require(balanceOf(this) >= amount) per schedule, not against totalReserved + amount
   - vestedAmount uses token.balanceOf(address(this)) + released()
   - vesting wallet allowed to stake/delegate its balance
+  - >-
+    release()/cancel() each debit the global totalShares for the same position shares while payout = shares
+    * token.balanceOf(this) / totalShares
   questions:
   - Is there a stored totalReserved that is checked against the balance when creating each schedule?
   - >-
     If the vesting base is balanceOf-based, what happens to releasable after tokens are moved out for
     staking or after a negative rebase?
   - Can a donation or a fee-on-transfer token desynchronise the base from the intended allocation?
+  - >-
+    When release() and cancel() remove shares, are the position's deposited shares and the global denominator
+    reduced by the same amount exactly once?
   invariant: 'tokensHeld >= sum over schedules of (total - released) at all times, and releasable never
     reverts.
 
@@ -887,6 +904,13 @@ variants:
   - x23:x23:483:8:vesting-funds-not-guaranteed
   - x23:x23:479:4:insufficient-vesting-balance
   - code4rena:2022-09-vtvl-findings:0:7:M-06
+  - defihacklabs:20261014:UNCXSmartTokenVesting
+  incidents:
+  - uid: defihacklabs:20261014:UNCXSmartTokenVesting
+    note: >-
+      UNCX's pooled VestingManager paid releasableShares * balanceOf(this) / totalTokenShares; release()
+      and cancel() both debited the same shares from the global denominator, so a past-dated self-made
+      vesting over-withdrew other vesters' tokens (~$88K).
 - id: TIM-15
   name: Governance timelock bypassable or effectively zero
   severity: high

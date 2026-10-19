@@ -944,9 +944,8 @@ variants:
   incidents:
   - uid: defihacklabs:20250617:MetaPool
     note: >-
-      See new vault-share-accounting variant in this batch (customised ERC4626 leaves an inherited entry
-      point without payment logic): mpETH's mint() minted shares without receiving ETH; minted mpETH was
-      dumped into the mpETH/ETH pools.
+      See VLT-19 (customised ERC4626 leaves an inherited entry point without payment logic): mpETH's mint()
+      minted shares without receiving ETH; minted mpETH was dumped into the mpETH/ETH pools.
 - id: LST-16
   name: Delegator funds or rewards controlled or misrouted by the validator/operator
   severity: high
