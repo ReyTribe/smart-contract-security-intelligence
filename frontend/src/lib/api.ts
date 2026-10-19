@@ -38,6 +38,8 @@ export type Target = {
   audit: { recon: boolean; report: boolean; tiers?: Record<string, number> };
 };
 
+export type Tier = "confirmed" | "likely" | "informational" | "rejected";
+
 export type Hypothesis = {
   id: string;
   family: string;
@@ -46,7 +48,7 @@ export type Hypothesis = {
   severity: string;
   final_severity: string;
   confidence: string;
-  tier: "confirmed" | "likely" | "informational" | "rejected";
+  tier: Tier;
   severity_disputed: boolean;
   locations: string[];
   description: string;
@@ -58,6 +60,93 @@ export type Hypothesis = {
   verdict: { verdict: string; reason?: string; severity?: string } | null;
   poc: { status: string; test?: string; notes?: string } | null;
 };
+
+/** GET /api/kb/stats (subset of fields used by the UI). */
+export type KbStats = {
+  documents: number;
+  reports: number;
+  findings: number;
+  duplicates: number;
+  exploits: number;
+  exploits_with_poc?: number;
+  checklist: number;
+};
+
+/** GET /api/kb/families */
+export type FamilySummary = { id: string; name: string; scope: string; variants: number; has_cards: boolean };
+
+/** GET /api/kb/search */
+export type SearchHit = {
+  kind: string;
+  uid: string | null;
+  title: string;
+  severity: string | null;
+  firm: string | null;
+  protocol: string | null;
+  report_date: string | null;
+  url: string | null;
+  tags: string[] | null;
+};
+
+/** A real exploit a heuristic variant was distilled from. */
+export type Incident = { uid: string; note?: string };
+
+export type HeuristicVariant = {
+  id: string;
+  name: string;
+  severity: string;
+  root_cause: string;
+  preconditions?: string[];
+  code_signals?: string[];
+  questions?: string[];
+  invariant?: string;
+  false_positive_guards?: string[];
+  exploit_scenario?: string;
+  poc_recipe?: string[];
+  fix?: string;
+  protocol_types?: string[];
+  examples?: string[];
+  incidents?: Incident[];
+};
+
+/** GET /api/kb/heuristics/{family} */
+export type HeuristicFamily = {
+  family: string;
+  summary: string;
+  specialist_brief: string;
+  triggers?: string[];
+  variants: HeuristicVariant[];
+};
+
+/** GET /api/evaluations */
+export type EvaluationSummary = {
+  slug: string;
+  title: string;
+  contest: string;
+  platform: string;
+  date: string;
+  official_total: number;
+  found_any: number;
+  found_reported: number;
+  reported: number;
+  confirmed: number;
+  summary: string;
+};
+
+/** GET /api/evaluations/{slug} */
+export type EvaluationDetail = EvaluationSummary & {
+  notes_markdown: string | null;
+  report_markdown: string | null;
+};
+
+export type EvaluationResult = "full" | "partial" | "none";
+
+/** Classify an evaluation by how many official findings the report contained. */
+export function evaluationResult(e: Pick<EvaluationSummary, "official_total" | "found_reported">): EvaluationResult {
+  if (e.official_total > 0 && e.found_reported >= e.official_total) return "full";
+  if (e.found_reported > 0) return "partial";
+  return "none";
+}
 
 export async function waitForJob(jobId: string, onUpdate?: (job: Job) => void): Promise<Job> {
   for (;;) {

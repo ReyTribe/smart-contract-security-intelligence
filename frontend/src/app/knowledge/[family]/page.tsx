@@ -1,46 +1,158 @@
 "use client";
 
+import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
-import { Badge, Card } from "@/components/ui";
-import { api } from "@/lib/api";
+import { useEffect, useMemo, useState } from "react";
+import { Badge, SEVERITY_ORDER, SeverityBadge, normalizeSeverity, type Severity } from "@/components/badge";
+import { Notice } from "@/components/card";
+import { PageBody, PageHeader } from "@/components/section";
+import { FilterChips } from "@/components/tabs";
+import { api, type HeuristicFamily, type HeuristicVariant } from "@/lib/api";
 
-type Variant = { id: string; name: string; severity: string; root_cause: string; preconditions: string[]; code_signals: string[];
-  questions: string[]; invariant: string; false_positive_guards: string[]; exploit_scenario: string; poc_recipe: string[];
-  fix: string; protocol_types: string[]; examples: string[] };
-type Family = { family: string; summary: string; specialist_brief: string; triggers: string[]; variants: Variant[] };
+function List({ title, items, ordered = false }: { title: string; items?: string[]; ordered?: boolean }) {
+  if (!items?.length) return null;
+  const Tag = ordered ? "ol" : "ul";
+  return (
+    <div>
+      <h4 className="text-xs font-medium tracking-wide text-faint uppercase">{title}</h4>
+      <Tag className={`mt-1.5 space-y-1 pl-5 text-sm leading-relaxed ${ordered ? "list-decimal" : "list-disc"}`}>
+        {items.map((item, i) => <li key={i} className="break-words">{item}</li>)}
+      </Tag>
+    </div>
+  );
+}
 
-function List({ title, items }: { title: string; items: string[] }) {
-  return <div><div className="font-medium">{title}</div><ul className="list-disc pl-5">{items.map((i) => <li key={i}>{i}</li>)}</ul></div>;
+function Text({ title, children }: { title: string; children?: string }) {
+  if (!children) return null;
+  return (
+    <div>
+      <h4 className="text-xs font-medium tracking-wide text-faint uppercase">{title}</h4>
+      <p className="mt-1.5 text-sm leading-relaxed whitespace-pre-line break-words">{children}</p>
+    </div>
+  );
+}
+
+function VariantCard({ v }: { v: HeuristicVariant }) {
+  return (
+    <details className="group rounded-lg border border-line bg-surface">
+      <summary className="flex cursor-pointer items-start gap-3 rounded-lg p-4 hover:bg-subtle/50">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <SeverityBadge severity={v.severity} />
+            {v.incidents?.length ? <Badge tone="muted">{v.incidents.length} real exploit{v.incidents.length > 1 ? "s" : ""}</Badge> : null}
+            <span className="ml-auto font-mono text-xs text-faint">{v.id}</span>
+          </div>
+          <h3 className="mt-2 font-medium break-words">{v.name}</h3>
+          <p className="mt-1 text-sm leading-relaxed text-muted break-words">{v.root_cause}</p>
+        </div>
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"
+          className="mt-1 shrink-0 text-faint transition-transform group-open:rotate-180">
+          <path d="m4 6 4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </summary>
+      <div className="space-y-5 border-t border-line p-4 sm:p-5">
+        <List title="Questions to ask while reading code" items={v.questions} />
+        <List title="Code signals" items={v.code_signals} />
+        <List title="Preconditions" items={v.preconditions} />
+        <List title="When it is not a bug" items={v.false_positive_guards} />
+        <Text title="Invariant">{v.invariant}</Text>
+        <Text title="Exploit scenario">{v.exploit_scenario}</Text>
+        <List title="Proof of concept recipe" items={v.poc_recipe} ordered />
+        <Text title="Fix">{v.fix}</Text>
+        {v.incidents?.length ? (
+          <div>
+            <h4 className="text-xs font-medium tracking-wide text-faint uppercase">Real exploits</h4>
+            <ul className="mt-2 space-y-2">
+              {v.incidents.map((inc) => (
+                <li key={inc.uid} className="rounded-md border border-line bg-subtle px-3 py-2.5">
+                  <p className="font-mono text-xs break-all">{inc.uid}</p>
+                  {inc.note && <p className="mt-1 text-sm leading-relaxed text-muted">{inc.note}</p>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {(v.protocol_types?.length || v.examples?.length) ? (
+          <div className="space-y-1 border-t border-line pt-4 text-xs text-muted">
+            {v.protocol_types?.length ? <p>Protocol types: {v.protocol_types.join(", ")}</p> : null}
+            {v.examples?.length ? <p className="break-all">Examples: <span className="font-mono">{v.examples.join(", ")}</span></p> : null}
+          </div>
+        ) : null}
+      </div>
+    </details>
+  );
 }
 
 export default function FamilyPage() {
   const { family } = useParams<{ family: string }>();
-  const [data, setData] = useState<Family | null>(null);
+  const [data, setData] = useState<HeuristicFamily | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { api<Family>(`/api/kb/heuristics/${family}`).then(setData).catch((e: Error) => setError(e.message)); }, [family]);
+  const [severity, setSeverity] = useState<Severity | "all">("all");
 
-  if (!data) return <p className="text-sm text-slate-500">{error ? "No heuristic cards for this family yet." : "Loading…"}</p>;
+  useEffect(() => {
+    api<HeuristicFamily>(`/api/kb/heuristics/${family}`)
+      .then(setData)
+      .catch((e: Error) => setError(e.message));
+  }, [family]);
+
+  const counts = useMemo(() => {
+    const out: Partial<Record<Severity, number>> = {};
+    data?.variants.forEach((v) => {
+      const s = normalizeSeverity(v.severity);
+      out[s] = (out[s] ?? 0) + 1;
+    });
+    return out;
+  }, [data]);
+
+  const breadcrumb = <Link href="/knowledge" className="hover:text-fg">Knowledge bank</Link>;
+
+  if (!data)
+    return (
+      <>
+        <PageHeader eyebrow={breadcrumb} title={<span className="font-mono">{family}</span>} />
+        <PageBody>
+          {error ? (
+            <Notice>{error.startsWith("404") ? "No heuristic cards for this family yet." : `Could not load this family (${error}).`}</Notice>
+          ) : (
+            <p className="text-sm text-muted">Loading…</p>
+          )}
+        </PageBody>
+      </>
+    );
+
+  const shown = data.variants.filter((v) => severity === "all" || normalizeSeverity(v.severity) === severity);
+
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold">{data.family}</h1>
-        <p className="mt-2 text-sm">{data.summary}</p>
-        <p className="mt-2 text-sm text-slate-500"><span className="font-medium">Specialist brief:</span> {data.specialist_brief}</p>
-      </div>
-      {data.variants.map((v) => (
-        <Card key={v.id} title={`${v.id} · ${v.name}`} actions={<Badge tone={v.severity}>{v.severity}</Badge>}>
-          <div className="space-y-3 text-sm">
-            <p>{v.root_cause}</p>
-            <List title="Questions to ask while reading code" items={v.questions} />
-            <List title="Code signals" items={v.code_signals} />
-            <List title="When it is NOT a bug" items={v.false_positive_guards} />
-            <p><span className="font-medium">Invariant:</span> {v.invariant}</p>
-            <List title="Proof of concept recipe" items={v.poc_recipe} />
-            <p className="text-xs text-slate-500">Examples: {v.examples.join(", ")}</p>
+    <>
+      <PageHeader eyebrow={breadcrumb} title={data.family} description={data.summary}>
+        {data.specialist_brief && (
+          <div className="mt-6 max-w-3xl rounded-lg border border-line bg-surface p-4">
+            <h2 className="text-xs font-medium tracking-wide text-faint uppercase">Specialist brief</h2>
+            <p className="mt-1.5 text-sm leading-relaxed">{data.specialist_brief}</p>
           </div>
-        </Card>
-      ))}
-    </div>
+        )}
+      </PageHeader>
+      <PageBody className="space-y-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <h2 className="text-lg font-semibold tracking-tight">{data.variants.length} variants</h2>
+          <FilterChips<Severity | "all">
+            label="Filter by severity"
+            value={severity}
+            onChange={setSeverity}
+            items={[
+              { value: "all", label: "All" },
+              ...SEVERITY_ORDER.filter((s) => counts[s]).map((s) => ({ value: s, label: s[0].toUpperCase() + s.slice(1), count: counts[s] })),
+            ]}
+          />
+        </div>
+        <ul className="space-y-3">
+          {shown.map((v) => (
+            <li key={v.id}>
+              <VariantCard v={v} />
+            </li>
+          ))}
+        </ul>
+      </PageBody>
+    </>
   );
 }

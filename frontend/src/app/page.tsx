@@ -1,72 +1,145 @@
-"use client";
-
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { Badge, Card, Stat } from "@/components/ui";
-import { api, type Target } from "@/lib/api";
+import { ArrowRight, ButtonLink } from "@/components/button";
+import { Faq } from "@/components/faq";
+import { LatestEvaluations } from "@/components/latest-evaluations";
+import { LiveStats } from "@/components/live-stats";
+import { Container, Eyebrow, Section } from "@/components/section";
+import { StepGrid } from "@/components/steps";
+import { PIPELINE } from "@/lib/pipeline";
 
-type Stats = { findings: number; duplicates: number; reports: number; exploits: number; checklist: number };
-type Family = { id: string; variants: number; has_cards: boolean };
+const KB_PILLARS = [
+  {
+    title: "Past audit findings",
+    body: "Tens of thousands of findings from public audit reports and contests, deduplicated and tagged by vulnerability family.",
+  },
+  {
+    title: "Real exploits",
+    body: "Roughly 900 on-chain incidents with root causes and reproductions, so specialists know what has actually been exploited.",
+  },
+  {
+    title: "Heuristic cards",
+    body: "Each family is distilled into variants: questions to ask, code signals, false-positive guards, invariants and a PoC recipe.",
+  },
+];
 
-export default function Dashboard() {
-  const [stats, setStats] = useState<Stats | null>(null);
-  const [families, setFamilies] = useState<Family[]>([]);
-  const [targets, setTargets] = useState<Target[]>([]);
-  const [error, setError] = useState<string | null>(null);
+const FAQ = [
+  {
+    question: "Which languages and frameworks are supported?",
+    answer:
+      "Solidity projects built with Foundry or Hardhat. Hardhat projects are made buildable with Foundry so that invariant tests and proofs of concept can run against them. Verified on-chain contracts are fetched as source and built the same way.",
+  },
+  {
+    question: "Does my private code leave my machine?",
+    answer:
+      "No. SCSI runs locally: the API, the knowledge bank and the build all live on your machine. Uploaded zips and cloned repositories are stored in the local workspace, and nothing is published unless you choose to share a report.",
+  },
+  {
+    question: "How are findings verified?",
+    answer:
+      "Every medium-or-higher finding gets a Foundry proof of concept. A finding is only marked Confirmed when its PoC test passes and demonstrates the impact. Before that, independent skeptic agents try to disprove each finding.",
+  },
+  {
+    question: "What does “Likely” mean?",
+    answer:
+      "A Likely finding survived the skeptic review and is tied to specific code, but does not yet have a passing proof of concept. Treat it as a strong lead that needs a human to confirm, not as a proven bug.",
+  },
+  {
+    question: "What happens to findings that get rejected?",
+    answer:
+      "They are kept in an appendix of the report together with the reason they were rejected. Nothing is dropped silently, so you can review and overrule the skeptics.",
+  },
+];
 
-  useEffect(() => {
-    Promise.all([api<Stats>("/api/kb/stats"), api<Family[]>("/api/kb/families"), api<Target[]>("/api/targets")])
-      .then(([s, f, t]) => { setStats(s); setFamilies(f); setTargets(t); })
-      .catch((e: Error) => setError(e.message));
-  }, []);
-
-  const variants = families.reduce((sum, f) => sum + f.variants, 0);
-  const withCards = families.filter((f) => f.has_cards).length;
-
+export default function Home() {
   return (
-    <div className="space-y-8">
-      <div className="flex items-end justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">Dashboard</h1>
-          <p className="text-sm text-slate-500">Knowledge bank and audit targets</p>
+    <>
+      <section className="pt-16 pb-14 sm:pt-24 sm:pb-20">
+        <Container>
+          <div className="max-w-3xl">
+            <Eyebrow>Smart Contract Security Intelligence</Eyebrow>
+            <h1 className="mt-4 text-4xl leading-[1.1] font-semibold tracking-tight text-balance sm:text-5xl">
+              Automated smart-contract audits that reason like an auditor
+            </h1>
+            <p className="mt-6 max-w-2xl text-lg leading-relaxed text-muted">
+              SCSI maps your system, hunts each vulnerability family with specialists trained on a knowledge bank of ~42k
+              past audit findings and 900 real exploits, and proves what it finds with Foundry proofs of concept.
+            </p>
+            <div className="mt-8 flex flex-wrap gap-3">
+              <ButtonLink href="/audit/new">
+                Start an audit <ArrowRight />
+              </ButtonLink>
+              <ButtonLink href="/evaluations" variant="secondary">
+                See evaluations
+              </ButtonLink>
+            </div>
+          </div>
+          <div className="mt-14">
+            <LiveStats />
+          </div>
+        </Container>
+      </section>
+
+      <Section
+        eyebrow="How it works"
+        title="Nine stages, from clone to proven finding"
+        description="Recon builds a map of the system, specialists investigate it family by family, skeptics try to knock findings down, and Foundry settles what is left."
+        actions={
+          <Link href="/how-it-works" className="inline-flex items-center gap-1.5 rounded text-sm font-medium text-accent hover:text-accent-hover">
+            Full pipeline <ArrowRight />
+          </Link>
+        }
+      >
+        <StepGrid steps={PIPELINE.map((s) => ({ number: s.number, title: s.name, body: s.summary }))} />
+      </Section>
+
+      <Section
+        eyebrow="Knowledge bank"
+        title="Specialists that have read the audits before yours"
+        description="Every specialist is briefed with heuristic cards distilled from what auditors have found and attackers have exploited. The bank is searchable on its own."
+        actions={
+          <Link href="/knowledge" className="inline-flex items-center gap-1.5 rounded text-sm font-medium text-accent hover:text-accent-hover">
+            Browse the knowledge bank <ArrowRight />
+          </Link>
+        }
+      >
+        <div className="grid gap-4 md:grid-cols-3">
+          {KB_PILLARS.map((p) => (
+            <div key={p.title} className="rounded-lg border border-line bg-surface p-5">
+              <h3 className="font-medium">{p.title}</h3>
+              <p className="mt-2 text-sm leading-relaxed text-muted">{p.body}</p>
+            </div>
+          ))}
         </div>
-        <Link href="/new" className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500">
-          New audit
-        </Link>
-      </div>
-      {error && <p className="text-sm text-red-600">API unreachable ({error}). Start it with: uvicorn src.web.api:app --port 8000</p>}
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
-        <Stat label="Unique findings" value={stats ? (stats.findings - stats.duplicates).toLocaleString() : "…"} />
-        <Stat label="Audit reports" value={stats?.reports.toLocaleString() ?? "…"} />
-        <Stat label="Real exploits" value={stats?.exploits.toLocaleString() ?? "…"} />
-        <Stat label="Families with cards" value={families.length ? `${withCards}/${families.length - 1}` : "…"} />
-        <Stat label="Heuristic variants" value={variants || "…"} />
-      </div>
-      <Card title="Targets">
-        {targets.length === 0 ? (
-          <p className="text-sm text-slate-500">No targets yet. Start a <Link className="text-indigo-600" href="/new">new audit</Link>.</p>
-        ) : (
-          <table className="w-full text-sm">
-            <thead className="text-left text-xs uppercase text-slate-500">
-              <tr><th className="py-2">Target</th><th>Source</th><th>Build</th><th>Status</th><th>Findings</th></tr>
-            </thead>
-            <tbody>
-              {targets.map((t) => (
-                <tr key={t.id} className="border-t border-slate-100 dark:border-slate-800">
-                  <td className="py-2"><Link className="text-indigo-600 hover:underline" href={`/targets/${t.id}`}>{t.id}</Link></td>
-                  <td className="max-w-xs truncate font-mono text-xs">{t.kind}: {t.origin}</td>
-                  <td>{t.build_ok ? <Badge tone="low">ok</Badge> : <Badge tone="critical">failed</Badge>}</td>
-                  <td>{t.audit.report ? "audited" : t.audit.recon ? "recon done" : "fetched"}</td>
-                  <td className="space-x-1">
-                    {t.audit.tiers?.confirmed ? <Badge tone="high">{t.audit.tiers.confirmed} confirmed</Badge> : null}
-                    {t.audit.tiers?.likely ? <Badge tone="medium">{t.audit.tiers.likely} likely</Badge> : null}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </Card>
-    </div>
+      </Section>
+
+      <Section
+        eyebrow="Evaluations"
+        title="Measured against real contests"
+        description="SCSI is run blind on past audit contests and its report is compared with the official findings."
+        actions={
+          <Link href="/evaluations" className="inline-flex items-center gap-1.5 rounded text-sm font-medium text-accent hover:text-accent-hover">
+            All evaluations <ArrowRight />
+          </Link>
+        }
+      >
+        <LatestEvaluations />
+      </Section>
+
+      <Section id="faq" eyebrow="FAQ" title="Questions">
+        <Faq items={FAQ} />
+      </Section>
+
+      <section className="border-t border-line py-16 sm:py-20">
+        <Container className="flex flex-col items-start gap-6 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-2xl font-semibold tracking-tight">Audit a repository or a deployed contract</h2>
+            <p className="mt-2 text-muted">Point SCSI at GitHub, an on-chain address or a zip.</p>
+          </div>
+          <ButtonLink href="/audit/new">
+            Start an audit <ArrowRight />
+          </ButtonLink>
+        </Container>
+      </section>
+    </>
   );
 }

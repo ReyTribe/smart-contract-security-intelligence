@@ -1,7 +1,14 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  // Old routes from the first UI.
+  async redirects() {
+    return [
+      { source: "/new", destination: "/audit/new", permanent: true },
+      { source: "/targets", destination: "/audits", permanent: true },
+      { source: "/targets/:id", destination: "/audits/:id", permanent: true },
+    ];
+  },
 };
 
 export default nextConfig;
