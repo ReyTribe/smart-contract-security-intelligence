@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { TRIAGE_LABEL } from "@/components/triage-panel";
 import { PocBadge, SEVERITY_ORDER, SeverityBadge, TIER_ORDER, TierBadge, VerificationBadge, normalizeSeverity } from "@/components/badge";
 import { TABLE } from "@/components/app-page";
 import { IconSort } from "@/components/icons";
@@ -149,6 +150,11 @@ export function FindingsTable({
               )}
               <td className={TABLE.td}>
                 <PocBadge status={f.poc_status} />
+                {f.triage && f.triage.status !== "open" && (
+                  <span className="mt-1 block text-xs text-muted" title={f.triage.note || undefined}>
+                    {TRIAGE_LABEL[f.triage.status]}
+                  </span>
+                )}
               </td>
               {show("run") && (
                 <td className={`${TABLE.td} max-w-[8.5rem]`}>

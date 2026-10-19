@@ -151,3 +151,22 @@ def test_cancel_terminates_a_running_process(tmp_path, monkeypatch):
     while jobs.load(job.id).status in {"queued", "running"} and time.time() < deadline + 5:
         time.sleep(0.05)
     assert jobs.load(job.id).status == "cancelled"
+
+
+def test_triage_status_is_recorded_with_history(client, tmp_path, monkeypatch):
+    run_id = _eval_run(tmp_path, monkeypatch)
+    url = f"/api/runs/{run_id}/findings/VLT-H1/triage"
+    assert client.get(f"/api/runs/{run_id}/findings").json()[0]["triage"]["status"] == "open"
+    assert client.post(url, json={"status": "acknowledged", "note": "fix in v2"}).status_code == 200
+    entry = client.post(url, json={"status": "fixed", "note": "PR 12"}).json()
+    assert entry["status"] == "fixed" and [h["status"] for h in entry["history"]] == ["acknowledged", "fixed"]
+    assert client.get(f"/api/runs/{run_id}/findings").json()[0]["triage"]["note"] == "PR 12"
+    assert client.post(url, json={"status": "maybe"}).status_code == 400
+    assert client.post(f"/api/runs/{run_id}/findings/NOPE/triage", json={"status": "fixed"}).status_code == 404
+
+
+def test_cors_allows_any_local_origin(client):
+    for origin in ("http://localhost:3000", "http://127.0.0.1:3100", "http://localhost:5173"):
+        response = client.get("/api/health", headers={"Origin": origin})
+        assert response.headers.get("access-control-allow-origin") == origin
+    assert "access-control-allow-origin" not in client.get("/api/health", headers={"Origin": "https://evil.example"}).headers

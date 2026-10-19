@@ -204,10 +204,38 @@ def _verification_state(h: Hypothesis) -> str:
     return "unreviewed"
 
 
+TRIAGE_STATUSES = ("open", "acknowledged", "fixed", "accepted-risk", "false-positive")
+
+
+def load_triage(run: Run) -> dict[str, dict]:
+    """Human triage decisions per finding id (triage.json next to the audit artifacts)."""
+    path = run.audit_dir / "triage.json"
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def set_triage(run: Run, finding_id: str, status: str, note: str = "") -> dict:
+    if status not in TRIAGE_STATUSES:
+        raise ValueError(f"status must be one of {TRIAGE_STATUSES}")
+    triage = load_triage(run)
+    now = datetime.now(timezone.utc).isoformat()
+    entry = triage.get(finding_id, {"history": []})
+    entry["history"] = entry.get("history", []) + [{"status": status, "note": note, "at": now}]
+    entry.update({"status": status, "note": note, "updated_at": now})
+    triage[finding_id] = entry
+    run.audit_dir.mkdir(parents=True, exist_ok=True)
+    (run.audit_dir / "triage.json").write_text(json.dumps(triage, indent=1))
+    return entry
+
+
 def findings(run: Run) -> list[dict]:
     if not (run.audit_dir / "hypotheses").exists():
         return []
     _, _, hypotheses = build_report(run.audit_dir, run.label)
+    triage = load_triage(run)
     rows = []
     for h in hypotheses:
         rows.append(asdict(h) | {
@@ -216,6 +244,7 @@ def findings(run: Run) -> list[dict]:
             "discovery_stage": STAGE_OF_FAMILY.get(h.family, "investigate"),
             "poc_status": (h.poc or {}).get("status", "not-attempted"),
             "run_id": run.id, "run_label": run.label, "run_kind": run.kind,
+            "triage": triage.get(h.id, {"status": "open", "note": "", "updated_at": None, "history": []}),
         })
     return rows
 

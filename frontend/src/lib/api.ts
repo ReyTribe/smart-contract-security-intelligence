@@ -101,8 +101,17 @@ export type PipelineStage = {
 /** GET /api/runs/{id} */
 export type RunDetail = Run & { pipeline: PipelineStage[]; unexplained_entry_points?: string[] };
 
+/** Human triage of a finding (POST /api/runs/{id}/findings/{fid}/triage). */
+export type Triage = {
+  status: "open" | "acknowledged" | "fixed" | "accepted-risk" | "false-positive";
+  note: string;
+  updated_at: string | null;
+  history: { status: Triage["status"]; note: string; at: string }[];
+};
+
 /** GET /api/findings and /api/runs/{id}/findings */
 export type FindingRow = Hypothesis & {
+  triage?: Triage;
   contested: boolean;
   verification: string;
   discovery_stage: string;

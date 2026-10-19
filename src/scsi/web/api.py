@@ -40,9 +40,12 @@ async def _lifespan(_: FastAPI):
 
 
 app = FastAPI(title="SCSI", version="0.2.0", lifespan=_lifespan)
-# Browser origins allowed to call the API (comma-separated SCSI_CORS_ORIGINS).
-CORS_ORIGINS = [o.strip() for o in os.environ.get("SCSI_CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
-app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"])
+# Browser origins allowed to call the API: any local origin (localhost, 127.0.0.1,
+# any port) plus the comma-separated SCSI_CORS_ORIGINS for a deployed frontend.
+CORS_ORIGINS = [o.strip() for o in os.environ.get("SCSI_CORS_ORIGINS", "").split(",") if o.strip()]
+LOCAL_ORIGIN_RE = r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$"
+app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_origin_regex=LOCAL_ORIGIN_RE,
+                   allow_methods=["*"], allow_headers=["*"])
 
 FAMILIES_FILE = PROJECT_ROOT / "knowledge" / "families" / "families.yaml"
 # Tools the headless auditor may use. No arbitrary shell: only the build,
@@ -382,6 +385,22 @@ def get_run(run_id: str) -> dict:
 @app.get("/api/runs/{run_id}/findings")
 def run_findings(run_id: str) -> list[dict]:
     return runs.findings(_run_or_404(run_id))
+
+
+class TriageRequest(BaseModel):
+    status: str
+    note: str = ""
+
+
+@app.post("/api/runs/{run_id}/findings/{finding_id}/triage")
+def triage_finding(run_id: str, finding_id: str, request: TriageRequest) -> dict:
+    run = _run_or_404(run_id)
+    if finding_id not in {row["id"] for row in runs.findings(run)}:
+        raise HTTPException(404, "finding not found")
+    try:
+        return runs.set_triage(run, finding_id, request.status, request.note.strip()[:2000])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
 
 
 @app.get("/api/findings")
