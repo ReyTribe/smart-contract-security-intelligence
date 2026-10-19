@@ -1,0 +1,965 @@
+family: node-client-offchain
+version: 1
+summary: >
+  Bugs in the software around and beneath the contracts: blockchain clients and app-chains (Cosmos SDK
+  modules, ABCI++ handlers, Substrate/Rust runtimes, EVM-on-Cosmos integrations), consensus and validator
+  logic, fault-proof and state-root plumbing, p2p/sync/RPC layers, and off-chain services (sequencers,
+  relayers, observers, keepers, backends, wallets). The recurring failures are that untrusted bytes reach
+  code that can panic, allocate or loop without bound; that block-level code (BeginBlock/EndBlock,
+  ProcessProposal, system hooks) runs unmetered and halts the whole chain on one bad input; that state
+  transitions are non-deterministic or fork-unaware so honest nodes disagree; and that off-chain components
+  stall, trust the wrong identity or leak the keys that control funds.
+specialist_brief: >
+  Start by classifying every entry point by who can reach it and what failure costs: (1) consensus-critical
+  paths executed by every validator (BeginBlocker/EndBlocker, PreBlocker, PrepareProposal/ProcessProposal,
+  ExtendVote/VerifyVoteExtension, FinalizeBlock, ante handlers, msg servers, EVM hooks/precompiles, block
+  import/validation in a client) where a panic, non-determinism or unbounded work equals a chain halt or a
+  consensus split; (2) network-facing paths (gossip handlers, sync/req-resp, JSON-RPC/gRPC/websocket,
+  handshakes) where an unauthenticated peer controls the bytes; (3) off-chain loops (observers, relayers,
+  sequencers, keepers, indexers) whose liveness the protocol depends on; (4) operator surfaces (admin APIs,
+  key storage, configs, front ends). For (1) map every user-writable collection or parameter that is read in
+  a block hook and check it is bounded, validated at the msg/ValidateBasic layer, and cannot make
+  arithmetic, decoding or coin construction panic; grep for map iteration, goroutines, time.Now, floats,
+  usize, shared mutable keeper fields and cached contexts. For (2) follow each decoded length, index and
+  optional field from the wire to the first slice, make() or unwrap(). For forks, check whether any state
+  is keyed by height/epoch instead of block hash. For (3) ask what happens when one item is malformed,
+  one RPC call errors, one nonce cannot be broadcast, or a slot is skipped. Ignore pure style (panic used
+  where an error would be nicer but input is trusted), generic "add rate limiting" without a reachable
+  amplification, and dependency-version notes unless the vulnerable code path is reachable. Pure Solidity
+  DoS (unbounded arrays, push payments) belongs to dos-griefing; bridge message authentication and
+  validator-signature checks belong to cross-chain and signatures-and-proofs.
+triggers:
+- BeginBlocker / EndBlocker / PreBlocker / BeginBlock( / EndBlock(
+- PrepareProposal / ProcessProposal / ExtendVote / VerifyVoteExtension / FinalizeBlock
+- NewAnteHandler / AnteDecorator / ValidateBasic(
+- sdk.Context / sdk.NewCoin( / sdk.NewCoins( / math.NewInt / MustNewDecFromString
+- GetAllBalances( / IterateAccounts / store.Iterator( / prefix.NewStore
+- NoOpMempool / mempool.
+- infinite gas meter / NewInfiniteGasMeter / ctx.WithGasMeter
+- StateDB / statedb.Commit / CacheContext( / PostTxProcessing / precompile
+- go func( inside keeper or ABCI code
+- for k, v := range over a Go map in state-transition code
+- time.Now() / rand. / float64 in keeper code
+- UnmarshalSSZ / UnmarshalCBOR / UnmarshalJSON / UnmarshalText / Decode( / from_slice / rlp.Decode
+- .unwrap() / .expect( / unreachable!( / panic( / Must*( / [idx] slicing on decoded data
+- make([]byte, n) / Vec::with_capacity( / with_capacity( from a decoded length
+- Box::leak / C.CString( without C.free / unbounded channel / NewUnboundedChan
+- http.Client{} without Timeout / tokio::time::timeout absent / SetReadLimit(
+- gossip / pubsub / libp2p / BlockSync / req/resp / handshake
+- eth_estimateGas / debug_traceTransaction / TraceTx / websocket
+- sequencer / relayer / observer / keeper bot / zetaclient / oracle loop / lastBlockScanned
+- anchorStateRegistry / DisputeGameFactory / rootClaim / l2BlockNumber / outputRoot / stateRoot
+- 'PRIVATE_KEY / MNEMONIC / process.env / .env / hardhat.config accounts: ['
+- "@csrf_exempt / Authorization header / x-api-key / origin check / snap_dialog"
+- tokenURI building JSON or SVG from user strings / dangerouslySetInnerHTML
+variants:
+- id: NODE-01
+  name: Panic on malformed untrusted input in decoding or validation (remote crash)
+  severity: critical
+  root_cause: >
+    Bytes from a peer, RPC caller or transaction are decoded and then indexed, sliced, dereferenced or
+    unwrapped on the assumption that they are well-formed: offsets are not checked for ordering, a length
+    of zero is indexed at [0], an optional field is dereferenced while nil, a hex prefix is sliced from a
+    short string, or a "cannot happen" branch is reachable (unreachable!, Must*, unwrap). Because the code
+    runs before signature/consensus validation, any unauthenticated peer can crash every node that
+    receives the message; inside block execution it halts the chain.
+  preconditions:
+  - The input is attacker-reachable (gossip, sync response, RPC, mempool tx, transaction payload, contract output).
+  - The decode or validation path has no recover() / catch_unwind and the process exits or the block fails on panic.
+  code_signals:
+  - "slice expressions data[a:b] where a, b come from the input (SSZ/RLP offsets, length prefixes) without a <= b <= len check"
+  - buf[0] / text[N] / hex_str[2..] / input[:2] with no prior length check
+  - "*dec.Field dereference after json.Unmarshal of an optional field"
+  - .unwrap() / .expect() / unreachable!() / Must*() on parse results of external data
+  - functions that return (nil, nil) on decode failure, so the caller dereferences nil
+  - last().unwrap() on a list that a block may legitimately leave empty
+  questions:
+  - For every index or slice on decoded data, which earlier line proves the index is in range, and does it run on every path?
+  - If decoding fails, does the function return an error, or can it return a nil object with a nil error that the caller dereferences?
+  - Is each unwrap()/expect()/Must* applied to data an attacker can shape (wire bytes, tx payload, user-supplied string), and what input makes it fail?
+  - Does this decoder run before the message signature or sender is authenticated (pre-validation gossip), so any peer can trigger it?
+  - Is there a recover()/catch_unwind boundary, and if so does the panic still leave shared state (locks, caches) corrupted?
+  invariant: >
+    No sequence of bytes received from the network or included in a transaction can make a node process
+    panic or abort; malformed input always produces a returned error.
+  false_positive_guards:
+  - The input is produced only by trusted local code (e.g. the node's own database written after validation) and cannot be supplied externally.
+  - A length/bounds check precedes the access on every path, or the decoder library already guarantees the invariant (generated code with bounds checks).
+  - The handler runs inside a recover() that converts the panic into a rejected message without side effects and without exhausting resources.
+  exploit_scenario: >
+    A gossiped ExecutionPayload carries extraDataOffset greater than transactionsOffset. UnmarshalSSZ slices
+    data[extraDataOffset:transactionsOffset], panics, and every op-node that receives the gossip crashes
+    before the sequencer signature is checked. Similarly, a deposit-tx JSON without "gas" crashes an RPC
+    node at a nil dereference, and an action payload with a short signature crashes an exchange server at
+    an unwrap.
+  poc_recipe:
+  - Write a Go/Rust unit test that calls the decoder or handler directly with a crafted input (swapped offsets, zero length, missing field, 1-byte string).
+  - Run it (go test -run / cargo test) and observe a panic instead of a returned error.
+  - Optionally fuzz the decoder (go test -fuzz / cargo fuzz) seeded with valid messages to find more crashing inputs.
+  - Show the call path from the network or tx entry point to the decoder to prove reachability.
+  fix: >
+    Validate offsets, lengths and presence of required fields before indexing; replace unwrap/expect/Must*
+    and unreachable! on external data with error propagation; ensure decoders never return (nil, nil);
+    fuzz all wire decoders in CI.
+  protocol_types:
+  - client
+  - app-chain
+  - rollup
+  - off-chain
+  examples:
+  - x23:x23:1162:8:panic-when-unmarshalling-untrusted-ssz-data-from-p2p
+  - sherlock:2023-01-optimism-judging:0:5:M-3
+  - x23:x23:1145:34:unmarshalling-signatures-may-panic
+  - x23:x23:1145:17:nil-pointer-accesses-from-fromnet
+  - x23:x23:1134:1:denial-of-service-via-panic-in-block-validation
+  - x23:x23:1314:17:incorrect-action-payload-crashes-the-nord-server
+  - x23:x23:1314:19:incorrect-signature-for-action-payload-crashes-the-nord-server
+  - x23:x23:2984:23:reachable-unreachable-during-pool-tx-decoding
+  - x23:x23:1162:5:lack-of-size-checks-in-unmarshaltext-function
+  - x23:x23:1139:4:panics-in-from_hex-for-rust-bindings
+  - x23:x23:1655:27:invalid-modulo-check-in-unmarshalsuperrootv1-leads-to-panic
+  - x23:x23:1530:27:rpc-address-parsing-panics
+- id: NODE-02
+  name: Attacker-controlled length drives allocation (out-of-memory crash)
+  severity: critical
+  root_cause: >
+    A decoder reads a length or count from untrusted data and allocates that much up front (make([]T, n),
+    Vec::with_capacity(n), IndexMap::with_capacity, a uint32 size that underflowed) without checking it
+    against a protocol maximum or against the number of bytes actually remaining in the message. A tiny
+    message can request gigabytes, aborting the process; broadcast message types crash every connected node.
+  preconditions:
+  - A length/count/capacity field is read from network or transaction data.
+  - The allocation happens before the content is consumed, and no upper bound ties the length to the message size.
+  code_signals:
+  - make([]byte, length) / make([]T, count) right after reading a varint or SCALE/CBOR length
+  - Vec::with_capacity(len) / HashMap::with_capacity / IndexMap::with_capacity on decoded values
+  - uint32 size computed as end - start that can underflow when offsets are out of order
+  - infallible allocation APIs where try_with_capacity / try_reserve exist
+  questions:
+  - Where is the maximum for this length enforced, and is it checked before the allocation?
+  - Is the declared length compared to the number of bytes left in the input, so an n-element claim requires n elements of data?
+  - Can the size computation underflow or overflow (end - start, len * elemSize) before the allocation?
+  - Is the message broadcast or relayed (block announce, gossip), so one payload crashes many nodes?
+  invariant: >
+    Memory allocated while decoding a message is bounded by a constant multiple of that message's size
+    and by a protocol maximum.
+  false_positive_guards:
+  - The transport already caps the message size and the allocation is bounded by the bytes actually read (e.g. reading into a growable buffer as data arrives).
+  - The length is validated against a small protocol constant immediately after being read.
+  exploit_scenario: >
+    A SCALE-encoded BlockAnnounce claims a vector length of 2^32; the client calls make() with that length
+    and the OOM killer terminates the node. Because the announcement is gossiped, all peers that receive it
+    crash too.
+  poc_recipe:
+  - Encode a minimal valid message, then patch its length prefix to a huge value without adding data.
+  - Call the decoder in a unit test with a memory limit (ulimit -v or a test harness) and observe abort/OOM rather than a returned error.
+  - Repeat for every container type in the message schema.
+  fix: >
+    Bound every decoded length by a protocol maximum and by the remaining input length before allocating;
+    use fallible allocation (try_with_capacity / try_reserve); grow buffers incrementally as data is read.
+  protocol_types:
+  - client
+  - app-chain
+  - off-chain
+  examples:
+  - x23:x23:1135:4:denial-of-service-condition-via-decoding-of-malicous-messages
+  - x23:x23:1764:31:unchecked-allocation-may-panic-in-peginmeta-deserialization
+  - x23:x23:1145:20:panic-in-unmarshalcbor-for-deferred-type
+  - x23:x23:1134:15:panics-in-indexmap-and-hashbrown-libraries
+  - x23:x23:1162:8:panic-when-unmarshalling-untrusted-ssz-data-from-p2p
+- id: NODE-03
+  name: User-controlled value makes a block hook or consensus handler panic (chain halt)
+  severity: critical
+  root_cause: >
+    A message accepted in DeliverTx/FinalizeBlock stores a value (amount, price, divisor, program, index
+    range) that is later consumed in BeginBlocker/EndBlocker, a tally/settlement hook or a VM host import.
+    The value was never validated at the message layer, and in the block hook it triggers a panic (negative
+    coin, division by zero, out-of-range index, off-by-one range). Unlike a failing transaction, a panic in a
+    block hook is executed by every validator at the same height, so the chain halts until a coordinated
+    upgrade.
+  preconditions:
+  - A permissionless message writes state that a block-level hook reads later.
+  - The hook does not recover from panics per item or skip invalid items; the panic propagates to the ABCI call.
+  code_signals:
+  - sdk.NewCoin / sdk.NewCoins / math.NewInt / Quo / Div with a value originating in a user message
+  - Msg handlers without ValidateBasic or with ValidateBasic that does not check sign, zero or range
+  - EndBlocker processing queues filled by users (stake removals, data requests, unbonding)
+  - Wasm/VM host imports indexing host buffers with guest-supplied lengths
+  - "Rust ranges start..end where end should be inclusive (off-by-one producing an empty or short set)"
+  questions:
+  - Which user messages write the values that BeginBlocker/EndBlocker read, and which of those values can make NewCoin, division, slicing or a host import panic?
+  - Is validation done when the message is accepted (msg server / ValidateBasic / contract), or only implicitly when the hook runs?
+  - Does the hook wrap per-item processing in a cache context with error handling (skip and log) so one bad item cannot abort the whole hook?
+  - For VM/host imports called from block hooks, can a guest program pass a pointer or length that the host indexes without bounds checks?
+  invariant: >
+    No transaction can cause any later block-level hook to panic or return an error that aborts block
+    processing.
+  false_positive_guards:
+  - The value is validated at message acceptance with the same rule the hook relies on (e.g. amount.IsPositive()).
+  - The hook processes each item inside a CacheContext with a deferred recover and drops failing items.
+  - The SDK version wraps the hook so the panic only fails that item (verify, do not assume).
+  exploit_scenario: >
+    An attacker sends MsgRemoveStake with a negative amount. The msg server stores the pending removal
+    without checking the sign; when the delay elapses, EndBlocker calls sdk.NewCoin with the negative amount,
+    which panics on every validator, halting the chain. Variants: a data request with gasPrice 0 that the
+    tally module uses as a divisor, or a tally program whose call_result_write length makes the host panic.
+  poc_recipe:
+  - In the module's keeper test suite, submit the message with the edge value (negative, zero, max) via the msg server.
+  - Advance blocks (call the module EndBlocker/BeginBlocker or the app's FinalizeBlock in a simapp test) until the hook processes it.
+  - Assert the hook panics or returns an error (require.Panics / check FinalizeBlock error).
+  - Show that the same input passes message-level validation.
+  fix: >
+    Validate every field at message acceptance with the exact constraints block hooks need; process
+    queued items in hooks with per-item cache contexts and error handling; never call panicking
+    constructors on user-derived values inside hooks; bound guest-supplied lengths in host imports.
+  protocol_types:
+  - app-chain
+  - cosmos
+  examples:
+  - sherlock:2024-06-allora-judging:0:2:H-3
+  - sherlock:2024-12-seda-protocol-judging:0:28:M-10
+  - sherlock:2024-12-seda-protocol-judging:0:12:H-13
+  - x23:x23:1802:8:off-by-one-error-in-get-pending-commitments-causes-chain-halt
+  - sherlock:2024-06-allora-judging:0:19:M-5
+  - sherlock:2024-12-seda-protocol-judging:0:18:H-19
+- id: NODE-04
+  name: Unmetered or unbounded work in block-level execution (chain halt by cheap spam)
+  severity: critical
+  root_cause: >
+    BeginBlock/EndBlock, InitGenesis, system transactions and VM host functions run with an infinite gas
+    meter or with no metering at all. When they iterate over something users can grow cheaply (all
+    balances of an address that anyone can send dust denoms to, all undelegations, all plans, all
+    requests) or call imports that skip gas charging, block production time grows without bound and
+    validators miss the block timeout, halting or degrading the chain at negligible cost.
+  preconditions:
+  - Block-level code iterates a collection or does work proportional to user-controlled data.
+  - The growth of that data is cheap or free (dust sends, permissionless creation, unmetered imports) and not capped by params.
+  code_signals:
+  - GetAllBalances( / IterateAllBalances / store iterators in BeginBlock or EndBlock
+  - ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()) on user-triggered paths
+  - for _, x := range k.GetAll...(ctx) in hooks without a max-per-block limit
+  - WASI / host imports that do not call the gas charging function
+  - per-block queues with no cap on entries per block (stake removals, data requests, commits/reveals)
+  questions:
+  - For each loop in a block hook, what bounds its length, and what does it cost an attacker to add one more element?
+  - Is there a per-block processing cap with carry-over, or does the hook process everything due at that height?
+  - Which messages or system paths run with an infinite gas meter, and can a non-privileged or semi-trusted actor (observer, executor) trigger them repeatedly?
+  - Do VM host imports and precompiles charge gas proportional to the work and memory they consume?
+  invariant: >
+    The work done by any block-level code is bounded by a protocol constant or paid for by the users
+    who caused it.
+  false_positive_guards:
+  - The collection is bounded by governance params (e.g. max denoms per plan) enforced at insertion.
+  - Insertion requires a deposit or fee that makes reaching the halting size economically infeasible, and the hook processes a bounded number per block.
+  - Only privileged/governance messages can add elements.
+  exploit_scenario: >
+    BeginBlock calls GetAllBalances on a rewards pool address. The attacker creates thousands of cheap
+    token denoms and sends 1 unit of each to that address; every subsequent BeginBlock iterates all of them
+    unmetered and block time explodes until the chain halts.
+  poc_recipe:
+  - In a simapp/keeper test, create N attacker-controlled entries (denoms, undelegations, requests) with minimal cost.
+  - Measure BeginBlock/EndBlock wall-clock or gas consumed on a metered copy as N grows.
+  - Show linear growth with no cap and estimate N needed to exceed the consensus timeout.
+  fix: >
+    Iterate only over bounded, governance-controlled sets; cap items processed per block with
+    carry-over; meter system and host-import work; require deposits for queue entries.
+  protocol_types:
+  - app-chain
+  - cosmos
+  - wasm-vm
+  examples:
+  - x23:x23:1521:14:unmetered-beginblock-iteration-over-balances-exposes-low-cost-on-demand-chain-halt
+  - x23:x23:1521:4:linear-iteration-over-rewards-plans-in-beginblock-exposes-permissionless-chain-halt
+  - x23:x23:1521:5:linear-iteration-over-undelegations-with-unmetered-token-transfers-expose-a-permissionless-chain-halt
+  - x23:x23:1521:12:unbounded-reward-denoms-in-rewards-plans-can-be-exploited-to-permissionlessly-halt-chain
+  - x23:x23:1521:11:unbounded-iteration-over-balances-in-initgenesis-can-be-exploited-to-prevent-chain-start
+  - sherlock:2024-06-allora-judging:0:7:H-8
+  - code4rena:2023-11-zetachain-findings:0:23:M-10
+  - sherlock:2024-12-seda-protocol-judging:0:14:H-15
+  - sherlock:2024-12-seda-protocol-judging:0:11:H-12
+- id: NODE-05
+  name: Non-deterministic state transition (consensus split or app-hash mismatch)
+  severity: high
+  root_cause: >
+    Code executed by every validator produces results that depend on something other than the block and
+    prior state: Go map iteration order, goroutines racing on sdk.Context, wall-clock time, local RNG,
+    floating point, architecture-sized integers (usize on 32 vs 64 bit), node-local caches or a keeper
+    field mutated by read-only RPC queries, or a library with non-deterministic decoding. Nodes compute
+    different state roots or gas, and the chain halts or forks.
+  preconditions:
+  - The non-deterministic value influences stored state, gas used, events in the app hash, or proposal validity.
+  - Different validators can observe different values (different query history, CPU arch, timing, map seed).
+  code_signals:
+  - for k, v := range someMap where the order affects writes, sums with rounding, or the first-match result
+  - go func(...) using ctx or keeper state inside PrepareProposal / EndBlocker / msg handlers
+  - time.Now() / rand.* / float64 / math.Pow in keeper code
+  - keeper struct fields (pointers, caches) written during queries such as eth_estimateGas or eth_call
+  - usize / int arithmetic on lengths in code that runs on both a sequencer and a 32-bit prover
+  - process_proposal reading an external RPC (bitcoin checkpoint, oracle) whose answer differs per node
+  questions:
+  - Does any value written to state or used for gas depend on map iteration order, goroutine timing, system time or local randomness?
+  - Can a read-only query (simulation, estimateGas, trace) mutate a field on a keeper that later affects transaction execution?
+  - Do executor and prover (or different client builds) use identical integer widths and libraries for every arithmetic and decoding step?
+  - Does ProcessProposal or vote verification consult node-local data (external RPC, local DB lag) that another honest node may not have?
+  - Are filters/aggregations applied to user-chosen data (wildcards, std-dev, mode) guaranteed to produce the same output on every node?
+  invariant: >
+    Given the same block and pre-state, every honest node computes byte-identical post-state, gas used
+    and proposal acceptance.
+  false_positive_guards:
+  - Map keys are sorted before iteration, or iteration only feeds an order-independent operation (exact integer sum, set membership).
+  - The goroutine work is read-only and its results are joined in deterministic order.
+  - The node-local value is only used for logging, metrics or local mempool ordering, not for state or proposal validity.
+  exploit_scenario: >
+    A bank keeper keeps a pointer to the EVM StateDB that read-only eth_estimateGas calls overwrite. A
+    validator that served such a query computes different gas for the next bank transaction than validators
+    that did not; app hashes diverge and the chain halts. In another chain, inference synthesis iterates a
+    Go map and stores order-dependent results.
+  poc_recipe:
+  - Run the same transaction twice in fresh app instances, once after a read-only query (or with a different map seed / GOARCH), and compare app hash and gas.
+  - For map iteration, run the handler repeatedly in a test and assert outputs differ across runs.
+  - For architecture issues, compile the component for 32-bit and 64-bit targets and diff outputs on a boundary input.
+  fix: >
+    Sort map keys before stateful iteration; never use goroutines, wall-clock, local RNG or floats in
+    state transitions; pass per-tx state through context instead of keeper fields; use fixed-width
+    integers; make proposal validation depend only on data in the block.
+  protocol_types:
+  - app-chain
+  - cosmos
+  - rollup
+  - client
+  examples:
+  - code4rena:2024-11-nibiru-findings:0:1:H-02
+  - sherlock:2024-06-allora-judging:0:4:H-5
+  - sherlock:2024-06-allora-judging:0:33:M-19
+  - sherlock:2024-12-seda-protocol-judging:0:10:H-11
+  - sherlock:2024-12-seda-protocol-judging:0:6:H-7
+  - x23:x23:3011:21:usize-arithmetic-can-lead-to-non-determinism-and-panics
+  - x23:x23:1764:17:non-determinism-of-bitcoin_checkpoint_block_hash-in-abci-process_proposal
+  - x23:x23:1302:27:non-deterministic-behavior-due-to-system-clock-usage-in-dispersal-logic
+- id: NODE-06
+  name: Fork-unaware or stale cached state in block import (consensus split)
+  severity: critical
+  root_cause: >
+    The client keeps derived state (epoch/authority data, block-hash maps, pre-execution caches, merged trie
+    updates) keyed by height or epoch number, or in a single shared handler, rather than by block hash or
+    per fork. When competing forks are imported, or when a cache is reused across blocks without the latest
+    writes, one fork's data overwrites another's or a block executes against stale values. Nodes that saw
+    blocks in a different order derive different authority sets, block hashes or state roots.
+  preconditions:
+  - Non-finalised forks can be imported (any chain with reorgs), or cached state persists across blocks.
+  - The derived state is read during validation or execution of later blocks.
+  code_signals:
+  - KV keys like epochPrefix || epoch or height -> hash without the block hash or parent hash
+  - one in-memory struct holding "scheduled change" / "next epoch" fields for all forks
+  - map[blockNumber]hash merged across parent and side chains
+  - caches (pre-execution, state, trie updates) carried between blocks with writes applied elsewhere
+  - sorting or batching of trie/storage operations across several blocks
+  - reorg detection comparing indices with off-by-one depth
+  questions:
+  - Is every piece of derived consensus state keyed by block hash (or fork identity), and is it loaded by parent hash when importing a block?
+  - If two forks write the same key (same epoch, same height), which value wins, and does that depend on arrival order?
+  - When state is written outside the cache (system contracts like EIP-2935/4788, attributes thread), is the cache updated or invalidated before the next block reads it?
+  - Does merging updates from several blocks preserve per-block operation order (delete-before-update)?
+  - Does reorg detection compare hash and height at the same depth?
+  invariant: >
+    The result of importing a block depends only on that block and its ancestors, not on which other forks
+    were seen or in which order blocks arrived.
+  false_positive_guards:
+  - The client only imports finalised blocks (no fork choice), or the state is persisted only after finality.
+  - The cache is rebuilt from canonical state at each block start.
+  exploit_scenario: >
+    Two competing blocks at the start of an epoch announce different next-epoch authority sets. Both are
+    stored under the same epoch key, so the later import overwrites the earlier. Nodes that imported the
+    forks in different orders compute different authority sets for the chosen fork, and the network splits.
+  poc_recipe:
+  - In the client's test harness, build two sibling blocks with different digests/system writes.
+  - Import them in order A,B on one node instance and B,A on another, then extend fork A on both.
+  - Assert the derived state (authority set, block hash lookup, state root) differs between instances.
+  fix: >
+    Key all derived state by block hash and keep per-fork in-memory state until finality; invalidate or
+    update caches at every write site; never reorder operations across block boundaries.
+  protocol_types:
+  - client
+  - rollup
+  - sequencer
+  examples:
+  - x23:x23:1135:7:forks-in-with-different-babe-and-grandpa-digest-messages-overwrite-state
+  - x23:x23:1135:6:forks-in-blocks-with-different-grandpa-digests-result-in-a-consensus-split
+  - x23:x23:2984:38:invalid-side-chain-hashes-for-state-provider
+  - x23:x23:1927:0:rise-01-eip-2935-storage-reads-result-in-consensus-failure
+  - x23:x23:2984:25:trieupdates-flush-reorders-ops-for-extended-updates
+  - x23:x23:1963:7:logic-error-in-reorg-detection-triggers-unnecessary-reorg-handling
+  - x23:x23:1302:18:l1-reorg-handling-not-robust-in-correctly-replaying-proposals
+- id: NODE-07
+  name: Two implementations of the same rule disagree (multi-client, emulation or fraud-proof replay)
+  severity: high
+  root_cause: >
+    The same consensus rule is implemented more than once: two clients of one chain, an L2 execution
+    engine and the L1 fraud-proof/zk replay of it, a native fast path and the bytecode it stands in for, or
+    an emulated opcode/precompile versus the spec. Any divergence (validation done only inside a loop that
+    an empty block skips, gas accounted differently, an opcode emulated per a different EIP, a precompile
+    call that cannot be reproduced under L1 gas limits) means a block valid on one side is invalid on the
+    other, splitting the chain or making honest state unprovable.
+  preconditions:
+  - More than one code path decides validity or result for the same input.
+  - An attacker can craft an input on the boundary where the paths differ.
+  code_signals:
+  - validity checks placed inside "for tx in block.transactions" loops (skipped for empty blocks)
+  - native Go/Rust reimplementation of a contract used in fault proofs (state manager, precompile accelerators)
+  - emulated EVM opcodes (extcodehash, blockhash, gas, precompiles at new addresses) with custom logic
+  - fork-activation checks (isPrague/isCancun) duplicated in multiple places
+  - dynamic-gas precompiles routed through a preimage oracle or accelerator
+  - safety checkers that rely on reachability analysis of bytecode
+  questions:
+  - Where else is this rule implemented (other client, prover, fraud-proof VM, contract), and do both reject exactly the same inputs?
+  - Does each check run even when the containing loop has zero iterations (empty block, empty tx list)?
+  - Can any input make the replay path need more gas, memory or steps than the original execution allowed?
+  - Does the emulation of each opcode/precompile match the spec on edge cases (empty accounts, precompile addresses, zero balance)?
+  - Will a future fork that assigns meaning to an unassigned opcode invalidate an assumption in the checker?
+  invariant: >
+    Every implementation of a consensus rule accepts and rejects exactly the same set of inputs and
+    produces identical results, and every executed block is provable by the dispute/proof system.
+  false_positive_guards:
+  - There is a single shared library used by both paths (verify it really is the same code and version).
+  - Differential tests or fuzzing between the implementations exist and cover the boundary in question.
+  exploit_scenario: >
+    After a fork that requires a special first transaction, one client checks this inside the transaction
+    loop while the other rejects empty blocks up front. A proposer publishes an empty block: half the network
+    accepts it and the other half rejects it. On a rollup, a user fills the L2 block with one huge pairing
+    precompile call that the L1 preimage oracle cannot reproduce, so the honest state cannot be proven.
+  poc_recipe:
+  - Identify the two implementations and construct the boundary input (empty block, max-size precompile input, edge opcode case).
+  - Run the input through both (unit tests in each client, or L2 execution vs. the on-chain/fault-proof replay in Foundry).
+  - Assert the results differ (accepted vs rejected, different gas, revert on replay).
+  fix: >
+    Hoist validity checks out of loops; share one implementation or add differential fuzzing between them;
+    exclude dynamic-cost operations from accelerated or replayed paths, or bound them below the replay limits.
+  protocol_types:
+  - client
+  - rollup
+  - zk-rollup
+  examples:
+  - x23:x23:1864:19:prague1-empty-block-consensus-mismatch-between-clients
+  - code4rena:2024-07-optimism-findings:0:3:H-04
+  - code4rena:2023-10-zksync-findings:0:24:M-19
+  - x23:x23:138:6:statemanager-gas-accounting-divergence-risk-go-native-vs-evm-bytecode
+  - x23:x23:138:1:eip-2929-2930-context-dependent-gas-costs-can-produce-non-deterministic-fraud-proofs
+  - x23:x23:138:4:reachability-analysis-invalidated-by-future-evm-changes-split-checks-and-ban-unsafe-unassigned-opcodes-in-runtime
+  - x23:x23:1828:8:incorrect-handling-of-kzg-point-evaluation-precompile-0x0a-in-cancun-fork
+- id: NODE-08
+  name: Proposal and vote-extension handlers accept content the block cannot finalise
+  severity: high
+  root_cause: >
+    ABCI++ handlers decide what goes into a block. ProcessProposal accepts proposals that FinalizeBlock
+    cannot process (duplicate special transactions, invalid vote extensions, unverified transactions with a
+    NoOpMempool), or assumes VerifyVoteExtension ran on every included vote although late precommits skip
+    it, or computes thresholds that new validators cannot meet. A single proposer or validator can then stall
+    the chain or bloat the block store with invalid data.
+  preconditions:
+  - The application uses PrepareProposal/ProcessProposal and/or vote extensions with custom logic.
+  - A single proposer or validator controls content that other validators accept without full validation.
+  code_signals:
+  - baseapp.NewDefaultProposalHandler(mempool.NoOpMempool{}, app)
+  - ProcessProposal iterating txs without enforcing at most one MsgExecutionPayload / MsgAddVotes
+  - PrepareProposal using LocalLastCommit vote extensions without re-verifying them
+  - vote-extension quorum computed against total voting power including validators that could not vote
+  - vote extensions referencing chains or batches that do not exist
+  questions:
+  - Is every invariant that FinalizeBlock relies on (one payload per height, valid vote extensions, valid tx bytes) enforced in ProcessProposal?
+  - Can a vote extension reach PrepareProposal without having passed VerifyVoteExtension (late or slow precommits), and does PrepareProposal re-verify?
+  - Does the threshold for vote extensions count validators that join in the same block and cannot yet extend votes?
+  - With a NoOpMempool, what stops a proposer filling blocks with invalid transactions that are stored forever?
+  invariant: >
+    Any proposal accepted by ProcessProposal on honest nodes can be finalised without error, and no single
+    validator can make a block un-finalisable.
+  false_positive_guards:
+  - FinalizeBlock tolerates the problematic content (skips invalid txs/extensions) without halting.
+  - ProcessProposal re-runs the same verification as VerifyVoteExtension on every included extension.
+  exploit_scenario: >
+    A malicious validator sends an invalid vote extension late, after +2/3 precommits, so it is never
+    verified. The next proposer includes it via LocalLastCommit, ProcessProposal assumes extensions are valid,
+    and block processing errors on every node, halting the chain.
+  poc_recipe:
+  - In the app's ABCI test harness, build a RequestPrepareProposal/ProcessProposal with the malformed content (duplicate payload msg, invalid extension, invalid tx bytes).
+  - Show ProcessProposal returns ACCEPT.
+  - Call FinalizeBlock with the same block and show it errors or panics.
+  fix: >
+    Enforce in ProcessProposal every structural rule FinalizeBlock relies on; re-verify vote extensions in
+    PrepareProposal and ProcessProposal; use a validating mempool; compute thresholds over validators that
+    were eligible to vote.
+  protocol_types:
+  - app-chain
+  - cosmos
+  examples:
+  - sherlock:2024-12-seda-protocol-judging:0:9:H-10
+  - x23:x23:1300:18:processproposal-allows-multiples-of-each-transaction-type
+  - sherlock:2024-12-seda-protocol-judging:0:0:H-1
+  - sherlock:2024-12-seda-protocol-judging:0:29:M-11
+  - x23:x23:1300:23:vote-extensions-may-occur-on-non-existent-chains
+- id: NODE-09
+  name: EVM integration and native state diverge (StateDB, precompiles, hooks, nonces, gas)
+  severity: high
+  root_cause: >
+    Chains that embed an EVM keep two views of state: the EVM StateDB journal and the native store (bank,
+    account, module stores). Precompiles and hooks that write native state through a cached context, keepers
+    that call back into the EVM, or post-transaction hooks can be overwritten when StateDB commits, can
+    escape EVM reverts, or can account gas and nonces differently from geth semantics. The result is lost or
+    duplicated balances, nonce reuse, wrong gas charges or user transactions reverted by unrelated hooks.
+  preconditions:
+  - Native modules and the EVM both modify the same logical state within one transaction.
+  - Commit/revert ordering between the cache context and StateDB is not reconciled for every write.
+  code_signals:
+  - statedb.Commit() / commitCtx after a precompile wrote through ctx.CacheContext()
+  - precompiles that call CallContract or bank Send while StateDB holds dirty account objects
+  - ApplyEvmMsg / EthereumTx overriding or not incrementing the account nonce on some message types
+  - ResetGasMeterAndConsumeGas on error paths
+  - PostTxProcessing hooks that return errors for all transactions or swallow errors they should propagate
+  questions:
+  - When a precompile modifies native state, is that write visible to and preserved by the StateDB commit, and is it reverted if the EVM call reverts?
+  - Can the same native state be changed through the EVM path and a native path in one transaction, and which one wins at commit?
+  - For multiple EVM messages in one SDK transaction, is the nonce incremented exactly once per message for both call and create?
+  - Does gas consumed on success and failure paths match what the block gas meter records?
+  - Can a PostTxProcessing hook revert or silently drop effects of transactions that do not interact with it?
+  invariant: >
+    Each transaction's effect on balances, nonces and contract storage is identical whichever path
+    (EVM, precompile, native message) performs it, and a revert undoes all of it.
+  false_positive_guards:
+  - The precompile flushes StateDB before and reloads after native writes, and revert snapshots cover the native cache context.
+  - Only one path can touch the state in question.
+  exploit_scenario: >
+    A token precompile mints native coins and then calls back into a malicious ERC20 that modifies EVM
+    account state. At the end of the transaction StateDB commits its stale copy of the account, overwriting
+    the precompile's changes, so balances are minted without the corresponding debit. Separately, a contract
+    creation message placed first in a multi-message SDK transaction resets the nonce so later messages
+    replay old nonces.
+  poc_recipe:
+  - Write an EVM test in the chain's test suite (or a local devnet script) that calls the precompile with a callback contract and checks native and EVM balances after commit.
+  - For nonces, submit one SDK tx with a create message followed by call messages and assert the final nonce and replayability.
+  - Compare against geth semantics for the same sequence.
+  fix: >
+    Keep a single source of truth per transaction: flush and reload StateDB around native calls, include
+    native writes in EVM revert snapshots, follow geth nonce/gas rules exactly, and make hooks fail only
+    the transactions they apply to.
+  protocol_types:
+  - app-chain
+  - evm-on-cosmos
+  examples:
+  - code4rena:2024-11-nibiru-findings:0:4:H-05
+  - code4rena:2024-11-nibiru-findings:0:12:M-07
+  - code4rena:2024-11-nibiru-findings:0:8:M-03
+  - code4rena:2022-11-canto-findings:0:3:M-02
+  - code4rena:2022-11-canto-findings:0:2:M-01
+- id: NODE-10
+  name: Gossip and sync accept unbounded, replayed or unverified peer data
+  severity: high
+  root_cause: >
+    Peer-to-peer handlers do not bound or verify what peers send before storing or acting on it: messages
+    for future rounds or unknown blocks are queued forever, seen-message caches are too small to stop replays,
+    block numbers are trusted without matching the hash, sync responses are used before validation, or a
+    single malformed response aborts sync instead of trying another peer. Peers can exhaust memory, stall
+    sync, or eclipse a node.
+  preconditions:
+  - Untrusted peers can send consensus or sync messages.
+  - State derived from those messages is retained or acted upon before full verification.
+  code_signals:
+  - pending vote/commit trackers without expiry or round bounds
+  - LRU/seen caches sized below the number of valid messages per validity window
+  - messages with both hash and number where only one is checked
+  - sync code that returns an error on first bad response instead of iterating peers
+  - deterministic peer ordering for requests
+  - outdated CometBFT / libp2p versions with known blocksync advisories
+  questions:
+  - Which messages are stored for later processing, what bounds that storage, and when are entries evicted?
+  - Is the dedup cache large enough to cover every valid message within the acceptance time window?
+  - When a message carries a block hash and a number, is the number checked against the header for that hash?
+  - If one peer returns a malformed or invalid sync response, does the node try other peers and penalise that one?
+  - Are pinned networking/consensus dependencies free of known remote-crash advisories?
+  invariant: >
+    Memory and work spent on a peer's messages is bounded and attributable to that peer, and no single peer
+    can stop a node from syncing the canonical chain.
+  false_positive_guards:
+  - Peer scoring disconnects and bans peers that send invalid data quickly enough to bound the queue.
+  - Messages are fully verified (signatures, header match) before they are queued.
+  exploit_scenario: >
+    An attacker floods a node with GRANDPA votes for very high rounds. The tracker stores every vote waiting
+    for a block that never arrives and memory grows until the node dies. On a rollup, replaying 200 valid
+    signed blocks within the 60-second window exceeds the 100-entry seen cache, so nodes reprocess them
+    forever and fall behind.
+  poc_recipe:
+  - Spin up the node's p2p handler in a unit/integration test with a fake peer.
+  - Send many messages for future rounds or replay valid messages beyond the cache size.
+  - Assert memory/queue size grows without bound or the node fails to make progress.
+  fix: >
+    Reject messages outside a bounded round/height window, expire queued items, size dedup caches to the
+    validity window, verify hash-number consistency, validate sync responses and fall back to other peers,
+    and keep networking dependencies patched.
+  protocol_types:
+  - client
+  - rollup
+  - app-chain
+  examples:
+  - x23:x23:1135:14:insufficient-garbage-collation-for-grandpa-message-tracker
+  - sherlock:2023-01-optimism-judging:0:8:M-6
+  - x23:x23:1135:2:block-numbers-and-not-verified-against-block-hashes-in-grandpa
+  - x23:x23:1145:7:getblocks-fails-to-query-peers-after-malformed-response
+  - x23:x23:1145:11:insufficient-validation-of-store-fulltipset-exposes-dos-vulnerability
+  - x23:x23:1145:10:insufficient-validation-of-blocksyncresponse-message-resulting-in-dos
+  - sherlock:2024-06-allora-judging:0:22:M-8
+  - x23:x23:1145:4:deterministic-peer-ordering-can-be-abused
+- id: NODE-11
+  name: Resource exhaustion in node and service I/O (no timeouts, unbounded buffers, leaks, costly RPC)
+  severity: medium
+  root_cause: >
+    Network-facing node and service code waits, buffers or computes without limits: handshakes and HTTP
+    clients without timeouts, unbounded per-subscriber channels, goroutines or memory that are never freed
+    (C.CString without free, Box::leak per error), timeouts computed with overflowing addition, and RPC or
+    websocket endpoints that run expensive simulations or accept huge messages with no rate limit. An
+    attacker (or a slow dependency) exhausts connections, memory or CPU, crashing validators, sequencers or
+    the RPC tier.
+  preconditions:
+  - The resource is consumed per request, per connection, per block or per unique input, and is reachable by outsiders or by a dependency that can hang.
+  - No limit, timeout, or eviction caps the consumption.
+  code_signals:
+  - "&http.Client{} or http.Get without Timeout; reqwest without timeout"
+  - "self.inner.next().await in handshakes with no tokio::time::timeout"
+  - chanx.NewUnboundedChan / unbounded mpsc channels to slow consumers
+  - C.CString( without defer C.free / Box::leak( / goroutines blocked forever
+  - TraceTx / debug_trace / eth_call accepting unbounded predecessors or gas
+  - conn.SetReadLimit with large values and no per-client rate limit
+  - timeout_ms + constant without saturating_add
+  questions:
+  - For each outbound call and inbound handshake, what timeout applies and what happens to the waiting goroutine/task when it fires?
+  - Which buffers grow with producer speed or unique inputs, and what evicts or bounds them?
+  - Is memory allocated per block or per error ever released (C allocations, leaked strings)?
+  - Which RPC methods do work proportional to user parameters (predecessor txs, gas, block range), and are they capped and rate limited?
+  - Can a critical service (sequencer fee service, liquidation loop) block forever on a third-party endpoint?
+  invariant: >
+    Each request, connection or block consumes bounded resources for bounded time, and resources are released
+    after use.
+  false_positive_guards:
+  - The endpoint is bound to localhost or behind an authenticated gateway with rate limits and is not exposed publicly.
+  - A process-level supervisor and request deadline (context.WithTimeout at the server) already bound every handler.
+  exploit_scenario: >
+    An attacker opens thousands of TCP connections to the execution client and never completes the
+    handshake; with no handshake timeout, each holds a task and the node runs out of slots. Elsewhere, each
+    block's tally VM call leaks a C string, slowly exhausting validator memory.
+  poc_recipe:
+  - Write an integration test or script that opens many connections / sends large or slow requests to the endpoint.
+  - Measure goroutines, memory or file descriptors over time (pprof, /proc) and show unbounded growth.
+  - For leaks, run the per-block function in a loop under a leak detector (goleak, valgrind) and show growth.
+  fix: >
+    Set connect/read/handshake and overall deadlines; use bounded channels with backpressure or drop
+    policies; free every allocation and avoid leaking per-input data; cap and rate-limit expensive RPCs;
+    use saturating arithmetic for timeouts.
+  protocol_types:
+  - client
+  - sequencer
+  - off-chain
+  examples:
+  - x23:x23:2984:14:lack-of-timeout-in-ethstream-handshake
+  - sherlock:2024-06-allora-judging:0:26:M-12
+  - x23:x23:1915:30:unbounded-subscriber-buffers-may-lead-to-denial-of-service
+  - x23:x23:721:11:TOB-PRYSM-6
+  - sherlock:2024-12-seda-protocol-judging:0:2:H-3
+  - pashov:team/md/Hydration-security-review-October.md:0:3:M-03
+  - code4rena:2024-11-nibiru-findings:0:11:M-06
+  - code4rena:2023-11-zetachain-findings:0:15:M-02
+  - code4rena:2024-03-phala-network-findings:0:3:M-04
+  - x23:x23:5:10:server-implements-no-rate-limiting-functionality
+- id: NODE-12
+  name: Off-chain observer, relayer or keeper loop stalls on one bad item
+  severity: high
+  root_cause: >
+    Protocols depend on off-chain loops (observers scanning a source chain, relayers submitting headers,
+    signers broadcasting outbound transactions with sequential nonces, liquidation or settlement bots). The
+    loop treats one malformed event, one unhandled RPC error, one skipped slot or one unbroadcastable
+    transaction as fatal for the whole batch or advances its cursor past events it failed to process. An
+    attacker who can create that item (an oversized message, a transaction with impossible gas) freezes
+    deposits, withdrawals or liquidations, or makes events be skipped for good.
+  preconditions:
+  - The off-chain component processes items in order or in batches with a shared cursor/nonce.
+  - Users can influence item contents (event data, message size, gas limit) or trigger an unhandled error path.
+  code_signals:
+  - lastBlockScanned / toBlock updated after a loop that "continue"s or returns on per-item errors
+  - outbound queues keyed by sequential nonce with a fixed retry count and no skip/cancel path
+  - unimplemented!() / todo!() event parsers on reachable event types
+  - per-client exceptions not caught inside a batch loop (Java/TS/Python services)
+  - trackers storing a fixed number (e.g. two) of candidate tx hashes
+  - event-driven backends with no rate limiting on cheap chains
+  questions:
+  - If processing one event or item fails, does the loop retry that item, skip it with a record, or abort/advance past everything in the range?
+  - Can a user craft an item (oversized payload, unusual gas, unexpected event type) that always fails processing?
+  - For nonce-ordered outbound queues, is there a path to replace or cancel a transaction that can never be broadcast?
+  - How does the relayer handle skipped slots, reorged blocks or RPC errors when computing its starting point?
+  - Is the cursor persisted only after all items in the range were handled successfully?
+  invariant: >
+    Every valid source event is eventually processed exactly once, and no single user-created item can stop
+    processing of other items.
+  false_positive_guards:
+  - Failed items are moved to a retry/dead-letter queue and the cursor only advances over handled items.
+  - The protocol offers an on-chain escape hatch (forced inclusion, timeout refund) that users can use without the bot.
+  exploit_scenario: >
+    An attacker deposits with a message longer than the observer's limit. The observer returns an error for
+    that event but still sets lastBlockScanned to the range end, so all other deposits in the same block range
+    are never credited. Elsewhere, a cross-chain call with a gas limit below intrinsic gas can never be
+    broadcast, blocking every later nonce to that chain.
+  poc_recipe:
+  - Run the observer/relayer against a local devnet (anvil/hardhat + local app chain) or its unit-test harness with mocked RPC.
+  - Emit one poisoned event/transaction followed by normal ones in the same scan range.
+  - Assert the normal ones are never processed, or the outbound queue stays stuck after retries are exhausted.
+  fix: >
+    Isolate per-item failures, persist per-item status, advance cursors only past handled items, add skip /
+    replace / cancel paths for nonce-ordered queues, and validate user-controlled parameters on-chain so
+    un-processable items cannot be created.
+  protocol_types:
+  - bridge
+  - relayer
+  - keeper
+  - off-chain
+  examples:
+  - code4rena:2023-11-zetachain-findings:0:3:H-04
+  - code4rena:2023-11-zetachain-findings:0:6:H-07
+  - code4rena:2023-11-zetachain-findings:0:24:M-11
+  - x23:x23:3068:3:marginloanservice-exception-handling-in-client-processing-could-lead-to-complete-failure-of-liquidation-cycle
+  - code4rena:2021-08-gravitybridge-findings:0:5:M-02
+  - x23:x23:1129:16:skipped-slots-cause-relayer-to-stall
+  - x23:x23:1355:4:the-back-end-can-be-event-spammed
+- id: NODE-13
+  name: Validator, observer or consensus-builder voting logic miscounts or lets a minority act
+  severity: high
+  root_cause: >
+    Chain modules and off-chain consensus code that aggregate votes from validators/observers/executors do
+    not count correctly: a "voter" message that applies the change without tallying votes, duplicate votes
+    from one participant counted twice, thresholds computed relative to the winning group or after jailing
+    the opposition, eligibility not restricted to the active core set, or DKG/committee messages trusted
+    without authenticating the sender. A single participant or minority can change chain parameters, force
+    outcomes, or halt consensus.
+  preconditions:
+  - A module or service accepts votes/attestations/proposals from a set of semi-trusted actors and acts on a threshold.
+  - The threshold computation or participant identity can be influenced by one actor.
+  code_signals:
+  - Msg*Voter handlers that check IsAuthorized and then write state directly
+  - vote maps without a "hasVoted[voter][ballot]" guard
+  - threshold = pct * len(majorityGroup) instead of pct of total eligible
+  - jailing or removing signers before computing quorum with the reduced count
+  - eligibility checks of "active and non-zero stake" instead of membership in the bounded core set
+  - DKG messages carrying a participant identifier that is not tied to the authenticated peer key
+  questions:
+  - Does every state change that should require a quorum actually go through the ballot/tally path, including deprecated handlers?
+  - Can one participant vote more than once per ballot (same key, different message variants, different committee bits)?
+  - Is the threshold computed over the total eligible set fixed before the round, rather than over the subset that voted or after jailing?
+  - Can participants outside the intended core set join cheaply and dilute or capture the majority, or make the minimum unreachable?
+  - Are DKG/threshold-signing messages authenticated to the claimed participant identity?
+  invariant: >
+    An action that requires a quorum happens only when distinct eligible participants holding at least the
+    threshold of the fixed eligible set agreed.
+  false_positive_guards:
+  - The handler is restricted to governance/admin and that trust is documented (then it is centralization, not this bug).
+  - Deduplication occurs at signature aggregation and the counted set is derived from unique validator indices.
+  exploit_scenario: >
+    An authorized observer calls the deprecated NonceVoter message, which writes the chain nonce immediately
+    without collecting votes. The observer sets an arbitrary nonce for a connected chain, breaking outbound
+    transaction processing for everyone. Elsewhere, a minority of signers jails the majority first and then
+    satisfies a quorum computed on the reduced signer count.
+  poc_recipe:
+  - In the module's keeper tests, register several observers/validators and have one submit the vote message.
+  - Assert the state change applied with one vote (or with duplicate votes from one actor).
+  - For threshold bugs, construct the voting distribution and assert the outcome is finalised below the intended threshold.
+  fix: >
+    Route every quorum-gated change through a ballot with per-voter dedup; compute thresholds over the
+    eligible set snapshotted before voting; restrict eligibility to the bounded core set; authenticate DKG
+    peers by their keys; remove deprecated handlers.
+  protocol_types:
+  - app-chain
+  - oracle-network
+  - off-chain-consensus
+  examples:
+  - code4rena:2023-11-zetachain-findings:0:0:H-01
+  - x23:x23:1354:10:majority-proposal-group-will-always-satisfy-minimum-size-requirement
+  - x23:x23:1354:11:minority-validators-may-participate-in-consensus-process
+  - x23:x23:1354:2:an-influx-of-new-strategy-executors-may-halt-consensus
+  - x23:x23:847:9:minority-jailing-majority-of-signers
+  - x23:x23:1685:11:pow-2-validators-can-submit-multiple-attestations-to-maliciously-force-wrong-consensus
+  - x23:x23:1764:14:lack-of-authentication-of-peers-during-dkg
+  - x23:x23:83:0:applications-using-joint-feldman-are-vulnerable-dss-randomizers-and-proactive-refresh
+  - x23:x23:79:63:miner-prevent-duplicate-submission-of-consensus-faults
+- id: NODE-14
+  name: State-root, output-root or dispute-game input not bound to authenticated data
+  severity: critical
+  root_cause: >
+    Contracts and programs that prove L2 state, start dispute games or update anchor/proven-state registries
+    accept a component of the claim (storage root, block header RLP, l2BlockNumber, parent hash, disputed
+    block number) that is not cryptographically tied to the already-verified root. Because the registry is
+    monotonic ("only accept a higher block number"), an attacker can prove arbitrary state or poison the
+    registry with a huge block number or a not-yet-safe root so honest claims can never be made.
+  preconditions:
+  - The contract verifies one part of a proof chain (L1 root -> output root -> block hash -> state root -> storage) but takes another part from calldata unverified.
+  - State is updated monotonically or keyed by a uuid that excludes context such as parentHash.
+  code_signals:
+  - storage proofs verified against a root supplied in the same calldata rather than derived from an account proof
+  - rlpEncodedBlockData decoded for blockNumber without keccak256(rlpEncodedBlockData) == verifiedBlockHash
+  - "require(newBlockNumber > provenStates[chainId].blockNumber)"
+  - game uuid = hash(gameType, rootClaim, extraData) without parentHash
+  - l2BlockNumber from extraData with no upper bound against the claimed root
+  - parentMetaHash == 0 accepted after genesis
+  questions:
+  - For each field used after verification, trace it back - is it derived from or hashed into an already-authenticated value?
+  - Can an attacker set the monotonic key (block number, l2BlockNumber) to type(uint256).max and permanently block updates?
+  - Can a claim for a not-yet-safe block occupy the unique id that the honest claim needs later?
+  - Does the program the VM runs receive a disputed block number bounded by the claimed block?
+  invariant: >
+    Every value written to a proven-state or anchor registry is derived from data authenticated against a
+    trusted root, and no claim can prevent a later honest claim from being made.
+  false_positive_guards:
+  - The unverified field is only informational and not used for state or ordering.
+  - The registry accepts any proven state (mapping claim => bool) instead of a single monotonic latest value.
+  exploit_scenario: >
+    proveWorldStateCannon checks the L1 and L2 roots but decodes the block number from caller-supplied RLP
+    that is not hashed against the verified block hash. The attacker submits blockNumber = 2^256-1; the
+    registry only accepts higher numbers, so no later proof can ever be recorded and all intents on that
+    chain become unprovable.
+  poc_recipe:
+  - Fork or deploy the prover/registry in Foundry with real or mocked verified roots.
+  - Submit a proof whose unverified field (RLP block data, storage root, l2BlockNumber) is attacker-chosen while the verified parts are honest.
+  - Assert the call succeeds and the registry stores the attacker's value; then assert an honest later proof reverts.
+  fix: >
+    Derive every used field from authenticated data (hash the RLP and compare to the verified block hash,
+    take the storage root from the verified account proof), bound block numbers, include parent context in
+    game ids, and avoid single-slot monotonic registries.
+  protocol_types:
+  - rollup
+  - intent-bridge
+  - fault-proof
+  examples:
+  - x23:x23:1475:3:bypass-faultdisputegameisresolved-storage-proofs-to-drain-escrowed-funds
+  - x23:x23:1475:0:anyone-can-arbitrarily-set-provenstates-chainid-blocknumber-in-proveworldstatecannon-to-prevent-proving-of-all-intents
+  - sherlock:2024-02-optimism-2024-judging:0:1:M-2
+  - code4rena:2024-07-optimism-findings:0:15:M-11
+  - code4rena:2024-07-optimism-findings:0:0:H-01
+  - code4rena:2024-03-taiko-findings:0:13:M-09
+  - x23:x23:1861:17:risk-of-inconsistencies-from-duplicate-information-in-bootloader
+- id: NODE-15
+  name: Signing keys and secrets of off-chain components exposed or weakly protected
+  severity: high
+  root_cause: >
+    Keys that control funds or privileged roles (deployer, relayer, sequencer, validator, admin, API keys)
+    are committed to the repository, kept in plaintext env vars or config, printed to logs, passed on the
+    command line, stored with weak file permissions, encrypted with a hardcoded key or reused IV/salt, or
+    backed up with low-entropy passwords. Anyone who reads the repo, logs, process list, backups or device
+    storage gets the key.
+  preconditions:
+  - A component holds a key or credential whose compromise moves funds or grants privileges.
+  - The key is reachable outside a hardware/KMS boundary by people or processes who should not have it.
+  code_signals:
+  - "accounts: [\"0x...\"] / mnemonic: in hardhat.config or foundry.toml"
+  - .env files tracked in git; PRIVATE_KEY= / MNEMONIC= in repo history
+  - print(private_key) / console.log(uri with credentials)
+  - keys passed as CLI arguments or env vars to validators/relayers
+  - AES key constant in source used to decrypt env secrets
+  - default arguments computed once at import (salt/iv = randbits at module init)
+  - keystore files written then chmod-ed, not created with O_EXCL and mode
+  - PIN-derived backup keys with PBKDF2; keychain items without ThisDeviceOnly; allowBackup=true
+  questions:
+  - Which keys does the system use, where are they loaded from, and who besides the process can read that location (repo, CI, logs, backups)?
+  - Is any real key or mnemonic present in the repository or its history?
+  - Are random salts/IVs generated per encryption call, and is the KDF memory-hard with enough password entropy?
+  - Are sensitive files created atomically with restrictive permissions?
+  - Do logs, error responses or crash reports include keys, tokens or connection strings?
+  invariant: >
+    Key material that controls funds or privileges never leaves its protected store in plaintext and is
+    never readable by parties outside the signing boundary.
+  false_positive_guards:
+  - The key is a documented, unfunded test key (e.g. anvil default) with no privileges on any deployed contract.
+  - Secrets are injected from a managed secret store at runtime and never persisted or logged.
+  exploit_scenario: >
+    A bridge backend decrypts its signing keys from env vars using an AES key hardcoded in the repository.
+    Anyone with read access to the code and a leaked environment dump recovers the validator key and signs
+    fraudulent withdrawals.
+  poc_recipe:
+  - Run a secret scanner (trufflehog/gitleaks) over the repo and history and list hits.
+  - For each hit, check on-chain whether the address holds funds or roles (cast balance / cast call hasRole).
+  - For crypto misuse, write a unit test showing two encryptions share salt/IV or a PIN-derived key is brute-forced quickly.
+  fix: >
+    Remove and rotate exposed keys, purge history, use KMS/HSM or a secrets manager, never log secrets,
+    generate per-call randomness, use memory-hard KDFs with strong passwords, and create secret files
+    atomically with restrictive permissions.
+  protocol_types:
+  - any
+  - off-chain
+  - wallet
+  examples:
+  - x23:x23:1358:3:compromised-developer-addresses
+  - x23:x23:2999:8:TOB-UNIMOB-009
+  - x23:x23:1222:2:exposed-private-keys-in-repository-files
+  - x23:x23:1354:13:private-keys-stored-in-environment-variables
+  - shieldify:Hlos-Security-Review.md:0:0:H-01
+  - x23:x23:1302:17:insecure-handling-of-admin-signing-key
+  - x23:x23:1428:12:unprotected-secret-files
+  - x23:x23:1517:5:TOB-ETHSTAKER-6
+  - x23:x23:1517:2:TOB-ETHSTAKER-3
+  - x23:x23:2999:2:TOB-UNIMOB-003
+  - x23:x23:1147:3:flz-04-flutter-securesharedstorage-used-for-storing-encryption-keys-and-mnemonic-phrase
+- id: NODE-16
+  name: Off-chain API, wallet or front end trusts caller-controlled identity, origin or content
+  severity: high
+  root_cause: >
+    A backend, wallet snap, admin endpoint or chain system path grants privileges based on something the
+    caller controls: an unauthenticated admin API bound to 0.0.0.0, an Authorization header taken as identity
+    without a signature check, a user id in the request body under a shared API key, a dApp origin that is
+    not checked, a login nonce that is optional when storage is disabled, or a callback sent as a privileged
+    system actor on behalf of a user. Related, on-chain or dApp-supplied strings (token symbols, metadata,
+    simulation results) are rendered in SVG/JSON/Markdown/HTML without escaping, letting attackers inject
+    script or mislead signing dialogs.
+  preconditions:
+  - The component performs privileged actions (moving funds, signing, admin operations) or renders data in a trusted UI.
+  - The identity or content check relies on data the requester or a third-party contract controls.
+  code_signals:
+  - admin servers listening on 0.0.0.0 without auth middleware
+  - "auth_header.split(\" \")[1] returned as the user identity"
+  - "@csrf_exempt on cookie-authenticated POST views"
+  - privyUserId / userId read from body or query when authenticated by API key
+  - snap onRpcRequest handlers without origin allowlist; text()/Markdown with dApp-supplied strings
+  - "callbacks or implicit messages with from = SYSTEM_ACTOR"
+  - tokenURI / SVG built by string concatenation of symbol(), name or user bio without escaping
+  - img src from metadata allowing data or javascript URL schemes
+  questions:
+  - For each privileged endpoint, what cryptographic proof binds the request to the identity it acts for?
+  - Can a holder of one API key or session act for another user by changing an id parameter?
+  - Which origins can call each wallet/snap RPC method, and are sensitive methods restricted?
+  - Do implicit or callback messages run with a more privileged sender than the user who caused them?
+  - Is every on-chain or dApp-supplied string escaped for the context it is rendered in (JSON, SVG, HTML, Markdown), and are URL schemes allowlisted?
+  invariant: >
+    Every privileged off-chain action is authorised by a credential the acting user cannot forge or borrow,
+    and untrusted strings cannot change the structure of what a UI renders.
+  false_positive_guards:
+  - The endpoint is reachable only on localhost or inside a private network with its own authentication.
+  - Rendering uses a framework that escapes by default and URLs are validated against an allowlist.
+  - The system actor callback can only target functions that are safe for any caller.
+  exploit_scenario: >
+    A trading backend authenticates users by reading "Authorization - PublicKey <addr>" and trusting it. An
+    attacker sends requests with a victim's public key and opens orders from the victim's account. In a
+    wallet snap, a malicious dApp injects Markdown into the transaction confirmation dialog so the user
+    approves something other than what is shown.
+  poc_recipe:
+  - Stand up the service locally (docker compose / npm run dev) or use its test client.
+  - Send a request with a forged identity header / another user's id / a foreign origin and assert the privileged action succeeds.
+  - For injection, create a token or metadata with a crafted string in a Foundry test and render tokenURI output, asserting the JSON/SVG structure changes.
+  fix: >
+    Authenticate with signatures or verified sessions bound to the acting user, scope API keys to users,
+    bind admin servers to localhost with auth, check origins, make replay nonces mandatory, send callbacks
+    from unprivileged addresses, and escape or allowlist all rendered untrusted content.
+  protocol_types:
+  - off-chain
+  - wallet
+  - nft
+  - any
+  examples:
+  - x23:x23:217:21:router-unauthenticated-admin-api-on-all-interfaces
+  - x23:x23:1191:8:lack-of-origin-check-on-rpc-requests
+  - shieldify:Hlos-Security-Review.md:0:2:H-03
+  - shieldify:CrushTrading-Security-Review.md:0:14:M-07
+  - x23:x23:1354:6:authentication-at-risk-of-replay-attacks-if-misconfigured
+  - x23:x23:1755:1:blob-read-request-callback-is-performed-by-system_actor
+  - x23:x23:845:5:ctrlchar-markdown-injection-in-rendersigntransaction-rendersignalltransactions
+  - x23:x23:757:18:malicious-asset-injects-javascript
+  - code4rena:2023-12-revolutionprotocol-findings:0:2:H-03
