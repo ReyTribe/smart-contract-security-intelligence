@@ -56,6 +56,10 @@ variants:
   - internal _swap(tokenIn, tokenOut, amountIn) with no min-out parameter
   - comment 'no slippage control' or '// TODO slippage'
   - harvest / compound / rebalance / redeem helpers that loop over reward tokens and swap with 0
+  - Burner.execute() callable by anyone, swaps accumulated fee tokens with min_dy = 0
+  - >-
+    public Invest(...) that removes liquidity and swaps BUSD->USDT inside the contract with amountOutMinimum
+    = 0
   questions:
   - >-
     For each external swap call, what value is passed as the minimum output, and where does it originate?
@@ -67,6 +71,10 @@ variants:
     struct or dropped?
   - >-
     Is the swap reachable by an arbitrary caller or keeper whose transaction is visible in a public mempool?
+  - >-
+    Is the fee-burner/converter's swap protected by an oracle-derived minimum, given anyone can call it
+    right after manipulating the pool?
+  - Does a permissionless rebalance/invest function swap protocol funds with a zero minimum?
   invariant: >
     Every swap of user or protocol funds reverts if the received amount is below a bound that was fixed
     before the transaction could be observed.
@@ -111,6 +119,17 @@ variants:
   - pashov:team/md/Fyde-security-review-May.md:0:3:M-02
   - pashov:team/md/AdapterFinance-security-review.md:0:6:M-07
   - sherlock:2024-06-leveraged-vaults-judging:0:10:H-11
+  - defihacklabs:20230802:CurveBurner
+  - defihacklabs:20230717:NewFi
+  incidents:
+  - uid: defihacklabs:20230802:CurveBurner
+    note: >-
+      The Curve fee burner converted accrued fees through a pool with no minimum output and was callable
+      by anyone, so an attacker sandwiched the conversion (~$36K).
+  - uid: defihacklabs:20230717:NewFi
+    note: >-
+      NewFi's StakedV3.Invest let anyone make the contract remove liquidity and swap through a BUSD/USDT
+      V3 pool with no slippage limit; the attacker skewed the pool with flash loans around the call.
 - id: SWP-02
   name: Slippage bound derived on-chain from the same manipulable pool state or quoter
   severity: high
@@ -518,6 +537,9 @@ variants:
   - rebalance / rebalanceAll / init / lock that withdraws and re-mints without checkDeviation
   - deposit struct with amount0Min/amount1Min but no minShares
   - mint/burn on a pool with no periphery slippage wrapper
+  - >-
+    convert(lpAmount) removes liquidity from one pair and adds to another with amountMin = 0, sized from
+    current reserves
   questions:
   - >-
     For each liquidity operation, which minimum amounts or minimum shares are enforced, and are they caller-chosen?
@@ -528,6 +550,8 @@ variants:
     When liquidity spans several pools or fee tiers, can an attacker skew them in opposite directions
     so per-token mins still pass but shares are few?
   - Do accrued fees net against the required deposit so that the min-in check is skipped?
+  - >-
+    When the protocol migrates liquidity between pairs, are min amounts or a reserve-ratio check enforced?
   invariant: >
     A liquidity deposit or withdrawal reverts if the shares or token amounts received are below the caller's
     bound fixed before the transaction.
@@ -561,6 +585,12 @@ variants:
   - code4rena:2021-11-vader-findings:0:28:H-29
   - shieldify:SteakHut-Security-Review.md:0:0:C-01
   - code4rena:2022-09-quickswap-findings:0:12:M-12
+  - defihacklabs:20230801:NeutraFinance
+  incidents:
+  - uid: defihacklabs:20230801:NeutraFinance
+    note: >-
+      Neutra's LP converter removed and re-added liquidity at whatever the reserves were; the attacker
+      skewed the Camelot pairs before calling convert and unwound after (~23 ETH).
 - id: SWP-09
   name: Mint, buy or redeem priced by a moving curve or reserve without a user minimum
   severity: medium
@@ -761,6 +791,9 @@ variants:
     are trusted
   - >-
     abi.decode of swap data whose dynamic-bytes offset is not validated (hand-edited offset passes decoding)
+  - >-
+    route(path, amounts, addresses, plugins, data) where path tokens and plugin swap pair are caller-supplied
+    and the router's residual balance is spendable
   questions:
   - >-
     For each opaque swap payload, which fields (tokenIn, tokenOut, amount, recipient, payer) are validated
@@ -775,6 +808,8 @@ variants:
   - >-
     Are the market contract and swap route both caller-supplied, so that a fake market can satisfy every
     check while the route executes arbitrary calldata?
+  - >-
+    Can the route spend tokens already sitting in the router rather than only those pulled from the caller?
   invariant: >
     A swap executed on behalf of a user can only consume that user's input token and amount and can only
     deliver the expected output token to the expected recipient.
@@ -815,11 +850,16 @@ variants:
   - code4rena:2021-04-vader-findings:0:10:H-11
   - sherlock:2023-03-taurus-judging:0:2:M-1
   - defihacklabs:20250815:SizeCredit
+  - defihacklabs:20231005:DePayRouter
   incidents:
   - uid: defihacklabs:20250815:SizeCredit
     note: >-
       LeverageUp accepted a fake Size market and an unvalidated GenericRoute payload, letting the attacker
       execute transferFrom(victim, attacker) against allowances granted to the periphery (~$19.7k).
+  - uid: defihacklabs:20231005:DePayRouter
+    note: >-
+      DePay's router ran the Uniswap plugin on a caller-chosen path through an attacker-made pair, so
+      tokens the router held were swapped into that pair and recovered by the attacker.
 - id: SWP-13
   name: Swap or mint callback, pair or payer not authenticated
   severity: critical
@@ -868,6 +908,9 @@ variants:
   - >-
     solver/settlement helper contract holding WETH with a public uniswapV3SwapCallback that pays to an
     address encoded in data
+  - >-
+    uniswapV3MintCallback(amount0, amount1, data) transfers from a payer decoded from data without verifying
+    msg.sender is a factory-derived pool
   questions:
   - >-
     In each callback, how is msg.sender authenticated as a legitimate pool (factory + init code hash +
@@ -901,6 +944,9 @@ variants:
   - >-
     Do solver or MEV helper contracts that hold inventory between settlements expose any callback entry
     point callable outside a swap they initiated?
+  - >-
+    Does the mint/swap callback check msg.sender against the expected pool, and is the payer always the
+    contract itself?
   invariant: >
     Tokens are only pulled from an address that initiated the current swap, and only by a pool the protocol
     itself called.
@@ -947,6 +993,7 @@ variants:
   - defihacklabs:20240912:Unverified_03f9
   - defihacklabs:20240918:Unverified_766a
   - defihacklabs:20241107:CoW
+  - defihacklabs:20230708:Civfund
   incidents:
   - uid: defihacklabs:20260907:RouterDrain
     note: >-
@@ -983,6 +1030,10 @@ variants:
       A CoW solver's helper contract exposed an unauthenticated uniswapV3SwapCallback; the attacker called
       it with a crafted negative/positive delta pair and data naming WETH and the attacker, draining the
       solver's inventory.
+  - uid: defihacklabs:20230708:Civfund
+    note: >-
+      Civfund's uniswapV3MintCallback trusted any caller and pulled tokens from accounts that had approved
+      it; a fake pool's mint() invoked the callback for each victim (~$165K).
 - id: SWP-14
   name: Token order or swap direction mixed up (reserves, paths, positional arguments)
   severity: high

@@ -310,6 +310,12 @@ variants:
   - >-
     _transfer that computes fromBalance and toBalance into locals, then writes _balances[from] = fromBalance
     - amount; _balances[to] = toBalance + amount (from == to inflates)
+  - >-
+    transfer where from == to computes the sender debit and recipient credit from separately cached balances,
+    so pair.skim(pair) grows the pair's balance
+  - >-
+    _transfer caches fromBalance and toBalance before writing, then writes _balances[from] = fromBalance
+    - amount; _balances[to] = toBalance + amount
   questions:
   - If from == to, what is the final stored balance after both writes?
   - Do reward/incentive/share side effects for sender and receiver net to zero on a self-transfer?
@@ -325,6 +331,12 @@ variants:
     so the same accrual can be claimed again?
   - Is the transfer-hook reward claim idempotent within one block?
   - With from == to, does the transfer code read both balances before writing either?
+  - >-
+    What does skim(address(pair)) on this token do, given it is a self-transfer of the pair's excess back
+    to the pair?
+  - >-
+    Does transfer(msg.sender, amount) to oneself leave the balance unchanged, or does the later write
+    win and double it?
   invariant: >
     A transfer with from == to leaves every balance, share and reward accumulator of that account unchanged,
     and sum of balances equals totalSupply.
@@ -359,6 +371,8 @@ variants:
   - defihacklabs:20250307:UNI
   - defihacklabs:20250114:IdolsNFT
   - defihacklabs:20241210:LABUBU Token
+  - defihacklabs:20231008:pSeudoEth
+  - defihacklabs:20230908:APIG
   incidents:
   - uid: defihacklabs:20250307:SBR Token
     note: >-
@@ -377,6 +391,14 @@ variants:
     note: >-
       The token cached both balances then wrote them back, so a self-transfer added the amount; the attacker
       flash-borrowed the pool's tokens, self-transferred to inflate, repaid and sold the surplus.
+  - uid: defihacklabs:20231008:pSeudoEth
+    note: >-
+      pEth's transfer did not net out when sender equals recipient; repeated skim(pair) to the pair itself
+      inflated the pair's pEth balance, which the attacker then swapped against for WETH.
+  - uid: defihacklabs:20230908:APIG
+    note: >-
+      APIG self-transfers doubled the caller's balance each call; the attacker looped transfer-to-self
+      until the balance was enormous and sold into the APIG pairs (~$169K).
 - id: TKN-06
   name: transferFrom does not consume the spender's allowance correctly
   severity: critical
@@ -1102,6 +1124,35 @@ variants:
   - >-
     transferFrom(pair, dead, 0) accepted from any caller (zero amount passes allowance check) and triggering
     a burn/update hook that debits the `from` address's balance
+  - >-
+    public destory_pair_amount() / burnPair() with no access control that burns an accumulated Burnamount
+    from balanceOf(pair) and calls pair.sync()
+  - >-
+    Burnamount accumulated from sell-side transfers and released to the pair burn on a later, permissionless
+    call
+  - >-
+    public goDead() that sends an accumulated amountToDead from the pair to the dead address, then sync()
+  - >-
+    amountToDead incremented on every transfer into the pair, including transfers that are immediately
+    skim()med back
+  - >-
+    public burnToken() / isSwap() toggling a burnRate that is applied to the pair's balance on subsequent
+    transfers
+  - >-
+    burn applied to the pair's LP-backed balance on transferFrom to the pair while skim() returns the
+    transferred amount
+  - >-
+    _transfer: if (to == marketingWallet) burns an extra amount from `from` (the sender), which is the
+    pair when called via skim()
+  - zero-amount transfer to the pair runs the fee/burn branch that debits balanceOf(pair)
+  - token accepts transfers to its own contract address and processes them as a swap/fee event
+  - >-
+    reflection token burn(amount) reduces tTotal but not rTotal (or vice versa), changing the r/t rate
+    and therefore balanceOf(pair)
+  - public burn() on a reflection token whose pair is not excluded from reflections
+  - >-
+    airdrop/dust logic inside _transfer computes recipient addresses from keccak(from, to, nonce) and
+    writes _balances[addr] = tAmount (assignment)
   questions:
   - >-
     Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
@@ -1136,6 +1187,27 @@ variants:
   - >-
     Do zero-amount transfers or transferFroms (which need no allowance) execute side effects on `from`
     such as burns, rebases or reward distributions?
+  - >-
+    Who can trigger the deferred burn of the pair's tokens, and can they buy out most of the pair's balance
+    first so the burn removes almost all remaining reserve?
+  - >-
+    Can the counter that later debits the pair be inflated by transfer-to-pair + skim() loops that cost
+    the attacker nothing?
+  - >-
+    Does a transfer to the pair burn from the pair's existing reserve (not from the transferred amount),
+    so transfer+skim repeatedly shrinks the reserve?
+  - >-
+    When the pair itself is the sender (skim, swap), does any special-recipient branch debit more than
+    `amount` from the pair?
+  - >-
+    Does a transfer of 0 to the pair (or a transfer-then-skim) execute any branch that removes tokens
+    from the pair's balance?
+  - >-
+    In a reflection (rOwned/tOwned) token, does burning one holder's tokens change the conversion rate
+    so that other balances, including the pair's, shrink?
+  - >-
+    Can an attacker choose from/to so that a pseudo-randomly derived airdrop address equals the pair,
+    and does the write overwrite the pair's balance?
   invariant: >
     Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
     its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
@@ -1151,6 +1223,9 @@ variants:
   - >-
     The token never calls sync() and the pool is not a V2-style pair with public sync/skim (it recomputes
     from balances with an invariant check on every swap).
+  - The deferred burn is keeper/owner-only and capped to a small fraction of the pair reserve per call.
+  - amount == 0 returns early before any fee or burn logic.
+  - The pair is excluded from reflections and holds a tOwned balance unaffected by rate changes.
   exploit_scenario: >
     An attacker flash-borrows the quote asset and buys most of the token reserve. It then triggers the
     pair-debit path: a small sell whose hook burns the pair's remaining tokens and syncs (CrowdRingCircle,
@@ -1214,6 +1289,13 @@ variants:
   - defihacklabs:20241001:FireToken
   - defihacklabs:20241117:MFT
   - defihacklabs:20240905:PLN
+  - defihacklabs:20231008:ZS
+  - defihacklabs:20230718:APEDAO
+  - defihacklabs:20230712:WGPT
+  - defihacklabs:20230802:Uwerx
+  - defihacklabs:20230909:BFCToken
+  - defihacklabs:20230907:HCT
+  - defihacklabs:20230720:Utopia
   incidents:
   - uid: defihacklabs:20260930:SKYDAO
     note: >-
@@ -1336,3 +1418,36 @@ variants:
       A zero-amount transferFrom from the pair, which needed no allowance, ran the token's burn/update
       logic against the pair's balance; the attacker bought PLN, triggered it, and sold into the skewed
       reserve (~$400k).
+  - uid: defihacklabs:20231008:ZS
+    note: >-
+      ZS let anyone call destory_pair_amount(), which burned an accumulated amount from the ZS/BUSDT pair
+      and synced; after buying the pair down to just above Burnamount, the call left a dust ZS reserve
+      and the attacker sold back into the inflated price.
+  - uid: defihacklabs:20230718:APEDAO
+    note: >-
+      APEDAO accrued a to-burn amount on every transfer to the pair; looping transfer+skim inflated it
+      for free, and the public goDead() then burned that amount out of the pair, spiking the price for
+      the attacker's sell.
+  - uid: defihacklabs:20230712:WGPT
+    note: >-
+      WGPT's transfer path burned a burnRate share of the pair's balance on transfers to the pair; repeated
+      transferFrom-to-pair plus skim drained the WGPT reserve before a sync-and-sell.
+  - uid: defihacklabs:20230802:Uwerx
+    note: >-
+      Uwerx burned an additional amount from the sender on transfers to its marketing wallet (address
+      0x01); a skim(0x01) made the pair the sender, so the pair lost far more WERX than the excess and
+      sync() repriced it for the attacker.
+  - uid: defihacklabs:20230909:BFCToken
+    note: >-
+      BFC's transfer logic could be driven with transfer-to-pair, skim and zero-value transfers to reduce
+      the pair's BFC balance; after sync the attacker sold BFC into the depleted reserve.
+  - uid: defihacklabs:20230907:HCT
+    note: >-
+      HCT's burn changed the reflection rate so every non-excluded balance, including the HCT/WBNB pair's,
+      decreased; repeated burns followed by sync() left the pair underpriced in HCT and the attacker sold
+      for WBNB.
+  - uid: defihacklabs:20230720:Utopia
+    note: >-
+      Utopia's per-transfer airdrop derived recipient addresses from caller-controlled from/to and assigned
+      a tiny balance; brute-forcing inputs so the derived address was the pair set the pair balance to
+      1, then sync() and swap drained it. Same pattern as FFIST (LOG-04).

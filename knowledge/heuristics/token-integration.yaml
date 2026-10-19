@@ -1011,11 +1011,17 @@ variants:
   - fee.token taken from order data without a whitelist
   - IDaosLive(dao).token() for an unverified dao address
   - deposit/withdraw(address token, ...) on wallets with no token whitelist
+  - >-
+    buyTokens(linkParams, purchaseParams) uses purchaseParams.paymentToken for transferFrom without checking
+    it is an accepted token; buySignature checks skipped when empty
   questions:
   - For each token address argument, which stored record should it match, and is that equality checked?
   - >-
     Can a caller-supplied contract return a legitimate token address while lying about balances or contributions?
   - Can a worthless token satisfy a payment or fee requirement?
+  - >-
+    Is the payment token validated against an allowlist, and is the signature mandatory for every purchase
+    path?
   invariant: >
     Tokens moved for a record are always the token stored in that record or an explicitly whitelisted
     token.
@@ -1045,3 +1051,9 @@ variants:
   - x23:x23:924:1:f-2023-0718-missing-fee-token-and-platform-control
   - x23:x23:252:12:qsp-20-zeroextradewallet-accepts-external-token-addresses-and-triggers-untrusted-code
   - shieldify:DaosLive-Security-Review.md:0:0:C-01
+  - defihacklabs:20230723:MintoFinance
+  incidents:
+  - uid: defihacklabs:20230723:MintoFinance
+    note: >-
+      Minto's crowdsale accepted any paymentToken; the attacker passed a contract whose transferFrom returned
+      true and received BTCMT for nothing (~$9K).

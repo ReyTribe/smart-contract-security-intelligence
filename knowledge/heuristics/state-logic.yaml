@@ -203,6 +203,9 @@ variants:
     batch rate computed from global cumulative totals (totalDeposit, totalSupply) rather than batch-local
     amounts
   - amount sent = precomputed expected amount instead of the amount actually received from the callee
+  - >-
+    swapOnWithdrawal uses a storage _lastWithdrawal amount from a previous call to size the payout instead
+    of withdrawalData.amount
   questions:
   - >-
     Which stored conversion factors does this function read, and is each one refreshed earlier in the
@@ -214,6 +217,9 @@ variants:
     When global state is updated (e.g. on liquidation), is it updated with the current market value or
     with a value stored at position open?
   - For batch/epoch rates, are the numerator and denominator limited to that batch?
+  - >-
+    Does each withdrawal compute its payout only from its own validated parameters, never from storage
+    left by a previous call?
   invariant: >
     Every conversion between units uses the factor that is valid at the moment of the transfer, for the
     same scope (batch, position, market) that the transfer belongs to.
@@ -249,6 +255,12 @@ variants:
   - >-
     x23:x23:1739:25:users-partially-repaying-through-the-morpho-hook-will-have-their-ltv-significantly-increased
   - x23:x23:1571:7:incorrect-finalexchangerate-calculation-leading-to-locked-tokens-in-contract
+  - defihacklabs:20230911:0x0DEX
+  incidents:
+  - uid: defihacklabs:20230911:0x0DEX
+    note: >-
+      0x0DEX's swap-on-withdrawal path paid out an amount left in storage by an earlier 10 ETH withdrawal,
+      so repeated 0.1 ETH deposits withdrew 10 ETH each (~$61K).
 - id: LOG-04
   name: Assignment overwrites an existing record instead of accumulating
   severity: high
@@ -264,6 +276,9 @@ variants:
   - committed[to] = amount without reading the existing committed[to]
   - records[id] = Record(...) where id is caller-supplied or derived from a counter that can collide
   - toIDs[i] = ++currentID where currentID starts from an existing token instead of the type's max index
+  - >-
+    _airdrop(): address airdropAddress = address(uint160(uint256(keccak256(abi.encodePacked(from, to,
+    lastAirdropAddress))))); _balances[airdropAddress] = 1;
   questions:
   - >-
     For every storage write keyed by user/id, can the slot already hold a value, and is the old value
@@ -271,6 +286,9 @@ variants:
   - Is a counter assigned inside a loop where it should be incremented once after it?
   - Can a caller choose an id/key (or predict a counter) that already belongs to someone else's record?
   - Can a zero amount be written to delete someone else's accumulated value?
+  - >-
+    Is any balance written with = rather than +=, and can the key be steered to an existing holder such
+    as the AMM pair?
   invariant: >
     For accumulating fields, value_after == value_before + delta; for keyed records, a write never replaces
     a live record owned by someone else.
@@ -279,6 +297,7 @@ variants:
     The slot is provably zero before the write (e.g. require(record.owner == address(0)) or a monotonic
     fresh id).
   - Replacement is the documented semantics and only the owner can trigger it.
+  - Dust airdrops use _balances[addr] += amount and are funded by debiting the sender.
   exploit_scenario: >
     In a withdrawal queue, _fulfill sets queue.fulfilled = toFulfill instead of adding it. After the second
     fulfill, the queue believes far fewer shares were fulfilled than actually were and re-fulfils earlier
@@ -303,6 +322,13 @@ variants:
   - pashov:solo/md/Hypercerts-security-review.md:0:1:H-01
   - x23:x23:640:7:data-consistency-id-reuse-active-deal
   - sherlock:2024-06-allora-judging:0:12:H-13
+  - defihacklabs:20230720:FFIST
+  incidents:
+  - uid: defihacklabs:20230720:FFIST
+    note: >-
+      FFIST's transfer-time airdrop overwrote the balance of a pseudo-random address derived from from/to;
+      the attacker chose inputs so the derived address was the pair, reset its balance to 1, synced and
+      swapped out the WBNB side.
 - id: LOG-05
   name: Wrong actor - msg.sender used where the on-behalf account was intended (or vice versa)
   severity: high

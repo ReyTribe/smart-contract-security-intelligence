@@ -206,6 +206,9 @@ variants:
     if (supply > 0 && supply < MIN_SHARES) revert (checked in _deposit after previewDeposit already rounded)
   - mulDiv(totalSupply() + 1, totalAssets() + 1) with offset 0
   - reserve/share deposit minting shares for residual amounts close to zero
+  - >-
+    linear/boosted pool rate = totalBalance / virtualSupply with rounding that compounds when virtualSupply
+    is driven near zero inside a batchSwap
   questions:
   - >-
     If the attacker owns all shares, can deposit(totalAssets + 1) mint exactly 1 share and withdraw(1
@@ -217,6 +220,9 @@ variants:
     Can the minimum-shares rule make the last holder unable to exit, or be satisfied by an attacker's
     dust deposit?
   - Is the virtual offset large enough that the cost of inflation exceeds the victim loss?
+  - >-
+    If supply is driven to a tiny value within one batch, do repeated rounded conversions move the rate
+    in the trader's favour?
   invariant: >
     No sequence of deposit/withdraw by a single actor increases totalAssets/totalSupply by more than the
     assets they irrevocably gave up; the first-depositor special case is reachable only once.
@@ -259,6 +265,12 @@ variants:
   - pashov:team/md/Ebisu-security-review.md:0:2:M-03
   - x23:x23:764:2:F-2023-0028
   - sherlock:2025-04-burve-judging:0:8:H-9
+  - defihacklabs:20230827:Balancer
+  incidents:
+  - uid: defihacklabs:20230827:Balancer
+    note: >-
+      Balancer boosted pools rounded rate conversions such that draining the linear pool's supply within
+      a batchSwap and repeating small swaps manipulated the bb-a-USD rate (~$2M).
 - id: VLT-03
   name: Zero-amount mint or burn accepted after rounding
   severity: high
@@ -505,6 +517,8 @@ variants:
     also transfers those tokens pro-rata
   - >-
     meta-vault totalAssets() = sum of adapter totalAssets() where an adapter returns IERC4626(v).convertToAssets(IERC20(v).balanceOf(address(this)))
+  - >-
+    buyUSDP raises the vault's aum used for the PLP price but the minted USDP is not counted as a liability
   questions:
   - >-
     List every component of totalAssets; for each, is it marked to market, and does it include losses
@@ -525,6 +539,7 @@ variants:
   - >-
     Can tokens donated directly to a strategy adapter, or a third-party vault that values depegged collateral
     at par, raise NAV within the same transaction as a redemption?
+  - Does minting the stable (USDP) increase the AUM that prices LP shares without a matching liability?
   invariant: >
     totalAssets() equals the amount of asset that would be returned if all positions were unwound for
     this vault alone (within oracle tolerance).
@@ -566,6 +581,7 @@ variants:
   - defihacklabs:20260916:Flamincome
   - defihacklabs:20260629:Vault4626
   - defihacklabs:20260706:SummerFi
+  - defihacklabs:20230724:Palmswap
   incidents:
   - uid: defihacklabs:20260916:Flamincome
     note: >-
@@ -581,6 +597,10 @@ variants:
       SummerFi's FleetCommander NAV summed ark totalAssets() read from balanceOf of a third-party vault
       share that counted depegged xUSD at par; donating cheaply bought vgUSDC to an empty ark inflated
       NAV for a ~$6M redemption.
+  - uid: defihacklabs:20230724:Palmswap
+    note: >-
+      Palmswap's vault priced PLP from an AUM that buyUSDP inflated; the attacker added liquidity at 1:1,
+      bought USDP to lift AUM, and removed at ~1:1.9 (~$900K).
 - id: VLT-07
   name: Discrete share-price jumps can be sandwiched or front-run
   severity: medium

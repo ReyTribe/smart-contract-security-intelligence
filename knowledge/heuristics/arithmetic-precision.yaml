@@ -1217,6 +1217,9 @@ variants:
   - MASK = 2 * 128 - 1
   - (reserveIn * amountOut * 1000) / (reserveOut - amountOut * 997)
   - sumUSD * decimals / sumNative where units do not cancel
+  - >-
+    token sale buyTokens(amount) charges msg.value from a price formula that is off by orders of magnitude
+    (decimals/precedence)
   questions:
   - >-
     Rewrite the formula from the spec/whitepaper/comments and compare term by term with the code, including
@@ -1224,6 +1227,7 @@ variants:
   - Are there any ^ operators or constants that should be powers of two/ten?
   - Do the units of the final expression match the documented output (dimensional analysis)?
   - What does the function return for simple hand-computable inputs (1 wei, equal reserves, t = 0)?
+  - Does the sale price, unit-tested at realistic amounts, charge the intended BNB per token?
   invariant: 'For reference inputs, the on-chain formula equals the specification''s value computed off-chain.
 
     '
@@ -1255,6 +1259,12 @@ variants:
   - code4rena:2022-10-traderjoe-findings:0:3:H-04
   - code4rena:2021-11-vader-findings:0:27:H-28
   - pashov:team/md/Sofamon-security-review.md:0:0:H-01
+  - defihacklabs:20230721:SUT
+  incidents:
+  - uid: defihacklabs:20230721:SUT
+    note: >-
+      SUTTokenSale's price calculation let the attacker buy its entire SUT balance for ~6.9 BNB and sell
+      it on a V3 pool for profit (~$8K).
 - id: MTH-18
   name: Checked subtraction underflow reverts because an assumed ordering does not hold
   severity: medium

@@ -65,6 +65,9 @@ variants:
   - >-
     splitLock(id, newAmount, newUnlockTime) payable that refunds/forwards ETH (fee) via call before writing
     the reduced amount to locks[id] and creating the split lock from a memory copy
+  - >-
+    withdraw(assets) sends ETH, then burns shares computed or capped from balanceOf(msg.sender) after
+    the call
   questions:
   - >-
     Which storage write makes a second identical call fail, and does it happen before or after the first
@@ -86,6 +89,9 @@ variants:
   - >-
     Does splitLock/mergeLock send ETH or tokens before storing both the reduced parent lock and the new
     child lock, and is withdrawLock guarded by the same reentrancy lock?
+  - >-
+    Can the withdrawer move their shares to another address during the ETH callback so the burn after
+    it is tiny?
   invariant: >
     For each user and record, the total paid out across any nested call sequence is at most the entitlement
     that existed at the start of the outermost call.
@@ -139,6 +145,7 @@ variants:
   - defihacklabs:20260527:Joe Agent
   - defihacklabs:20250221:StepHeroNFTs
   - defihacklabs:20241227:Bizness
+  - defihacklabs:20230809:EarningFram
   incidents:
   - uid: defihacklabs:20260527:Joe Agent
     note: >-
@@ -153,6 +160,10 @@ variants:
       splitLock sent the ETH fee/refund before persisting the split; the receiver re-entered withdrawLock
       on the parent (withdrawing its full amount), then splitLock created a child lock worth amount-1
       from the stale copy, doubling the locked tokens.
+  - uid: defihacklabs:20230809:EarningFram
+    note: >-
+      ENF_ETHLEV paid ETH before burning shares; in receive() the attacker transferred shares to a second
+      contract, so the burn hit only 1 wei and the shares were withdrawn again (~$286K).
 - id: REE-02
   name: Mint receiver hook re-enters before supply or claim counters are updated
   severity: critical
@@ -173,6 +184,9 @@ variants:
   - _safeMint(to, qty) inside deposit()/purchase()/claim() before share/claim bookkeeping
   - ERC1155 _mint(...) then tokenMetadata[id].supply += amount
   - ERC721A _safeMint in a loop with per-wallet limits checked at the top
+  - >-
+    PointFarm.deposit mints ERC1155 points via _mint (onERC1155Received) before user.rewardDebt / amount
+    is updated
   questions:
   - >-
     Which counters gate this mint (per-user cap, per-gate maxClaimable, remaining value, max supply),
@@ -184,6 +198,7 @@ variants:
   - >-
     Does an external gatekeeper/registry get updated only after the mint, so its own limits are also stale
     during the callback?
+  - Does deposit(0, 0) inside the ERC1155 receiver hook mint the pending points again?
   invariant: >
     The number of tokens/units minted to any account never exceeds the cap or remaining value that existed
     before the outermost call.
@@ -227,6 +242,12 @@ variants:
   - code4rena:2022-01-timeswap-findings:0:13:M-07
   - x23:x23:1258:1:checks-effects-interactions-pattern-not-enforced-exposing-the-system-to-reentrancies
   - x23:x23:1225:35:reentrancy-attack-to-duplicate-nft-tier-to-other-contracts
+  - defihacklabs:20230916:uniclyNFT
+  incidents:
+  - uid: defihacklabs:20230916:uniclyNFT
+    note: >-
+      Unicly's PointFarm minted ERC1155 points before updating rewardDebt; re-entering deposit(0,0) from
+      onERC1155Received multiplied the points, which were redeemed for an NFT in PointShop.
 - id: REE-03
   name: Marketplace or escrow transfer callback re-enters the listing lifecycle
   severity: high
@@ -421,6 +442,9 @@ variants:
     two lending-pool versions (old and new) whose funds live in the same Safe/vault; old pool's flashLoan
     checks vault balance after >= before, and new pool's repay(nftId, amount, pineWallet) transfers repayment
     into that same vault
+  - >-
+    deposit() measures the vault's balance before/after an aggregator swap built from user calldata and
+    mints shares from the delta and the pre-call totalSupply
   questions:
   - >-
     Which external calls happen between the 'before' and 'after' balance reads, and can any of them reach
@@ -437,6 +461,9 @@ variants:
   - >-
     Is the flash-loan return measured by an explicit transferFrom of principal+fee rather than by the
     custodian's balance delta?
+  - >-
+    If deposit re-enters through the user-routed swap, is the nested deposit's value counted again in
+    the outer delta?
   invariant: 'Every unit of incoming value is credited to exactly one operation.
 
     '
@@ -472,12 +499,17 @@ variants:
   - code4rena:2022-03-lifinance-findings:0:9:M-08
   - x23:x23:72:16:reentrancy-vulnerability-in-metaswap-swap
   - defihacklabs:20231222:PineProtocol
+  - defihacklabs:20230711:Libertify
   incidents:
   - uid: defihacklabs:20231222:PineProtocol
     note: >-
       The attacker flash-borrowed WETH from the old pool (funded by the shared Safe) and used it to repay
       his NFT loan on the new pool; the repayment landed in the same Safe, so the old pool's balance check
       passed and the loan was cleared for free (~$90k).
+  - uid: defihacklabs:20230711:Libertify
+    note: >-
+      LibertiVault's deposit executed a user-supplied 1inch swap; re-entering deposit mid-swap minted
+      shares twice against the same balance increase (~$452K).
 - id: REE-06
   name: Protocol callback to the caller before state is finalised
   severity: high
@@ -497,6 +529,9 @@ variants:
   - Callback.borrow(collateral, ...); reserves.collateral += ...  (after callback)
   - 'flashAction(): mint debt, transfer to actionTarget, then health check at the end'
   - submitTransfer -> _processManagerData -> receiver.call(...) before risk checks
+  - buyShares refunds excess AVAX to msg.sender before share/subject state is written
+  - >-
+    sibling function that sets the subject's pricing/fee parameters is callable while the subject is mid-registration
   questions:
   - >-
     Which storage writes and checks come after the callback, and what can be read or exploited in the
@@ -507,6 +542,8 @@ variants:
   - >-
     Can the callback start a liquidation/auction or move collateral/liabilities of the account whose risk
     check is deferred?
+  - >-
+    During the refund call in buy, can the buyer call a parameter-setting function that later prices sellShares?
   invariant: >
     Any state observable or actionable during the callback is identical to the state after the function
     completes, or the action is blocked.
@@ -545,6 +582,12 @@ variants:
   - sherlock:2023-12-arcadia-judging:0:1:H-2
   - >-
     x23:x23:1367:13:funds-can-be-drained-from-the-protocol-by-liquidating-an-account-during-an-asset-transfer
+  - defihacklabs:20231007:StarsArena
+  incidents:
+  - uid: defihacklabs:20231007:StarsArena
+    note: >-
+      Stars Arena paid the ETH refund before finalising state; the attacker re-entered a weight/fee setter
+      for their own subject and then sold one share at the manipulated price, draining ~$3M.
 - id: REE-07
   name: Cross-function reentrancy into an unguarded sibling sharing state
   severity: high
@@ -677,11 +720,18 @@ variants:
   - require(_isApprovedOrOwner(msg.sender, 0)); for (...) IERC721(tokens[i]).safeTransferFrom(...)
   - tier/whitelist checks based on balanceOf before _checkERC1155Received
   - risk/solvency check performed only at the very end of a multi-step transfer
+  - >-
+    vaultManagementAction(actionHandler, data) moves collateral out, calls the handler, and checks health
+    only at the end
+  - liquidation entry point callable during the action that resets the vault's debt/auction state
   questions:
   - Is the authorisation re-validated after each external call, or only once at entry?
   - >-
     Can the caller-controlled callee transfer the ownership/holding token (or worsen health) mid-execution?
   - Does the attacker keep both the value from giving away the right and the effect it authorised?
+  - >-
+    Can the user-supplied action handler trigger liquidation of the same vault so the final health check
+    sees a cleared position?
   invariant: 'Every effect executes only while its authorising condition holds.
 
     '
@@ -709,6 +759,12 @@ variants:
   - x23:x23:1225:35:reentrancy-attack-to-duplicate-nft-tier-to-other-contracts
   - >-
     x23:x23:1367:13:funds-can-be-drained-from-the-protocol-by-liquidating-an-account-during-an-asset-transfer
+  - defihacklabs:20230710:ArcadiaFi
+  incidents:
+  - uid: defihacklabs:20230710:ArcadiaFi
+    note: >-
+      Arcadia's flash action let the attacker withdraw collateral and, from the action handler, liquidate
+      their own vault, which reset state so the closing health check passed (~$400K).
 - id: REE-10
   name: Read-only reentrancy (views priced from mid-update pool state)
   severity: high
@@ -729,6 +785,11 @@ variants:
   - checkReentrancy only when tokens include 0xEeee...EEeE (misses WETH-based V2 pools)
   - _checkReentrancyContext calling remove_liquidity(0, [0,0]) on pools that revert
   - public mapping supply updated after _mint with ERC1155 callback
+  - pool swap() calls TransferHelper.safeTransferETH before burnpoolXSD()/reserve update
+  - permissionless PIDController.systemCalculations() reads pool reserves to set prices used for minting
+  - >-
+    Curve read-only reentrancy guard executed only when a per-pool isETH flag is set, and the flag was
+    misconfigured for an ETH pool (rETH/cbETH)
   questions:
   - >-
     Which external pool views feed this price, and can that pool make an external call while its storage
@@ -738,6 +799,12 @@ variants:
     on every pool type actually used, including WETH-based Curve V2 pools?
   - Does the probe itself revert on some pools, blocking liquidations?
   - Does this contract expose views that third parties use, while it updates them after a callback?
+  - >-
+    Can an external price-updating function be called from the ETH callback while the pool's reserves
+    are mid-update?
+  - >-
+    Is the reentrancy check applied to every Curve pool that can send native ETH, independent of a manually
+    set config flag?
   invariant: >
     Prices consumed by state-changing functions equal the prices observed outside any callback of the
     source pool.
@@ -773,6 +840,17 @@ variants:
   - sherlock:2023-06-tokemak-judging:0:4:H-5
   - sherlock:2023-02-notional-judging:0:0:H-1
   - sherlock:2022-11-bond-judging:0:3:M-3
+  - defihacklabs:20230926:XSDWETHpool
+  - defihacklabs:20230721:Conic Finance
+  incidents:
+  - uid: defihacklabs:20230926:XSDWETHpool
+    note: >-
+      XSDWETHpool sent ETH before finishing its reserve update; re-entering systemCalculations recorded
+      a manipulated price that the attacker then used via swapETHForBankX (~56.9 BNB).
+  - uid: defihacklabs:20230721:Conic Finance
+    note: >-
+      Conic's ETH omnipool skipped its Curve reentrancy check for pools mis-flagged as non-ETH; during
+      remove_liquidity callbacks it priced LP from mid-update state (~$3.25M).
 - id: REE-11
   name: Reentrancy guard that does not actually protect
   severity: high
@@ -793,6 +871,11 @@ variants:
   - nonReentrant on internal/private helper, external wrapper unguarded
   - initialize() on clones without initializer modifier calling token.approve()
   - comments relying on transfer()/send() 2300 gas to prevent reentry
+  - >-
+    @nonreentrant('lock') in Vyper 0.2.15, 0.2.16 or 0.3.0 (per-function slots, guard does not span functions)
+  - >-
+    remove_liquidity sending raw ETH before updating balances while add_liquidity shares the same lock
+    key
   questions:
   - >-
     What exactly is the guard variable, and which functions can write it while the guarded function is
@@ -802,6 +885,9 @@ variants:
     Is the guard on the externally reachable function, or on something it calls after the dangerous external
     call?
   - Can initialize()/setup functions be re-entered before their one-time flag is set?
+  - >-
+    Which Vyper version compiled this pool, and does @nonreentrant actually share one slot across functions
+    in that version?
   invariant: >
     While a guarded function is executing, no path can re-enter any function protected by the same guard.
   false_positive_guards:
@@ -831,6 +917,13 @@ variants:
   - x23:x23:11:0:eip1283-reentrancy-via-2300-stipend-broken
   - x23:x23:26:9:reentrancy-misplaced-guard-tokens
   - code4rena:2021-12-defiprotocol-findings:0:4:M-04
+  - defihacklabs:20230730:Curve
+  incidents:
+  - uid: defihacklabs:20230730:Curve
+    note: >-
+      Several Curve ETH pools compiled with buggy Vyper versions had cross-function @nonreentrant guards
+      that did nothing; re-entering add_liquidity from the remove_liquidity ETH callback minted LP at
+      stale balances (~$41M).
 - id: REE-12
   name: Reentrancy guard blocks a legitimate nested call (DoS or lost message)
   severity: high

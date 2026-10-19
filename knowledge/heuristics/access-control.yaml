@@ -106,6 +106,9 @@ variants:
   - >-
     grantRole(bytes32(0), caller) succeeds for an unprivileged caller - custom/overridden grantRole without
     onlyRole(getRoleAdmin(role)), followed by adminWithdraw(handler, token, recipient, amount)
+  - >-
+    token setPair(address) with no onlyOwner, used by the transfer logic to decide which pool is taxed
+    or rewarded
   questions:
   - >-
     For every function that writes an address, role, or boolean flag used elsewhere as a trust anchor,
@@ -161,6 +164,9 @@ variants:
   - >-
     If AccessControl.grantRole/revokeRole/_setupRole is overridden or re-implemented, does it still require
     the caller to hold the role's admin role?
+  - >-
+    Can anyone repoint the token's notion of 'the pair' to an attacker-created pool, and what transfer-time
+    logic follows that pointer?
   invariant: >
     Only the designated admin role can change trusted configuration; for any non-admin caller every setter
     and admin action reverts.
@@ -217,6 +223,7 @@ variants:
   - defihacklabs:20240911:INUMI
   - defihacklabs:20241109:X319
   - defihacklabs:20240828:Unverified_667d
+  - defihacklabs:20230924:KubSplit
   incidents:
   - uid: defihacklabs:20260926:DAOstack
     note: >-
@@ -274,6 +281,10 @@ variants:
     note: >-
       A bridge-handler-style vault let anyone call grantRole(DEFAULT_ADMIN_ROLE, self) and then adminWithdraw
       tokens held by a handler; role administration itself was unguarded.
+  - uid: defihacklabs:20230924:KubSplit
+    note: >-
+      The Split token let anyone call setPair; the attacker pointed it at a fakeUSDC/Split pair and combined
+      zero-value transfers and skims with the StakingRewards sell() path to extract ~$78K.
 - id: ACL-02
   name: Unrestricted mint, or burn/transfer from an arbitrary holder
   severity: critical
@@ -435,6 +446,9 @@ variants:
   - >-
     swapTokenU(uint256 amount, address _target) public: swaps the contract's own token balance to USDT
     and sends output to _target
+  - >-
+    pair contract exposes _transferFeesSupportingTaxTokens(address token, uint256 amount) as public, sending
+    pair-held tokens to the fee recipient without updating reserves
   questions:
   - >-
     Which functions have a comment or naming convention implying a single intended caller, and does each
@@ -457,6 +471,9 @@ variants:
   - >-
     Can an external caller choose both the amount of protocol-held tokens to swap and the recipient of
     the proceeds?
+  - >-
+    Are underscore-prefixed fee helpers in the pair declared internal, and can anyone move tokens out
+    of the pair through them?
   invariant: >
     State that is only meant to change as part of flow F changes only when F executes; direct calls by
     other addresses revert.
@@ -498,6 +515,7 @@ variants:
   - defihacklabs:20260716:PerpetualProtocol
   - defihacklabs:20250306:PTM
   - defihacklabs:20241203:Pledge
+  - defihacklabs:20230801:LeetSwap
   incidents:
   - uid: defihacklabs:20260716:PerpetualProtocol
     note: >-
@@ -512,6 +530,10 @@ variants:
     note: >-
       An internal treasury-conversion helper was external and unguarded with a caller-chosen recipient;
       calling swapTokenU(contractBalance, attacker) converted all held MFT to USDT for the attacker.
+  - uid: defihacklabs:20230801:LeetSwap
+    note: >-
+      LeetSwap pairs left the fee helper _transferFeesSupportingTaxTokens public; the attacker moved nearly
+      all of the pair's axlUSDC out, called sync(), and swapped a dust amount for the other side (~$630K).
 - id: ACL-04
   name: Caller-chosen payer address spends other users' allowances
   severity: critical
@@ -549,6 +571,10 @@ variants:
     transferTokens(token, from, to, amount) external with no onlyOwner, calling token.transferFrom(from,
     to, amount)
   - public erc20TransferFrom(token, to, from, amount) with no caller check on a contract users approved
+  - >-
+    router swap(amountIn, amountOutMin, path, account) pulls amountIn from `account` (not msg.sender)
+    using allowances users granted the router
+  - path tokens not whitelisted, so the swap can route into an attacker-made pool
   questions:
   - >-
     For every transferFrom/safeTransferFrom/permit2.transferFrom, where does the `from` address come from,
@@ -579,6 +605,9 @@ variants:
   - >-
     In every transferFrom wrapper, is `from` forced to msg.sender (or to an account that signed for this
     exact call)?
+  - >-
+    Whose tokens does the router pull when the caller names another account, and can the caller choose
+    the path?
   invariant: >
     Tokens leave address A only in transactions where A is msg.sender or A explicitly authorised msg.sender
     for that amount.
@@ -623,6 +652,7 @@ variants:
   - defihacklabs:20250618:BankrollStackPlus
   - defihacklabs:20250211:LimitOrderProtocol
   - defihacklabs:20241022:Erc20transfer
+  - defihacklabs:20230731:GYMNET
   incidents:
   - uid: defihacklabs:20260915:BonfireSwap
     note: >-
@@ -646,6 +676,10 @@ variants:
     note: >-
       An unprotected erc20TransferFrom(token, to, from, amount) helper on a contract with outstanding
       USDC approvals let anyone move approvers' tokens to themselves.
+  - uid: defihacklabs:20230731:GYMNET
+    note: >-
+      GymRouter pulled GYMNET from caller-named victims who had approved it and swapped into an attacker-created
+      GYMNET/fakeUSDT pool, then the attacker removed liquidity.
 - id: ACL-05
   name: Missing owner/approval check on a user-owned object (tokenId, position, loan, request)
   severity: high
@@ -1141,6 +1175,8 @@ variants:
     settler/aggregator action (e.g. a BASIC sell-to-pool action) that takes pool address, offset and arbitrary
     calldata and performs pool.call(data) from the settler, where users have left ERC20 allowances on
     the settler
+  - public functionCallWithValue(target, data, value) on a router that holds native balance
+  - public update(address,address,address,address) that reconfigures trusted addresses
   questions:
   - >-
     Which addresses have approved this contract or granted it a role, and can any user-reachable function
@@ -1233,6 +1269,7 @@ variants:
   - >-
     Is the router designed to hold zero standing allowances (Permit2/AllowanceHolder only), and is that
     enforced, or do some users approve it directly?
+  - Can any caller make the router call an arbitrary target with the router's own ETH as value?
   invariant: >
     Calls made by the deputy can only exercise authority belonging to the user who triggered them, never
     the deputy's own approvals or roles.
@@ -1316,6 +1353,7 @@ variants:
   - defihacklabs:20231217:FloorProtocol
   - defihacklabs:20240904:Unverified_16d0
   - defihacklabs:20241120:MainnetSettler
+  - defihacklabs:20230929:DEXRouter
   incidents:
   - uid: defihacklabs:20261006:MakerDAOFlipKeeper
     note: >-
@@ -1398,6 +1436,10 @@ variants:
       A swap settler's generic action executed caller-chosen calldata against a caller-chosen target;
       because some users had approved the settler directly, the attacker encoded token.transferFrom(approver,
       attacker, amount) as the 'pool call'.
+  - uid: defihacklabs:20230929:DEXRouter
+    note: >-
+      DEXRouter exposed an arbitrary call-with-value helper and an unprotected update(); the attacker
+      called it with the router's full BNB balance to a payable function on their contract.
 - id: ACL-11
   name: Authorization derived from caller-controlled data
   severity: critical

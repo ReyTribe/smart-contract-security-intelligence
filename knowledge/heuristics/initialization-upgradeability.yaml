@@ -71,6 +71,9 @@ variants:
   - >-
     diamond/facet initialize(uint256) callable by anyone post-deployment that sets minter, cap or owner
     state; followed by mint(to, amount)
+  - >-
+    UUPS proxy whose initialize(name, symbol, owner, ...) was never called, so anyone becomes owner and
+    calls upgradeToAndCall
   questions:
   - >-
     In the deployment script or factory, is initialize called in the same transaction as the proxy/clone
@@ -93,6 +96,7 @@ variants:
   - >-
     On diamonds, is every facet's initialize function removed from the selector table or guarded after
     the initial diamondCut?
+  - Was the proxy initialised in the deployment transaction, and who is authorised by _authorizeUpgrade?
   invariant: >
     Every deployed instance's privileged state is set exactly once, by the intended deployer/factory,
     in the deployment transaction.
@@ -138,6 +142,7 @@ variants:
   - x23:x23:1167:39:unprotected-storage-allows-compromise-during-deployment
   - defihacklabs:20260510:Renegade
   - defihacklabs:20240915:WXETA
+  - defihacklabs:20230921:CEXISWAP
   incidents:
   - uid: defihacklabs:20260510:Renegade
     note: >-
@@ -148,6 +153,10 @@ variants:
     note: >-
       A diamond token's initialize(uint256) remained callable; the attacker re-initialised with cap =
       max, minted a quadrillion tokens to the pair and swapped out the paired asset.
+  - uid: defihacklabs:20230921:CEXISWAP
+    note: >-
+      CEXISWAP left its proxy uninitialised; the attacker called initialize to make themselves owner and
+      upgraded to a contract that transferred out the USDT (~$30K).
 - id: UPG-02
   name: Initializer can be re-run (missing or bypassable one-time guard)
   severity: high

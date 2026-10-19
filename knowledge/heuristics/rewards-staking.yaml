@@ -89,6 +89,9 @@ variants:
   - >-
     staking receipt token (sPYTHIA) is a transferable ERC20 whose transfer() moves balance but not rewardDebt/lastClaim;
     claimRewards() computes rewards as balanceOf * accPerShare - rewardDebt[user]
+  - >-
+    stake(): staked += stakeAmount; earned += _userEarned(user) (earned computed after the balance increase);
+    start = block.timestamp
   questions:
   - >-
     For every function that changes balanceOf/stake/totalSupply (including token transfers, mint to a
@@ -125,6 +128,7 @@ variants:
   - >-
     When the staking receipt token is transferred, are rewards settled and rewardDebt moved for both sender
     and receiver?
+  - On top-up, is accrued reward computed from the old balance before staked is increased?
   invariant: >
     The sum of all users' earned rewards for any interval equals the rewards emitted in that interval,
     and each user's share uses the balance they held during that interval.
@@ -179,6 +183,7 @@ variants:
   - defihacklabs:20250823:EquilibriaEPendle
   - defihacklabs:20250201:GoldReserve
   - defihacklabs:20240902:Pythia
+  - defihacklabs:20230821:EHIVE
   incidents:
   - uid: defihacklabs:20260609:NovaBox
     note: >-
@@ -203,6 +208,10 @@ variants:
       The staking receipt was freely transferable without settling rewards; the attacker cycled the same
       stake through 30 fresh contracts, each claiming the full accumulated reward with zero rewardDebt
       (21 ETH).
+  - uid: defihacklabs:20230821:EHIVE
+    note: >-
+      EHIVE updated staked before computing earned, so a top-up after a long-idle stake paid the whole
+      elapsed period's yield on the new, larger balance; the attacker staked large, unstaked and sold.
 - id: RWD-02
   name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
   severity: medium
@@ -306,6 +315,13 @@ variants:
   - >-
     token balanceOf() includes pending hashrate/LP rewards computed from current LP credit that can be
     staged in the same transaction
+  - >-
+    Olympus-style stake() calls rebase() when epoch.end <= block.timestamp, and rebase() advances only
+    one epoch per call (epoch.end += epoch.length)
+  - unstake(_amount, _trigger=true, ...) available in the same transaction as stake with no warmup
+  - >-
+    HATEStaking.stake(to, amount) followed by unstake(to, amount, trigger=true) with rebase on lagging
+    epochs
   questions:
   - >-
     When rewards enter the contract, are they released over a duration (rewardRate) or credited instantly
@@ -320,6 +336,13 @@ variants:
   - >-
     Can LP credit that drives reward accrual be added and harvested in one transaction, and does balanceOf
     expose those rewards as immediately sellable?
+  - >-
+    If the epoch counter has fallen behind wall-clock time, can repeated stake/unstake in one transaction
+    trigger many rebases and capture each distribution?
+  - Is there a warmup period that keeps freshly staked tokens out of the next rebase?
+  - >-
+    Can a flash-borrowed balance be staked and unstaked repeatedly to collect rebase distributions meant
+    for long-term stakers?
   invariant: >
     Rewards attributable to period P are paid only to stake that was present during P, in proportion to
     stake x time.
@@ -332,6 +355,9 @@ variants:
     and the protocol accepts it.
   - >-
     Distribution uses a snapshot taken before the distribution transaction is known (previous epoch balances).
+  - >-
+    warmupPeriod > 0 so new stake does not participate in the next rebase, or rebase catches up all elapsed
+    epochs in a single call.
   exploit_scenario: >
     The staking manager periodically calls rewardValidators(), crediting the reward to all current delegators
     pro rata. An attacker watches the mempool, stakes a large amount just before the call and immediately
@@ -367,11 +393,32 @@ variants:
   - pashov:team/md/Peapods-security-review_2024-11-16.md:0:3:C-04
   - code4rena:2024-01-salty-findings:0:1:H-02
   - defihacklabs:20260617:LBP
+  - defihacklabs:20230905:FloorDAO
+  - defihacklabs:20230905:HeavensGate
+  - defihacklabs:20230905:JumpFarm
+  - defihacklabs:20230905:QuantumWN
   incidents:
   - uid: defihacklabs:20260617:LBP
     note: >-
       LBP credited hashrate rewards from LP positions staged with flash liquidity and exposed them through
       balanceOf, letting the attacker mint and sell inflated LBP for ~611 BNB.
+  - uid: defihacklabs:20230905:FloorDAO
+    note: >-
+      FloorDAO's staking was many epochs behind; each flash-loaned stake triggered one rebase credited
+      to the attacker's sFLOOR, and looping stake/unstake 17 times captured 17 epochs of rebases (~40
+      ETH).
+  - uid: defihacklabs:20230905:HeavensGate
+    note: >-
+      Same Olympus-fork rebase flaw as FloorDAO: flash-swapped HATE was staked/unstaked in a loop to harvest
+      successive rebases (~8 ETH).
+  - uid: defihacklabs:20230905:JumpFarm
+    note: >-
+      Olympus-fork staking with lagging epochs; flash-loaned stake/unstake loops collected repeated rebases
+      (~2.4 ETH). Same pattern as FloorDAO and QuantumWN.
+  - uid: defihacklabs:20230905:QuantumWN
+    note: >-
+      QWA staking reused the Olympus stake-triggers-rebase pattern without warmup; flash-loaned stake/unstake
+      loops harvested many rebases in one transaction.
 - id: RWD-04
   name: Rewards emitted while total staked is zero are lost or stuck
   severity: medium

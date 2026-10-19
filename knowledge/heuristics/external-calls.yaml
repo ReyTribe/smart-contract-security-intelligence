@@ -66,6 +66,8 @@ variants:
   - >-
     function f(address token, address router, address lp) public { IERC20(lp).approve(router, max); IRouter(router).addLiquidity(...)
     } with router caller-supplied
+  - >-
+    public tokenAllowAll(address token, address spender) that approves type(uint256).max from the contract
   questions:
   - >-
     Which address receives each approve/increaseAllowance call, and can a caller influence it directly
@@ -86,6 +88,7 @@ variants:
   - >-
     Is every router/spender address that receives approval of contract-held LP or tokens a hardcoded trusted
     address?
+  - Can anyone make the contract approve an arbitrary spender for its token balance?
   invariant: >
     After any external interaction completes, no address other than the protocol's trusted contracts holds
     a non-zero allowance over tokens owned by this contract.
@@ -130,6 +133,7 @@ variants:
   - shieldify:Vyper-Security-Review.md:0:0:M-01
   - defihacklabs:20260407:SquidMulticallAllowanceDrain
   - defihacklabs:20250108:HORS
+  - defihacklabs:20230715:USDTStakingContract28
   incidents:
   - uid: defihacklabs:20260407:SquidMulticallAllowanceDrain
     note: >-
@@ -139,6 +143,10 @@ variants:
     note: >-
       The HORS helper approved its LP tokens to a caller-supplied 'router' and called addLiquidity on
       it; a fake router used the approval to transferFrom all LP tokens, which were removed for 14.8 WBNB.
+  - uid: defihacklabs:20230715:USDTStakingContract28
+    note: >-
+      The staking contract let anyone call tokenAllowAll to grant themselves an unlimited USDT allowance,
+      then transferFrom drained ~$21K.
 - id: EXT-02
   name: Swap or execution calldata not bound to the parameters the protocol validated
   severity: high

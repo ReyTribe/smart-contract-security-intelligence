@@ -1290,6 +1290,11 @@ variants:
   - >-
     loan data read via ITokenHolder(tokenHolder).loans(id) and repay/privileged calls dispatched to the
     same caller-supplied address
+  - >-
+    DebtManager.leverage/crossDeleverage(market, ..., permit) takes the Market address from the caller
+    without checking it is a listed market
+  - >-
+    msgSender storage variable set from the permit owner and read inside callbacks from the supplied market
   questions:
   - >-
     For each function that touches a specific loan, who should be allowed to call it, and is that enforced?
@@ -1308,6 +1313,7 @@ variants:
   - >-
     If the caller-supplied 'holder' returns a fabricated loan struct, what does the function then do with
     the protocol's own funds or privileged-loan rights?
+  - Can a fake market passed to the periphery reach code paths that act on behalf of the permit signer?
   invariant: >
     Only the loan's designated parties can trigger actions that move that loan's funds or alter its structure,
     and protocol parameters come only from trusted storage.
@@ -1346,12 +1352,17 @@ variants:
   - code4rena:2022-06-canto-findings:0:0:H-01
   - pashov:solo/md/FlorenceFinance-security-review.md:0:0:C-01
   - defihacklabs:20251007:TokenHolder
+  - defihacklabs:20230818:ExactlyProtocol
   incidents:
   - uid: defihacklabs:20251007:TokenHolder
     note: >-
       BorrowerOperations.sell() accepted the TokenHolder, router and DEX addresses as parameters and trusted
       the loan data the caller's contract returned, letting an attacker fabricate a loan and route a privileged
       WBNB loan to itself (20 WBNB).
+  - uid: defihacklabs:20230818:ExactlyProtocol
+    note: >-
+      Exactly's DebtManager accepted unvalidated market addresses; a fake market's callback ran while
+      the victim's permit context was set, moving victims' collateral and making them liquidatable (~$7M).
 - id: LND-19
   name: Counterparty can worsen loan terms after the borrower commits
   severity: medium

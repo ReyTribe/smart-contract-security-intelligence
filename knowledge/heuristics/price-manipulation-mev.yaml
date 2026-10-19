@@ -127,6 +127,7 @@ variants:
   - >-
     initialMint()/mint payable that prices native deposits via the WBNB/USDT V2 pair reserves (getReserves)
     to compute stablecoin out
+  - presale buyWithEthDynamic() prices the token from a Uniswap pool's spot reserves/slot0
   questions:
   - >-
     For each price used in borrow, mint, redeem, liquidate or rebalance, which contract and function does
@@ -211,6 +212,7 @@ variants:
   - >-
     Does the stablecoin mint convert native value to USD using a pair reserve ratio a flash loan can skew
     within the same transaction?
+  - Does the presale or mint price read a pool the buyer can move in the same transaction?
   invariant: >
     No value the protocol releases or credits can be changed by trades the caller makes earlier in the
     same transaction.
@@ -284,6 +286,7 @@ variants:
   - defihacklabs:20241119:PolterFinance
   - defihacklabs:20241026:CompoundFork
   - defihacklabs:20241010:HYDT
+  - defihacklabs:20230819:BTC20
   incidents:
   - uid: defihacklabs:20261015:KolanHook
     note: >-
@@ -368,6 +371,10 @@ variants:
     note: >-
       HYDT's mint used the WBNB-USDT pair spot price; the attacker dumped flash-loaned USDT into the pair
       to inflate WBNB's price, minted excess HYDT for 11 BNB and sold it.
+  - uid: defihacklabs:20230819:BTC20
+    note: >-
+      BTC20's presale priced purchases from spot pool state; flash swaps moved the price, the attacker
+      bought cheaply via buyWithEthDynamic and sold (~18 ETH).
 - id: MEV-02
   name: LP token or liquidity position valued from manipulable reserves or composition
   severity: high
@@ -403,6 +410,12 @@ variants:
     at spot sqrtPriceX96
   - reinvest/restructureBadDebt callable by anyone on an underwater position
   - NFT-collateral market values a Camelot/Uniswap V3 LP position from current slot0 price / tick
+  - >-
+    unverified add/remove-liquidity helper that redeems LP for a share computed from the current BH balance
+    of the pair
+  - >-
+    omnipool totalUnderlying() values Curve LP via the pool's current balances, with imbalance checks
+    that can be satisfied after manipulation
   questions:
   - >-
     Does the LP or position valuation use current reserves or spot-derived amounts, or a fair-reserves
@@ -429,6 +442,12 @@ variants:
   - >-
     Is a concentrated-liquidity position used as collateral valued from a TWAP or oracle price, or from
     the pool's current sqrtPrice that the borrower can move?
+  - >-
+    When the protocol pays out a user's liquidity position, is the payout computed from manipulable pair
+    balances rather than a stored share?
+  - >-
+    Are Curve LP positions valued with oracle prices and a deviation check that the depositor cannot pass
+    while the pool is imbalanced?
   invariant: >
     The valuation of one LP token or position stays within fee-sized bounds when anyone swaps through
     the underlying pool.
@@ -475,6 +494,8 @@ variants:
   - defihacklabs:20260823:ArrakisGUNI
   - defihacklabs:20250426:ImpermaxV3
   - defihacklabs:20250118:Paribus
+  - defihacklabs:20231011:BH
+  - defihacklabs:20230722:Conic Finance 02
   incidents:
   - uid: defihacklabs:20260831:FloatProtocol
     note: >-
@@ -495,6 +516,14 @@ variants:
     note: >-
       Paribus accepted Camelot V3 LP NFTs as collateral; the attacker moved the pool price, minted a position,
       deposited it and borrowed ETH/ARB/WBTC/USDT against the inflated valuation (~86k).
+  - uid: defihacklabs:20231011:BH
+    note: >-
+      BH's liquidity helper computed removal amounts from the pair's live BH balance; after a large BUSDT->BH
+      swap the attacker removed liquidity at a favourable ratio repeatedly (~$1.27M).
+  - uid: defihacklabs:20230722:Conic Finance 02
+    note: >-
+      Conic's crvUSD omnipool valued its Curve LP from manipulable pool state; repeated deposit/withdraw
+      around imbalancing swaps extracted ~$934K.
 - id: MEV-03
   name: Value derived from protocol state the caller can change instantly (TVL, share rate, supply)
   severity: high
@@ -534,6 +563,12 @@ variants:
   - >-
     payout = amount * reserveOut / (totalSupply - balanceOf(pair) - balanceOf(dead)) where the denominator
     is read from live balances
+  - >-
+    totalHoldings() includes sdt.balanceOf(strategy) priced through router.getAmountsOut(SDT->WETH->USDT)
+  - rebasing UZD balanceOf derived from totalHoldings()
+  - >-
+    swap and withdraw fees/slippage depend on per-asset cash and liability (coverage ratio) that deposit/withdraw/swap
+    change instantly
   questions:
   - >-
     Which public functions change the numerator or denominator of this ratio, and can they be called right
@@ -566,6 +601,12 @@ variants:
   - >-
     Is a redemption payout priced from a circulating-supply figure derived from the AMM pair's live balance
     that a buy just changed?
+  - >-
+    Can a donation to the strategy plus a manipulated DEX quote inflate totalHoldings and therefore every
+    rebasing balance?
+  - >-
+    Can one account deposit, swap and withdraw in sequence so that its own actions move the coverage ratios
+    that price its later withdrawals?
   invariant: >
     Value-bearing ratios used for pricing cannot be moved by an atomic sequence of the caller's own deposits,
     mints, transfers or claims.
@@ -614,6 +655,8 @@ variants:
   - defihacklabs:20260315:Venus THE
   - defihacklabs:20260120:Makina
   - defihacklabs:20250619:BasePricePool
+  - defihacklabs:20230814:ZunamiProtocol
+  - defihacklabs:20231012:Platypus
   incidents:
   - uid: defihacklabs:20260929:LPBonus
     note: >-
@@ -633,6 +676,15 @@ variants:
     note: >-
       withdrawGOUT priced the payout from a circulating-supply denominator derived from pair balances;
       buying QCD shrank that denominator so freshly bought QCD redeemed for more GOUT than it cost.
+  - uid: defihacklabs:20230814:ZunamiProtocol
+    note: >-
+      Zunami's UZD rebased from totalHoldings, which counted SDT held by the strategy priced via a Sushi
+      spot quote; the attacker donated SDT and pumped its price, inflating UZD balances before selling
+      (~$2M).
+  - uid: defihacklabs:20231012:Platypus
+    note: >-
+      Platypus' sAVAX/WAVAX pool priced swaps and withdrawals from coverage ratios the attacker controlled
+      within one flash-loan transaction; deposit-swap-withdraw sequencing extracted ~$2M.
 - id: MEV-04
   name: TWAP window too short, observation cardinality too low, or silent fallback to recent price
   severity: medium
@@ -655,6 +707,7 @@ variants:
   - >-
     valuation calls Uniswap V3 pool.observe(uint32[]) with short, per-pool-varying TWAP windows over a
     thin/imbalanced pool
+  - TWAP = average of the last 4 keeper-recorded spot prices, updated every 45 minutes
   questions:
   - >-
     What is the effective TWAP window in seconds, and is it a hard-coded constant, a constructor arg,
@@ -672,6 +725,9 @@ variants:
   - >-
     Can a deposit asset be bought cheaply on a correctly-priced venue and deposited where a short-window
     TWAP over-values it?
+  - >-
+    How many blocks or samples must an attacker control to move the TWAP, and can each sample be a manipulated
+    spot reading?
   invariant: >
     The price used reflects at least the configured averaging period of real observations; a short burst
     of trades cannot move it materially.
@@ -710,12 +766,17 @@ variants:
   - pashov:team/md/Ouroboros-security-review_2024-12-06.md:0:5:M-06
   - sherlock:2023-01-uxd-judging:0:4:H-5
   - defihacklabs:20260909:EnsoFinance
+  - defihacklabs:20230711:RodeoFinance
   incidents:
   - uid: defihacklabs:20260909:EnsoFinance
     note: >-
       Buy FARM cheaply on a correctly-priced V2 pool, deposit it into the strategy where the short-window
       V3 TWAP over-values it ~9x and mints inflated shares, then withdraw the strategy's real blue-chip
       tokens and sell them back to ETH.
+  - uid: defihacklabs:20230711:RodeoFinance
+    note: >-
+      Rodeo's unshETH oracle averaged four 45-minute spot snapshots; multi-block sandwiches moved the
+      snapshots, and the farm's leveraged strategy swapped USDC->WETH->unshETH at the inflated price (~$888K).
 - id: MEV-05
   name: TWAP or average computed incorrectly (update ordering, spot injection, dropped samples)
   severity: high
@@ -923,6 +984,12 @@ variants:
   - >-
     factory function (selector 0x6c0472da) callable by anyone that spends factory-held vETH to buy/provide
     a meme token at the current curve price with zero minimums
+  - >-
+    public collectFeeFromProtocol() that mints protocol-fee LP from current reserves and burns it, and
+    public sellTokensToUsdc() that swaps with amountOutMin = 1
+  - >-
+    unverified helper with a public function (selector 0xe6a24c3f) that spends the contract's own USDT
+    to buy the token at the current pool price
   questions:
   - >-
     Who can call this function, and which of its swap parameters (fee tier, path, minOut, amount) does
@@ -953,6 +1020,10 @@ variants:
   - >-
     Does any permissionless factory or launchpad function spend protocol-owned liquidity on a pool or
     bonding curve whose price the caller can move first?
+  - Can anyone trigger the reserve fund's fee collection and sale while pools are skewed by the caller?
+  - >-
+    Can any caller make the contract buy (or add liquidity) with its own funds at an attacker-chosen moment
+    and size?
   invariant: 'A third party cannot choose when, or with what bounds, the protocol''s own funds are traded.
 
     '
@@ -1002,6 +1073,8 @@ variants:
   - defihacklabs:20250110:JPulsepot
   - defihacklabs:20231228:CCV
   - defihacklabs:20241114:vETH
+  - defihacklabs:20230930:FireBirdPair
+  - defihacklabs:20230829:EAC
   incidents:
   - uid: defihacklabs:20251110:DRLVaultV3
     note: >-
@@ -1037,6 +1110,14 @@ variants:
       A launchpad factory let anyone make it trade its vETH reserves against a token pool; the attacker
       bought the token with a flash loan, triggered the factory buy at the inflated price, and sold back
       (~$450k).
+  - uid: defihacklabs:20230930:FireBirdPair
+    note: >-
+      Firebird's reserve fund let anyone collect protocol fees and sell them to USDC with no slippage
+      bound; the attacker skewed the WMATIC/HOPE pool, triggered both, and swapped back.
+  - uid: defihacklabs:20230829:EAC
+    note: >-
+      EAC's contract exposed a permissionless buy-back that spent its USDT at spot; the attacker bought
+      EAC first, triggered the buy-back with the full balance, then sold.
 - id: MEV-08
   name: Discrete price, rate or distribution update can be traded around (instant mint/redeem at stale
     rate)
@@ -1882,6 +1963,12 @@ variants:
   - >-
     buy() sells wKeyDAO at a fixed BUSD price with no relation to the AMM price and no per-address/total
     cap enforced
+  - >-
+    deposit amount computed from asset A's LP ratio while withdrawFromOtherAsset computes the payout from
+    asset B's LP ratio
+  - >-
+    custom pool buy(amount)/sell(amount) price from separately computed formulas whose round trip is not
+    value-neutral
   questions:
   - >-
     If a user converts X to Y and immediately back, with no price move, do they get at most X minus fees
@@ -1918,6 +2005,12 @@ variants:
   - >-
     Is the fixed-price sale price below the token's market price, and how many times can one caller buy
     within a transaction?
+  - >-
+    Are the entry and exit conversions for a position computed with the same ratio, or can a user enter
+    via one asset's rate and exit via another's?
+  - >-
+    Is buy followed by sell of the same tokens ever profitable, especially when the buy is split into
+    parts?
   invariant: >
     For every amount, sell(buy(x)) <= x and redeem(mint(x)) <= x; pool reserves never decrease from a
     round trip.
@@ -1961,6 +2054,8 @@ variants:
   - defihacklabs:20250716:VDS
   - defihacklabs:20250426:Lifeprotocol
   - defihacklabs:20250316:wKeyDAO
+  - defihacklabs:20230712:Platypus
+  - defihacklabs:20230826:SVT
   incidents:
   - uid: defihacklabs:20260625:OceanBPoolSideStaking
     note: >-
@@ -1993,6 +2088,14 @@ variants:
     note: >-
       wKeyDAOSell's unprotected buy() sold tokens at a fixed price below the PancakeSwap price and could
       be repeated 67 times, so flash-loaned BUSD bought and immediately resold for profit.
+  - uid: defihacklabs:20230712:Platypus
+    note: >-
+      Platypus deposited USDC at the USDC-LP ratio but let withdrawals settle in USDT.e at that pool's
+      ratio; the small mismatch was looped for ~$51K.
+  - uid: defihacklabs:20230826:SVT
+    note: >-
+      SVT's pool priced buy and sell asymmetrically; buying in two halves and selling back returned more
+      BUSD than spent (~$400K).
 - id: MEV-19
   name: Terms of a pending user action can be changed under it by a counterparty or admin
   severity: medium
