@@ -9,10 +9,10 @@
   "found_any": 10,
   "found_reported": 8,
   "reported": 16,
-  "confirmed": 10,
+  "confirmed": 11,
   "section": "## 2026-10-19: Code4rena 2025-11 Megapot",
   "report": "2025-11-megapot-report.md",
-  "summary": "First run of the full 9-stage pipeline on a contest newer than the knowledge bank: 10 of 11 official H/M found (3/3 High), 8 in reported tiers, 10 findings PoC-confirmed."
+  "summary": "First run of the full 9-stage pipeline on a contest newer than the knowledge bank: 10 of 11 official H/M found (3/3 High), 8 in reported tiers; invariant fuzzing independently broke 6 of 20 invariants."
  },
  {
   "slug": "2025-07-cap",

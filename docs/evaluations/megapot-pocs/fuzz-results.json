@@ -1,0 +1,142 @@
+[
+ {
+  "invariant": "INV-01",
+  "status": "broken",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV01_solvency",
+  "runs": 320,
+  "notes": "Holds in Core/Cap/CalcSwap. Broken in the admin suites by two distinct real root causes: FZ-H2 (refund at the live referralFee after a fee decrease) and FZ-H4 (emergency refunds while an entropy request is pending, then the callback settles and credits the refunded lpEarnings). Obligations = lpPoolTotal + pendingDeposits + claimable + settled pending withdrawals + current lpEarnings (outside emergency) or refunds owed (in emergency) + unclaimed winnings at the settlement-time payouts + referralFees; attacker donations are excluded from the balance. Both breaks are intermittent at 64 runs, so they have deterministic tests FZ-H2/FZ-H4."
+ },
+ {
+  "invariant": "INV-02",
+  "status": "holds",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV02_winnings_le_prizepool",
+  "runs": 320,
+  "notes": "drawingUserWinnings <= prizePool, owed to actual winners <= deducted, and per-drawing claims <= deducted. Checked at every settlement and claim (winning numbers biased toward sold tickets so the upper tiers pay)."
+ },
+ {
+  "invariant": "INV-03",
+  "status": "holds",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV03_exact_winner_count",
+  "runs": 320,
+  "notes": "Tracker uniqueResult + dupResult equals the brute-force count over all minted tickets for tiers 1..11 at every settlement, duplicates included. Tier 0 is never computed and has no weight in this config."
+ },
+ {
+  "invariant": "INV-04",
+  "status": "broken",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV04_payout_config",
+  "runs": 320,
+  "notes": "Stored tier payouts match the snapshotted gate/premium formula in every suite except CalcSwap: after setPayoutCalculator the in-flight drawing has no drawingTierInfo in the new calculator (weights sum 0), so it settles with all payouts 0. Same root cause as FZ-H3."
+ },
+ {
+  "invariant": "INV-05",
+  "status": "holds",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV05_accumulator",
+  "runs": 320,
+  "notes": "acc[d] == acc[d-1]*postDraw/lpPoolTotal and > 0, and the new lpPoolTotal == postDraw + deposits - withdrawals*acc."
+ },
+ {
+  "invariant": "INV-06",
+  "status": "holds",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV06_lp_aggregate",
+  "runs": 320,
+  "notes": "pendingDeposits/pendingWithdrawals equal the per-LP sums, and lpPoolTotal >= LP share value (10 wei tolerance)."
+ },
+ {
+  "invariant": "INV-07",
+  "status": "holds",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV07_lp_timing",
+  "runs": 320,
+  "notes": "finalizeWithdraw pays exactly shares*acc[withdraw drawing] + claimable, and reverts when nothing is claimable. Round-trip profit is covered in aggregate by INV-01/INV-06."
+ },
+ {
+  "invariant": "INV-08",
+  "status": "broken",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV08_params_representable (JackpotCapInvariants)",
+  "runs": 64,
+  "notes": "REAL: a pool filled to lpPoolCap plus positive net earnings gives bonusballMax 226 with ballMax 30 (sum 256). See FZ-H1 (dup of hunter MTH-H1). Holds when LP value stays below 80% of the cap. Deposit-time cap enforcement holds."
+ },
+ {
+  "invariant": "INV-09",
+  "status": "holds",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV09_claim_once",
+  "runs": 320,
+  "notes": "Double claims, non-owner claims and claims of the unsettled drawing all revert; transfers keep ticket info."
+ },
+ {
+  "invariant": "INV-10",
+  "status": "holds",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV10_ticket_encoding",
+  "runs": 320,
+  "notes": "Packed ticket == normals bits | 1<<(ballMax+bonus), 6 set bits, and globalTicketsBought += n. In the Cap suite, bonusball 226 cannot be minted (it panics) rather than being mis-encoded (FZ-H1)."
+ },
+ {
+  "invariant": "INV-11",
+  "status": "holds",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV11_state_machine",
+  "runs": 320,
+  "notes": "No buy/deposit/withdraw-initiation while locked, no runJackpot before drawingTime, a second callback is rejected, and the new drawing opens unlocked and fresh with drawingTime = prev + duration. Note: the callback is accepted during emergency mode (the root of FZ-H4)."
+ },
+ {
+  "invariant": "INV-12",
+  "status": "skipped",
+  "test": "",
+  "runs": 0,
+  "notes": "testable=false (randomness fairness/off-chain Pyth)."
+ },
+ {
+  "invariant": "INV-13",
+  "status": "broken",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV13_inflight_isolation (JackpotCalcSwapInvariants)",
+  "runs": 64,
+  "notes": "Routine param changes (price, fees, edge, reserve, bonusballMin, calculator config, duration) never modified the current DrawingState or drawingTierInfo (Admin suites hold). Broken by setPayoutCalculator, which changes past payouts (FZ-H3). Related retroactive effects through live globals: referralFee in refunds (FZ-H2) and global ticketPrice in the bridge (FZ-H5)."
+ },
+ {
+  "invariant": "INV-14",
+  "status": "holds",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV14_referrals",
+  "runs": 320,
+  "notes": "USDC in == referral credits + lpEarnings (dust <= #referrers), the winner gets payout - share, and claimReferralFees pays exactly the balance once."
+ },
+ {
+  "invariant": "INV-15",
+  "status": "holds",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV15_protocol_fee",
+  "runs": 320,
+  "notes": "Fee paid == (lpEarnings - winnings - threshold)*fee when above the threshold, else 0."
+ },
+ {
+  "invariant": "INV-16",
+  "status": "holds",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV16_lp_edge",
+  "runs": 320,
+  "notes": "Duplicate increment == price - edge per dup, prizePool == initial + dups*(price-edge), and bonusballMax == untruncated formula covering prizePool (1-ticket rounding slack; an earlier CalcSwap failure was a test-tolerance bug, fixed)."
+ },
+ {
+  "invariant": "INV-17",
+  "status": "broken",
+  "test": "test/scsi/invariants/Bridge.inv.t.sol::invariant_INV17_bridge_retains_nothing (BridgeAdminInvariants)",
+  "runs": 128,
+  "notes": "Signature/custody/route/replay checks hold (attacker signatures, re-routed relay, replays and redirected claimTickets all revert; claimed USDC leaves exactly via the signed route). Broken when the owner changes ticketPrice mid-drawing: the bridge charges the global price and strands the difference plus an allowance (FZ-H5). Observation: claimWinnings leaves a stale ticketOwner entry for burned tickets (harmless)."
+ },
+ {
+  "invariant": "INV-18",
+  "status": "broken",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV18_liveness",
+  "runs": 320,
+  "notes": "No settlement/claim/withdraw reverts in the fuzzed suites (Core/Admin/CalcSwap hold). Broken via FZ-H1: when bonusballMax exceeds 255-ballMax, a callback drawing the top bonusball panics and the drawing cannot settle (deterministic in FZ-H1; the Cap campaign stops at INV-08 first)."
+ },
+ {
+  "invariant": "INV-19",
+  "status": "broken",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV19_emergency",
+  "runs": 192,
+  "notes": "Per-call checks hold: an LP's emergency payout == shares*acc[cur-1] + deposits + withdrawals, refunds == net-of-referral price at the live fee, no double refund. The solvency part of INV-19 is broken (FZ-H2 live referralFee, FZ-H4 refund + pending callback), measured by invariant_INV01_solvency."
+ },
+ {
+  "invariant": "INV-20",
+  "status": "holds",
+  "test": "test/scsi/invariants/Jackpot.inv.t.sol::invariant_INV20_access",
+  "runs": 320,
+  "notes": "The attacker cannot call onlyJackpot LPManager/NFT/calculator functions, scaledEntropyCallback or owner setters."
+ }
+]

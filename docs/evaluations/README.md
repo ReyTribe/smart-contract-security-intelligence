@@ -165,8 +165,17 @@ attempts -> independent judge (`megapot-pocs/judge-notes.md`).
   SIG-H2 and GCP-H5 QA/invalid.
 - New stages: the system map (132 functions, 0 unexplained entry points) and
   invariant ledger fed every hunter; double review kept all 7 highs; the chainer
-  found one real chain (DOS-H1 -> CEN-H3). The invariant fuzzer did not finish
-  before scoring, so no finding came from fuzzing in this run.
+  found one real chain (DOS-H1 -> CEN-H3). The invariant fuzzer (8 campaigns,
+  handler with an attacker actor) finished after the first scoring: 13 of 20
+  invariants hold, 6 broke, 1 untestable; its 5 shrunk counterexamples are
+  independent rediscoveries of H-03 (DOS-H3), M-01/M-08 (CEN-H1/H2), M-02
+  (MTH-H3), GBL-H1 and GLC-H4 (now PoC-confirmed). The merge folded 4 of 5 into
+  the hunters' findings; the 5th was marked duplicate by a skeptic. Scores are
+  unchanged (10/11, 8/11, 8/16); confirmed findings 10 -> 11.
+- Merge rule checked against all four evaluations: shared exact locations do not
+  separate duplicates (DOS-H3/FZ-H1: 4 shared) from distinct official findings
+  (Cap GLC-H1/GLC-H2: 6 shared), so dedup of same-spot findings stays with the
+  skeptics.
 - Safety stops: the hypothesis writers of the nft and cross-chain hunters and the
   CEN-H3 PoC were stopped by a safety check; the bridge lead was still filed by
   two other hunters, and CEN-H3 / EXT-H4 stay "likely" without execution.
