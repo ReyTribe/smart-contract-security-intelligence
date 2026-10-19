@@ -36,8 +36,8 @@ get a PoC-backed report. Status as of 2026-10-19.
    any card work touches them, and compare recall/precision with Cap.
 2. **Exploit distillation, older incidents**: the 590 pre-2025 DeFiHackLabs
    incidents with PoCs, in batches of ~50, defensive format, then curation.
-3. **Report quality**: per-finding remediation and economic-impact
-   estimates; markdown -> PDF export; status tracking (open / acknowledged /
+3. **Report quality**: per-finding remediation (`recommendation` field, done) and
+   economic-impact estimates; PDF export (done, headless Chrome); status tracking (open / acknowledged /
    fixed) in the web app, like a managed audit.
 4. **Diff / re-audit mode**: audit only what changed between two commits,
    reusing the previous system map and invariants.

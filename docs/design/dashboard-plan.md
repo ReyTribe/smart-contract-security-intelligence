@@ -54,6 +54,8 @@ search and item pages (findings and exploits), evaluation metric definitions,
 report export, system health, corrected privacy copy. CORS origins are set with
 `SCSI_CORS_ORIGINS` (default `http://localhost:3000`).
 
-Open: PDF export; live push (SSE) instead of polling; non-EVM verification
+Also: PDF export via local headless Chrome (`scsi audit report --pdf`, `/api/runs/{id}/report.pdf`).
+
+Open: live push (SSE) instead of polling; non-EVM verification
 workflows; relative links inside exploit write-ups; `recommendation` is only
 filled by audits run after 2026-10-19.
