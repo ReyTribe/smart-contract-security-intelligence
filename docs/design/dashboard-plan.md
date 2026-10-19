@@ -38,7 +38,7 @@ The brief is sound: SCSI needs an operational workbench (sidebar app shell, live
 | No remediation field | Optional `recommendation` on hypotheses (skill asks hunters for it; report renders it) |
 | Report export | `GET /api/runs/{id}/report.md` and `report.json` |
 
-Not added: PDF export (no reliable renderer yet), non-EVM workflows (no recon/PoC support yet; shown as unsupported rather than enabled).
+Not added: non-EVM workflows (no recon/PoC support yet; shown as unsupported rather than enabled).
 
 ## Page structure
 

@@ -30,12 +30,13 @@ get a PoC-backed report. Status as of 2026-10-19.
 
 ## Next
 
-1. **Run a fresh held-out evaluation with the new pipeline** (system map,
-   invariant fuzzing, chaining, double review). Pick 2-3 contests published
-   after the knowledge bank's last sync, add them to `holdout.json` before
-   any card work touches them, and compare recall/precision with Cap.
-2. **Exploit distillation, older incidents**: the 590 pre-2025 DeFiHackLabs
-   incidents with PoCs, in batches of ~50, defensive format, then curation.
+1. **More held-out evaluations**: Megapot (Code4rena 2025-11, newer than the
+   knowledge bank) ran the full pipeline: 10/11 found, 8/11 reported. Next:
+   2-3 more post-2024-11 Code4rena contests (results on code4rena.com/reports),
+   registered in `holdout.json` before any card work, to check the new
+   admin-action severity rule and fuzzing on a fresh target.
+2. **Exploit distillation, older incidents**: the 425 pre-2025 DeFiHackLabs
+   incidents with PoC code, in 8 batches, defensive format, then curation (running).
 3. **Report quality**: per-finding remediation (`recommendation` field, done) and
    economic-impact estimates; PDF export (done, headless Chrome); status tracking (open / acknowledged /
    fixed) in the web app, like a managed audit.
