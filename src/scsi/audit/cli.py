@@ -39,6 +39,10 @@ def add_commands(sub) -> None:
     cov_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
     cov_cmd.add_argument("--min", type=int, default=2, help="Minimum hunters per entry point")
 
+    map_cmd = audit_sub.add_parser("map", help="Validate mapper notes + invariant ledger, write system-map.md")
+    map_cmd.add_argument("audit_dir")
+    map_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
+
     report_cmd = audit_sub.add_parser("report", help="Apply verdicts and PoC results, write report.md")
     report_cmd.add_argument("audit_dir")
     report_cmd.add_argument("--project-name", default=None)
@@ -114,6 +118,19 @@ def run(args) -> int:
         table = ledger(Path(args.audit_dir), tuple(args.scope))
         print(render(table, args.min))
         return 0
+
+    if args.audit_cmd == "map":
+        from scsi.audit import system_map
+        audit_dir = Path(args.audit_dir)
+        errors, warnings, unexplained = system_map.check(audit_dir, tuple(args.scope))
+        for message in errors + [f"(warning) {w}" for w in warnings]:
+            print(f"! {message}")
+        (audit_dir / "system-map.md").write_text(system_map.render(audit_dir), encoding="utf-8")
+        print(f"wrote {audit_dir / 'system-map.md'}")
+        if unexplained:
+            print(f"{len(unexplained)} entry points not explained by any mapper:")
+            print("\n".join(f"  {point}" for point in unexplained))
+        return 1 if errors else 0
 
     if args.audit_cmd == "report":
         audit_dir = Path(args.audit_dir)

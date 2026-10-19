@@ -7,17 +7,39 @@ hypothesis, and only findings with a passing Foundry proof of concept are
 reported as confirmed.
 
 ```
-knowledge bank   55,879 findings (42,113 unique) from Pashov, Shieldify, Sherlock,
+knowledge bank   56,188 findings (42,304 unique) from Pashov, Shieldify, Sherlock,
                  Code4rena, x23 (Hacken, Hashlock, Cantina/Spearbit, OpenZeppelin,
-                 Trail of Bits, ...), 892 DeFiHackLabs exploits, Cyfrin checklist
+                 Trail of Bits, ...), 892 DeFiHackLabs exploits (727 with PoC code),
+                 Cyfrin checklist
   -> dedup -> local clustering (500 issue types) -> 31 vulnerability families
-  -> heuristic cards: knowledge/heuristics/<family>.yaml (variants, questions,
-     false-positive guards, PoC recipes, cited real findings)
+  -> heuristic cards: knowledge/heuristics/<family>.yaml (569 variants: questions,
+     false-positive guards, PoC recipes, cited real findings and exploits)
 
 auditor (/scsi-audit skill)
-  recon -> context -> family specialists + gap hunters (business logic, economic,
-  consistency pairs, lifecycle) -> coverage ledger -> merge -> skeptics
+  recon -> system map (every function explained) -> context + invariant ledger
+  -> family specialists + gap hunters + invariant fuzzer -> coverage ledger
+  -> merge -> skeptics (two for high/critical) -> chaining
   -> Foundry PoCs in a workspace copy -> tiered report
+```
+
+How and why: [docs/architecture.md](docs/architecture.md). What is next:
+[docs/ROADMAP.md](docs/ROADMAP.md). Results on held-out contests:
+[docs/evaluations](docs/evaluations/README.md).
+
+## Layout
+
+```
+src/scsi/knowledge   knowledge bank: sources, sync, dedup, clustering, dossiers, cards, CLI
+src/scsi/audit       deterministic audit stages: recon, system map, coverage, merge, report, scoring
+src/scsi/targets     target ingestion (GitHub, on-chain, zip) and build preparation
+src/scsi/web         FastAPI backend and background jobs
+src/scsi/compilation forge build + AST index used by recon
+knowledge/           families, cluster map, holdouts, heuristic cards (+ exploit proposals)
+.claude/skills       the /scsi-audit orchestration skill (agent prompts per stage)
+frontend/            Next.js web app
+docs/                architecture, roadmap, design notes, evaluations
+tests/               pytest suite (+ a Foundry fixture)
+data/                local, not versioned: knowledge.db, raw cache, targets, jobs, eval clones
 ```
 
 ## Setup
@@ -70,7 +92,7 @@ CLI equivalent: `scsi audit fetch <url|0x…|file.zip> [--chain …]`.
 ## Auditing
 
 In Claude Code: `/scsi-audit <path to project>`. The deterministic steps are also
-CLI commands: `audit recon`, `audit merge`, `audit coverage`, `audit report`,
+CLI commands: `audit recon`, `audit map`, `audit merge`, `audit coverage`, `audit report`,
 `audit groundtruth`, `audit score`.
 
 ## Evaluation

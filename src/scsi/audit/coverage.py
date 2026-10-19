@@ -32,15 +32,19 @@ def entry_points(audit_dir: Path, scope_prefixes: tuple[str, ...] = ()) -> dict[
     return points
 
 
-def ledger(audit_dir: Path, scope_prefixes: tuple[str, ...] = ()) -> dict[str, list[str]]:
+def ledger(audit_dir: Path, scope_prefixes: tuple[str, ...] = (), folder: str = "coverage") -> dict[str, list[str]]:
     """
     A hunter covers an entry point if it examined that function in the
     contract or in any contract/library it inherits or delegates to by name
-    (CapToken.mint is implemented in Vault/MinterLogic).
+    (CapToken.mint is implemented in Vault/MinterLogic). `folder` holds one
+    JSON list per agent: "path:function" strings (hunter coverage) or objects
+    with a "function" field (system-map notes).
     """
     examined: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for path in sorted((audit_dir / "coverage").glob("*.json")):
+    for path in sorted((audit_dir / folder).glob("*.json")):
         for item in json.loads(path.read_text()):
+            if isinstance(item, dict):
+                item = item.get("function", "")
             file, _, function = str(item).rpartition(":")
             name = function.split("(")[0].strip()
             examined[(_stem(file), name)].add(path.stem)

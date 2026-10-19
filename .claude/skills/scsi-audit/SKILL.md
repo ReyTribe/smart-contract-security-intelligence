@@ -1,228 +1,297 @@
 ---
 name: scsi-audit
-description: Audit a smart-contract codebase with the SCSI knowledge bank - recon, context building, one specialist hunter per vulnerability family (driven by heuristic cards distilled from ~42k past audit findings), skeptic review, Foundry proof-of-concept verification and a tiered report. Use when the user asks to audit, review or hunt bugs in a Solidity/Foundry project with this system.
+description: Audit a smart-contract codebase with the SCSI knowledge bank - recon, a function-by-function system map, an invariant ledger, one specialist hunter per vulnerability family (driven by heuristic cards distilled from ~42k past audit findings and real exploits), invariant fuzzing, skeptic review, chaining, Foundry proof-of-concept verification and a tiered report. Use when the user asks to audit, review or hunt bugs in a Solidity/Foundry project with this system.
 ---
 
 # SCSI automated audit
 
-You orchestrate. Specialists, skeptics and PoC writers run as parallel subagents
-(Agent tool). Bookkeeping (validation, merging, tiers, report) is done by
-deterministic commands; never hand-write the report.
+You orchestrate. Mappers, hunters, the fuzzer, skeptics, the chainer and PoC
+writers run as parallel subagents (Agent tool), each with one narrow job and
+its own context. Discovery and validation are always different agents.
+Bookkeeping (validation, coverage, merging, tiers, report) is done by
+deterministic commands; never hand-write the report. `docs/architecture.md`
+explains why the pipeline looks like this.
 
 All commands run from the SCSI repo root:
 `/Users/ifureemmanueludo/Downloads/engineering excel /smart_contract_security_intelligence_v0`
-(quote the path; it contains a space). Python is `.venv/bin/python`. Below,
-`SCSI` means `.venv/bin/scsi`.
+(quote the path; it contains a space). Below, `SCSI` means `.venv/bin/scsi`.
 
 ## Inputs
 
 - `PROJECT`: absolute path of the codebase to audit (ask if not given).
 - Optional `BEFORE=YYYY-MM-DD`: evaluation mode. Every `kb search` must pass
   `--before BEFORE` so the audit cannot retrieve the target's own published
-  findings. Tell every subagent this value.
+  findings. Tell every subagent this value, and that it must never run
+  sqlite3 or open data/knowledge.db directly (use `kb search` / `kb show`).
+  Treat the contest README (scope, Q&A, trust assumptions) as the protocol
+  documentation; never open the contest's issues or reports.
 - `AUDIT` = `PROJECT/.scsi-audit` (created by recon). Tell the user it is
   safe to delete and that it should not be committed.
 
 ## Phase 0: preflight
 
 1. `SCSI kb stats` must show findings > 0. `SCSI kb heuristics validate` lists
-   which families have cards; families without cards still run, using their
-   scope from `knowledge/families/families.yaml`.
-2. Check `forge --version` works (needed for recon AST and PoCs).
+   the families with cards.
+2. `forge --version` must work (recon AST, fuzzing and PoCs need it).
 
 ## Phase 1: recon
 
-`SCSI audit recon "PROJECT"` writes `AUDIT/audit-map.md` and `.json`. Read
-`audit-map.md`. If the build failed, recon is text-only: try `forge build` in
-PROJECT yourself (missing `forge install`/remappings are common) and rerun.
+`SCSI audit recon "PROJECT"` writes `AUDIT/audit-map.md` and `.json` (files,
+contracts, entry points, modifiers, structural signals, suggested
+specialists). Read `audit-map.md`. If the build failed, recon is text-only:
+fix the build (missing `forge install`, remappings) and rerun.
+Then make the fuzz/PoC workspace once:
+`rsync -a --exclude .scsi-audit "PROJECT/" "AUDIT/workspace/"` and check
+`forge build` passes there.
 
-## Phase 2: context (you, not a subagent)
+## Phase 2: system map (parallel mappers)
 
-Read PROJECT's README/docs and every in-scope source file listed in the map
-(skip interfaces, mocks, tests, `lib/`). Write `AUDIT/context.md` with:
+Split the in-scope source files (skip interfaces, mocks, tests, `lib/`) into
+modules of roughly 800-1500 lines, keeping a contract with its libraries and
+close collaborators. Launch one mapper per module in one message:
+
+> You are a mapper in an automated smart-contract audit. Target: `{PROJECT}`;
+> audit dir: `{AUDIT}`. Your module: {FILES}. Read every function in these
+> files line by line, including the internal helpers and modifiers they use
+> and the code they call in other files. Do not hunt for bugs; your job is an
+> exact, factual description that other agents will rely on.
+> Write `{AUDIT}/map/{MODULE}.json`: a JSON list with one object per function
+> (public/external first, then internal ones that move value or state):
+> `function` ("path:name", path relative to the target root), `contract`,
+> `access` (who can call: "anyone", "owner", "role:X", "internal", ...),
+> `purpose` (one or two sentences: what it does, not what it should do),
+> `reads` and `writes` (state variables), `external_calls` (target.function,
+> including token transfers and callbacks), `value_flow` (assets in/out and to
+> whom, or ""), `assumptions` (what must hold for it to be correct: caller
+> checks, token behaviour, ordering, units/decimals, oracle freshness, ...),
+> `invariants` (properties it must preserve, as short sentences; ids come later).
+> Validate with `python3 -m json.tool`. Do not modify the target. Reply with
+> the function count and anything surprising (odd assumptions, functions that
+> look unfinished, the same logic implemented twice differently).
+
+Then run `SCSI audit map "AUDIT" --scope <in-scope prefixes>`. It validates the
+notes, writes `AUDIT/system-map.md` and lists entry points no mapper
+explained: send each list back to the responsible mapper (SendMessage) until
+every in-scope entry point is explained.
+
+## Phase 3: context and invariant ledger (you, not a subagent)
+
+Read PROJECT's README/docs, `AUDIT/system-map.md` and the mappers' surprises,
+then the hot code yourself. Write `AUDIT/context.md` with:
 
 - **Purpose**: what the protocol does, in 3-6 sentences.
-- **Actors and trust**: every role (owner, admin, keeper, user, liquidator,
-  external protocol) and whether it is trusted. Default: admin roles are
-  trusted unless docs say otherwise; note any documented limits on them.
+- **Actors and trust**: every role and whether it is trusted (default: admin
+  roles are trusted unless docs say otherwise; note documented limits).
 - **Assets and flows**: where tokens/ETH enter, sit and leave; which
   functions move them; accounting variables that must stay consistent.
-- **External integrations**: oracles, DEXes, bridges, tokens (and which
-  token behaviours are expected: fee-on-transfer? rebasing?).
-- **Invariants**: at least 8 concrete, testable properties (e.g. "sum of
-  user shares == totalSupply", "a user can always withdraw what they
-  deposited minus fees").
+- **External integrations**: oracles, DEXes, bridges, tokens (expected token
+  behaviours: fee-on-transfer? rebasing?).
 - **Hot spots**: the 5-10 functions where value moves or state is most
   intricate, with file:line.
+- **Specialists**: your final family list and why (see Phase 4).
 
-This context is the single most important input to the hunters.
+And `AUDIT/invariants.json`: a JSON list of at least 10 protocol properties,
+merged from the docs, the mappers' per-function invariants and your reading:
+`{"id": "INV-01", "statement", "kind" (accounting|solvency|access|liveness|pricing|state-machine|other),
+"functions": ["path:name", ...] (every function that could break it), "testable": true|false}`
+(testable = checkable by a Foundry invariant test with a handler). Add the ids
+to the notes' `invariants` where they apply and rerun `SCSI audit map` (it
+checks the references).
 
-## Phase 3: hunters (parallel subagents)
+## Phase 4: investigate (parallel)
 
 Pick families from the map's "Specialists to run" (all with score >= 1.5,
 plus baseline ones; cap around 12 for small codebases and 16 for large).
-Recon's category guess is keyword-based: add any family that your context
-reading shows is relevant (e.g. the protocol mints shares for deposits ->
-vault-share-accounting) and drop ones that clearly do not apply (e.g. oracle
-when no price is ever read). List your final choice and why in context.md.
-In evaluation mode, treat the contest README (scope, Q&A, trust assumptions)
-as the protocol documentation; never open the contest's issues or reports.
-Add two gap hunters:
+Recon's guess is keyword-based: add families your reading shows are relevant
+and drop ones that clearly do not apply. Add the gap hunters:
 
-- `gap-business-logic`: no heuristics. Attacks the invariants in
-  context.md directly and looks for logic flaws specific to this protocol.
-- `gap-economic`: no heuristics. Thinks like an attacker with a flash
-  loan and arbitrary contracts: multi-step, multi-transaction and
-  cross-contract sequences that extract value.
-- `gap-consistency`: no heuristics. Enumerates pairs of code that must agree
-  on the same data and diffs their assumptions: encoder vs decoder, check
-  vs execute (e.g. checkUpkeep vs performUpkeep, validation vs use),
-  cached vs source value, raw vs scaled amounts/decimals, and sibling
-  functions or contracts that should behave alike. (Most public criticals
-  found by Grego AI are such mismatches; see docs/design/grego-lessons.md.)
-- `gap-lifecycle`: no heuristics. Walks every state transition (creation,
-  fill/cancel, expiry, admin parameter changes, role rotation, pause,
-  migration/upgrade) and asks which stored values are not resynced, which
-  checks become stale, and what an in-flight object sees after the change.
+- `gap-business-logic`: attacks the invariants in invariants.json directly
+  and looks for logic flaws specific to this protocol.
+- `gap-economic`: an attacker with a flash loan and arbitrary contracts:
+  multi-step, multi-transaction, cross-contract value extraction.
+- `gap-consistency`: pairs of code that must agree on the same data:
+  encoder vs decoder, check vs execute, cached vs source value, raw vs
+  scaled amounts, sibling functions or contracts that should behave alike
+  (see docs/design/grego-lessons.md).
+- `gap-lifecycle`: every state transition (creation, fill/cancel, expiry,
+  parameter changes, role rotation, pause, migration/upgrade): which stored
+  values are not resynced, which checks become stale.
 
-Launch all hunters in one message (parallel Agent calls), each with this
-prompt (fill the placeholders):
+Launch all hunters AND the invariant fuzzer in one message.
+
+Hunter prompt (fill the placeholders):
 
 > You are the **{FAMILY}** specialist in an automated smart-contract audit.
 > Repo root (for commands): `{SCSI_ROOT}`; run `.venv/bin/scsi ...` from there.
 > Target codebase: `{PROJECT}`. Audit directory: `{AUDIT}`.
-> {EVAL_NOTE: "Evaluation mode: every kb search must include --before {BEFORE}. Never run sqlite3 or open data/knowledge.db directly; use kb search (it prints uids) and kb show <uid>." or nothing}
+> {EVAL_NOTE or nothing}
 >
-> 1. Read `{AUDIT}/context.md` and `{AUDIT}/audit-map.md`.
-> 2. Read your knowledge: `knowledge/heuristics/{FAMILY}.yaml` (variants, each with
->    code signals, questions, false-positive guards, PoC recipe). If it does not
->    exist, use the `{FAMILY}` scope in `knowledge/families/families.yaml` and your
->    own expertise. (Gap hunters: no file; use context.md invariants.)
-> 3. Read every in-scope source file relevant to your family (start with the
->    trigger hits and hot spots, then follow calls). Read code, not summaries.
+> 1. Read `{AUDIT}/context.md`, `{AUDIT}/invariants.json` and `{AUDIT}/system-map.md`
+>    (what every function does, who can call it, what it assumes). The map
+>    orients you; it is not evidence: read the code before claiming anything.
+> 2. Read your knowledge: `knowledge/heuristics/{FAMILY}.yaml` (variants with
+>    code signals, questions, false-positive guards, PoC recipe and real
+>    `incidents`). Gap hunters: no file; use the invariants.
+> 3. Read every in-scope function relevant to your family (start with the
+>    trigger hits, the hot spots and functions whose notes touch your family's
+>    concerns, then follow calls).
 > 4. For each variant: decide whether its preconditions exist; if so, answer
 >    every question against the code with file:line evidence; apply each
->    false-positive guard. Search for analogous past bugs when useful:
->    `.venv/bin/scsi kb search "<terms>" --kind finding -n 8`
->    and cite matching uids in related_findings (`kb search` prints them;
->    `kb show <uid>` prints a finding's full text).
+>    false-positive guard. For each assumption in the map that touches your
+>    family, ask whether an attacker can make it false. Search for analogous
+>    past bugs when useful: `.venv/bin/scsi kb search "<terms>" -n 8` (findings
+>    and exploits) and cite matching uids in related_findings.
 > 5. Report a hypothesis only with a concrete attack path an attacker could
 >    execute under realistic assumptions. Do not report: centralization risks
 >    of trusted roles (unless docs promise limits), best-practice/gas items,
 >    issues requiring a trusted admin to act maliciously, or anything you
 >    could not tie to specific lines.
-> 6. One root cause per hypothesis. If while analysing one bug you notice a
->    second, distinct problem (a missing slippage bound, a timestamp that lets
->    the user act first, ...), file it as its own hypothesis even if it seems
->    minor; never leave it as a side remark, because it is lost if the main
->    claim is rejected.
+> 6. One root cause per hypothesis. A second, distinct problem you notice is
+>    its own hypothesis, never a side remark (side remarks die with the main claim).
 > 7. Write `{AUDIT}/hypotheses/{FAMILY}.json`: a JSON list (possibly empty) of objects
->    with exactly these fields:
->    `id` ("{PREFIX}-H1", "{PREFIX}-H2", ...), `family` ("{FAMILY}"), `variant` (card id
->    like "VLT-03", or "novel"), `title`, `severity` (critical|high|medium|low|info),
->    `confidence` (high|medium|low), `locations` (["src/Vault.sol:120-134", ...]
->    using paths relative to the target root), `description`, `attack_path`
->    (ordered list of steps), `preconditions` (list), `impact`, `poc_plan`
->    (how a Foundry test would prove it), `related_findings` (list of uids, may be empty).
+>    with exactly these fields: `id` ("{PREFIX}-H1", ...), `family` ("{FAMILY}"),
+>    `variant` (card id like "VLT-03", or "novel"), `title`, `severity`
+>    (critical|high|medium|low|info), `confidence` (high|medium|low), `locations`
+>    (["src/Vault.sol:120-134", ...], relative to the target root), `description`,
+>    `attack_path` (ordered steps), `preconditions` (list), `impact`, `poc_plan`
+>    (how a Foundry test would prove it), `related_findings` (uids, may be empty).
 > 8. Write `{AUDIT}/coverage/{FAMILY}.json`: a JSON list of "path:function" for
 >    every in-scope function you actually examined.
 > 9. Do not modify the target codebase. Reply with one line per hypothesis
 >    (id, severity, title) and anything that blocked you.
 
-Use family prefixes from `src/scsi/knowledge/heuristics.py` (`PREFIX`); gap hunters
-use `GBL`, `GEC`, `GCP` (consistency) and `GLC` (lifecycle).
+Family prefixes are in `src/scsi/knowledge/heuristics.py` (`PREFIX`); gap
+hunters use `GBL`, `GEC`, `GCP` (consistency) and `GLC` (lifecycle).
 
-Every hunter also writes `{AUDIT}/coverage/{FAMILY}.json`: a JSON list of
-"path:function" for each in-scope function it actually read and reasoned
-about. After the hunters finish run
-`SCSI audit coverage "AUDIT" --scope <in-scope path prefixes> --min 2` and send
-one extra general hunter (prompt as above, family "gap-coverage", prefix GCV,
-no heuristics, told to examine exactly the listed functions in depth and
-everything they call) at the under-covered entry points.
+Invariant fuzzer prompt:
 
-## Phase 4: merge
+> You are the invariant fuzzer in an automated smart-contract audit. Target:
+> `{PROJECT}`; audit dir `{AUDIT}`; work ONLY in `{AUDIT}/workspace` (a copy that
+> builds). Read `{AUDIT}/context.md`, `{AUDIT}/invariants.json`, `{AUDIT}/system-map.md`.
+> For every invariant with `testable: true`, write Foundry invariant tests in
+> `test/scsi/invariants/` (one file per contract group): deploy the system
+> realistically (reuse the project's test fixtures/deploy helpers), write a
+> Handler that calls the functions listed in the invariant with bounded,
+> realistic inputs and several actors (including an attacker that can donate
+> tokens and call anything permissionless), track ghost variables, and
+> assert the property in `invariant_*` functions. Run
+> `forge test --match-path 'test/scsi/invariants/*' -vv` (raise runs/depth in
+> the `[invariant]` section of foundry.toml if it is fast). Fix test bugs until
+> failures are real: a failure that needs an unrealistic handler (admin
+> misuse, impossible inputs) is a test bug. Never modify protocol code.
+> Write `{AUDIT}/fuzz/results.json`: `[{"invariant": "INV-01", "status": holds|broken|error|skipped,
+> "test": "...", "runs": N, "notes"}]`. For each REAL break, turn the shrunk
+> counterexample into a deterministic test `test/scsi/FZ-H{n}.t.sol` that
+> asserts the impact, add a hypothesis (schema as the hunters, id "FZ-H{n}",
+> family "invariant-fuzz", variant "novel") to `{AUDIT}/hypotheses/invariant-fuzz.json`,
+> and write `{AUDIT}/pocs/FZ-H{n}.json` `{"id","status":"confirmed","test","notes"}`
+> only if that deterministic test passes. Reply with one line per invariant.
 
-`SCSI audit merge "AUDIT"` validates every file and merges duplicates
-across specialists into `AUDIT/merged.json`. If it reports invalid entries,
-send the specific errors back to that hunter (SendMessage) or fix the JSON
-yourself if trivial, then rerun.
+After the hunters finish run
+`SCSI audit coverage "AUDIT" --scope <in-scope prefixes> --min 2` and send
+one extra general hunter (family "gap-coverage", prefix GCV, no heuristics)
+at the under-covered entry points, told to examine exactly those functions
+in depth and everything they call.
 
-## Phase 5: skeptics (parallel subagents)
+## Phase 5: merge
 
-Split merged hypotheses into batches of about 6 (keep related ones
-together). For each batch launch a skeptic with:
+`SCSI audit merge "AUDIT"` validates every file and merges duplicates across
+agents into `AUDIT/merged.json`. If it reports invalid entries, send the
+errors back to that agent (SendMessage) or fix trivial JSON yourself; rerun.
+
+## Phase 6: falsify (parallel skeptics)
+
+Split merged hypotheses into batches of about 6 (keep related ones together).
+For each batch launch a skeptic with:
 
 > You are a skeptical senior auditor. Your job is to DISPROVE these hypotheses
 > from `{AUDIT}/merged.json`: ids {IDS}. Target: `{PROJECT}`; context in
-> `{AUDIT}/context.md`. For each one: open every cited location and confirm
-> the code says what the hypothesis claims; look for guards elsewhere
-> (modifiers, callers, checks in other functions, invariants maintained by
-> other code paths, initialization); check whether it needs a trusted role to
-> misbehave or unrealistic conditions; check whether impact and severity are
-> overstated. Verdict: `valid` (you could not refute it), `needs-poc` (plausible
-> but only execution can settle it), `invalid` (refuted: say exactly which code
-> prevents it), `duplicate` (same root cause as another id: name it).
-> Judge each hypothesis on its WORST REALISTIC case, not on the mildest example
-> the hunter gave (e.g. a rounding bug that reaches zero for some realistic
-> token pair is a total loss, not a 0.1% nit). A trust assumption only refutes
-> it if the attack REQUIRES the trusted party to make a mistake or act
-> maliciously; ordinary configuration (listing normal tokens) is not a mistake.
-> If you cannot refute it with specific code, say `needs-poc`, not `invalid`.
-> Severity calibration (Sherlock/Code4rena norms): loss of user funds through a
-> missing protection (e.g. no min-out/slippage bound on deposit, withdraw or
-> swap) is Medium even when the integrated protocol behaves the same way;
-> do not downgrade to Low just because the behaviour is "inherited". Grade on
-> reachability, attacker control, likelihood and impact, and state each.
+> `{AUDIT}/context.md` and `{AUDIT}/system-map.md`. For each one: open every cited
+> location and confirm the code says what the hypothesis claims; look for guards
+> elsewhere (modifiers, callers, checks in other functions, invariants
+> maintained by other code paths, initialization); check whether it needs a
+> trusted role to misbehave or unrealistic conditions; check whether impact
+> and severity are overstated. Verdict: `valid` (you could not refute it),
+> `needs-poc` (plausible but only execution can settle it), `invalid` (refuted:
+> say exactly which code prevents it), `duplicate` (same root cause as another
+> id: name it). Judge each hypothesis on its WORST REALISTIC case, not on the
+> mildest example the hunter gave. A trust assumption only refutes it if the
+> attack REQUIRES the trusted party to make a mistake or act maliciously;
+> ordinary configuration is not a mistake. If you cannot refute it with
+> specific code, say `needs-poc`, not `invalid`. Severity calibration
+> (Sherlock/Code4rena norms): loss of user funds through a missing protection
+> (e.g. no min-out/slippage bound) is Medium even when an integrated protocol
+> behaves the same way. Grade on reachability, attacker control, likelihood
+> and impact, and state each.
 > If a hypothesis you reject (or grade down) contains a SECONDARY claim with a
-> different root cause that you could not refute, do not let it die with the
-> main claim: add it to `{AUDIT}/hypotheses/skeptic-{N}.json` as a new
-> hypothesis (id "SKP{N}-H1", ..., same schema as the hunters, family
-> "skeptic-split") so it gets merged and reviewed on its own.
+> different root cause that you could not refute, add it to
+> `{AUDIT}/hypotheses/skeptic-{N}.json` as a new hypothesis (id "SKP{N}-H1", ...,
+> same schema as the hunters, family "skeptic-split").
 > Write `{AUDIT}/verdicts/batch-{N}.json`: a list of
 > `{"id", "verdict", "severity", "reason"}` (severity = your corrected severity).
 > Do not modify the target codebase.
 
-If any skeptic wrote `hypotheses/skeptic-*.json`, rerun `SCSI audit merge "AUDIT"`
-and send one more skeptic for just those new ids (a different agent from the
-one that split them).
+Every hypothesis rated high or critical by any hunter also gets a SECOND,
+independent skeptic (another agent, same prompt, its own batch file). One
+reviewer must not kill the most important findings alone: `audit report`
+keeps a finding alive unless every review refutes it.
 
-## Phase 6: proof of concept (parallel subagents)
+If any skeptic wrote `hypotheses/skeptic-*.json`, rerun merge and send one
+more skeptic for just those new ids.
+
+## Phase 7: converge (chainer)
+
+Run `SCSI audit report "AUDIT"` once to see the current tiers, then launch one chainer:
+
+> You combine findings into stronger attacks. Read `{AUDIT}/merged.json`,
+> `{AUDIT}/verdicts/*.json`, `{AUDIT}/context.md`, `{AUDIT}/system-map.md` and the code.
+> Consider every hypothesis that was not refuted on the merits (valid,
+> needs-poc, severity-disputed, or rejected only because its impact alone was
+> low). Look for sequences where one issue creates the precondition of
+> another (a griefing/DoS that blocks a liquidation, a rounding drift that
+> makes an invariant break exploitable, a stale value plus a permissionless
+> trigger, ...). For each chain whose combined impact is higher than its
+> parts, write a hypothesis (same schema; id "CHN-H{n}", family "chain",
+> variant "novel"; name the constituent ids in `description` and
+> `preconditions`) to `{AUDIT}/hypotheses/chain.json`. Write `[]` if none.
+
+Then rerun merge and send one skeptic for the CHN ids.
+
+## Phase 8: prove (parallel PoC writers)
 
 For every hypothesis whose verdict is `valid` or `needs-poc` and whose
-corrected severity is medium or higher, and every **contested** one (rejected
-by the skeptic but raised by >= 3 hunters at medium+; `audit report` marks
-them), write a PoC: execution, not opinion, settles disagreements:
-
-1. Once, make a working copy: `rsync -a --exclude .scsi-audit "PROJECT/" "AUDIT/workspace/"`
-   and check `forge build` passes there.
-2. Launch PoC writers (up to ~6 at a time), each with:
+corrected severity is medium or higher, and every **contested** one
+(`audit report` marks them), write a PoC (up to ~6 writers at a time):
 
 > Prove or refute hypothesis {ID} from `{AUDIT}/merged.json` (read it and
 > `{AUDIT}/context.md`). Work ONLY in `{AUDIT}/workspace`. Write a Foundry test
 > `test/scsi/{ID}.t.sol` that deploys/sets up the system realistically and
 > executes the attack path, then asserts the IMPACT (attacker profit, victim
 > loss, broken invariant, permanent DoS), not just that a call succeeds.
+> Include a control case that shows the expected behaviour without the attack.
 > Run `forge test --match-path test/scsi/{ID}.t.sol -vvv` from the workspace.
 > Iterate on the TEST up to 6 times to fix compile errors or setup mistakes.
-> Never modify files under src/ or the protocol's contracts: if the attack
-> only works by changing protocol code, it is not proven. If the attack is
-> blocked by a revert in protocol code, that is evidence against it.
+> Never modify the protocol's contracts: if the attack only works by changing
+> protocol code, it is not proven; a revert in protocol code is evidence
+> against it. If the project's test harness depends on a dead RPC or service,
+> use its mock mode or another public endpoint and say so in the notes.
 > Write `{AUDIT}/pocs/{ID}.json`: `{"id", "status": confirmed|failed|error,
 > "test": "test/scsi/{ID}.t.sol", "notes"}` (confirmed only if the test
 > passes AND asserts the impact). Copy the test file to `{AUDIT}/pocs/{ID}.t.sol`.
 
-## Phase 7: report
+## Phase 9: report
 
-`SCSI audit report "AUDIT"` applies verdicts and PoC results and writes
-`AUDIT/report.md` with tiers Confirmed / Likely / Informational /
-Rejected (appendix). Fix any reported errors and rerun. Then give the user:
-counts per tier, the confirmed and likely findings (severity, title,
-location), where the report and PoC tests are, and what was not covered
-(families skipped, build problems).
+`SCSI audit report "AUDIT"` (the argument is the `.scsi-audit` folder) applies
+verdicts and PoC results and writes `AUDIT/report.md`: tiers Confirmed /
+Likely / Informational / Rejected (appendix) plus the invariant appendix.
+Fix any reported errors and rerun. Then give the user: counts per tier, the
+confirmed and likely findings (severity, title, location), where the report
+and PoC tests are, the invariants that were fuzzed and their status, and
+what was not covered (families skipped, unexplained entry points, build problems).
 
 ## Rules
 
 - Never claim a finding is confirmed without a passing PoC that asserts impact.
 - Never drop a hypothesis silently: rejected ones stay in the appendix.
-- Never modify the target codebase; PoCs live in AUDIT/workspace.
+- Never modify the target codebase; tests live in AUDIT/workspace.
 - In evaluation mode, never look up the target's own reports or findings.

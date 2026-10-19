@@ -169,3 +169,14 @@ def test_location_annotations_are_stripped(tmp_path):
             "locations": ["src/A.sol:201-220 (realizeRestakerInterest)", "lib/x/Rewards.sol (no line)"]}
     hypotheses, errors = load_hypotheses(_audit_dir(tmp_path, [("lst", [item])]))
     assert errors == [] and hypotheses[0].locations == ["src/A.sol:201-220"]
+
+
+def test_second_skeptic_keeps_a_finding_alive_unless_both_refute():
+    from scsi.audit.hypotheses import _combine
+
+    invalid = {"id": "X", "verdict": "invalid", "severity": "low", "reason": "guarded"}
+    valid = {"id": "X", "verdict": "valid", "severity": "high", "reason": "reachable"}
+    assert _combine(invalid, valid)["verdict"] == "valid"
+    assert "second review: invalid" in _combine(invalid, valid)["reason"]
+    assert _combine(None, invalid) is invalid
+    assert _combine(invalid, dict(invalid))["verdict"] == "invalid"

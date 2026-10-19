@@ -247,7 +247,7 @@ def apply_results(audit_dir: Path, hypotheses: list[Hypothesis]) -> list[str]:
                 if item.get(key) not in allowed:
                     errors.append(f"{folder}/{path.name}: {hid}: {key} must be one of {sorted(allowed)}")
                 elif hid in direct:
-                    setattr(direct[hid], kind, item)
+                    setattr(direct[hid], kind, _combine(getattr(direct[hid], kind), item) if kind == "verdict" else item)
                 elif hid in alias:
                     pending_alias.append((alias[hid], item))
                 else:
@@ -256,6 +256,19 @@ def apply_results(audit_dir: Path, hypotheses: list[Hypothesis]) -> list[str]:
             if getattr(target, kind) is None and item.get(key) != "duplicate":
                 setattr(target, kind, item)
     return errors
+
+
+# High/critical hypotheses get two independent skeptics. The finding survives
+# unless every reviewer refutes it: one unrefuted review keeps it alive.
+SURVIVAL = {"valid": 3, "needs-poc": 2, "duplicate": 1, "invalid": 0}
+
+
+def _combine(existing: dict | None, new: dict) -> dict:
+    if existing is None:
+        return new
+    keep, other = sorted([existing, new], key=lambda v: SURVIVAL.get(v.get("verdict"), 0), reverse=True)
+    reason = f"{keep.get('reason', '')} [second review: {other.get('verdict')}: {other.get('reason', '')}]"
+    return {**keep, "reason": reason.strip()}
 
 
 TIER_ORDER = ["confirmed", "likely", "informational", "rejected"]
@@ -312,4 +325,26 @@ def build_report(audit_dir: Path, project: str) -> tuple[str, list[str], list[Hy
     hypotheses, errors = load_hypotheses(audit_dir)
     merged = merge(hypotheses)
     errors += apply_results(audit_dir, merged)
-    return render_report(project, merged), errors, merged
+    return render_report(project, merged) + _invariant_section(audit_dir), errors, merged
+
+
+def _invariant_section(audit_dir: Path) -> str:
+    """Which protocol invariants were stated, and what fuzzing them showed."""
+    from scsi.audit.system_map import load_fuzz, load_invariants
+
+    invariants, _ = load_invariants(audit_dir)
+    if not invariants:
+        return ""
+    fuzz, _ = load_fuzz(audit_dir)
+    lines = ["", "## Appendix: invariants", "",
+             "Properties the protocol must keep, from the docs and the code. `holds` means a Foundry "
+             "invariant campaign did not break it (evidence, not proof).", "",
+             "| Id | Invariant | Fuzzing |", "|---|---|---|"]
+    for item in invariants:
+        result = fuzz.get(item.get("id"), {})
+        status = result.get("status", "not run" if item.get("testable") else "manual review")
+        if result.get("runs"):
+            status += f" ({result['runs']} runs)"
+        statement = str(item.get("statement", "")).replace("|", "\\|")
+        lines.append(f"| {item.get('id')} | {statement} | {status} |")
+    return "\n".join(lines) + "\n"
