@@ -1,0 +1,938 @@
+family: nft
+version: 1
+summary: >
+  Bugs specific to non-fungible and semi-fungible tokens and the contracts that hold, sell, stake, lend,
+  bridge or mint them: how ERC721/ERC1155 tokens are minted and delivered (safe vs unsafe paths and receiver
+  callbacks), how tokenIds are allocated and identified, which per-token state follows the token when its
+  owner changes, how royalties are computed and routed, and how metadata and enumeration conform to the
+  standards integrators rely on. The recurring failures are NFTs stranded in contracts or receivers that
+  cannot move them, a holder (old or new) able to escape or grief obligations attached to a token, stale
+  per-token state after a transfer, broken mint gating, wrong tokenId arithmetic, and royalty/quantity maths
+  that pays the wrong party or the wrong amount.
+specialist_brief: >
+  Start with four maps. (1) NFT flows: every place the code mints, burns, transfers or receives an ERC721/ERC1155
+  (_mint/_safeMint/_mintBatch, transferFrom/safeTransferFrom/safeBatchTransferFrom, onERC721Received/onERC1155Received
+  handlers, CryptoPunks or other non-standard paths) and, for each, who the recipient is (caller, user-supplied
+  address, counterparty, protocol contract) and whether that recipient can refuse or cannot handle the token.
+  For every contract that ends up holding NFTs, confirm it can both receive them (receiver hooks) and send them
+  out again. (2) Per-token state: every mapping keyed by tokenId or (owner, tokenId) - approvals, locks, timelocks,
+  listings, loans, stakes, reward debt, checkpoints, tier counts, rent/withdraw requests - and for each, which
+  code path writes it on mint, transfer, burn, withdraw, liquidate, and re-deposit. Ask what the token's next
+  owner, or the same token coming back later, will see. If the token can be transferred while encumbered,
+  who keeps the benefit and who keeps the obligation? (3) Mint pipeline: gates (phase, allowlist, voucher signer,
+  minter roles, uninitialised config id 0), counters (nextId, totalMinted, per-type caps, per-user caps) and
+  which caller-supplied parameters (quantity, type, dna, attributes) shape the minted token. (4) Value per token:
+  marketplace price, royalties (ERC2981 royaltyInfo, registries, per-unit vs per-quantity), ERC1155 amounts,
+  and the sums paid to seller, creator and protocol. Leave generic receiver-hook reentrancy to the reentrancy
+  specialist (REE mint-hook and marketplace-callback variants) and order signatures to signatures-and-proofs;
+  focus here on what is NFT-specific. Treat pure tokenURI/enumeration non-compliance as low unless an integration
+  in scope depends on it, and treat "use _safeMint" remarks as low unless the recipient is user-supplied and
+  the token carries value.
+triggers:
+  - "IERC721 / ERC721 / ERC721A / ERC721Enumerable / ERC721URIStorage"
+  - "IERC1155 / ERC1155 / ERC1155Supply"
+  - "onERC721Received("
+  - "onERC1155Received( / onERC1155BatchReceived("
+  - "_safeMint( / _mint( with tokenId"
+  - "safeTransferFrom( / safeBatchTransferFrom("
+  - "ownerOf( / getApproved( / setApprovalForAll("
+  - "royaltyInfo( / ERC2981 / getRoyalties( / RoyaltyRegistry"
+  - "tokenURI( / baseURI / tokenByIndex( / tokenOfOwnerByIndex("
+  - "supportsInterface(0x80ac58cd) / supportsInterface(0xd9b67a26)"
+  - "_beforeTokenTransfer / _afterTokenTransfer / _update("
+  - "soulbound / locked / tokenLockedBy / nonTransferable"
+  - "mintPass / redeemMintPass / reRoll / reveal"
+  - "listing / buyItem / acceptOffer / matchOrders / settleAuction"
+  - "CryptoPunks / buyPunk / offerPunkForSaleToAddress"
+  - "ONFT / lzReceive with tokenId / bridge ERC721"
+variants:
+  - id: NFT-01
+    name: Settlement pushes the NFT with a safe transfer, so a contract recipient can block the whole flow
+    severity: medium
+    root_cause: >
+      A settlement, auction end, offer acceptance, rental stop or option exercise delivers the NFT to a counterparty
+      with safeTransferFrom/_safeMint in the same transaction that pays the other side. A recipient contract
+      whose onERC721Received/onERC1155Received reverts (maliciously, or because it does not implement the hook)
+      makes the settlement revert, locking the NFT, the escrowed payment and often the rest of the system (next
+      auction cannot start). A try/catch fallback that parks the NFT for the original address does not help when
+      that address can never receive it.
+    preconditions:
+      - Settlement atomically transfers the NFT to a party who chose their own address (bidder, offerer, renter, bull, lender).
+      - The NFT transfer uses a safe variant (or the NFT standard is ERC1155, which always calls the hook).
+      - No alternative pull path or alternative recipient exists if the push fails.
+    code_signals:
+      - "settleAuction/endAuction/acceptOffer/stopRent calling safeTransferFrom(address(this), winner, id)"
+      - "ERC1155 safeTransferFrom to a user-chosen recipient inside a multi-party settlement"
+      - "try IERC721(c).safeTransferFrom(a, b, id) {} catch { withdrawable[c][id] = b; } with withdraw only to b"
+      - "next auction created only after the previous one settles"
+    questions:
+      - In each settlement path, which party receives the NFT by push, and can that party be a contract that reverts in its receiver hook?
+      - If the NFT push reverts, what else is undone (payment to seller, fees, starting the next auction) and is there any other way to complete it?
+      - When a fallback stores the NFT for later withdrawal, can it be withdrawn to a different address than the one that failed?
+      - Is the same party able to make the transfer revert only when settlement is unfavourable to them (e.g. a rental stop that pays them less)?
+    invariant: >
+      No single counterparty can prevent settlement of a sale, auction, rental or option by refusing to receive
+      the NFT; refused deliveries become claimable and other parties are still paid.
+    false_positive_guards:
+      - The recipient is msg.sender of the settling call (they cannot grief themselves meaningfully) and nothing else depends on it.
+      - The NFT is credited to an internal claimable mapping and pulled later, with a choosable destination.
+      - ERC721 transferFrom (no hook) is used for the push and the recipient was validated at bid/offer time.
+    exploit_scenario: >
+      An auction house settles each auction by safeTransferFrom of the NFT to the highest bidder and only then
+      creates the next auction. A bidder bids from a contract whose onERC721Received reverts; settlement always
+      reverts, the bid funds and NFT are stuck, and no further auctions can start.
+    poc_recipe:
+      - Deploy a bidder/renter contract whose onERC721Received (or onERC1155Received) reverts.
+      - Drive the protocol to the settlement step with that contract as the receiving counterparty.
+      - Call settle/end/stop and assert it reverts; assert the NFT and the counterparty funds remain stuck and dependent flows (next auction) cannot proceed.
+    fix: >
+      Use pull-based delivery (record the claim and let the recipient withdraw to an address of their choosing),
+      or deliver ERC721 with transferFrom, and never make paying the other party depend on the NFT push succeeding.
+    protocol_types: [marketplace, auction, nft-rental, options, nft-lending]
+    examples:
+      - "pashov:team/md/apDAO-security-review_2024-10-03.md:0:1:C-02"
+      - "x23:x23:939:17:nft-fund-lock-in-the-contract"
+      - "code4rena:2024-01-renft-findings:0:20:M-14"
+      - "sherlock:2022-11-bullvbear-judging:0:5:M-2"
+
+  - id: NFT-02
+    name: NFT minted or sent with an unsafe path to a user-chosen address that cannot handle ERC721
+    severity: medium
+    root_cause: >
+      The protocol mints a position/receipt NFT with _mint or returns a deposited NFT with transferFrom to an
+      address supplied by the user (or to msg.sender, which may be a contract). If that address is a contract
+      without ERC721 support, the token is irrecoverably stuck, and with it the position or collateral it represents.
+      Contracts that rely on the receiver callback for bookkeeping are also never notified.
+    preconditions:
+      - The recipient is caller-chosen or can be a contract (smart wallet, vault, multisig, strategy).
+      - The NFT represents value (collateral, position, stake, membership) rather than a cosmetic badge.
+    code_signals:
+      - "_mint(to, tokenId) / mintCountTo(to, n) where to is a parameter"
+      - "IERC721(c).transferFrom(address(this), sendCollateralTo, id) with sendCollateralTo user-supplied"
+      - "position NFTs minted with _mint while other paths use safeTransferFrom"
+      - "unstake(_to) / withdraw(_to) returning NFTs with transferFrom"
+    questions:
+      - For every mint or outbound NFT transfer, who chooses the recipient and can it be a contract?
+      - Does the token represent something whose loss is material (collateral, LP position, stake receipt)?
+      - Is the unsafe variant chosen deliberately to avoid callback reentrancy or griefing (see NFT-01), and is that trade-off documented?
+      - Do other contracts in scope rely on onERC721Received being called when they receive these tokens?
+    invariant: >
+      A value-bearing NFT is only delivered to an address that can hold and move it, or the recipient explicitly
+      accepted the risk.
+    false_positive_guards:
+      - The recipient is always msg.sender and only EOAs can call (and EIP-7702 is not relevant to the asset's value).
+      - _safeMint is avoided on purpose to prevent griefing in a multi-party settlement (then judge as NFT-01 instead).
+      - The token is non-transferable/cosmetic and its loss has no economic effect.
+    exploit_scenario: >
+      A user closes a loan and passes their Safe as sendCollateralTo. The facilitator uses transferFrom and the
+      Safe module cannot transfer ERC721s out, so the collateral NFT is frozen forever.
+    poc_recipe:
+      - Deploy a plain contract with no ERC721 handling as the recipient.
+      - Call the mint/withdraw path with that contract as recipient.
+      - Assert ownerOf(id) is the contract and that no path exists to move the token out.
+    fix: >
+      Use _safeMint/safeTransferFrom for user-supplied recipients (with a reentrancy guard and CEI), or document
+      and restrict recipients to msg.sender.
+    protocol_types: [nft-staking, nft-lending, options, launchpad, any]
+    examples:
+      - "sherlock:2022-11-frankendao-judging:0:6:M-3"
+      - "sherlock:2022-11-frankendao-judging:0:4:M-1"
+      - "code4rena:2022-08-foundation-findings:0:6:M-07"
+      - "code4rena:2022-06-putty-findings:0:13:M-10"
+      - "pashov:solo/md/Metalabel-security-review.md:0:3:M-04"
+      - "code4rena:2022-04-backed-findings:0:5:M-03"
+      - "x23:x23:338:0:TOB-OPYN-PP-001"
+
+  - id: NFT-03
+    name: Protocol contract cannot receive NFTs via safe transfers or has no path to move them out
+    severity: high
+    root_cause: >
+      A contract that is meant to custody NFTs either does not implement onERC721Received/onERC1155Received
+      (so every safeTransferFrom/_safeMint into it reverts and the core flow is dead), or it can receive NFTs
+      (e.g. via ERC721Holder) but has no function that ever transfers or approves them, so tokens recovered
+      or routed to it are locked forever.
+    preconditions:
+      - A flow transfers NFTs into a protocol contract with a safe variant, or routes NFTs to a contract as a sink.
+      - The receiving contract lacks the receiver hook, or lacks any outbound transfer/approve/execute function.
+    code_signals:
+      - "positionManager.safeTransferFrom(msg.sender, address(this), id) in a contract without onERC721Received"
+      - "stake() with safeTransferFrom in a contract that does not inherit ERC721Holder/ERC1155Holder"
+      - "recoverERC721(...) sending tokens to another core contract instead of msg.sender"
+      - "contract inherits ERC721Holder but contains no transferFrom/safeTransferFrom/approve on IERC721"
+    questions:
+      - For every contract that receives NFTs, does it implement the correct receiver hook(s) for each standard it may receive (721 and 1155, single and batch)?
+      - For every contract that holds NFTs, which function moves them out, and is it reachable in every state?
+      - Do recovery/sweep functions send NFTs to a contract that can actually use them?
+    invariant: >
+      Every NFT the protocol accepts into custody can be received through the intended path and later returned
+      or moved by some authorised function.
+    false_positive_guards:
+      - The hook is inherited through a base contract (ERC721Holder, ERC1155Holder, or an explicit override in a parent).
+      - Tokens are moved by another contract holding operator approval set at deployment.
+    exploit_scenario: >
+      A Uniswap V3 staking contract pulls positions with positionManager.safeTransferFrom but never implements
+      onERC721Received, so every stake() reverts and the staking product cannot be used.
+    poc_recipe:
+      - Deploy the custody contract and mint an NFT to a user.
+      - Call the deposit/stake path that uses safeTransferFrom; assert it reverts with the receiver error.
+      - For sink contracts, route an NFT in and assert no function can transfer or approve it out.
+    fix: >
+      Implement the receiver hooks (ERC721Holder/ERC1155Holder or explicit functions returning the selector)
+      and ensure every NFT-holding contract has an authorised outbound path; send recovered NFTs to a caller-specified
+      address.
+    protocol_types: [nft-staking, amm-lp, vault, any]
+    examples:
+      - "pashov:team/md/Dyad-security-review.md:0:6:H-05"
+      - "x23:x23:657:9:c05-denial-of-service-erc721holder-missing"
+      - "x23:x23:803:1:tengo-2-tgkmaincontract-cannot-receive-nfts-via-safe-transfers"
+      - "code4rena:2023-08-dopex-findings:0:3:H-04"
+
+  - id: NFT-04
+    name: Receiver hook used as an accounting entry point without authenticating the caller or its arguments
+    severity: high
+    root_cause: >
+      onERC721Received/onERC1155Received (or a hook-shaped function like safeTransferFrom on a fake NFT used
+      for settlement) records deposits, creates liens or pays debt based on its arguments. The hook is externally
+      callable by anyone, does not check that msg.sender is the expected collection, confuses the operator and
+      from arguments, or also fires when the protocol itself buys an NFT through a marketplace, so arbitrary
+      tokenIds get registered, deposits are credited to the wrong address, or one NFT is tied to two records.
+    preconditions:
+      - State changes inside a receiver hook or a hook-like callback.
+      - Weak or missing validation of msg.sender, operator/from, tokenId or decoded data.
+    code_signals:
+      - "function onERC721Received(address, address, uint256 tokenId, bytes calldata) { _addPositionId(tokenId); }"
+      - "onERC721Received(address from, address, uint256 id, bytes data) (operator and from swapped)"
+      - "abi.decode(data, (uint256, uint256)) in the hook to create a loan/lien"
+      - "push-based deposit through the hook while the contract also buys NFTs from marketplaces"
+      - "public safeTransferFrom on a settlement helper that decodes a payment token from identifier"
+    questions:
+      - Does the hook verify msg.sender is the expected NFT contract, and that the contract actually holds tokenId afterwards?
+      - Is the depositor taken from the from argument (the previous owner), not operator, so approved operators deposit on behalf of the owner correctly?
+      - Can the hook fire during the protocol's own purchases/transfers and double-register the same NFT?
+      - Can a direct external call to the hook (no transfer) poison storage, bloat arrays or block legitimate deposits?
+    invariant: >
+      A deposit is credited exactly once, to the token's previous owner, and only when the protocol actually
+      received that token from the expected collection.
+    false_positive_guards:
+      - The hook only returns the selector; all accounting happens in an explicit deposit function that pulls the token.
+      - msg.sender is checked against an allowlist and ownerOf(tokenId) == address(this) is asserted.
+    exploit_scenario: >
+      An agent contract adds any tokenId passed to onERC721Received to its tracked positions. An attacker calls
+      the hook directly with the ids the agent will later deposit, so depositPosition reverts with 'already tracked',
+      and keeps adding ids until loops over the array run out of gas.
+    poc_recipe:
+      - Call onERC721Received directly from an attacker EOA/contract with arbitrary tokenIds, or transfer via an approved operator.
+      - Assert state (tracked ids, credited depositor) reflects the forged call or the wrong address.
+      - Show the legitimate deposit or withdrawal now reverts or credits the wrong party.
+    fix: >
+      Authenticate msg.sender as the expected collection, verify ownership after the transfer, use the from
+      argument for the depositor, ignore hooks during internal purchase flows (flag), and prefer explicit pull-based
+      deposit functions.
+    protocol_types: [nft-lending, amm-lp, vault, marketplace]
+    examples:
+      - "pashov:team/md/Omo-security-review_2025-01-25.md:0:6:C-07"
+      - "code4rena:2022-12-backed-findings:0:2:H-03"
+      - "code4rena:2023-05-particle-findings:0:5:H-06"
+      - "code4rena:2024-06-krystal-defi-findings:0:3:M-04"
+      - "code4rena:2023-01-astaria-findings:0:2:H-03"
+
+  - id: NFT-05
+    name: Custom ERC721/ERC1155 transfer logic diverges between paths or from the standard
+    severity: high
+    root_cause: >
+      A token overrides one transfer entry point (transferFrom) to add access lists, soulbound checks or hooks,
+      but the inherited safeTransferFrom overloads call _safeTransfer/_transfer directly and skip them; or a custom
+      implementation omits the receiver check in safeTransferFrom, ignores approved operators, gates on ERC165
+      of the receiver, or treats mint/burn as ordinary transfers in _update so restrictions block them. Restrictions
+      are bypassable, or legitimate integrations break.
+    preconditions:
+      - The token contract customises transfer behaviour (restrictions, soulbound, hooks, L2 hub) instead of a single _update/_beforeTokenTransfer chokepoint.
+    code_signals:
+      - "override transferFrom with access checks but not safeTransferFrom(…) / safeTransferFrom(…, data)"
+      - "_update(to, tokenId, auth) requiring !soulbound without distinguishing from == 0 (mint) or to == 0 (burn)"
+      - "safeTransferFrom that drops data or never calls onERC721Received"
+      - "require(IERC165(to).supportsInterface(type(IERC721Receiver).interfaceId)) before the hook"
+      - "transferFrom requiring msg.sender == owner (approvals ignored)"
+      - "setApprovalForAll not overridden while approve is restricted"
+    questions:
+      - List every external path that changes ownership (transferFrom, both safeTransferFrom overloads, batch, burn, mint, bridge/admin moves); does each pass through the same restriction?
+      - Does the restriction distinguish mint (from == 0) and burn (to == 0) from transfers?
+      - Does safeTransferFrom call the receiver hook for contracts without requiring ERC165 support, as EIP-721 specifies?
+      - Are approved operators and getApproved honoured as the standard requires, or deliberately restricted on every path (including setApprovalForAll)?
+    invariant: >
+      Every ownership change goes through one policy check, and the token behaves as EIP-721/1155 specify for
+      approvals and receiver checks.
+    false_positive_guards:
+      - The restriction is in _update/_beforeTokenTransfer, which every path calls.
+      - The deviation is documented and the token is never meant to be used with external marketplaces or integrations.
+    exploit_scenario: >
+      An allowlisted ERC721 overrides transferFrom with an access check. A non-allowlisted holder calls safeTransferFrom,
+      which routes to _safeTransfer and moves the token without any check.
+    poc_recipe:
+      - Configure the restriction (blocklist sender, mark token soulbound, etc.).
+      - Call each transfer overload in turn and record which succeed.
+      - Assert a restricted transfer succeeds via one path, or that a legitimate mint/burn/approved transfer reverts.
+    fix: >
+      Enforce policy in the single internal hook every path uses (_update in OZ v5, _beforeTokenTransfer in v4),
+      handle mint and burn explicitly, and follow EIP-721 receiver and approval semantics.
+    protocol_types: [nft, soulbound, permissioned-token]
+    examples:
+      - "x23:x23:1646:2:erc721f-transfer-access-list-can-be-bypassed"
+      - "pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:2:H-03"
+      - "code4rena:2022-10-holograph-findings:0:22:M-15"
+      - "code4rena:2021-06-realitycards-findings:0:15:M-12"
+      - "code4rena:2021-06-realitycards-findings:0:14:M-11"
+      - "code4rena:2022-11-paraspace-findings:0:12:M-03"
+      - "x23:x23:2657:20:soulboundnft-implementation-errors-in-transfer-hooks-and-import"
+      - "x23:x23:2556:2:l-02-blacklist-setapprovalforall-whitelist-setapprovalforall-missing-override"
+
+  - id: NFT-06
+    name: Per-token side state not cleared when the token leaves, so it applies when the token returns or to the next owner
+    severity: high
+    root_cause: >
+      State keyed by tokenId (single-token approvals, timelocks, lock owner/locker address, listing status,
+      withdrawal requests, clearing-house data, liquidation flags) is written when the token enters a flow but
+      not deleted on every exit path (transfer out, liquidation, sale, cancel, withdraw). When the same tokenId
+      comes back (re-deposit, buy-back) or is handled again, the stale record grants rights to an old delegate,
+      blocks the new owner, or makes an old listing/request executable again.
+    preconditions:
+      - Mappings keyed by tokenId (or collection+tokenId) persist across the token's lifecycle.
+      - At least one exit path skips the delete that another path performs.
+    code_signals:
+      - "nftApprovals[key] = true with no reset on transfer"
+      - "timelock/lock struct deleted in unlock() but not in transferERC721()"
+      - "tokenData.owner = 0; supplyMode = 0; (lockerAddr left set)"
+      - "delete on a memory copy of a storage array (request not removed)"
+      - "listing validity checked by 'contract holds the NFT' instead of a status flag"
+      - "clearingHouse[collateralId] created once and reused across loans"
+    questions:
+      - For each tokenId-keyed mapping, which exit paths delete it, and is any exit path missing the delete?
+      - If the same tokenId is deposited again later, which stale values will the new flow read?
+      - Is an order/listing/request marked completed explicitly, or inferred from current custody (which another listing can satisfy)?
+      - Are deletes performed on storage (not on a memory copy)?
+    invariant: >
+      When a token leaves a flow by any path, all per-token rights and records created for it are cleared;
+      a token re-entering the flow starts from a clean state.
+    false_positive_guards:
+      - The record is keyed by a unique nonce/loan id that is never reused, not by tokenId.
+      - The record is overwritten unconditionally on every new entry before it is read.
+    exploit_scenario: >
+      A vault owner approves a delegate to move one NFT out; the delegate transfers it. Later the owner buys the
+      same NFT back and deposits it. The approval was never cleared, so the old delegate transfers it out again.
+    poc_recipe:
+      - Enter the token into the flow (approve, lock, list, request) and exit by the path that lacks cleanup.
+      - Bring the same tokenId back (re-deposit or buy back) or act on the stale record.
+      - Assert the stale approval/lock/listing is honoured (theft, permanent lock, or re-execution).
+    fix: >
+      Delete every tokenId-keyed record on every exit path (centralise in one internal function), track lifecycle
+      status explicitly, and key records by unique ids rather than tokenId where re-entry is possible.
+    protocol_types: [vault, nft-lending, marketplace, nft-staking]
+    examples:
+      - "code4rena:2021-05-visorfinance-findings:0:1:H-02"
+      - "code4rena:2021-05-visorfinance-findings:0:2:H-03"
+      - "code4rena:2021-05-visorfinance-findings:0:0:H-01"
+      - "code4rena:2024-07-benddao-findings:0:2:H-03"
+      - "pashov:team/md/Nume-security-review.md:0:3:H-02"
+      - "x23:x23:1446:17:completed-listings-can-be-re-entered"
+      - "code4rena:2023-01-astaria-findings:0:8:H-09"
+      - "sherlock:2024-08-flayer-judging:0:21:H-22"
+      - "defihacklabs:20230718:BNO"
+    incidents:
+      - uid: "defihacklabs:20230718:BNO"
+        note: >-
+          A staking pool's emergencyWithdraw returned the pledged tokens but left the NFT stake record intact,
+          so a stake-NFT/pledge/emergencyWithdraw/unstake loop withdrew repeatedly (~$505K).
+
+  - id: NFT-07
+    name: Encumbered NFT stays transferable or retractable, separating the obligation from the holder
+    severity: high
+    root_cause: >
+      An NFT that is locked, staked, counted as validator weight, carrying stake-at-risk, or backing a tier
+      is only flagged in a mapping instead of being escrowed or made non-transferable. The owner can transfer
+      or sell it while the protocol still treats it as encumbered (rewards keep accruing for the old owner,
+      penalties cannot be recorded, the buyer inherits a lock they cannot clear), or the original owner keeps
+      a retract right that defeats a sale. Invariants that hold on fungible-token paths (one tier per user,
+      full-liquidity transfers) are not enforced on the NFT transfer path.
+    preconditions:
+      - Encumbrance is tracked by tokenId while the token remains in the user's wallet, or a retract/clawback function exists.
+      - Transfer hooks do not check or update the encumbrance.
+    code_signals:
+      - "tokenLockedBy[id] = staker without transferring the NFT to the staking contract"
+      - "stakeAtRisk[tokenId] > 0 with no transfer restriction in _beforeTokenTransfer"
+      - "retractLocked(tokenId) callable by the original owner after transfer"
+      - "single-tier invariant enforced in ERC20 transfer path but not in ERC721/1155 transfer path"
+      - "ERC1155 position transfer checks one packed slot but not the other"
+    questions:
+      - For each lock/stake/at-risk state, is the NFT escrowed or are transfers blocked while it is active?
+      - After a transfer of an encumbered token, who receives rewards, who suffers penalties, and can the new owner ever clear the lock?
+      - Is there any function letting a previous owner reclaim the token after it has been sold?
+      - Are invariants enforced on the fungible path also enforced in the NFT's transfer hook?
+    invariant: >
+      While a token carries an obligation or a protocol-recognised lock, it cannot change hands, or the obligation
+      and benefit move with it consistently.
+    false_positive_guards:
+      - The NFT is held by the protocol for the duration of the lock.
+      - The transfer hook settles or carries over all per-token obligations atomically.
+    exploit_scenario: >
+      A validator "locks" license NFTs, which only sets tokenLockedBy. The owner sells the licenses; the old stake
+      keeps accruing rewards while the buyer cannot restake them because tokenLockedBy is still set.
+    poc_recipe:
+      - Lock/stake the NFT (or create stake-at-risk) and record protocol state.
+      - Transfer it to a second account via transferFrom/safeTransferFrom.
+      - Assert the original owner still accrues benefit or escapes a penalty, or the new owner is blocked, or the old owner retracts the token.
+    fix: >
+      Escrow encumbered NFTs or block transfers in the transfer hook while encumbered; remove retract rights
+      once a token can be traded; enforce cross-standard invariants in the NFT transfer path.
+    protocol_types: [nft-staking, validator, gaming, tiered-membership]
+    examples:
+      - "x23:x23:1687:9:locked-in-licenses-can-be-transferred"
+      - "code4rena:2024-02-ai-arena-findings:0:13:M-06"
+      - "pashov:solo/md/LizardStarking-security-review.md:0:7:M-04"
+      - "x23:x23:1225:11:duplicate-nft-holding-in-different-tiers"
+      - "code4rena:2023-11-panoptic-findings:0:1:H-02"
+
+  - id: NFT-08
+    name: Owner- or tier-level aggregates not kept in sync with per-token changes on transfer, burn or partial update
+    severity: high
+    root_cause: >
+      Besides per-token values, the protocol keeps aggregates keyed by owner or tier (address share totals, tier
+      balances, delegation checkpoints, stake ages, reward balances per tokenId) and updates them in transfer hooks.
+      A path that changes the per-token value outside the hook (partial redeem, slashing, liquidation, burn), a
+      hook that updates aggregates for zero-amount ERC1155 entries, or an underflowing decrement desynchronises
+      the two, inflating someone's claim or bricking transfers.
+    preconditions:
+      - Aggregates per owner/tier are derived from per-token values and maintained incrementally.
+      - Some path modifies per-token values, or calls the hook with amounts, in a way the aggregate update does not mirror.
+    code_signals:
+      - "addressShares[owner] adjusted in _beforeTokenTransfer but not when stakeShares[id] is reduced elsewhere"
+      - "removeDelegation underflowing when nCheckpoints == 0 (transfer reverts)"
+      - "tierBalanceOf[tier][to] += 1 for each id in a batch regardless of amounts[i]"
+      - "_age[account][id] -= ... possibly negative on transfer"
+      - "rewards owed to tokenId when ownerOf(tokenId) == address(0) (burned)"
+      - "liquidation not calling back into the NFT position/rewards contract"
+    questions:
+      - Which aggregates are keyed by owner or tier, and which code paths change the underlying per-token value without updating them?
+      - In batch ERC1155 hooks, are zero amounts and repeated ids handled exactly like the balance change they represent?
+      - Can any decrement underflow (or go negative) for a token that was minted before the aggregate existed, or transferred twice?
+      - What happens to per-token accruals when the token is burned or the position is liquidated?
+    invariant: >
+      For every owner and tier, the aggregate equals the sum of the per-token values it summarises, after every
+      mint, transfer, burn, partial redemption and liquidation.
+    false_positive_guards:
+      - Aggregates are computed on read from per-token data rather than cached.
+      - Every per-token mutation is routed through one function that updates both.
+    exploit_scenario: >
+      A royalty-share ERC1155 increments a holder's per-tier balance for every id in a batch transfer even when
+      the amount is zero. An account with no tokens batch-transfers 100 zero-amount entries to a fresh address,
+      whose tier balance becomes 100 while tier supply is 1, and claims 100x its pro-rata royalty deposit.
+    poc_recipe:
+      - Record owner/tier aggregates and per-token values.
+      - Execute the desynchronising path (zero-amount batch transfer, partial slash then transfer, burn, liquidation).
+      - Assert the aggregate no longer equals the sum of per-token values and that claims or transfers use the wrong figure.
+    fix: >
+      Update aggregates in the same internal function that mutates per-token values, skip zero amounts, guard
+      decrements, and settle or redirect accruals when a token is burned or liquidated.
+    protocol_types: [nft-staking, royalties, governance-nft, nft-lending]
+    examples:
+      - "code4rena:2022-01-sherlock-findings:0:2:M-02"
+      - "code4rena:2022-07-golom-findings:0:27:M-17"
+      - "x23:x23:2736:15:inadequate-handling-of-nft-transfers-and-restaking-in-xpowerppt-impacts-reward-accumulation"
+      - "sherlock:2024-06-new-scope-judging:0:7:H-8"
+      - "code4rena:2022-07-golom-findings:0:23:M-13"
+      - "code4rena:2022-03-biconomy-findings:0:3:H-04"
+      - "defihacklabs:20260623:RoyalRoyalties"
+    incidents:
+      - uid: "defihacklabs:20260623:RoyalRoyalties"
+        note: >-
+          The ERC1155 updated per-tier holder balances for every batch item even when the amount was zero, so
+          zero-amount batch transfers inflated a receiver's tier balance and its pro-rata royalty claim (~$261K).
+
+  - id: NFT-09
+    name: Mint gating broken (uninitialised phase/config, unauthorised voucher signer, unbounded quantity, extra minters)
+    severity: high
+    root_cause: >
+      Mint eligibility depends on configuration that defaults to permissive values (bundle/phase id 0 with zero
+      timestamps and caps), on a voucher whose signer is only compared to a field inside the voucher, on an
+      allowlist proof that does not bind the quantity, on a mint function with no access control, or on per-type
+      caps enforced only in one of several minter contracts. Anyone can mint early, mint the whole supply, or
+      mint unlimited types.
+    preconditions:
+      - A mint path checks eligibility using data that can be default/uninitialised or caller-chosen.
+      - Or several contracts/roles can mint the same collection and only one enforces caps.
+    code_signals:
+      - "if (cfg[id].publicMintTime > block.timestamp) revert (id never validated as initialised)"
+      - "require(signer == voucher.creator) without checking creator is an authorised signer"
+      - "MerkleProof.verify(proof, root, keccak256(abi.encodePacked(msg.sender))) with amount passed separately"
+      - "external mint(address[] to, uint256[] amounts) with no onlyRole"
+      - "primaryMinter || secondaryMinter where only one enforces plotsAvailablePerSize"
+      - "teamMint/ownerMint without cap"
+    questions:
+      - For each mint path, which config struct gates it, and what happens if the id passed refers to an uninitialised entry?
+      - Does the signature/proof bind the recipient, quantity, price, phase and chain, and is the signer checked against an on-chain allowlist?
+      - Which addresses or contracts can call the underlying mint, and does each enforce every per-type and global cap?
+      - Is the owner/team allocation bounded on-chain?
+    invariant: >
+      Only authorised parties can mint, only during the intended phase, and never more than their allocation
+      or the per-type and global caps.
+    false_positive_guards:
+      - Config ids start at 1 and the gate reverts for unset entries.
+      - Caps are enforced in the token's internal _mint so every minter is bound.
+    exploit_scenario: >
+      An allowlist mint verifies a Merkle proof of msg.sender but takes the number to mint as a free argument.
+      An allowlisted address mints 400 tokens in one call, draining the collection.
+    poc_recipe:
+      - Call the mint path with an uninitialised config id, a self-signed voucher, or an inflated quantity alongside a valid proof.
+      - Alternatively, mint through the secondary minter past the per-type cap.
+      - Assert tokens are minted beyond the allocation or before the phase opened.
+    fix: >
+      Validate config existence, bind quantity and recipient in signed/merkle data, check signers against an
+      allowlist, restrict mint to authorised minters, and enforce caps in the token's internal mint.
+    protocol_types: [nft-mint, launchpad, gaming]
+    examples:
+      - "pashov:solo/md/BearCave-security-review.md:0:2:C-03"
+      - "x23:x23:823:0:anyone-can-mint-nft"
+      - "code4rena:2022-12-forgotten-runiverse-findings:0:4:M-05"
+      - "code4rena:2022-05-runes-findings:0:5:M-06"
+      - "x23:x23:2944:0:h-01-kycsoulbound-mintsbt-unrestricted-kyc-sbt-minting"
+      - "x23:x23:1088:11:user-can-get-more-than-whitelisted-allocations"
+      - "defihacklabs:20220902:Bad Guys by RPF"
+      - "defihacklabs:20230514:landNFT"
+    incidents:
+      - uid: "defihacklabs:20220902:Bad Guys by RPF"
+        note: >-
+          The allowlist mint verified the caller's Merkle proof but did not bind or cap the requested quantity,
+          so one allowlisted address minted 400 NFTs.
+      - uid: "defihacklabs:20230514:landNFT"
+        note: >-
+          A miner contract exposed mint(to[], amounts[]) without access control, letting anyone mint 200 land NFTs
+          that were sold for ~$150K.
+
+  - id: NFT-10
+    name: Supply cap or tokenId counter off by one, decremented, or read before increment
+    severity: high
+    root_cause: >
+      The next tokenId and the supply cap are derived from counters that are compared with the wrong operator
+      (>= instead of >), decremented by burn/redeem while also used to derive the next id, read before being incremented,
+      or configured inconsistently (sum of per-category supply below max supply). Mints collide with existing
+      ids and revert, the last token can never be minted, or a sale can never complete, locking proceeds tied
+      to completion.
+    preconditions:
+      - Token ids are derived from a counter (nextId, amountMinted, totalSupply) rather than an independent monotonic id.
+    code_signals:
+      - "if (nextId + amount >= MAX_SUPPLY) revert"
+      - "amountMinted-- in redeem/burn while mint uses currentAmount + i as id"
+      - "tokenId = _tokenIdCounter.current(); _safeMint(to, tokenId); _tokenIdCounter.increment(); in an order that can repeat ids"
+      - "totalSupply() used as next id in ERC721Enumerable with burns"
+      - "sum(categories[i].supply) not checked against maxMintSupply"
+    questions:
+      - Can the last id (MAX_SUPPLY - 1 or MAX_SUPPLY, per the convention) actually be minted?
+      - Does any burn/redeem path change the counter used to allocate the next id?
+      - Are ids derived from totalSupply in a contract that supports burning?
+      - Do configuration sums (category supplies, phases) let the mint reach its completion condition?
+    invariant: >
+      Every id in [first, MAX_SUPPLY] is mintable exactly once, and burns never cause a future mint to reuse
+      or collide with an existing id.
+    false_positive_guards:
+      - A separate monotonic counter allocates ids and is never decremented.
+      - Burned ids are intentionally reusable and the mint checks existence before minting.
+    exploit_scenario: >
+      A collection decrements amountMinted on redemption while mint uses amountMinted + i as the next id. After
+      one redemption during the sale, the next mint tries to mint an existing id and every subsequent sale reverts.
+    poc_recipe:
+      - Mint up to the boundary (MAX_SUPPLY - 1) and attempt the final mint; or burn/redeem mid-sale.
+      - Attempt the next mint.
+      - Assert the final mint reverts, or the mint collides/reverts after the burn.
+    fix: >
+      Use a monotonic id counter independent of burns, compare with > MAX_SUPPLY, increment before reading
+      if ids start at 1, and validate configuration sums at initialisation.
+    protocol_types: [nft-mint, launchpad]
+    examples:
+      - "pashov:solo/md/MuseumOfMahomes-security-review.md:0:0:H-01"
+      - "pashov:team/md/Pupniks-security-review.md:0:0:H-01"
+      - "x23:x23:499:4:nft-ids-collision-is-possible"
+      - "pashov:solo/md/BatonLaunchpad-security-review.md:0:1:H-01"
+      - "x23:x23:3219:4:insufficient-supply-check"
+
+  - id: NFT-11
+    name: Wrong tokenId used (single slot overwritten, zero after delete, unaligned paired ids, id 0 or max as sentinel)
+    severity: high
+    root_cause: >
+      The code identifies the NFT it must return or burn through storage that does not uniquely or durably hold
+      the id: one tokenId slot per (user, collection) that a second deposit overwrites, a struct deleted before
+      its tokenId is read (so tokenId 0 is used), a paired receipt token minted with a sequential id but later burned
+      using the original NFT's id, a tokenId 0 (or type(uint256).max) treated as "none", or an association slot
+      that overwrites an existing one. The wrong NFT moves, or the user's NFT is stuck forever.
+    preconditions:
+      - Escrowed or paired NFTs are tracked through ids stored in mutable or shared storage.
+    code_signals:
+      - "mapping(address => mapping(address => Lock)) with Lock.tokenId (one id per user per collection)"
+      - "delete locks[user]; nft.transferFrom(address(this), user, locks[user].tokenId)"
+      - "sbt.burn(nftTokenId) where sbt ids are sequential"
+      - "if (tokenId == 0) / tokenId == type(uint256).max used as not-set marker"
+      - "add() writing into an ORDERED/PRIMARY slot without checking it is empty"
+    questions:
+      - For each escrowed NFT, where is its id stored, can a second deposit overwrite it, and is it read before any delete?
+      - Are paired tokens (receipts, SBTs, wrappers) linked by a stored mapping rather than assuming identical ids?
+      - Does any logic treat tokenId 0 (or max) as empty, and do supported collections mint that id?
+      - When a slot is overwritten, is the previously referenced NFT returned or reverted?
+    invariant: >
+      Every escrowed or paired NFT is tracked by its exact id until it is returned, and an operation on token
+      X never moves or burns token Y.
+    false_positive_guards:
+      - Deposits are keyed per tokenId (or the function reverts if the slot is occupied).
+      - The collection is known to start at id 1 and the sentinel is safe for it.
+    exploit_scenario: >
+      A cashback lock stores one tokenId per user and NFT contract. A user with a zero-amount lock deposits a
+      second NFT; the stored id is overwritten and the first NFT can no longer be released.
+    poc_recipe:
+      - Deposit NFT A, then NFT B into the same slot (or release a lock that deletes before reading).
+      - Call the release/unstake path.
+      - Assert NFT A is unrecoverable, tokenId 0 is moved instead, or the paired burn reverts.
+    fix: >
+      Key escrow records by tokenId, read ids into locals before deleting, store explicit links between paired
+      tokens, reject occupied slots, and use explicit existence flags instead of id sentinels.
+    protocol_types: [nft-staking, liquid-staking, identity, any]
+    examples:
+      - "x23:x23:2892:7:m-01-potential-nft-lock-loss"
+      - "x23:x23:2084:11:liquidstakingmain-releasecashbacklock-logic-error-loses-nft-and-xnastr"
+      - "x23:x23:1424:6:mismatch-between-staked-nft-token-ids-and-minted-sbt-token-ids-blocks-unstaking"
+      - "code4rena:2023-01-canto-identity-findings:0:1:M-01"
+      - "x23:x23:2709:11:hnkl-14-incomplete-support-for-nft-collections-where-tokenid-can-be-0"
+      - "x23:x23:1863:30:pr37-tokenid-max-collision-prevents-transfers"
+
+  - id: NFT-12
+    name: Caller controls the attributes, type or configuration of a minted or rerolled token
+    severity: high
+    root_cause: >
+      Mint, redeem or reroll functions accept the token's type, rarity, DNA or configuration as arguments without
+      binding them to a signature, pass, or the token's existing properties; or a creator can reconfigure a
+      tokenId's parameters after others have relied on them. Users pick rare/premium properties, bypass per-type
+      limits, or the creator changes economics under existing holders.
+    preconditions:
+      - Token properties are derived deterministically from caller-supplied inputs, or remain mutable after the token or its market is live.
+    code_signals:
+      - "redeemMintPass(passIds, fighterTypes[], dna[], ...) with values taken as given"
+      - "reRoll(tokenId, fighterType) where fighterType is not read from the token"
+      - "spawn(tokenId, ..., curve, params) callable while projectId is empty"
+      - "updateSettings/setArt callable by the artist after mints started"
+    questions:
+      - Which inputs determine a minted token's attributes, and are they bound to a signature, a pass, or on-chain randomness?
+      - Does reroll/upgrade read the token's type from storage, or trust the caller-supplied one (and the per-type limits)?
+      - Can the creator or owner change token parameters (price curve, royalties, art, supply) after holders entered?
+    invariant: >
+      Token properties are assigned by the protocol (or an authorised signer) and cannot be chosen by the
+      beneficiary or changed after holders rely on them.
+    false_positive_guards:
+      - Attributes are cosmetic with no rarity premium.
+      - Inputs are signed by a backend over (recipient, passId, attributes) and the signature is single-use.
+    exploit_scenario: >
+      A redeem function lets players supply fighterType and dna; players copy dna values that previously produced
+      rare traits and request the rare type, minting rare fighters at will.
+    poc_recipe:
+      - Call the mint/redeem/reroll path with chosen attributes (or the wrong type to reach another limit).
+      - Read back the token's properties.
+      - Assert the chosen rare properties were assigned or per-type limits were bypassed.
+    fix: >
+      Bind attributes to signed data or verifiable randomness, read type from the token on reroll, and freeze
+      token configuration once minted or traded.
+    protocol_types: [gaming, nft-mint, creator-platform]
+    examples:
+      - "code4rena:2024-02-ai-arena-findings:0:2:H-03"
+      - "code4rena:2024-02-ai-arena-findings:0:3:H-04"
+      - "pashov:team/md/Catalyst-security-review.md:0:0:C-01"
+      - "code4rena:2024-08-phi-findings:0:6:H-07"
+
+  - id: NFT-13
+    name: Royalty amount computed, sourced or transferred incorrectly
+    severity: high
+    root_cause: >
+      The marketplace or token computes royalties from the wrong inputs or storage: per-unit royalty deducted
+      for quantity but only one unit transferred (remainder left drainable), price multiplied by an arbitrary
+      amount, strict equality between rounded per-recipient shares and the total, royaltyInfo inherited from
+      OZ ERC2981 while the configuration lives in custom variables (always zero), bps above 100%, narrow integer
+      types, fixed payee lists that skip royalties or the seller. Creators are underpaid, buyers overpay, purchases
+      revert, or leftovers are stolen.
+    preconditions:
+      - The protocol computes and/or pays royalties on primary or secondary sales.
+    code_signals:
+      - "netRoyalty += royaltyAmount * amounts[i]; WETH.transfer(receiver, royaltyAmount)"
+      - "require(totalPaid == purchaseCost) after per-recipient bps division"
+      - "contract is ERC2981 but stores royaltiesBps/royaltiesAddress in its own config and never calls _setDefaultRoyalty"
+      - "royaltiesBps not bounded by ROYALTIES_BASIS"
+      - "uint32 salePrice / casting of royalty percentage"
+      - "purchaseFixedPrice splitting to a preset payees[] without calling royalty functions"
+    questions:
+      - Does royaltyInfo read the same storage the admin configures, and what does it return for a fresh collection?
+      - For ERC1155 or bundled sales, is the royalty computed and transferred per unit consistently, with no residue?
+      - Can rounding make a strict equality fail and revert the purchase?
+      - Is the royalty bounded (<= sale price, <= configured max) and are integer widths sufficient for real prices?
+      - Do the seller, creator and protocol each receive their share on every sale path (fixed price, auction, offer)?
+    invariant: >
+      For every sale, royalty paid equals royaltyInfo(tokenId, salePrice) (capped as documented), seller proceeds
+      equal price minus royalty and fees, and nothing is left in the contract.
+    false_positive_guards:
+      - The protocol documents that royalties are optional and does not claim ERC2981 enforcement.
+      - Residual rounding dust is swept to a trusted fee recipient by design.
+    exploit_scenario: >
+      An NFT AMM selling ERC1155 deducts royaltyAmount * quantity from the buyer but transfers only royaltyAmount
+      to the creator; the difference stays as WETH in the router and another user's residue sweep drains it.
+    poc_recipe:
+      - Configure royalties on a collection (and an ERC1155 quantity > 1 where relevant).
+      - Execute a sale through each purchase path.
+      - Assert received royalty differs from royaltyInfo, the purchase reverts on rounding, or residue remains and can be withdrawn by others.
+    fix: >
+      Derive royalties from one source of truth (override royaltyInfo or set OZ storage), compute per unit and
+      multiply consistently, bound bps, tolerate rounding (pay remainder to seller), and pay royalties on every sale path.
+    protocol_types: [marketplace, nft-amm, creator-platform]
+    examples:
+      - "x23:x23:829:9:deductroyalty1155-leaves-unpaid-royalties-drainable"
+      - "x23:x23:1188:10:incorrect-royalty-calculation-for-multiple-nfts"
+      - "x23:x23:1168:6:strict-equality-causes-token-purchase-failure"
+      - "x23:x23:572:4:critical-1-data-consistency-royaltyinfo"
+      - "x23:x23:572:6:data-consistency-royaltyinfo-returns-zero"
+      - "sherlock:2022-10-nftport-judging:0:4:M-5"
+      - "x23:x23:799:12:requirements-violation-fixed-price-payments-and-royalties"
+      - "x23:x23:1791:25:royalty-logic-unusable-for-typical-nft-market-values-due-to-u32-constraint"
+      - "x23:x23:1441:27:incorrect-royalty-percentage-derivation-in-bridge-getroyaltypercentage"
+      - "x23:x23:579:31:requirements-violation-royalties-not-enforced"
+
+  - id: NFT-14
+    name: Royalty lookup trusts mutable or non-standard external sources at sale time
+    severity: medium
+    root_cause: >
+      The marketplace resolves creators and royalty splits at settlement from external, owner-mutable sources
+      (royalty registry overrides, getRoyalties/getFeeRecipients, Manifold-style APIs) and treats the result
+      as authoritative: a creator can redirect the seller's revenue by changing the registry before the sale,
+      a constant salePrice in the royaltyInfo call scales or zeroes royalties, non-bps share units distort splits,
+      (address(this), 0) answers are mistaken for real recipients, and unbounded recipient arrays revert inside
+      try/catch, locking escrowed NFTs. Bridged/wrapped collections drop per-token royalty attribution.
+    preconditions:
+      - Royalty recipients/amounts are fetched from the NFT contract or a registry during settlement.
+    code_signals:
+      - "royaltyInfo{gas: ...}(tokenId, BASIS_POINTS) instead of the actual sale price"
+      - "if (receiver == seller) return (..., true) - owner paid as creator"
+      - "getRoyalties() shares assumed to be in BASIS_POINTS"
+      - "try nft.getFeeRecipients(id) returns (address[] memory r) with unbounded loops"
+      - "royalty registry lookup at sale time without a cap or snapshot"
+    questions:
+      - Can the token owner or creator change royalty recipients/amounts between listing and sale to capture the seller's proceeds?
+      - Is royaltyInfo called with the real sale price, and are recipients/amounts validated (non-zero, not the contract itself, capped)?
+      - Are non-standard royalty APIs normalised for share units and bounded in length?
+      - Do try/catch wrappers actually catch failures that happen in internal processing of the returned data?
+    invariant: >
+      The seller receives at least price minus the maximum royalty cap and protocol fee, and a royalty lookup
+      failure never blocks settlement.
+    false_positive_guards:
+      - Royalties are snapshotted at listing and capped, so later registry changes cannot raise them.
+      - Only a fixed, audited royalty source is consulted.
+    exploit_scenario: >
+      A creator owns an NFT's royalty registry override. Before a holder's sale settles, the creator sets the
+      royalty recipient list so that the full split goes to the creator; the seller receives little or nothing.
+    poc_recipe:
+      - List an NFT whose royalty source is controlled by the attacker (creator or registry admin).
+      - Change the royalty configuration before settlement (or return large/non-bps shares or a huge array).
+      - Settle and assert the seller is underpaid, royalties are distorted, or the sale reverts and the NFT is stuck.
+    fix: >
+      Cap total royalties, compute seller revenue independently of royalty data, call royaltyInfo with the actual
+      price, validate and bound external responses, and snapshot royalty terms at listing time.
+    protocol_types: [marketplace, bridge, creator-platform]
+    examples:
+      - "code4rena:2022-02-foundation-findings:0:1:H-02"
+      - "code4rena:2022-02-foundation-findings:0:18:M-16"
+      - "code4rena:2022-02-foundation-findings:0:17:M-15"
+      - "code4rena:2022-02-foundation-findings:0:9:M-07"
+      - "code4rena:2022-08-foundation-findings:0:2:M-03"
+      - "sherlock:2024-08-flayer-judging:0:31:M-7"
+      - "sherlock:2024-04-titles-judging:0:5:M-3"
+
+  - id: NFT-15
+    name: NFT transfer dispatch does not prove the asset moved (standard detection, non-standard NFTs, already-held tokens)
+    severity: high
+    root_cause: >
+      Generic NFT handling chooses ERC721 vs ERC1155 by ERC165 (tokens that support both are mishandled), silently
+      succeeds when neither interface is reported, special-cases non-standard collections (CryptoPunks buyPunk/offerPunkForSaleToAddress)
+      without checking the caller owns the token, or buys/receives a token without checking it was not already
+      held by the contract. Buyers pay without receiving, other users' NFTs are claimed, or one NFT backs two
+      positions.
+    preconditions:
+      - The protocol accepts arbitrary or multiple NFT standards, or has bespoke paths for legacy NFTs.
+    code_signals:
+      - "if (supportsInterface(0x80ac58cd)) {...} else if (supportsInterface(0xd9b67a26)) {...} with no else revert"
+      - "ERC721 branch first for collections that also report ERC1155"
+      - "ICryptoPunks.buyPunk(id) in addCollateral without checking punkIndexToAddress(id) == msg.sender"
+      - "buy NFT from marketplace then assume the contract newly owns it"
+    questions:
+      - What happens if a collection reports neither or both ERC721 and ERC1155 interfaces?
+      - After each inbound transfer, does the code verify the new owner/balance rather than trusting the call?
+      - For CryptoPunks or other legacy NFTs, who is credited, and is their ownership checked before the protocol pulls the token?
+      - Can a purchase path "acquire" a token the contract already holds for another user or position?
+    invariant: >
+      A payment, credit or position is created only when the specific NFT verifiably moved from the credited owner
+      to the protocol (or buyer).
+    false_positive_guards:
+      - Only an allowlist of known ERC721 collections is accepted.
+      - ownerOf/balanceOf is asserted before and after each transfer.
+    exploit_scenario: >
+      A pool accepts CryptoPunks by having the owner offer the punk to the pool and then calling addCollateral.
+      An attacker front-runs the owner's addCollateral call; the pool buys the punk and credits the attacker.
+    poc_recipe:
+      - Use a mock collection that implements no ERC165 interfaces, or both, or a CryptoPunks-like market.
+      - Execute the purchase/deposit path (front-running the owner for the punk case).
+      - Assert payment went through without the NFT moving, the wrong amount moved, or the wrong account was credited.
+    fix: >
+      Revert when the standard is unknown, prefer ERC1155 when both are supported (or require the caller to
+      specify and verify), check ownership for legacy NFTs, and assert balances/ownership before and after transfers.
+    protocol_types: [marketplace, nft-lending, nft-amm]
+    examples:
+      - "code4rena:2022-06-infinity-findings:0:5:H-06"
+      - "code4rena:2022-06-infinity-findings:0:6:H-07"
+      - "sherlock:2023-01-ajna-judging:0:2:H-3"
+      - "sherlock:2023-01-ajna-judging:0:11:M-1"
+      - "code4rena:2023-05-particle-findings:0:2:H-03"
+      - "x23:x23:823:17:potential-errors-with-nft-type-checking"
+
+  - id: NFT-16
+    name: Quantity and amount semantics mishandled (ERC721 quantity, ERC1155 amounts, batch counts)
+    severity: high
+    root_cause: >
+      Code that treats "number of NFTs" uniformly gets quantities wrong: an ERC721 purchase priced as price
+      * quantity accepts quantity 0 and still transfers the token; ERC1155 holdings are counted per id rather than
+      per unit (random redemption odds, royalties); order-matching checks compare the wrong counts so a seller
+      sells more items than their constraint; partial batch purchases leave arrays unshrunk so the batch transfer
+      reverts; sets that must be sold together cannot be partially sold.
+    preconditions:
+      - A function accepts quantities/amounts for NFTs or iterates batches whose size can differ from expectations.
+    code_signals:
+      - "totalPrice = pricePerItem * _quantity with ERC721 transfer ignoring _quantity"
+      - "getRandomTokenIdFromFund picking among ids without weighting by quantity1155"
+      - "buy.constraints[0] <= sell.constraints[0] instead of numItems <= sell.constraints[0]"
+      - "assembly { mstore(tokenIds, newLength) } with the wrong length"
+    questions:
+      - For ERC721 paths, is quantity forced to exactly 1 (and is a zero quantity rejected)?
+      - For ERC1155 paths, are counts, prices, royalties and probabilities computed per unit?
+      - In matching/batch logic, which count is compared against each party's min/max constraint?
+      - When some items in a batch fail, are the arrays and totals adjusted to the successful subset?
+    invariant: >
+      The number of units transferred equals the number paid for and allowed by each party's constraints, for
+      both ERC721 and ERC1155.
+    false_positive_guards:
+      - ERC721 listings reject quantity != 1 and ERC1155 paths always use amounts[i].
+    exploit_scenario: >
+      A marketplace computes the price as pricePerItem * quantity and transfers the ERC721 regardless of quantity.
+      A buyer passes quantity 0, pays nothing and receives the NFT.
+    poc_recipe:
+      - List an ERC721 (or ERC1155 with skewed quantities).
+      - Call the buy/match/redeem path with quantity 0, a count exceeding the seller's constraint, or a partially failing batch.
+      - Assert the NFT moved for no payment, more items moved than allowed, odds/royalties ignore amounts, or the batch reverts.
+    fix: >
+      Validate quantity per standard (== 1 for ERC721, > 0 for ERC1155), weight by amounts everywhere, compare
+      the actual item count against each party's constraints, and resize arrays to the successful subset.
+    protocol_types: [marketplace, nft-amm, nft-vault, party-buy]
+    examples:
+      - "code4rena:2021-05-nftx-findings:0:2:H-03"
+      - "code4rena:2022-06-infinity-findings:0:9:H-10"
+      - "code4rena:2023-04-party-findings:0:18:M-11"
+      - "x23:x23:447:12:not-possible-to-sell-not-all-cards"
+      - "defihacklabs:20220303:TreasureDAO"
+    incidents:
+      - uid: "defihacklabs:20220303:TreasureDAO"
+        note: >-
+          The marketplace charged pricePerItem * quantity but transferred the ERC721 regardless of quantity, so
+          buyItem with quantity 0 transferred listed NFTs for free (~$1M).
+
+  - id: NFT-17
+    name: Bridged or mirrored NFT flows can lose or lock the token on one side
+    severity: high
+    root_cause: >
+      Cross-chain NFT bridges lock on one chain and mint/release on another. Bugs specific to NFTs: the payload
+      reads metadata/royalties from the origin collection address on a chain where only the wrapped contract
+      exists (so wrapped-to-origin sends revert after locking), a retry queue executes one message but pops another,
+      the destination gas budget per tokenId is too low for mint/transfer plus validators, try/catch around the
+      final safeTransferFrom commits 'completed' state on failure, or only ERC721 (not ERC1155) is recognised
+      on the remote side, blocking royalty claims.
+    preconditions:
+      - NFTs are locked/burned on a source chain and minted/released on a destination chain via a message layer.
+    code_signals:
+      - "_getPayload reading IERC721Metadata(origin).tokenURI on the current chain"
+      - "executeMessages executing index i but calling pending.pop()"
+      - "fixed per-token gas constant in LayerZero options (e.g. 20_000 per id)"
+      - "try nft.safeTransferFrom(...) {} catch {} after writing mainTo / completed"
+      - "isDeployedOnL2(collection, false) only checking ERC721"
+      - "name()/symbol() decoded as ByteArray from collections that return felt252"
+    questions:
+      - For each direction (origin->remote, remote->origin, remote->remote), which contract address is read for metadata and royalties, and does it exist on that chain?
+      - If delivery fails on the destination, can the message be retried, and is the source-side lock reversible?
+      - Is the destination gas budget sized for the most expensive mint/transfer path, including transfer validators?
+      - Are both ERC721 and ERC1155 supported in every remote function (royalties, claims, returns)?
+    invariant: >
+      For every bridged NFT, exactly one usable copy exists across chains at all times, and a failed delivery
+      can always be retried or refunded.
+    false_positive_guards:
+      - The message layer guarantees ordered retry with stored payloads and the payload is built only from source-chain data.
+    exploit_scenario: >
+      A bridge locks a wrapped NFT on chain B to send it back to chain A, but builds the payload by calling tokenURI
+      on the origin collection address, which has no code on chain B. The send reverts after the design assumed it
+      would succeed, and the original NFT stays locked on chain A.
+    poc_recipe:
+      - Deploy source and destination bridge mocks with an origin and a wrapped collection.
+      - Bridge origin->remote, then attempt remote->origin (or fail a delivery and call the retry/execute function).
+      - Assert the send reverts, the wrong message is executed, or the NFT is permanently locked on one side.
+    fix: >
+      Build payloads from the current chain's contract, key pending messages by nonce, size gas per token with
+      margin and allow users to raise it, only mark completion after a successful transfer, and support both standards.
+    protocol_types: [bridge, cross-chain, nft-mirror]
+    examples:
+      - "x23:x23:1441:34:permanent-failure-to-bridge-wrapped-erc721-using-bridge-senderc721usingnative"
+      - "x23:x23:1441:30:layerzeroadapter-executemessages-irrecoverable-state"
+      - "pashov:team/md/NFTMirror-security-review_2024-12-30.md:0:2:H-02"
+      - "x23:x23:2717:7:erc721-may-be-blocked-finalizing-withdrawal"
+      - "sherlock:2024-08-flayer-judging:0:13:H-14"
+      - "x23:x23:1344:13:l2bridge-incompatible-with-erc721-returning-felt252-strings"
+
+  - id: NFT-18
+    name: Metadata and enumeration functions violate EIP-721 or return wrong data
+    severity: medium
+    root_cause: >
+      tokenURI returns data for nonexistent ids, concatenates the raw uint256 bytes instead of its decimal string,
+      ignores the configured baseURI, or delegates to a renderer that can never be triggered; tokenByIndex/tokenOfOwnerByIndex
+      use inconsistent zero/one-based bounds so the first or last token is unreachable. Marketplaces, indexers
+      and on-chain integrations that rely on the standard display wrong assets or fail, and spoofed tokens can
+      appear legitimate.
+    preconditions:
+      - The project exposes custom metadata or enumeration functions consumed by marketplaces or other contracts.
+    code_signals:
+      - "tokenURI(id) returning _uris[id] without _requireOwned/_exists"
+      - "string(abi.encodePacked(baseURI, _id, \".json\")) with uint256 _id"
+      - "require(index > 0 && index < TOKEN_LIMIT) in tokenByIndex"
+      - "ERC721URIStorage with _baseURI() not overridden while a _baseTokenURI is stored"
+    questions:
+      - Does tokenURI revert for nonexistent tokens and produce a valid URI (decimal id via Strings.toString) for existing ones?
+      - Do tokenByIndex and tokenOfOwnerByIndex accept index 0 through totalSupply - 1 exactly?
+      - Is the configured base URI actually used, and can metadata rendering paths be reached?
+      - Does any on-chain integration in scope depend on these functions (e.g. pricing, eligibility)?
+    invariant: >
+      Metadata and enumeration functions behave exactly as EIP-721 (Metadata/Enumerable) specify for every
+      valid and invalid input.
+    false_positive_guards:
+      - The deviation is cosmetic, documented, and no in-scope contract or claimed standard compliance depends on it (report as low).
+    exploit_scenario: >
+      A pool factory's tokenURI does not check that the id was minted by the factory, so a malicious contract
+      can be presented with legitimate-looking metadata on marketplaces; separately, enumeration that rejects
+      index 0 makes the first token invisible to integrators.
+    poc_recipe:
+      - Call tokenURI on a nonexistent id and assert it does not revert; call it on id 1 and assert the decoded string is malformed.
+      - Call tokenByIndex(0) and tokenByIndex(totalSupply() - 1) and assert one reverts or returns the wrong id.
+    fix: >
+      Use OpenZeppelin's existence checks and Strings.toString, override _baseURI, and align enumeration bounds
+      with zero-based indexing.
+    protocol_types: [nft, nft-mint]
+    examples:
+      - "code4rena:2021-04-meebits-findings:0:0:H-00"
+      - "code4rena:2021-04-meebits-findings:0:4:H-04"
+      - "code4rena:2023-04-caviar-findings:0:19:M-17"
+      - "code4rena:2023-12-revolutionprotocol-findings:0:5:M-02"
+      - "code4rena:2023-01-canto-identity-findings:0:4:M-04"
+      - "x23:x23:579:5:data-consistency-baseuri-tokenuri-apexhumanity"
+      - "x23:x23:490:3:wrong-indexes"
+      - "pashov:team/md/RipIt-security-review_2025-04-25.md:0:13:M-07"
+      - "pashov:team/md/NFTMirror-security-review_2024-12-30.md:0:3:M-01"
