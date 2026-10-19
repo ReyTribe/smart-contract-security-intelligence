@@ -1,911 +1,1034 @@
 family: token-integration
 version: 1
 summary: >
-  Bugs that appear when a protocol moves or accounts for external ERC20 tokens
-  whose behaviour differs from the idealised standard: tokens that return
-  false instead of reverting, return nothing (USDT), refuse non-zero to
-  non-zero approvals, charge a fee on transfer, rebase or change balances
-  outside transfers, move 1-2 wei less than asked (stETH), block or pause
-  addresses (USDC/USDT), revert on zero-value transfers, call hooks on the
-  receiver or sender (ERC777), have unusual decimals, have two entry points,
-  or can be flash-minted. The root failure is always the same: the code
-  assumes "after transfer(x) succeeds, exactly x moved and nothing else
-  happened", and the accepted token set allows that assumption to be false.
+  Bugs that appear when a protocol moves or accounts for external ERC20 tokens whose behaviour differs
+  from the idealised standard: tokens that return false instead of reverting, return nothing (USDT), refuse
+  non-zero to non-zero approvals, charge a fee on transfer, rebase or change balances outside transfers,
+  move 1-2 wei less than asked (stETH), block or pause addresses (USDC/USDT), revert on zero-value transfers,
+  call hooks on the receiver or sender (ERC777), have unusual decimals, have two entry points, or can
+  be flash-minted. The root failure is always the same: the code assumes "after transfer(x) succeeds,
+  exactly x moved and nothing else happened", and the accepted token set allows that assumption to be
+  false.
 specialist_brief: >
-  Start by writing down the token set: which tokens the protocol accepts
-  (README/contest scope, constructor/initializer params, addToken/whitelist
-  functions, permissionless pool/market/vault creation with an arbitrary
-  token). A weird-token bug is only real if such a token can actually reach
-  the code: a hardcoded WETH vault is not affected by USDT approve rules;
-  a permissionless market factory, or a scope that names USDT/USDC/stETH, is.
-  Then enumerate every token touchpoint: transfer, transferFrom, approve,
-  balanceOf, decimals, and every custom helper (TransferHelper, LibERC20,
-  solmate SafeTransferLib, _callOptionalReturn wrappers). For each, ask four
-  questions: (1) is the call made through an interface that requires a bool
-  return, and is a false return handled; (2) is the amount credited equal to
-  the amount actually received (balance delta) and is the amount sent out
-  available; (3) can a revert in this transfer (blocklist, pause, zero
-  value, hook) block other users or a critical path such as liquidation,
-  withdrawal queues or batch payouts; (4) can the token call back into the
-  protocol before state is final. Ignore bare "use SafeERC20" remarks unless
-  you can name an accepted token and a concrete broken flow (stuck funds,
-  unbacked credit, DoS of a core function). Bugs in the protocol's own token
-  (its blacklist, its transferFrom allowance logic, its fee) belong to
-  token-implementation; generic reentrancy without a token hook belongs to
-  reentrancy; decimals scaling inside price math belongs to oracle /
-  arithmetic-precision.
+  Start by writing down the token set: which tokens the protocol accepts (README/contest scope, constructor/initializer
+  params, addToken/whitelist functions, permissionless pool/market/vault creation with an arbitrary token).
+  A weird-token bug is only real if such a token can actually reach the code: a hardcoded WETH vault is
+  not affected by USDT approve rules; a permissionless market factory, or a scope that names USDT/USDC/stETH,
+  is. Then enumerate every token touchpoint: transfer, transferFrom, approve, balanceOf, decimals, and
+  every custom helper (TransferHelper, LibERC20, solmate SafeTransferLib, _callOptionalReturn wrappers).
+  For each, ask four questions: (1) is the call made through an interface that requires a bool return,
+  and is a false return handled; (2) is the amount credited equal to the amount actually received (balance
+  delta) and is the amount sent out available; (3) can a revert in this transfer (blocklist, pause, zero
+  value, hook) block other users or a critical path such as liquidation, withdrawal queues or batch payouts;
+  (4) can the token call back into the protocol before state is final. Ignore bare "use SafeERC20" remarks
+  unless you can name an accepted token and a concrete broken flow (stuck funds, unbacked credit, DoS
+  of a core function). Bugs in the protocol's own token (its blacklist, its transferFrom allowance logic,
+  its fee) belong to token-implementation; generic reentrancy without a token hook belongs to reentrancy;
+  decimals scaling inside price math belongs to oracle / arithmetic-precision.
 triggers:
-  - "IERC20(token).transfer( / .transferFrom( / .approve( without SafeERC20"
-  - "require(token.transfer(...)) or bool success = token.transferFrom(...)"
-  - "safeApprove( (OpenZeppelin <= 4.x)"
-  - "SafeTransferLib (solmate) / TransferHelper.safeTransfer / low-level token.call(abi.encodeWithSelector(transfer"
-  - "balanceOf(address(this)) used as accounting source"
-  - "amount credited right after safeTransferFrom(msg.sender, address(this), amount)"
-  - "USDC / USDT / stETH / aToken / ERC777 / tokensReceived mentioned in scope or code"
-  - "loops that push token transfers to many recipients (withdraw queues, reward harvest, liquidation payouts)"
-  - "token.decimals() or 10 ** (18 - decimals)"
-  - "addToken / createPool / createMarket accepting an arbitrary ERC20 address"
-  - "rescue / sweep / recoverERC20 guarded by token != asset"
+- IERC20(token).transfer( / .transferFrom( / .approve( without SafeERC20
+- require(token.transfer(...)) or bool success = token.transferFrom(...)
+- safeApprove( (OpenZeppelin <= 4.x)
+- >-
+  SafeTransferLib (solmate) / TransferHelper.safeTransfer / low-level token.call(abi.encodeWithSelector(transfer
+- balanceOf(address(this)) used as accounting source
+- amount credited right after safeTransferFrom(msg.sender, address(this), amount)
+- USDC / USDT / stETH / aToken / ERC777 / tokensReceived mentioned in scope or code
+- >-
+  loops that push token transfers to many recipients (withdraw queues, reward harvest, liquidation payouts)
+- token.decimals() or 10 ** (18 - decimals)
+- addToken / createPool / createMarket accepting an arbitrary ERC20 address
+- rescue / sweep / recoverERC20 guarded by token != asset
 variants:
-  - id: TKI-01
-    name: Boolean return value of transfer/transferFrom ignored
-    severity: high
-    root_cause: >
-      The protocol calls transfer or transferFrom and ignores the returned
-      bool. Tokens such as ZRX, BAT, EURS and many older tokens return false
-      on insufficient balance or allowance instead of reverting, so the
-      transfer silently does nothing while the protocol records a deposit,
-      repayment, purchase or payout as completed.
-    preconditions:
-      - At least one accepted token returns false on failure rather than reverting (permissionless token lists, governance-added tokens, or a named token like ZRX).
-      - The return value of transfer/transferFrom is discarded and no balance-delta or invariant check follows.
-      - State (balances, shares, debt, claimed flags) is updated as if the transfer succeeded.
-    code_signals:
-      - "token.transferFrom(msg.sender, address(this), amount); on its own line (no require, no safe*)"
-      - "token.transfer(to, amount); followed by state updates or emitted success"
-      - "SafeERC20 imported but some call sites still use raw transfer/transferFrom"
-      - "invariant modifiers (balancedBooks) present on most functions but missing on one"
-      - "generic invoke/execute helpers that encode transfer calldata and ignore return data"
-    questions:
-      - For each incoming transferFrom, if the token returned false without moving funds, what state would still be written (shares minted, collateral credited, loan cleared)?
-      - Which tokens can reach this call, and does any of them return false instead of reverting?
-      - Is there any later check (balance delta, require(balance >= tracked)) that would catch a failed pull?
-      - For outgoing transfers, is the user's claim zeroed before a transfer whose failure is ignored, leaving funds stuck?
-    invariant: >
-      Every state change that represents tokens entering or leaving the
-      contract happens only if the token transfer actually succeeded.
-    false_positive_guards:
-      - The only accepted token is known to revert on failure (OZ-based ERC20, WETH, the protocol's own token) and this is enforced on-chain.
-      - A balance-before/after check immediately follows and reverts on shortfall.
-      - The call is via SafeERC20 / SafeTransferLib / TransferHelper which check return data.
-    exploit_scenario: >
-      A lending request accepts any debt token. The lender calls clear() for a
-      ZRX-denominated request with zero ZRX balance; transferFrom returns false,
-      the loan is recorded as funded, and the borrower's collateral is now
-      claimable by the lender on default even though no ZRX was ever lent.
-    poc_recipe:
-      - Deploy a mock ERC20 whose transfer/transferFrom return false (no revert) when balance or allowance is insufficient.
-      - Register it in the protocol through the normal token-listing or market-creation path.
-      - Call the deposit/fund/repay function from an account with zero balance.
-      - Assert the protocol credited the action (shares, debt cleared, loan created) while the contract's token balance is unchanged.
-    fix: >
-      Use SafeERC20 safeTransfer/safeTransferFrom (or an equivalent that
-      checks returned data) for every token interaction, or verify the
-      balance delta after each pull.
-    protocol_types: [any]
-    examples:
-      - "code4rena:2022-03-joyn-findings:0:0:H-01"
-      - "code4rena:2021-07-spartan-findings:0:2:H-03"
-      - "sherlock:2023-01-cooler-judging:0:0:H-1"
-      - "x23:x23:387:11:missing-check-of-return-value-of-transfer-and-transferfrom"
-      - "code4rena:2021-05-visorfinance-findings:0:4:M-01"
-      - "code4rena:2021-06-realitycards-findings:0:0:H-01"
-      - "sherlock:2022-11-sense-judging:0:8:M-5"
-      - "code4rena:2022-05-factorydao-findings:0:2:H-03"
+- id: TKI-01
+  name: Boolean return value of transfer/transferFrom ignored
+  severity: high
+  root_cause: >
+    The protocol calls transfer or transferFrom and ignores the returned bool. Tokens such as ZRX, BAT,
+    EURS and many older tokens return false on insufficient balance or allowance instead of reverting,
+    so the transfer silently does nothing while the protocol records a deposit, repayment, purchase or
+    payout as completed.
+  preconditions:
+  - >-
+    At least one accepted token returns false on failure rather than reverting (permissionless token lists,
+    governance-added tokens, or a named token like ZRX).
+  - >-
+    The return value of transfer/transferFrom is discarded and no balance-delta or invariant check follows.
+  - State (balances, shares, debt, claimed flags) is updated as if the transfer succeeded.
+  code_signals:
+  - token.transferFrom(msg.sender, address(this), amount); on its own line (no require, no safe*)
+  - token.transfer(to, amount); followed by state updates or emitted success
+  - SafeERC20 imported but some call sites still use raw transfer/transferFrom
+  - invariant modifiers (balancedBooks) present on most functions but missing on one
+  - generic invoke/execute helpers that encode transfer calldata and ignore return data
+  - >-
+    IERC20(cToken).transferFrom(...) whose bool is ignored (Compound CTokens return false on insufficient
+    balance instead of reverting)
+  - >-
+    deposit() crediting balances[user][token] += amount after an unchecked transferFrom, followed by emergencyWithdraw()
+    paying that balance
+  questions:
+  - >-
+    For each incoming transferFrom, if the token returned false without moving funds, what state would
+    still be written (shares minted, collateral credited, loan cleared)?
+  - Which tokens can reach this call, and does any of them return false instead of reverting?
+  - >-
+    Is there any later check (balance delta, require(balance >= tracked)) that would catch a failed pull?
+  - >-
+    For outgoing transfers, is the user's claim zeroed before a transfer whose failure is ignored, leaving
+    funds stuck?
+  - >-
+    Is any accepted token a Compound-style cToken (or other false-returning token), and is every transfer
+    wrapped in SafeERC20?
+  invariant: >
+    Every state change that represents tokens entering or leaving the contract happens only if the token
+    transfer actually succeeded.
+  false_positive_guards:
+  - >-
+    The only accepted token is known to revert on failure (OZ-based ERC20, WETH, the protocol's own token)
+    and this is enforced on-chain.
+  - A balance-before/after check immediately follows and reverts on shortfall.
+  - The call is via SafeERC20 / SafeTransferLib / TransferHelper which check return data.
+  - SafeERC20.safeTransferFrom or a balance-delta check is used.
+  exploit_scenario: >
+    A lending request accepts any debt token. The lender calls clear() for a ZRX-denominated request with
+    zero ZRX balance; transferFrom returns false, the loan is recorded as funded, and the borrower's collateral
+    is now claimable by the lender on default even though no ZRX was ever lent.
+  poc_recipe:
+  - >-
+    Deploy a mock ERC20 whose transfer/transferFrom return false (no revert) when balance or allowance
+    is insufficient.
+  - Register it in the protocol through the normal token-listing or market-creation path.
+  - Call the deposit/fund/repay function from an account with zero balance.
+  - >-
+    Assert the protocol credited the action (shares, debt cleared, loan created) while the contract's
+    token balance is unchanged.
+  fix: >
+    Use SafeERC20 safeTransfer/safeTransferFrom (or an equivalent that checks returned data) for every
+    token interaction, or verify the balance delta after each pull.
+  protocol_types:
+  - any
+  examples:
+  - code4rena:2022-03-joyn-findings:0:0:H-01
+  - code4rena:2021-07-spartan-findings:0:2:H-03
+  - sherlock:2023-01-cooler-judging:0:0:H-1
+  - x23:x23:387:11:missing-check-of-return-value-of-transfer-and-transferfrom
+  - code4rena:2021-05-visorfinance-findings:0:4:M-01
+  - code4rena:2021-06-realitycards-findings:0:0:H-01
+  - sherlock:2022-11-sense-judging:0:8:M-5
+  - code4rena:2022-05-factorydao-findings:0:2:H-03
+  - defihacklabs:20250724:SWAPPStaking
+  incidents:
+  - uid: defihacklabs:20250724:SWAPPStaking
+    note: >-
+      SWAPP Staking ignored the false return of cUSDC.transferFrom, so a deposit equal to the contract's
+      entire cUSDC balance was credited without moving tokens and emergencyWithdraw paid it out (~$32k).
+- id: TKI-02
+  name: Interface expects a bool return, so tokens without return value (USDT) always revert
+  severity: medium
+  root_cause: >
+    Calls go through an IERC20/ERC20 interface declaring `returns (bool)`, either raw or wrapped in require().
+    Tokens such as USDT (mainnet), BNB and OMG return nothing; Solidity's return-data-size check makes
+    every such call revert even when the transfer would succeed. Deposits, withdrawals, borrows or bridge
+    receipts with those tokens become impossible and balances already held can be stuck.
+  preconditions:
+  - >-
+    A token with no return value (USDT on Ethereum mainnet, BNB, OMG) is in the accepted set or can be
+    added.
+  - >-
+    The call site uses the typed interface directly (not SafeERC20) or a custom helper that calls the
+    typed interface before checking return data.
+  code_signals:
+  - require(IERC20(usdt).transferFrom(...), ...)
+  - IERC20(_token).transfer(msg.sender, _amount); in a function documented to support USDT
+  - >-
+    custom safeTransferOut that calls token.transfer() and then checkReturnCode() (too late: the typed
+    call already reverted)
+  - >-
+    ERC20(token).transferFrom(address(this), to, x) used to send out (also requires self-allowance on
+    OZ tokens)
+  - Go/Rust precompile code unpacking a bool from an ERC20 call result
+  questions:
+  - Does the scope or token list include USDT or another no-return token on the target chain?
+  - >-
+    Is this transfer reached on a core path (deposit, borrow, withdraw, settlement, sgReceive/bridge receive)
+    so a revert locks funds or bricks the feature?
+  - >-
+    If the helper intends to support missing return values, does it use a low-level call or does it call
+    the bool-returning interface first?
+  - >-
+    Are outgoing transfers done with transferFrom(address(this), ...), which reverts for tokens that check
+    allowance even when from == msg.sender?
+  invariant: >
+    Every supported token can be deposited and withdrawn; no accepted token makes a core function revert
+    unconditionally.
+  false_positive_guards:
+  - >-
+    The protocol only supports tokens that return bool and this is enforced (fixed asset list without
+    USDT, or deployment only on chains where USDT returns bool).
+  - >-
+    The call uses SafeERC20, solmate/solady SafeTransferLib or a low-level call that tolerates empty return
+    data.
+  exploit_scenario: >
+    A cross-chain receiver uses IERC20.transfer to forward bridged USDT to the user. The call reverts
+    because USDT returns nothing, the bridge message fails, and the bridged USDT stays in the adapter
+    where anyone can sweep it with a later call.
+  poc_recipe:
+  - >-
+    Fork mainnet and use the real USDT at 0xdAC17F958D2ee523a2206206994597C13D831ec7 (or a mock whose
+    transfer has no return value).
+  - Configure the protocol with USDT through its normal path.
+  - Call the deposit/withdraw/borrow function that uses the raw interface.
+  - Assert the call reverts while the same flow with a standard token succeeds.
+  fix: >
+    Replace typed calls with SafeERC20 safeTransfer/safeTransferFrom and send outgoing funds with transfer,
+    not transferFrom(address(this)).
+  protocol_types:
+  - any
+  examples:
+  - code4rena:2022-03-joyn-findings:0:8:H-09
+  - code4rena:2021-08-notional-findings:0:2:H-03
+  - code4rena:2021-08-notional-findings:0:5:H-06
+  - >-
+    x23:x23:2473:1:shesalecontract-buywithusdt-withdrawfunds-permanent-revert-when-purchasing-tokens-for-usdt
+  - x23:x23:1174:14:safetransfer-required-for-critical-token-transfer
+  - sherlock:2025-05-lend-audit-contest-judging:0:30:M-3
+  - sherlock:2025-05-dodo-cross-chain-dex-judging:0:15:M-11
+  - code4rena:2021-07-pooltogether-findings:0:1:H-02
+  - code4rena:2024-11-nibiru-findings:0:6:M-01
+- id: TKI-03
+  name: approve() called through a bool-returning interface on tokens that return nothing
+  severity: medium
+  root_cause: >
+    The contract uses SafeERC20 for transfers but calls `approve` directly on IERC20/solmate ERC20. USDT's
+    approve returns nothing, so the call reverts, breaking every flow that must approve a router, pool,
+    bridge port or strategy before moving funds.
+  preconditions:
+  - USDT-like tokens are accepted.
+  - >-
+    approve is invoked via an interface that declares a bool return (OZ IERC20, solmate ERC20, IERC20Upgradeable).
+  code_signals:
+  - IERC20(token).approve(router, amount); next to safeTransferFrom calls
+  - ERC20(_token).approve(_localPortAddress, _deposit) with solmate ERC20
+  - require(token.approve(spender, amount))
+  - _approveIfNotAllowed helper using raw approve
+  questions:
+  - >-
+    Which approve calls are not routed through safeApprove/forceApprove, and which tokens flow through
+    them?
+  - Is the approving function on a critical path (add liquidity, harvest, bridge out, liquidation swap)?
+  - >-
+    Would a revert here lock funds already pulled into the contract earlier in the same flow or in previous
+    transactions?
+  invariant: 'Approving any supported token for a downstream spender succeeds.
 
-  - id: TKI-02
-    name: Interface expects a bool return, so tokens without return value (USDT) always revert
-    severity: medium
-    root_cause: >
-      Calls go through an IERC20/ERC20 interface declaring `returns (bool)`,
-      either raw or wrapped in require(). Tokens such as USDT (mainnet), BNB
-      and OMG return nothing; Solidity's return-data-size check makes every
-      such call revert even when the transfer would succeed. Deposits,
-      withdrawals, borrows or bridge receipts with those tokens become
-      impossible and balances already held can be stuck.
-    preconditions:
-      - A token with no return value (USDT on Ethereum mainnet, BNB, OMG) is in the accepted set or can be added.
-      - The call site uses the typed interface directly (not SafeERC20) or a custom helper that calls the typed interface before checking return data.
-    code_signals:
-      - "require(IERC20(usdt).transferFrom(...), ...)"
-      - "IERC20(_token).transfer(msg.sender, _amount); in a function documented to support USDT"
-      - "custom safeTransferOut that calls token.transfer() and then checkReturnCode() (too late: the typed call already reverted)"
-      - "ERC20(token).transferFrom(address(this), to, x) used to send out (also requires self-allowance on OZ tokens)"
-      - "Go/Rust precompile code unpacking a bool from an ERC20 call result"
-    questions:
-      - Does the scope or token list include USDT or another no-return token on the target chain?
-      - Is this transfer reached on a core path (deposit, borrow, withdraw, settlement, sgReceive/bridge receive) so a revert locks funds or bricks the feature?
-      - If the helper intends to support missing return values, does it use a low-level call or does it call the bool-returning interface first?
-      - Are outgoing transfers done with transferFrom(address(this), ...), which reverts for tokens that check allowance even when from == msg.sender?
-    invariant: >
-      Every supported token can be deposited and withdrawn; no accepted token
-      makes a core function revert unconditionally.
-    false_positive_guards:
-      - The protocol only supports tokens that return bool and this is enforced (fixed asset list without USDT, or deployment only on chains where USDT returns bool).
-      - The call uses SafeERC20, solmate/solady SafeTransferLib or a low-level call that tolerates empty return data.
-    exploit_scenario: >
-      A cross-chain receiver uses IERC20.transfer to forward bridged USDT to
-      the user. The call reverts because USDT returns nothing, the bridge
-      message fails, and the bridged USDT stays in the adapter where anyone
-      can sweep it with a later call.
-    poc_recipe:
-      - Fork mainnet and use the real USDT at 0xdAC17F958D2ee523a2206206994597C13D831ec7 (or a mock whose transfer has no return value).
-      - Configure the protocol with USDT through its normal path.
-      - Call the deposit/withdraw/borrow function that uses the raw interface.
-      - Assert the call reverts while the same flow with a standard token succeeds.
-    fix: >
-      Replace typed calls with SafeERC20 safeTransfer/safeTransferFrom and
-      send outgoing funds with transfer, not transferFrom(address(this)).
-    protocol_types: [any]
-    examples:
-      - "code4rena:2022-03-joyn-findings:0:8:H-09"
-      - "code4rena:2021-08-notional-findings:0:2:H-03"
-      - "code4rena:2021-08-notional-findings:0:5:H-06"
-      - "x23:x23:2473:1:shesalecontract-buywithusdt-withdrawfunds-permanent-revert-when-purchasing-tokens-for-usdt"
-      - "x23:x23:1174:14:safetransfer-required-for-critical-token-transfer"
-      - "sherlock:2025-05-lend-audit-contest-judging:0:30:M-3"
-      - "sherlock:2025-05-dodo-cross-chain-dex-judging:0:15:M-11"
-      - "code4rena:2021-07-pooltogether-findings:0:1:H-02"
-      - "code4rena:2024-11-nibiru-findings:0:6:M-01"
+    '
+  false_positive_guards:
+  - The approved token is fixed and known to return bool.
+  - The approve goes through SafeERC20.forceApprove / solady safeApprove.
+  exploit_scenario: >
+    An AMO adds liquidity with USDT by calling IERC20Upgradeable.approve on the router. The call reverts
+    on every invocation, so the AMO cannot add liquidity or unfarm, and peg operations stop.
+  poc_recipe:
+  - Fork mainnet and fund the contract with real USDT.
+  - Call the function that approves USDT to a spender.
+  - Assert it reverts at the approve call; switch to forceApprove and assert it succeeds.
+  fix: >
+    Use SafeERC20.forceApprove (OZ 5) or a safeApprove implementation that tolerates missing return data.
+  protocol_types:
+  - dex
+  - yield
+  - bridge
+  - any
+  examples:
+  - sherlock:2024-10-axion-judging:0:5:M-2
+  - x23:x23:1173:6:non-standard-erc20-tokens-are-not-supported
+  - code4rena:2023-09-maia-findings:0:8:M-06
+  - sherlock:2023-06-bond-judging:0:7:M-6
+  - pashov:team/md/Tangent-security-review_2025-10-30.md:0:2:M-03
+- id: TKI-04
+  name: Non-zero to non-zero approval reverts (USDT race protection / OZ safeApprove)
+  severity: medium
+  root_cause: >
+    Some tokens (USDT, KNC) revert when approve changes an existing non-zero allowance to another non-zero
+    value, and OpenZeppelin's deprecated safeApprove enforces the same rule for every token. When a spender
+    does not consume the full allowance (partial swap fills, rounding, fee deducted), the next approve
+    reverts and the function is bricked.
+  preconditions:
+  - >-
+    The contract approves the same spender repeatedly for amounts that may not be fully consumed, or approves
+    max once and later tries to re-approve.
+  - USDT-like tokens are accepted, or OZ safeApprove is used for any token.
+  code_signals:
+  - token.approve(spender, amount) without a preceding approve(spender, 0)
+  - safeApprove(spender, type(uint256).max) inside a loop or repeated function
+  - checkApprove / _approveTokens helpers called on every deposit or trade
+  - approveMax() that re-approves after allowance has decreased
+  questions:
+  - >-
+    After this approve, can the spender leave some allowance unused (partial fill, slippage, fee on transfer,
+    rounding)?
+  - On the next call, will approve or safeApprove be invoked while allowance is still non-zero?
+  - Which functions become unusable if this approve reverts (liquidation, borrow, deposit)?
+  invariant: >
+    A function that sets an allowance can be called any number of times for any supported token without
+    reverting.
+  false_positive_guards:
+  - The allowance is reset to zero first, or forceApprove / safeIncreaseAllowance is used.
+  - >-
+    The spender always consumes exactly the approved amount (e.g. it pulls the full approved amount in
+    the same call and reverts otherwise).
+  - Infinite approval is set once in the constructor and never re-approved.
+  exploit_scenario: >
+    A vault approves a router for the quoted input before each swap; the router pulls slightly less because
+    of a partial fill. The next swap's approve(router, x) reverts for USDT, so rebalancing and liquidations
+    that route through the swap are frozen.
+  poc_recipe:
+  - Fork mainnet with USDT, or deploy a mock whose approve reverts when (allowance != 0 && value != 0).
+  - Execute the flow once with a spender that consumes less than approved.
+  - Execute it again and assert the approve reverts.
+  fix: >
+    Use forceApprove, or approve(0) before approve(x), or approve exactly the amount and reset to zero
+    after the external call.
+  protocol_types:
+  - dex
+  - yield
+  - lending
+  - any
+  examples:
+  - sherlock:2022-09-notional-judging:0:21:M-17
+  - code4rena:2022-12-tigris-findings:0:12:M-02
+  - sherlock:2023-06-dodo-judging:0:16:M-10
+  - x23:x23:2415:2:H-02
+  - pashov:team/md/Hyperlend-security-review_2025-11-21.md:0:0:H-01
+  - code4rena:2021-07-pooltogether-findings:0:5:M-02
+  - sherlock:2023-01-derby-judging:0:54:M-42
+  - sherlock:2023-06-tokensoft-judging:0:4:M-4
+- id: TKI-05
+  name: Residual allowance left on an untrusted or user-chosen spender
+  severity: high
+  root_cause: >
+    The contract approves tokens to an external target (helper, router, callTo, keeper target) for an
+    operation, but the operation can fail or consume less, and the allowance is never revoked. The spender,
+    which a user can choose or later control, pulls the leftover tokens out.
+  preconditions:
+  - The spender address is user-supplied or can be a contract controlled by an attacker.
+  - The allowance is not reset after the call, including in the catch/fallback branch.
+  code_signals:
+  - approve(callTo, amount) followed by try target.call(...) {} catch { transfer to fallback }
+  - approve(target, type(uint256).max) for a target passed in calldata or order data
+  - no approve(target, 0) after the external interaction
+  questions:
+  - Who chooses the spender address being approved here?
+  - On failure or partial use, which code path resets the allowance to zero?
+  - Can the same spender later call transferFrom on this contract for other users' funds?
+  invariant: >
+    After a call returns, no external address retains an allowance from the contract except explicitly
+    trusted, fixed spenders.
+  false_positive_guards:
+  - The spender is a fixed, trusted protocol contract.
+  - The allowance is set to exactly the consumed amount and reset to zero in every branch.
+  exploit_scenario: >
+    A cross-chain fulfil approves the user's callTo for the amount, then calls it in try/catch. The attacker's
+    callTo reverts, so funds go to the fallback receiver, but the approval stays. The attacker later calls
+    transferFrom on the router and drains that amount again from other users' liquidity.
+  poc_recipe:
+  - Deploy a malicious helper that reverts in the callback but can call transferFrom later.
+  - Trigger the approve-then-call flow with the malicious helper as spender.
+  - >-
+    Assert allowance(contract, helper) > 0 after the call and that the helper can pull funds in a separate
+    transaction.
+  fix: >
+    Approve inside the try block and reset to zero in all branches, or use transfer-then-call patterns
+    instead of approvals to arbitrary targets.
+  protocol_types:
+  - bridge
+  - dex
+  - automation
+  - any
+  examples:
+  - code4rena:2021-07-connext-findings:0:4:H-05
+  - sherlock:2024-11-oku-judging:0:4:H-5
+- id: TKI-06
+  name: Fee-on-transfer token credited with the requested amount instead of the received amount
+  severity: medium
+  root_cause: >
+    The contract pulls `amount` with transferFrom and credits `amount` (shares, balances, liquidity, bridge
+    event, reward budget). With fee-on-transfer or deflationary tokens (STA, PAXG, USDT if its fee is
+    switched on) the contract receives less, so recorded liabilities exceed holdings; the last users to
+    withdraw or claim cannot, and an attacker can loop deposit/withdraw to drain other users.
+  preconditions:
+  - >-
+    Fee-on-transfer tokens can be used (permissionless pools/markets/promotions, or tokens like USDT/USDC
+    that have an upgradable fee switch and the protocol claims to support them).
+  - The credited amount is the input parameter, not the balance delta.
+  code_signals:
+  - safeTransferFrom(msg.sender, address(this), amount); balances[msg.sender] += amount;
+  - emit SendToCosmos(token, sender, amount) after transferFrom
+  - createPromotion(tokensPerEpoch * numberOfEpochs) without balance check
+  - safeTransferFrom(...) followed by approve(next, amount) of the same amount
+  - liquidity computed from nativeDeposit/foreignDeposit params after pulling them
+  questions:
+  - >-
+    Does any accepted token take a fee on transfer, and what does the README say about fee-on-transfer
+    support?
+  - After pulling `amount`, does the code measure balanceOf before/after and credit the delta?
+  - >-
+    If the delta is smaller, which later withdrawal, claim or bridge release becomes unbacked and who
+    bears the shortfall?
+  - Can a user repeatedly deposit and withdraw to extract the difference from other users?
+  invariant: 'Sum of recorded user claims for a token <= tokens actually held by the contract for that
+    purpose.
 
-  - id: TKI-03
-    name: approve() called through a bool-returning interface on tokens that return nothing
-    severity: medium
-    root_cause: >
-      The contract uses SafeERC20 for transfers but calls `approve` directly
-      on IERC20/solmate ERC20. USDT's approve returns nothing, so the call
-      reverts, breaking every flow that must approve a router, pool, bridge
-      port or strategy before moving funds.
-    preconditions:
-      - USDT-like tokens are accepted.
-      - approve is invoked via an interface that declares a bool return (OZ IERC20, solmate ERC20, IERC20Upgradeable).
-    code_signals:
-      - "IERC20(token).approve(router, amount); next to safeTransferFrom calls"
-      - "ERC20(_token).approve(_localPortAddress, _deposit) with solmate ERC20"
-      - "require(token.approve(spender, amount))"
-      - "_approveIfNotAllowed helper using raw approve"
-    questions:
-      - Which approve calls are not routed through safeApprove/forceApprove, and which tokens flow through them?
-      - Is the approving function on a critical path (add liquidity, harvest, bridge out, liquidation swap)?
-      - Would a revert here lock funds already pulled into the contract earlier in the same flow or in previous transactions?
-    invariant: >
-      Approving any supported token for a downstream spender succeeds.
-    false_positive_guards:
-      - The approved token is fixed and known to return bool.
-      - The approve goes through SafeERC20.forceApprove / solady safeApprove.
-    exploit_scenario: >
-      An AMO adds liquidity with USDT by calling IERC20Upgradeable.approve on
-      the router. The call reverts on every invocation, so the AMO cannot add
-      liquidity or unfarm, and peg operations stop.
-    poc_recipe:
-      - Fork mainnet and fund the contract with real USDT.
-      - Call the function that approves USDT to a spender.
-      - Assert it reverts at the approve call; switch to forceApprove and assert it succeeds.
-    fix: >
-      Use SafeERC20.forceApprove (OZ 5) or a safeApprove implementation that
-      tolerates missing return data.
-    protocol_types: [dex, yield, bridge, any]
-    examples:
-      - "sherlock:2024-10-axion-judging:0:5:M-2"
-      - "x23:x23:1173:6:non-standard-erc20-tokens-are-not-supported"
-      - "code4rena:2023-09-maia-findings:0:8:M-06"
-      - "sherlock:2023-06-bond-judging:0:7:M-6"
-      - "pashov:team/md/Tangent-security-review_2025-10-30.md:0:2:M-03"
+    '
+  false_positive_guards:
+  - The token set is a fixed list without fee-on-transfer tokens, and the docs exclude them.
+  - >-
+    The code credits balanceOf(after) - balanceOf(before) (and is protected against reentrancy during
+    the measurement).
+  - The protocol reverts if received != amount, explicitly refusing FoT tokens.
+  exploit_scenario: >
+    A bridge locks a 2% fee token and emits an event for the requested amount. The destination chain mints
+    100 vouchers for 98 locked tokens. Bridging back releases 100 tokens, taking 2 from other depositors
+    each round trip until the lockbox is empty.
+  poc_recipe:
+  - Deploy a mock ERC20 that burns or redirects a percentage on every transfer.
+  - Have two users deposit through the normal path.
+  - Withdraw fully for the first user and assert the second user's withdrawal reverts or is short.
+  - Optionally loop deposit/withdraw from the attacker and assert other users' backing decreases.
+  fix: 'Credit the measured balance delta, or explicitly reject tokens where received != requested.
 
-  - id: TKI-04
-    name: Non-zero to non-zero approval reverts (USDT race protection / OZ safeApprove)
-    severity: medium
-    root_cause: >
-      Some tokens (USDT, KNC) revert when approve changes an existing non-zero
-      allowance to another non-zero value, and OpenZeppelin's deprecated
-      safeApprove enforces the same rule for every token. When a spender does
-      not consume the full allowance (partial swap fills, rounding, fee
-      deducted), the next approve reverts and the function is bricked.
-    preconditions:
-      - The contract approves the same spender repeatedly for amounts that may not be fully consumed, or approves max once and later tries to re-approve.
-      - USDT-like tokens are accepted, or OZ safeApprove is used for any token.
-    code_signals:
-      - "token.approve(spender, amount) without a preceding approve(spender, 0)"
-      - "safeApprove(spender, type(uint256).max) inside a loop or repeated function"
-      - "checkApprove / _approveTokens helpers called on every deposit or trade"
-      - "approveMax() that re-approves after allowance has decreased"
-    questions:
-      - After this approve, can the spender leave some allowance unused (partial fill, slippage, fee on transfer, rounding)?
-      - On the next call, will approve or safeApprove be invoked while allowance is still non-zero?
-      - Which functions become unusable if this approve reverts (liquidation, borrow, deposit)?
-    invariant: >
-      A function that sets an allowance can be called any number of times
-      for any supported token without reverting.
-    false_positive_guards:
-      - The allowance is reset to zero first, or forceApprove / safeIncreaseAllowance is used.
-      - The spender always consumes exactly the approved amount (e.g. it pulls the full approved amount in the same call and reverts otherwise).
-      - Infinite approval is set once in the constructor and never re-approved.
-    exploit_scenario: >
-      A vault approves a router for the quoted input before each swap; the
-      router pulls slightly less because of a partial fill. The next swap's
-      approve(router, x) reverts for USDT, so rebalancing and liquidations that
-      route through the swap are frozen.
-    poc_recipe:
-      - Fork mainnet with USDT, or deploy a mock whose approve reverts when (allowance != 0 && value != 0).
-      - Execute the flow once with a spender that consumes less than approved.
-      - Execute it again and assert the approve reverts.
-    fix: >
-      Use forceApprove, or approve(0) before approve(x), or approve exactly
-      the amount and reset to zero after the external call.
-    protocol_types: [dex, yield, lending, any]
-    examples:
-      - "sherlock:2022-09-notional-judging:0:21:M-17"
-      - "code4rena:2022-12-tigris-findings:0:12:M-02"
-      - "sherlock:2023-06-dodo-judging:0:16:M-10"
-      - "x23:x23:2415:2:H-02"
-      - "pashov:team/md/Hyperlend-security-review_2025-11-21.md:0:0:H-01"
-      - "code4rena:2021-07-pooltogether-findings:0:5:M-02"
-      - "sherlock:2023-01-derby-judging:0:54:M-42"
-      - "sherlock:2023-06-tokensoft-judging:0:4:M-4"
+    '
+  protocol_types:
+  - vault
+  - bridge
+  - dex
+  - staking
+  - lending
+  - any
+  examples:
+  - code4rena:2021-12-pooltogether-findings:0:6:H-07
+  - x23:x23:2524:0:h-01-fee-on-transfer-misaccounting
+  - code4rena:2021-08-gravitybridge-findings:0:7:M-04
+  - code4rena:2021-11-vader-findings:0:37:M-04
+  - code4rena:2022-05-rubicon-findings:0:14:M-05
+  - x23:x23:815:11:h-12-fee-on-transfer-tokens-will-cause-users-to-lose-funds
+  - code4rena:2021-11-vader-findings:0:53:M-20
+  - code4rena:2021-09-defiprotocol-findings:0:4:M-02
+  - pashov:team/md/Astrolab-security-review.md:0:14:M-06
+- id: TKI-07
+  name: Exact-amount forwarding or strict received checks break with fee-on-transfer tokens
+  severity: medium
+  root_cause: >
+    A flow receives tokens and then forwards or checks an exact amount: it requires transferredAmount
+    >= amount, pays a Uniswap callback the exact owed amount, or sends the full recorded amount onward.
+    Fee tokens (and tokens that charge the fee from the sender's remaining balance instead of from the
+    amount) make the contract short, so the operation always reverts or drains a buffer belonging to other
+    users.
+  preconditions:
+  - The token set can include fee-on-transfer tokens.
+  - >-
+    The contract forwards or verifies an exact amount after an inbound transfer, or assumes the fee is
+    always deducted from the transferred amount.
+  code_signals:
+  - require(transferredAmount >= amount, "not enough tokens")
+  - uniswapV3MintCallback / swap callback paying amountOwed exactly
+  - safeTransfer(receiver, recordedAmount) where recordedAmount came from the input
+  - comments assuming fee is taken from amount
+  questions:
+  - After receiving, does the contract forward or require exactly the input amount?
+  - >-
+    If the fee is charged on top (from the sender's balance), does the contract's own balance drop by
+    more than the amount it sends?
+  - Which users' funds cover the shortfall, or does the flow revert permanently?
+  invariant: >
+    For every supported token, a deposit followed by its matching withdrawal or forward completes without
+    using other users' funds.
+  false_positive_guards:
+  - Fee tokens are excluded by an on-chain whitelist.
+  - The forwarded amount is computed from balance deltas at each hop.
+  exploit_scenario: >
+    A rate-limiter contract receives a fee token from an integrating protocol and requires the received
+    amount to be >= the amount argument. Every claim of that token reverts and user balances are stuck
+    forever.
+  poc_recipe:
+  - >-
+    Deploy a fee-on-transfer mock (variant A: fee from amount; variant B: fee charged from sender balance).
+  - Route a deposit and a forward/withdrawal through the contract.
+  - >-
+    Assert the forward reverts, or that the contract's balance after the round trip is lower than its
+    recorded liabilities.
+  fix: >
+    Compute each hop's amount from balance deltas, or document and enforce that fee tokens are unsupported.
+  protocol_types:
+  - dex
+  - vault
+  - streaming
+  - any
+  examples:
+  - code4rena:2021-11-streaming-findings:0:12:M-03
+  - pashov:solo/md/Zerem-security-review.md:0:6:M-06
+  - pashov:team/md/Burve-security-review_2025-01-29.md:0:9:M-03
+  - code4rena:2023-01-timeswap-findings:0:5:M-03
+  - code4rena:2023-01-astaria-findings:0:53:M-33
+- id: TKI-08
+  name: Rebasing or interest-bearing balances tracked as static amounts
+  severity: medium
+  root_cause: >
+    The protocol stores a token amount at deposit time and later pays out or values that stored amount,
+    while the token's balance changes on its own (stETH, aTokens, AMPL, OUSD positive rebases, negative
+    rebases after slashing, airdrops). Positive rebases accrue to nobody (stuck) or to whoever withdraws
+    first; negative rebases make the last withdrawers' transfers revert or leave the protocol insolvent.
+  preconditions:
+  - >-
+    A rebasing or balance-changing token can be deposited or held (README lists stETH/aTokens, or arbitrary
+    tokens are allowed).
+  - Accounting uses stored amounts instead of shares/wrapped tokens or live balance ratios.
+  code_signals:
+  - deposits[user] = amount for stETH/aToken/AMPL
+  - withdraw transfers the stored amount, not a share of balanceOf(this)
+  - aave aToken balance treated as principal in strategy code
+  - OETH/OUSD held by a contract without rebaseOptIn()
+  questions:
+  - Which accepted tokens change balance without a transfer, and in which direction can they move?
+  - After a positive rebase, who can withdraw the surplus? After a negative one, who cannot withdraw?
+  - Are shares or wrapped non-rebasing versions (wstETH, static aTokens) used instead?
+  - For tokens that require opt-in to rebasing in contracts, is opt-in done?
+  invariant: >
+    The protocol's recorded claims on a token track the token's actual balance in proportion, in both
+    rebase directions.
+  false_positive_guards:
+  - The protocol only accepts the wrapped non-rebasing form (wstETH, static aToken).
+  - Accounting is share-based over balanceOf(this) and that balance cannot be donated to manipulate it.
+  exploit_scenario: >
+    A strategy deposits into Aave and records the deposited amount as its position. Interest increases
+    the aToken balance, but withdraw only returns the recorded amount; the yield stays in the strategy
+    and cannot be distributed, while the position value used elsewhere is stale.
+  poc_recipe:
+  - >-
+    Deploy a mock rebasing token whose balanceOf scales with a settable index (or fork with stETH/aUSDC).
+  - >-
+    Deposit from two users, change the index up, withdraw both, and assert surplus is stuck or misallocated.
+  - Change the index down and assert the last withdrawal reverts.
+  fix: >
+    Track shares of the contract's balance, or accept only wrapped non-rebasing variants; enable rebasing
+    opt-in where required.
+  protocol_types:
+  - vault
+  - lending
+  - staking
+  - yield
+  examples:
+  - sherlock:2022-08-sentiment-judging:0:12:M-5
+  - code4rena:2021-12-sublime-findings:0:4:H-05
+  - pashov:solo/md/Zerem-security-review.md:0:7:M-07
+  - sherlock:2024-08-cork-protocol-judging:0:16:M-6
+  - x23:x23:929:48:negative-rebase-withdraw-revert
+  - x23:x23:905:10:insufficient-means-for-handling-steth-rebasing
+  - sherlock:2025-06-notional-exponent-judging:0:19:M-9
+- id: TKI-09
+  name: Share-based tokens (stETH) transfer 1-2 wei less than requested
+  severity: medium
+  root_cause: >
+    stETH and similar share-based tokens convert the requested amount to shares with rounding down, so
+    transferFrom(x) can deliver x-1 or x-2 wei. Code that then deposits, wraps, or transfers exactly x
+    out of the contract reverts, or strict equality checks on received amounts fail.
+  preconditions:
+  - 'stETH (or another shares-based token: eETH, rebasing LSTs) is accepted.'
+  - A subsequent step uses the requested amount rather than the received amount, or checks equality.
+  code_signals:
+  - stETH.transferFrom(user, this, amount); then wstETH.wrap(amount) / requestWithdrawals(amount)
+  - require(balanceAfter - balanceBefore == amount)
+  - deposit of exact amount into an external vault after pulling it
+  questions:
+  - After pulling a share-based token, is the next operation sized with the measured received amount?
+  - Are there strict == checks on received amounts that 1-2 wei rounding would fail?
+  - Can the contract's dust balance mask the bug in tests but not in production?
+  invariant: 'Flows involving share-based tokens never require more tokens than were actually received.
 
-  - id: TKI-05
-    name: Residual allowance left on an untrusted or user-chosen spender
-    severity: high
-    root_cause: >
-      The contract approves tokens to an external target (helper, router,
-      callTo, keeper target) for an operation, but the operation can fail or
-      consume less, and the allowance is never revoked. The spender, which a
-      user can choose or later control, pulls the leftover tokens out.
-    preconditions:
-      - The spender address is user-supplied or can be a contract controlled by an attacker.
-      - The allowance is not reset after the call, including in the catch/fallback branch.
-    code_signals:
-      - "approve(callTo, amount) followed by try target.call(...) {} catch { transfer to fallback }"
-      - "approve(target, type(uint256).max) for a target passed in calldata or order data"
-      - "no approve(target, 0) after the external interaction"
-    questions:
-      - Who chooses the spender address being approved here?
-      - On failure or partial use, which code path resets the allowance to zero?
-      - Can the same spender later call transferFrom on this contract for other users' funds?
-    invariant: >
-      After a call returns, no external address retains an allowance from the
-      contract except explicitly trusted, fixed spenders.
-    false_positive_guards:
-      - The spender is a fixed, trusted protocol contract.
-      - The allowance is set to exactly the consumed amount and reset to zero in every branch.
-    exploit_scenario: >
-      A cross-chain fulfil approves the user's callTo for the amount, then
-      calls it in try/catch. The attacker's callTo reverts, so funds go to the
-      fallback receiver, but the approval stays. The attacker later calls
-      transferFrom on the router and drains that amount again from other
-      users' liquidity.
-    poc_recipe:
-      - Deploy a malicious helper that reverts in the callback but can call transferFrom later.
-      - Trigger the approve-then-call flow with the malicious helper as spender.
-      - Assert allowance(contract, helper) > 0 after the call and that the helper can pull funds in a separate transaction.
-    fix: >
-      Approve inside the try block and reset to zero in all branches, or use
-      transfer-then-call patterns instead of approvals to arbitrary targets.
-    protocol_types: [bridge, dex, automation, any]
-    examples:
-      - "code4rena:2021-07-connext-findings:0:4:H-05"
-      - "sherlock:2024-11-oku-judging:0:4:H-5"
+    '
+  false_positive_guards:
+  - Amounts after transfer are re-read from balance deltas or the contract uses transferShares.
+  - The contract always holds a dust buffer that is explicitly maintained for this purpose.
+  exploit_scenario: >
+    A farming contract pulls stETH from the user and immediately wraps the same amount to wstETH. Because
+    it received 1 wei less, wrap reverts and most stETH deposits fail.
+  poc_recipe:
+  - Fork mainnet with the real stETH contract.
+  - Execute the deposit flow with an amount that is not an exact multiple of the share rate.
+  - Assert the received delta is amount-1 or amount-2 and the following step reverts.
+  fix: >
+    Use measured balance deltas (or transferShares/wstETH) for all subsequent steps and avoid strict equality
+    checks.
+  protocol_types:
+  - staking
+  - vault
+  - restaking
+  examples:
+  - sherlock:2024-05-sophon-judging:0:1:H-2
+  - sherlock:2024-06-leveraged-vaults-judging:0:3:H-4
+  - sherlock:2025-07-mellow-flexible-vaults-judging:0:8:M-3
+  - x23:x23:1577:17:erc5115form-strict-transfer-checks-rebasing-steth
+- id: TKI-10
+  name: Blocklisted or paused token transfer in a push flow blocks other users or critical paths
+  severity: medium
+  root_cause: >
+    USDC/USDT can blocklist addresses and many tokens can be paused. The protocol pushes tokens to a recipient
+    inside a loop, a queue processor, a liquidation, or an unstake/harvest that must succeed first. One
+    blocklisted (or deliberately chosen) recipient, or a paused reward token, makes the whole transaction
+    revert, freezing other users' withdrawals, liquidations, or the user's own principal.
+  preconditions:
+  - >-
+    A blocklistable or pausable token is used (USDC/USDT explicitly in scope, or reward tokens added by
+    admins).
+  - >-
+    The transfer to a third party or a secondary token is in the same transaction as an operation that
+    must not fail.
+  code_signals:
+  - while (queue...) { baseToken.safeTransfer(request.receiver, amount); }
+  - liquidation sending collateral or fees to the position owner/receiver
+  - unstake() calling harvestTokens() which transfers every reward token
+  - receiver/beneficiary set by an untrusted party at creation (option teller, sale, vesting)
+  - for (i < rewardTokens.length) token.transfer(user, ...)
+  questions:
+  - >-
+    Which addresses receive pushed transfers in this function, and can any of them be blocklisted or chosen
+    by an attacker?
+  - >-
+    If one transfer reverts, which other users' operations or which critical protocol action fail with
+    it?
+  - Is there a pull/claim fallback or try/catch that isolates a failing recipient?
+  - Can a user lose access to principal because a secondary (reward) token transfer to them reverts?
+  invariant: >
+    A revert in a transfer to one recipient cannot block other users' operations, liquidations, or a user's
+    access to unrelated assets.
+  false_positive_guards:
+  - Only tokens without blocklist or pause functions are supported.
+  - Payouts are pull-based or failures are caught and credited to a claimable balance.
+  - The only possible recipient is msg.sender and the effect is limited to that user's own transfer.
+  exploit_scenario: >
+    A vault processes a FIFO withdrawal queue in USDC. A user whose address gets blocklisted by Circle
+    sits at the head of the queue; every executeWithdraw reverts on safeTransfer to that user, freezing
+    all queued withdrawals behind them.
+  poc_recipe:
+  - >-
+    Fork mainnet with real USDC and use vm.prank(USDC.blacklister()) to blacklist a queued user (or use
+    a mock with a blocklist).
+  - Queue withdrawals for the blocklisted user and an honest user.
+  - >-
+    Call the queue processor / liquidation and assert it reverts, and the honest user's funds remain locked.
+  fix: >
+    Use pull-based claims, skip or escrow failed transfers (try/catch crediting a claimable balance),
+    and let users choose a different receiver for their own payouts.
+  protocol_types:
+  - vault
+  - lending
+  - staking
+  - options
+  - any
+  examples:
+  - code4rena:2024-04-noya-findings:0:3:H-04
+  - sherlock:2024-08-sentiment-v2-judging:0:14:M-12
+  - code4rena:2022-02-hubble-findings:0:18:M-16
+  - pashov:team/md/GainsNetwork-security-review.md:0:0:M-01
+  - sherlock:2023-06-bond-judging:0:4:M-3
+  - code4rena:2022-05-factorydao-findings:0:1:H-02
+  - code4rena:2022-05-vetoken-findings:0:19:M-19
+- id: TKI-11
+  name: Zero-value transfers revert for some tokens and block a core path
+  severity: medium
+  root_cause: >
+    Some tokens (LEND, BNB and others) revert when the amount is zero. The protocol transfers fee shares,
+    liquidation rewards or remainders that can legitimately be zero, so the whole function reverts for
+    those tokens whenever the computed amount is zero.
+  preconditions:
+  - Tokens that revert on zero-value transfer can be used.
+  - A computed amount (fee, reward, dust, remainder) can be zero on a reachable path.
+  code_signals:
+  - safeTransfer(treasury, treasuryAmount) with treasuryFee possibly 0
+  - liquidation reward transfers without if (amount > 0)
+  - fee splitting that sends each share regardless of size
+  questions:
+  - Can this amount be zero (zero fee config, rounding, empty position)?
+  - >-
+    Does the function revert entirely if this one transfer reverts, and is that function critical (liquidation,
+    collect, withdraw)?
+  - >-
+    Can an attacker force the zero amount (e.g. set a zero fee on their own profile or create an empty
+    position) to grief others?
+  invariant: 'Operations succeed when an auxiliary amount is zero, for every supported token.
 
-  - id: TKI-06
-    name: Fee-on-transfer token credited with the requested amount instead of the received amount
-    severity: medium
-    root_cause: >
-      The contract pulls `amount` with transferFrom and credits `amount`
-      (shares, balances, liquidity, bridge event, reward budget). With
-      fee-on-transfer or deflationary tokens (STA, PAXG, USDT if its fee is
-      switched on) the contract receives less, so recorded liabilities exceed
-      holdings; the last users to withdraw or claim cannot, and an attacker can
-      loop deposit/withdraw to drain other users.
-    preconditions:
-      - Fee-on-transfer tokens can be used (permissionless pools/markets/promotions, or tokens like USDT/USDC that have an upgradable fee switch and the protocol claims to support them).
-      - The credited amount is the input parameter, not the balance delta.
-    code_signals:
-      - "safeTransferFrom(msg.sender, address(this), amount); balances[msg.sender] += amount;"
-      - "emit SendToCosmos(token, sender, amount) after transferFrom"
-      - "createPromotion(tokensPerEpoch * numberOfEpochs) without balance check"
-      - "safeTransferFrom(...) followed by approve(next, amount) of the same amount"
-      - "liquidity computed from nativeDeposit/foreignDeposit params after pulling them"
-    questions:
-      - Does any accepted token take a fee on transfer, and what does the README say about fee-on-transfer support?
-      - After pulling `amount`, does the code measure balanceOf before/after and credit the delta?
-      - If the delta is smaller, which later withdrawal, claim or bridge release becomes unbacked and who bears the shortfall?
-      - Can a user repeatedly deposit and withdraw to extract the difference from other users?
-    invariant: >
-      Sum of recorded user claims for a token <= tokens actually held by the
-      contract for that purpose.
-    false_positive_guards:
-      - The token set is a fixed list without fee-on-transfer tokens, and the docs exclude them.
-      - The code credits balanceOf(after) - balanceOf(before) (and is protected against reentrancy during the measurement).
-      - The protocol reverts if received != amount, explicitly refusing FoT tokens.
-    exploit_scenario: >
-      A bridge locks a 2% fee token and emits an event for the requested
-      amount. The destination chain mints 100 vouchers for 98 locked tokens.
-      Bridging back releases 100 tokens, taking 2 from other depositors each
-      round trip until the lockbox is empty.
-    poc_recipe:
-      - Deploy a mock ERC20 that burns or redirects a percentage on every transfer.
-      - Have two users deposit through the normal path.
-      - Withdraw fully for the first user and assert the second user's withdrawal reverts or is short.
-      - Optionally loop deposit/withdraw from the attacker and assert other users' backing decreases.
-    fix: >
-      Credit the measured balance delta, or explicitly reject tokens where
-      received != requested.
-    protocol_types: [vault, bridge, dex, staking, lending, any]
-    examples:
-      - "code4rena:2021-12-pooltogether-findings:0:6:H-07"
-      - "x23:x23:2524:0:h-01-fee-on-transfer-misaccounting"
-      - "code4rena:2021-08-gravitybridge-findings:0:7:M-04"
-      - "code4rena:2021-11-vader-findings:0:37:M-04"
-      - "code4rena:2022-05-rubicon-findings:0:14:M-05"
-      - "x23:x23:815:11:h-12-fee-on-transfer-tokens-will-cause-users-to-lose-funds"
-      - "code4rena:2021-11-vader-findings:0:53:M-20"
-      - "code4rena:2021-09-defiprotocol-findings:0:4:M-02"
-      - "pashov:team/md/Astrolab-security-review.md:0:14:M-06"
+    '
+  false_positive_guards:
+  - All transfers are guarded by amount > 0.
+  - The supported token set contains no tokens that revert on zero.
+  exploit_scenario: >
+    Liquidation rewards are a fraction of accrued premiums. For a position with zero premiums on one side,
+    the reward transfer is zero and reverts for that token, so the underwater position cannot be liquidated.
+  poc_recipe:
+  - Deploy a mock ERC20 whose transfer reverts if amount == 0.
+  - Set up the state where the computed fee/reward is zero.
+  - Call the function and assert it reverts; add the amount > 0 guard and assert success.
+  fix: 'Skip transfers whose amount is zero.
 
-  - id: TKI-07
-    name: Exact-amount forwarding or strict received checks break with fee-on-transfer tokens
-    severity: medium
-    root_cause: >
-      A flow receives tokens and then forwards or checks an exact amount: it
-      requires transferredAmount >= amount, pays a Uniswap callback the exact
-      owed amount, or sends the full recorded amount onward. Fee tokens (and
-      tokens that charge the fee from the sender's remaining balance instead
-      of from the amount) make the contract short, so the operation always
-      reverts or drains a buffer belonging to other users.
-    preconditions:
-      - The token set can include fee-on-transfer tokens.
-      - The contract forwards or verifies an exact amount after an inbound transfer, or assumes the fee is always deducted from the transferred amount.
-    code_signals:
-      - "require(transferredAmount >= amount, \"not enough tokens\")"
-      - "uniswapV3MintCallback / swap callback paying amountOwed exactly"
-      - "safeTransfer(receiver, recordedAmount) where recordedAmount came from the input"
-      - "comments assuming fee is taken from amount"
-    questions:
-      - After receiving, does the contract forward or require exactly the input amount?
-      - If the fee is charged on top (from the sender's balance), does the contract's own balance drop by more than the amount it sends?
-      - Which users' funds cover the shortfall, or does the flow revert permanently?
-    invariant: >
-      For every supported token, a deposit followed by its matching
-      withdrawal or forward completes without using other users' funds.
-    false_positive_guards:
-      - Fee tokens are excluded by an on-chain whitelist.
-      - The forwarded amount is computed from balance deltas at each hop.
-    exploit_scenario: >
-      A rate-limiter contract receives a fee token from an integrating protocol
-      and requires the received amount to be >= the amount argument. Every
-      claim of that token reverts and user balances are stuck forever.
-    poc_recipe:
-      - "Deploy a fee-on-transfer mock (variant A: fee from amount; variant B: fee charged from sender balance)."
-      - Route a deposit and a forward/withdrawal through the contract.
-      - Assert the forward reverts, or that the contract's balance after the round trip is lower than its recorded liabilities.
-    fix: >
-      Compute each hop's amount from balance deltas, or document and enforce
-      that fee tokens are unsupported.
-    protocol_types: [dex, vault, streaming, any]
-    examples:
-      - "code4rena:2021-11-streaming-findings:0:12:M-03"
-      - "pashov:solo/md/Zerem-security-review.md:0:6:M-06"
-      - "pashov:team/md/Burve-security-review_2025-01-29.md:0:9:M-03"
-      - "code4rena:2023-01-timeswap-findings:0:5:M-03"
-      - "code4rena:2023-01-astaria-findings:0:53:M-33"
+    '
+  protocol_types:
+  - lending
+  - perps
+  - social
+  - any
+  examples:
+  - code4rena:2023-12-particle-findings:0:4:M-01
+  - code4rena:2022-02-aave-lens-findings:0:8:M-09
+  - code4rena:2024-03-revert-lend-findings:0:31:M-26
+- id: TKI-12
+  name: Low-level safe transfer succeeds on addresses without code (phantom deposits)
+  severity: high
+  root_cause: >
+    Solmate SafeTransferLib, Uniswap TransferHelper and similar helpers make a low-level call and accept
+    empty return data, but do not check that the token address has code. A call to an address with no
+    code succeeds. An attacker deposits a not-yet-deployed token (predictable address for bridged/CREATE2
+    tokens) or a self-destructed token and gets credited without transferring anything; once the real
+    token exists and others deposit, the attacker withdraws real funds.
+  preconditions:
+  - Token addresses are user-supplied (permissionless markets, vaults, orders, pools).
+  - The transfer helper does not check token.code.length.
+  - >-
+    Credit is based on the requested amount, not a balance delta (balanceOf on an empty address would
+    revert/return nothing).
+  code_signals:
+  - using SafeTransferLib for ERC20 (solmate) with arbitrary token addresses
+  - >-
+    token.call(abi.encodeWithSelector(IERC20.transfer.selector, ...)); require(success && (data.length
+    == 0 || abi.decode(data,(bool))))
+  - createVault / createMarket / createOrder(token, amount) that pulls via such helper
+  questions:
+  - >-
+    Can a user reference a token address that has no code yet (future deployment, CREATE2, L2 bridged
+    token)?
+  - Does the helper or caller check address(token).code.length > 0?
+  - Is the amount credited without a balanceOf check that would fail for an empty address?
+  invariant: 'No internal balance is credited for a token whose transferFrom did not move real tokens.
 
-  - id: TKI-08
-    name: Rebasing or interest-bearing balances tracked as static amounts
-    severity: medium
-    root_cause: >
-      The protocol stores a token amount at deposit time and later pays out or
-      values that stored amount, while the token's balance changes on its own
-      (stETH, aTokens, AMPL, OUSD positive rebases, negative rebases after
-      slashing, airdrops). Positive rebases accrue to nobody (stuck) or to
-      whoever withdraws first; negative rebases make the last withdrawers'
-      transfers revert or leave the protocol insolvent.
-    preconditions:
-      - A rebasing or balance-changing token can be deposited or held (README lists stETH/aTokens, or arbitrary tokens are allowed).
-      - Accounting uses stored amounts instead of shares/wrapped tokens or live balance ratios.
-    code_signals:
-      - "deposits[user] = amount for stETH/aToken/AMPL"
-      - "withdraw transfers the stored amount, not a share of balanceOf(this)"
-      - "aave aToken balance treated as principal in strategy code"
-      - "OETH/OUSD held by a contract without rebaseOptIn()"
-    questions:
-      - Which accepted tokens change balance without a transfer, and in which direction can they move?
-      - After a positive rebase, who can withdraw the surplus? After a negative one, who cannot withdraw?
-      - Are shares or wrapped non-rebasing versions (wstETH, static aTokens) used instead?
-      - For tokens that require opt-in to rebasing in contracts, is opt-in done?
-    invariant: >
-      The protocol's recorded claims on a token track the token's actual
-      balance in proportion, in both rebase directions.
-    false_positive_guards:
-      - The protocol only accepts the wrapped non-rebasing form (wstETH, static aToken).
-      - Accounting is share-based over balanceOf(this) and that balance cannot be donated to manipulate it.
-    exploit_scenario: >
-      A strategy deposits into Aave and records the deposited amount as its
-      position. Interest increases the aToken balance, but withdraw only
-      returns the recorded amount; the yield stays in the strategy and cannot
-      be distributed, while the position value used elsewhere is stale.
-    poc_recipe:
-      - Deploy a mock rebasing token whose balanceOf scales with a settable index (or fork with stETH/aUSDC).
-      - Deposit from two users, change the index up, withdraw both, and assert surplus is stuck or misallocated.
-      - Change the index down and assert the last withdrawal reverts.
-    fix: >
-      Track shares of the contract's balance, or accept only wrapped
-      non-rebasing variants; enable rebasing opt-in where required.
-    protocol_types: [vault, lending, staking, yield]
-    examples:
-      - "sherlock:2022-08-sentiment-judging:0:12:M-5"
-      - "code4rena:2021-12-sublime-findings:0:4:H-05"
-      - "pashov:solo/md/Zerem-security-review.md:0:7:M-07"
-      - "sherlock:2024-08-cork-protocol-judging:0:16:M-6"
-      - "x23:x23:929:48:negative-rebase-withdraw-revert"
-      - "x23:x23:905:10:insufficient-means-for-handling-steth-rebasing"
-      - "sherlock:2025-06-notional-exponent-judging:0:19:M-9"
+    '
+  false_positive_guards:
+  - OpenZeppelin SafeERC20 is used (Address.functionCall checks code).
+  - Tokens must be whitelisted and are verified to exist at listing.
+  exploit_scenario: >
+    An attacker computes the future address of a token that will be deployed, creates a market and "supplies"
+    1e30 units; the helper call succeeds against empty code. After the token launches and users supply
+    it, the attacker withdraws their real deposits.
+  poc_recipe:
+  - Pick an address with no code and call the deposit/create function with it as token.
+  - Assert the internal balance is credited.
+  - >-
+    vm.etch a real ERC20 at that address, have a victim deposit, and assert the attacker can withdraw
+    the victim's tokens.
+  fix: 'Check token.code.length > 0 before transfers (or use OZ SafeERC20) and credit balance deltas.
 
-  - id: TKI-09
-    name: Share-based tokens (stETH) transfer 1-2 wei less than requested
-    severity: medium
-    root_cause: >
-      stETH and similar share-based tokens convert the requested amount to
-      shares with rounding down, so transferFrom(x) can deliver x-1 or x-2
-      wei. Code that then deposits, wraps, or transfers exactly x out of the
-      contract reverts, or strict equality checks on received amounts fail.
-    preconditions:
-      - "stETH (or another shares-based token: eETH, rebasing LSTs) is accepted."
-      - A subsequent step uses the requested amount rather than the received amount, or checks equality.
-    code_signals:
-      - "stETH.transferFrom(user, this, amount); then wstETH.wrap(amount) / requestWithdrawals(amount)"
-      - "require(balanceAfter - balanceBefore == amount)"
-      - "deposit of exact amount into an external vault after pulling it"
-    questions:
-      - After pulling a share-based token, is the next operation sized with the measured received amount?
-      - Are there strict == checks on received amounts that 1-2 wei rounding would fail?
-      - Can the contract's dust balance mask the bug in tests but not in production?
-    invariant: >
-      Flows involving share-based tokens never require more tokens than were
-      actually received.
-    false_positive_guards:
-      - Amounts after transfer are re-read from balance deltas or the contract uses transferShares.
-      - The contract always holds a dust buffer that is explicitly maintained for this purpose.
-    exploit_scenario: >
-      A farming contract pulls stETH from the user and immediately wraps the
-      same amount to wstETH. Because it received 1 wei less, wrap reverts and
-      most stETH deposits fail.
-    poc_recipe:
-      - Fork mainnet with the real stETH contract.
-      - Execute the deposit flow with an amount that is not an exact multiple of the share rate.
-      - Assert the received delta is amount-1 or amount-2 and the following step reverts.
-    fix: >
-      Use measured balance deltas (or transferShares/wstETH) for all
-      subsequent steps and avoid strict equality checks.
-    protocol_types: [staking, vault, restaking]
-    examples:
-      - "sherlock:2024-05-sophon-judging:0:1:H-2"
-      - "sherlock:2024-06-leveraged-vaults-judging:0:3:H-4"
-      - "sherlock:2025-07-mellow-flexible-vaults-judging:0:8:M-3"
-      - "x23:x23:1577:17:erc5115form-strict-transfer-checks-rebasing-steth"
+    '
+  protocol_types:
+  - lending
+  - options
+  - dex
+  - any
+  examples:
+  - x23:x23:1346:44:successful-transfers-on-non-existent-tokens-allows-attackers-to-steal
+  - code4rena:2022-05-cally-findings:0:2:H-03
+  - x23:x23:919:3:insufficient-non-existent-token-check-can-be-weaponised
+  - x23:x23:2998:2:failed-transfer-may-be-overlooked-due-to-lack-of-contract-existence-check
+  - code4rena:2022-09-quickswap-findings:0:4:M-04
+  - x23:x23:404:0:TOB-PTV-1
+  - x23:x23:2733:6:TOB-MES-10
+- id: TKI-13
+  name: Custom transfer wrapper or generic executor discards the token's return data
+  severity: medium
+  root_cause: >
+    The protocol has its own "safe" wrapper or a generic call/invoke path for token transfers that bubbles
+    reverts but ignores the decoded return value. Tokens returning false are treated as successful despite
+    the wrapper's name, so every caller of the wrapper inherits the bug.
+  preconditions:
+  - >-
+    A homegrown helper (_safeTransferFrom, _callOptionalReturn, invokeTransfer, execute) is used for token
+    movement.
+  - The helper returns or ignores the bool instead of requiring it.
+  - Tokens returning false are in scope.
+  code_signals:
+  - _callOptionalReturn(...) whose bool result is not checked by the caller
+  - invoke(target, 0, abi.encodeWithSelector(transfer...)) with return ignored
+  - delegation/executor modules executing ERC20 transfer calldata via low-level call
+  questions:
+  - Does the wrapper revert when the token returns false, or merely return the bool?
+  - How many deposit/repay/liquidation paths depend on this wrapper?
+  - Is there a code-existence check in the wrapper as well?
+  invariant: 'The project''s transfer wrapper reverts whenever the underlying token reports failure.
 
-  - id: TKI-10
-    name: Blocklisted or paused token transfer in a push flow blocks other users or critical paths
-    severity: medium
-    root_cause: >
-      USDC/USDT can blocklist addresses and many tokens can be paused. The
-      protocol pushes tokens to a recipient inside a loop, a queue processor,
-      a liquidation, or an unstake/harvest that must succeed first. One
-      blocklisted (or deliberately chosen) recipient, or a paused reward
-      token, makes the whole transaction revert, freezing other users'
-      withdrawals, liquidations, or the user's own principal.
-    preconditions:
-      - A blocklistable or pausable token is used (USDC/USDT explicitly in scope, or reward tokens added by admins).
-      - The transfer to a third party or a secondary token is in the same transaction as an operation that must not fail.
-    code_signals:
-      - "while (queue...) { baseToken.safeTransfer(request.receiver, amount); }"
-      - "liquidation sending collateral or fees to the position owner/receiver"
-      - "unstake() calling harvestTokens() which transfers every reward token"
-      - "receiver/beneficiary set by an untrusted party at creation (option teller, sale, vesting)"
-      - "for (i < rewardTokens.length) token.transfer(user, ...)"
-    questions:
-      - Which addresses receive pushed transfers in this function, and can any of them be blocklisted or chosen by an attacker?
-      - If one transfer reverts, which other users' operations or which critical protocol action fail with it?
-      - Is there a pull/claim fallback or try/catch that isolates a failing recipient?
-      - Can a user lose access to principal because a secondary (reward) token transfer to them reverts?
-    invariant: >
-      A revert in a transfer to one recipient cannot block other users'
-      operations, liquidations, or a user's access to unrelated assets.
-    false_positive_guards:
-      - Only tokens without blocklist or pause functions are supported.
-      - Payouts are pull-based or failures are caught and credited to a claimable balance.
-      - The only possible recipient is msg.sender and the effect is limited to that user's own transfer.
-    exploit_scenario: >
-      A vault processes a FIFO withdrawal queue in USDC. A user whose address
-      gets blocklisted by Circle sits at the head of the queue; every
-      executeWithdraw reverts on safeTransfer to that user, freezing all
-      queued withdrawals behind them.
-    poc_recipe:
-      - Fork mainnet with real USDC and use vm.prank(USDC.blacklister()) to blacklist a queued user (or use a mock with a blocklist).
-      - Queue withdrawals for the blocklisted user and an honest user.
-      - Call the queue processor / liquidation and assert it reverts, and the honest user's funds remain locked.
-    fix: >
-      Use pull-based claims, skip or escrow failed transfers (try/catch
-      crediting a claimable balance), and let users choose a different
-      receiver for their own payouts.
-    protocol_types: [vault, lending, staking, options, any]
-    examples:
-      - "code4rena:2024-04-noya-findings:0:3:H-04"
-      - "sherlock:2024-08-sentiment-v2-judging:0:14:M-12"
-      - "code4rena:2022-02-hubble-findings:0:18:M-16"
-      - "pashov:team/md/GainsNetwork-security-review.md:0:0:M-01"
-      - "sherlock:2023-06-bond-judging:0:4:M-3"
-      - "code4rena:2022-05-factorydao-findings:0:1:H-02"
-      - "code4rena:2022-05-vetoken-findings:0:19:M-19"
+    '
+  false_positive_guards:
+  - The wrapper decodes and requires the returned bool when data is non-empty.
+  - All accepted tokens revert on failure.
+  exploit_scenario: >
+    A lending protocol's _safeTransferFrom calls the token and returns the decoded bool without requiring
+    it. Depositing a token that returns false credits collateral with no tokens received; the attacker
+    borrows real assets against it.
+  poc_recipe:
+  - Deploy a return-false mock token and list it.
+  - Deposit via the wrapper path from an account with no balance.
+  - Assert collateral is credited and borrowing succeeds.
+  fix: 'Require the decoded return value in the wrapper (or replace it with SafeERC20).
 
-  - id: TKI-11
-    name: Zero-value transfers revert for some tokens and block a core path
-    severity: medium
-    root_cause: >
-      Some tokens (LEND, BNB and others) revert when the amount is zero. The
-      protocol transfers fee shares, liquidation rewards or remainders that
-      can legitimately be zero, so the whole function reverts for those
-      tokens whenever the computed amount is zero.
-    preconditions:
-      - Tokens that revert on zero-value transfer can be used.
-      - A computed amount (fee, reward, dust, remainder) can be zero on a reachable path.
-    code_signals:
-      - "safeTransfer(treasury, treasuryAmount) with treasuryFee possibly 0"
-      - "liquidation reward transfers without if (amount > 0)"
-      - "fee splitting that sends each share regardless of size"
-    questions:
-      - Can this amount be zero (zero fee config, rounding, empty position)?
-      - Does the function revert entirely if this one transfer reverts, and is that function critical (liquidation, collect, withdraw)?
-      - Can an attacker force the zero amount (e.g. set a zero fee on their own profile or create an empty position) to grief others?
-    invariant: >
-      Operations succeed when an auxiliary amount is zero, for every
-      supported token.
-    false_positive_guards:
-      - All transfers are guarded by amount > 0.
-      - The supported token set contains no tokens that revert on zero.
-    exploit_scenario: >
-      Liquidation rewards are a fraction of accrued premiums. For a position
-      with zero premiums on one side, the reward transfer is zero and reverts
-      for that token, so the underwater position cannot be liquidated.
-    poc_recipe:
-      - Deploy a mock ERC20 whose transfer reverts if amount == 0.
-      - Set up the state where the computed fee/reward is zero.
-      - Call the function and assert it reverts; add the amount > 0 guard and assert success.
-    fix: >
-      Skip transfers whose amount is zero.
-    protocol_types: [lending, perps, social, any]
-    examples:
-      - "code4rena:2023-12-particle-findings:0:4:M-01"
-      - "code4rena:2022-02-aave-lens-findings:0:8:M-09"
-      - "code4rena:2024-03-revert-lend-findings:0:31:M-26"
+    '
+  protocol_types:
+  - lending
+  - index
+  - account-abstraction
+  - any
+  examples:
+  - code4rena:2024-02-wise-lending-findings:0:11:M-07
+  - sherlock:2023-05-Index-judging:0:4:M-3
+  - x23:x23:1713:6:missing-safe-transfer-validation-in-execution-logic
+- id: TKI-14
+  name: ERC777 / hook-enabled tokens re-enter before state is final
+  severity: high
+  root_cause: >
+    ERC777 (and ERC677/ERC1363-style) tokens call tokensToSend on the sender and tokensReceived on the
+    receiver. If a function transfers such a token before updating balances, caps, claimed flags or order
+    state, the hook re-enters and repeats the action or reads stale state. Hooks that revert can also
+    block auctions or batched operations.
+  preconditions:
+  - >-
+    Hook-enabled tokens can be used (arbitrary token lists, ERC777-compatible tokens listed by governance).
+  - >-
+    A token transfer happens before the related state write, and there is no reentrancy guard spanning
+    the re-entered functions.
+  code_signals:
+  - token.safeTransfer(user, amount); claimed[user] = true; (effects after interaction)
+  - depositCap checked before transferFrom, cap updated after
+  - distribution claims iterating and transferring before marking claimed
+  - nonReentrant only on some of the functions sharing state
+  questions:
+  - For each transfer of a user-chosen token, which state is written after it?
+  - >-
+    Could a tokensToSend hook (fires before balances move) or tokensReceived hook re-enter a function
+    reading that state?
+  - Can a reverting hook block an auction settlement or a batch that includes other users?
+  invariant: 'No function''s effect can be applied twice within a single external call, regardless of
+    token hooks.
 
-  - id: TKI-12
-    name: Low-level safe transfer succeeds on addresses without code (phantom deposits)
-    severity: high
-    root_cause: >
-      Solmate SafeTransferLib, Uniswap TransferHelper and similar helpers make
-      a low-level call and accept empty return data, but do not check that
-      the token address has code. A call to an address with no code succeeds.
-      An attacker deposits a not-yet-deployed token (predictable address for
-      bridged/CREATE2 tokens) or a self-destructed token and gets credited
-      without transferring anything; once the real token exists and others
-      deposit, the attacker withdraws real funds.
-    preconditions:
-      - Token addresses are user-supplied (permissionless markets, vaults, orders, pools).
-      - The transfer helper does not check token.code.length.
-      - Credit is based on the requested amount, not a balance delta (balanceOf on an empty address would revert/return nothing).
-    code_signals:
-      - "using SafeTransferLib for ERC20 (solmate) with arbitrary token addresses"
-      - "token.call(abi.encodeWithSelector(IERC20.transfer.selector, ...)); require(success && (data.length == 0 || abi.decode(data,(bool))))"
-      - "createVault / createMarket / createOrder(token, amount) that pulls via such helper"
-    questions:
-      - Can a user reference a token address that has no code yet (future deployment, CREATE2, L2 bridged token)?
-      - Does the helper or caller check address(token).code.length > 0?
-      - Is the amount credited without a balanceOf check that would fail for an empty address?
-    invariant: >
-      No internal balance is credited for a token whose transferFrom did not
-      move real tokens.
-    false_positive_guards:
-      - OpenZeppelin SafeERC20 is used (Address.functionCall checks code).
-      - Tokens must be whitelisted and are verified to exist at listing.
-    exploit_scenario: >
-      An attacker computes the future address of a token that will be
-      deployed, creates a market and "supplies" 1e30 units; the helper call
-      succeeds against empty code. After the token launches and users supply
-      it, the attacker withdraws their real deposits.
-    poc_recipe:
-      - Pick an address with no code and call the deposit/create function with it as token.
-      - Assert the internal balance is credited.
-      - vm.etch a real ERC20 at that address, have a victim deposit, and assert the attacker can withdraw the victim's tokens.
-    fix: >
-      Check token.code.length > 0 before transfers (or use OZ SafeERC20) and
-      credit balance deltas.
-    protocol_types: [lending, options, dex, any]
-    examples:
-      - "x23:x23:1346:44:successful-transfers-on-non-existent-tokens-allows-attackers-to-steal"
-      - "code4rena:2022-05-cally-findings:0:2:H-03"
-      - "x23:x23:919:3:insufficient-non-existent-token-check-can-be-weaponised"
-      - "x23:x23:2998:2:failed-transfer-may-be-overlooked-due-to-lack-of-contract-existence-check"
-      - "code4rena:2022-09-quickswap-findings:0:4:M-04"
-      - "x23:x23:404:0:TOB-PTV-1"
-      - "x23:x23:2733:6:TOB-MES-10"
+    '
+  false_positive_guards:
+  - Checks-effects-interactions is followed and all shared-state functions are nonReentrant.
+  - The token set is fixed and contains no hook tokens.
+  exploit_scenario: >
+    A distributor sends an ERC777 token to a claimer before recording the claim. The claimer's tokensReceived
+    hook calls claim() again, receiving its share repeatedly until the distributor is drained.
+  poc_recipe:
+  - >-
+    Deploy an ERC777 (OZ ERC777 v4) and register a recipient hook via the ERC1820 registry on the attacker
+    contract.
+  - In the hook, call back into the vulnerable function.
+  - Assert the attacker received more than their entitlement or exceeded the cap.
+  fix: 'Apply checks-effects-interactions and a shared reentrancy guard; exclude hook tokens if not needed.
 
-  - id: TKI-13
-    name: Custom transfer wrapper or generic executor discards the token's return data
-    severity: medium
-    root_cause: >
-      The protocol has its own "safe" wrapper or a generic call/invoke path
-      for token transfers that bubbles reverts but ignores the decoded return
-      value. Tokens returning false are treated as successful despite the
-      wrapper's name, so every caller of the wrapper inherits the bug.
-    preconditions:
-      - A homegrown helper (_safeTransferFrom, _callOptionalReturn, invokeTransfer, execute) is used for token movement.
-      - The helper returns or ignores the bool instead of requiring it.
-      - Tokens returning false are in scope.
-    code_signals:
-      - "_callOptionalReturn(...) whose bool result is not checked by the caller"
-      - "invoke(target, 0, abi.encodeWithSelector(transfer...)) with return ignored"
-      - "delegation/executor modules executing ERC20 transfer calldata via low-level call"
-    questions:
-      - Does the wrapper revert when the token returns false, or merely return the bool?
-      - How many deposit/repay/liquidation paths depend on this wrapper?
-      - Is there a code-existence check in the wrapper as well?
-    invariant: >
-      The project's transfer wrapper reverts whenever the underlying token
-      reports failure.
-    false_positive_guards:
-      - The wrapper decodes and requires the returned bool when data is non-empty.
-      - All accepted tokens revert on failure.
-    exploit_scenario: >
-      A lending protocol's _safeTransferFrom calls the token and returns the
-      decoded bool without requiring it. Depositing a token that returns false
-      credits collateral with no tokens received; the attacker borrows real
-      assets against it.
-    poc_recipe:
-      - Deploy a return-false mock token and list it.
-      - Deposit via the wrapper path from an account with no balance.
-      - Assert collateral is credited and borrowing succeeds.
-    fix: >
-      Require the decoded return value in the wrapper (or replace it with
-      SafeERC20).
-    protocol_types: [lending, index, account-abstraction, any]
-    examples:
-      - "code4rena:2024-02-wise-lending-findings:0:11:M-07"
-      - "sherlock:2023-05-Index-judging:0:4:M-3"
-      - "x23:x23:1713:6:missing-safe-transfer-validation-in-execution-logic"
+    '
+  protocol_types:
+  - distribution
+  - lending
+  - auctions
+  - options
+  - any
+  examples:
+  - code4rena:2022-09-party-findings:0:3:H-04
+  - code4rena:2022-10-inverse-findings:0:3:M-04
+  - sherlock:2022-08-sentiment-judging:0:13:M-6
+  - sherlock:2022-11-buffer-judging:0:2:M-1
+  - code4rena:2022-04-backd-findings:0:8:M-06
+  - code4rena:2022-11-size-findings:0:5:M-04
+  - code4rena:2023-12-ethereumcreditguild-findings:0:19:M-16
+- id: TKI-15
+  name: Token decimals assumed to be <= 18 (or exactly 18) in amount normalisation
+  severity: medium
+  root_cause: >
+    Amounts are normalised with 10 ** (18 - decimals) or similar. Tokens with more than 18 decimals (YAM-V2
+    24, NEAR-bridged 24) make the exponent underflow and revert, and code that assumes 18 decimals mis-scales
+    6- or 8-decimal tokens, breaking deposits, fees or swaps for those tokens.
+  preconditions:
+  - The token set is open or includes tokens with decimals > 18 or < 18.
+  - Normalisation uses a subtraction or constant that only works for the assumed decimals.
+  code_signals:
+  - 10 ** (18 - token.decimals())
+  - uint8 decimals; ... 18 - decimals
+  - amount * 1e12 hardcoded for 'USDC'
+  questions:
+  - What does each conversion return for a 24-decimal token and a 6-decimal token?
+  - Is decimals() checked or bounded when a token is added?
+  - Does an abs/diff helper on decimals revert for > 18?
+  invariant: 'Every listed token''s amounts convert to the internal precision without reverting or mis-scaling.
 
-  - id: TKI-14
-    name: ERC777 / hook-enabled tokens re-enter before state is final
-    severity: high
-    root_cause: >
-      ERC777 (and ERC677/ERC1363-style) tokens call tokensToSend on the
-      sender and tokensReceived on the receiver. If a function transfers
-      such a token before updating balances, caps, claimed flags or order
-      state, the hook re-enters and repeats the action or reads stale state.
-      Hooks that revert can also block auctions or batched operations.
-    preconditions:
-      - Hook-enabled tokens can be used (arbitrary token lists, ERC777-compatible tokens listed by governance).
-      - A token transfer happens before the related state write, and there is no reentrancy guard spanning the re-entered functions.
-    code_signals:
-      - "token.safeTransfer(user, amount); claimed[user] = true; (effects after interaction)"
-      - "depositCap checked before transferFrom, cap updated after"
-      - "distribution claims iterating and transferring before marking claimed"
-      - "nonReentrant only on some of the functions sharing state"
-    questions:
-      - For each transfer of a user-chosen token, which state is written after it?
-      - Could a tokensToSend hook (fires before balances move) or tokensReceived hook re-enter a function reading that state?
-      - Can a reverting hook block an auction settlement or a batch that includes other users?
-    invariant: >
-      No function's effect can be applied twice within a single external
-      call, regardless of token hooks.
-    false_positive_guards:
-      - Checks-effects-interactions is followed and all shared-state functions are nonReentrant.
-      - The token set is fixed and contains no hook tokens.
-    exploit_scenario: >
-      A distributor sends an ERC777 token to a claimer before recording the
-      claim. The claimer's tokensReceived hook calls claim() again,
-      receiving its share repeatedly until the distributor is drained.
-    poc_recipe:
-      - Deploy an ERC777 (OZ ERC777 v4) and register a recipient hook via the ERC1820 registry on the attacker contract.
-      - In the hook, call back into the vulnerable function.
-      - Assert the attacker received more than their entitlement or exceeded the cap.
-    fix: >
-      Apply checks-effects-interactions and a shared reentrancy guard;
-      exclude hook tokens if not needed.
-    protocol_types: [distribution, lending, auctions, options, any]
-    examples:
-      - "code4rena:2022-09-party-findings:0:3:H-04"
-      - "code4rena:2022-10-inverse-findings:0:3:M-04"
-      - "sherlock:2022-08-sentiment-judging:0:13:M-6"
-      - "sherlock:2022-11-buffer-judging:0:2:M-1"
-      - "code4rena:2022-04-backd-findings:0:8:M-06"
-      - "code4rena:2022-11-size-findings:0:5:M-04"
-      - "code4rena:2023-12-ethereumcreditguild-findings:0:19:M-16"
+    '
+  false_positive_guards:
+  - Token addition requires decimals <= 18 (or a specific value).
+  - Conversion branches on decimals > 18 and divides instead of multiplying.
+  exploit_scenario: >
+    A pool supports any collateral; a 24-decimal token is added. Every conversion computes 10 ** (18 -
+    24), which underflows, so all deposits and liquidations for that collateral revert.
+  poc_recipe:
+  - Deploy a mock ERC20 with 24 decimals and one with 6 decimals.
+  - Add both through the listing path and run deposit/withdraw.
+  - Assert the 24-decimal flow reverts and the 6-decimal flow mis-scales value.
+  fix: >
+    Handle both directions (multiply when decimals < 18, divide when > 18) or enforce the supported range
+    on listing.
+  protocol_types:
+  - lending
+  - vault
+  - dex
+  - any
+  examples:
+  - x23:x23:1972:8:tokens-with-decimals-over-18-cause-arithmetic-issues
+  - x23:x23:51:1:underflow-if-token_decimals-are-greater-than-18
+  - x23:x23:867:12:insufficient-checks-for-token-decimals-can-lead-to-unexpected-panics
+  - pashov:team/md/Fyde-security-review.md:0:10:M-09
+  - pashov:team/md/StationX-security-review.md:0:20:M-06
+  - pashov:team/md/OpenDollar-security-review.md:0:0:M-01
+- id: TKI-16
+  name: Rescue/sweep guard bypassed by double-entry-point tokens
+  severity: medium
+  root_cause: >
+    A rescue or sweep function protects core assets by comparing the requested token address with a list
+    (token != asset). Tokens with two addresses (old TUSD, SNX proxy/legacy pairs) share balances across
+    both entry points, so calling rescue with the secondary address moves the protected asset.
+  preconditions:
+  - Rescue/sweep/recover takes a token address and only excludes protected tokens by address equality.
+  - A double-entry-point token is, or can be, among the protected assets.
+  code_signals:
+  - >-
+    function rescue(address token) { require(token != asset); IERC20(token).transfer(owner, balanceOf(this));
+    }
+  - sweepToken(token) with a loop over supported tokens comparing addresses
+  questions:
+  - Does the protection compare addresses only, or compare balances before and after?
+  - Can any protected token be reached via a second address?
+  - >-
+    Who can call the rescue function, and could a compromised or malicious caller use it to drain user
+    deposits?
+  invariant: 'Rescue/sweep never reduces the balance of any protected asset.
 
-  - id: TKI-15
-    name: Token decimals assumed to be <= 18 (or exactly 18) in amount normalisation
-    severity: medium
-    root_cause: >
-      Amounts are normalised with 10 ** (18 - decimals) or similar. Tokens
-      with more than 18 decimals (YAM-V2 24, NEAR-bridged 24) make the
-      exponent underflow and revert, and code that assumes 18 decimals
-      mis-scales 6- or 8-decimal tokens, breaking deposits, fees or swaps for
-      those tokens.
-    preconditions:
-      - The token set is open or includes tokens with decimals > 18 or < 18.
-      - Normalisation uses a subtraction or constant that only works for the assumed decimals.
-    code_signals:
-      - "10 ** (18 - token.decimals())"
-      - "uint8 decimals; ... 18 - decimals"
-      - "amount * 1e12 hardcoded for 'USDC'"
-    questions:
-      - What does each conversion return for a 24-decimal token and a 6-decimal token?
-      - Is decimals() checked or bounded when a token is added?
-      - Does an abs/diff helper on decimals revert for > 18?
-    invariant: >
-      Every listed token's amounts convert to the internal precision without
-      reverting or mis-scaling.
-    false_positive_guards:
-      - Token addition requires decimals <= 18 (or a specific value).
-      - Conversion branches on decimals > 18 and divides instead of multiplying.
-    exploit_scenario: >
-      A pool supports any collateral; a 24-decimal token is added. Every
-      conversion computes 10 ** (18 - 24), which underflows, so all deposits
-      and liquidations for that collateral revert.
-    poc_recipe:
-      - Deploy a mock ERC20 with 24 decimals and one with 6 decimals.
-      - Add both through the listing path and run deposit/withdraw.
-      - Assert the 24-decimal flow reverts and the 6-decimal flow mis-scales value.
-    fix: >
-      Handle both directions (multiply when decimals < 18, divide when > 18)
-      or enforce the supported range on listing.
-    protocol_types: [lending, vault, dex, any]
-    examples:
-      - "x23:x23:1972:8:tokens-with-decimals-over-18-cause-arithmetic-issues"
-      - "x23:x23:51:1:underflow-if-token_decimals-are-greater-than-18"
-      - "x23:x23:867:12:insufficient-checks-for-token-decimals-can-lead-to-unexpected-panics"
-      - "pashov:team/md/Fyde-security-review.md:0:10:M-09"
-      - "pashov:team/md/StationX-security-review.md:0:20:M-06"
-      - "pashov:team/md/OpenDollar-security-review.md:0:0:M-01"
-
-  - id: TKI-16
-    name: Rescue/sweep guard bypassed by double-entry-point tokens
-    severity: medium
-    root_cause: >
-      A rescue or sweep function protects core assets by comparing the
-      requested token address with a list (token != asset). Tokens with two
-      addresses (old TUSD, SNX proxy/legacy pairs) share balances across both
-      entry points, so calling rescue with the secondary address moves the
-      protected asset.
-    preconditions:
-      - Rescue/sweep/recover takes a token address and only excludes protected tokens by address equality.
-      - A double-entry-point token is, or can be, among the protected assets.
-    code_signals:
-      - "function rescue(address token) { require(token != asset); IERC20(token).transfer(owner, balanceOf(this)); }"
-      - "sweepToken(token) with a loop over supported tokens comparing addresses"
-    questions:
-      - Does the protection compare addresses only, or compare balances before and after?
-      - Can any protected token be reached via a second address?
-      - Who can call the rescue function, and could a compromised or malicious caller use it to drain user deposits?
-    invariant: >
-      Rescue/sweep never reduces the balance of any protected asset.
-    false_positive_guards:
-      - The function checks that the balance of every protected asset is unchanged after the sweep.
-      - Protected assets are known single-address tokens.
-    exploit_scenario: >
-      A pool lists a double-entry-point token. The owner (or a compromised
-      owner key) calls rescue with the token's secondary address, which
-      passes the address check and transfers the pool's entire reserve.
-    poc_recipe:
-      - Deploy a mock token with a second proxy address sharing balances.
-      - Fund the pool with it as a protected asset.
-      - Call rescue with the secondary address and assert the protected balance dropped.
-    fix: >
-      Verify protected asset balances before and after the rescue, or forbid
-      rescuing while protected balances change.
-    protocol_types: [dex, vault, any]
-    examples:
-      - "pashov:team/md/Lucidly-security-review-June.md:0:4:M-02"
-      - "x23:x23:1361:0:double-entry-point-vulnerability-in-sweeptoken-function"
-      - "x23:x23:1930:2:sta-11-boost-rewards-system-incompatible-with-double-entry-point-tokens"
-
-  - id: TKI-17
-    name: Flash-mintable token balances or supply used as trustworthy within one transaction
-    severity: high
-    root_cause: >
-      Tokens like DAI, fyDAI or protocol tokens with flashMint let anyone
-      create arbitrarily large balances or total supply for one transaction.
-      Logic that values, ratios or authorises based on balanceOf/totalSupply
-      of such a token (redemption ratios, share ratios, voting weight) can be
-      pushed to extreme values and exploited before repayment.
-    preconditions:
-      - An integrated token supports flash minting with large caps.
-      - Protocol logic reads that token's balance or totalSupply and acts on it in the same transaction.
-    code_signals:
-      - "token.totalSupply() used in a ratio for mint/redeem"
-      - "flashMint / ERC3156 flashLender on the integrated token"
-      - "balanceOf(user) used for eligibility or weight without snapshot"
-    questions:
-      - Can the token's supply or a user's balance be inflated within a single transaction via flash mint?
-      - Which calculation in this protocol uses that value without a snapshot or time delay?
-      - Is the flash-minted amount bounded by a cap that makes the manipulation unprofitable?
-    invariant: >
-      Values derived from token balances/supply cannot be moved by an amount
-      that is created and destroyed in the same transaction.
-    false_positive_guards:
-      - The value is snapshotted in a previous block or time-weighted.
-      - The token has no flash mint capability.
-    exploit_scenario: >
-      A pool computes redemption shares as balance / totalSupply of a
-      flash-mintable token. The attacker flash-mints a huge amount, distorts
-      the ratio, redeems at the manipulated rate and repays the flash mint.
-    poc_recipe:
-      - Use an ERC3156 flash-mintable mock (or fork DAI's flash module).
-      - In onFlashLoan, call the vulnerable function while supply/balance is inflated.
-      - Assert the attacker's profit after repaying.
-    fix: >
-      Use snapshots or TWAP-style accounting, and avoid totalSupply/balance
-      of flash-mintable tokens in pricing.
-    protocol_types: [amm, insurance, governance, any]
-    examples:
-      - "x23:x23:680:0:any-token-with-large-volume-flash-minting-capability-can-be-stolen"
-      - "code4rena:2021-05-fairside-findings:0:18:M-11"
-      - "x23:x23:71:2:flash-minting-can-be-used-to-redeem-fydai"
-
-  - id: TKI-18
-    name: Caller-supplied token address not bound to the accounting it settles
-    severity: critical
-    root_cause: >
-      A function takes a token address from the caller (reward token, fee
-      token, payment token, DAO/vault contract returning a token) and uses it
-      to move funds, but never checks that it matches the token recorded for
-      the pool, order or position being settled. Attackers pay with a
-      worthless token or claim one pool's accounting in another, more
-      valuable token.
-    preconditions:
-      - Token address is a function argument or read from a caller-supplied contract.
-      - The accounting key (pool id, order, DAO) records its own token that is not compared with the argument.
-    code_signals:
-      - "claim(params) using params.incentiveToken with keys whose rewardToken is never compared"
-      - "fee.token taken from order data without a whitelist"
-      - "IDaosLive(dao).token() for an unverified dao address"
-      - "deposit/withdraw(address token, ...) on wallets with no token whitelist"
-    questions:
-      - For each token address argument, which stored record should it match, and is that equality checked?
-      - Can a caller-supplied contract return a legitimate token address while lying about balances or contributions?
-      - Can a worthless token satisfy a payment or fee requirement?
-    invariant: >
-      Tokens moved for a record are always the token stored in that record or
-      an explicitly whitelisted token.
-    false_positive_guards:
-      - The token is derived from storage, not from input.
-      - The argument is validated against a whitelist or the record's stored token.
-    exploit_scenario: >
-      A recurring incentive pool lets users claim with a list of pool keys and
-      a single incentiveToken argument. The attacker accrues rewards in a pool
-      paying a cheap token, then claims them with incentiveToken set to an
-      expensive token held for other pools and drains it.
-    poc_recipe:
-      - Create two pools/records with different reward tokens and fund both.
-      - Accrue rewards in the cheap-token pool.
-      - Call claim with the cheap pool's key and the expensive token address.
-      - Assert the attacker received the expensive token.
-    fix: >
-      Read the token from the stored record or require the argument to equal
-      it; whitelist fee/payment tokens and deployer contracts.
-    protocol_types: [rewards, otc, launchpad, any]
-    examples:
-      - "pashov:team/md/Bunni-security-review-October.md:0:0:C-01"
-      - "pashov:team/md/Bunni-security-review-October.md:0:1:C-02"
-      - "x23:x23:924:1:f-2023-0718-missing-fee-token-and-platform-control"
-      - "x23:x23:252:12:qsp-20-zeroextradewallet-accepts-external-token-addresses-and-triggers-untrusted-code"
-      - "shieldify:DaosLive-Security-Review.md:0:0:C-01"
+    '
+  false_positive_guards:
+  - The function checks that the balance of every protected asset is unchanged after the sweep.
+  - Protected assets are known single-address tokens.
+  exploit_scenario: >
+    A pool lists a double-entry-point token. The owner (or a compromised owner key) calls rescue with
+    the token's secondary address, which passes the address check and transfers the pool's entire reserve.
+  poc_recipe:
+  - Deploy a mock token with a second proxy address sharing balances.
+  - Fund the pool with it as a protected asset.
+  - Call rescue with the secondary address and assert the protected balance dropped.
+  fix: >
+    Verify protected asset balances before and after the rescue, or forbid rescuing while protected balances
+    change.
+  protocol_types:
+  - dex
+  - vault
+  - any
+  examples:
+  - pashov:team/md/Lucidly-security-review-June.md:0:4:M-02
+  - x23:x23:1361:0:double-entry-point-vulnerability-in-sweeptoken-function
+  - x23:x23:1930:2:sta-11-boost-rewards-system-incompatible-with-double-entry-point-tokens
+- id: TKI-17
+  name: Flash-mintable token balances or supply used as trustworthy within one transaction
+  severity: high
+  root_cause: >
+    Tokens like DAI, fyDAI or protocol tokens with flashMint let anyone create arbitrarily large balances
+    or total supply for one transaction. Logic that values, ratios or authorises based on balanceOf/totalSupply
+    of such a token (redemption ratios, share ratios, voting weight) can be pushed to extreme values and
+    exploited before repayment.
+  preconditions:
+  - An integrated token supports flash minting with large caps.
+  - Protocol logic reads that token's balance or totalSupply and acts on it in the same transaction.
+  code_signals:
+  - token.totalSupply() used in a ratio for mint/redeem
+  - flashMint / ERC3156 flashLender on the integrated token
+  - balanceOf(user) used for eligibility or weight without snapshot
+  questions:
+  - Can the token's supply or a user's balance be inflated within a single transaction via flash mint?
+  - Which calculation in this protocol uses that value without a snapshot or time delay?
+  - Is the flash-minted amount bounded by a cap that makes the manipulation unprofitable?
+  invariant: >
+    Values derived from token balances/supply cannot be moved by an amount that is created and destroyed
+    in the same transaction.
+  false_positive_guards:
+  - The value is snapshotted in a previous block or time-weighted.
+  - The token has no flash mint capability.
+  exploit_scenario: >
+    A pool computes redemption shares as balance / totalSupply of a flash-mintable token. The attacker
+    flash-mints a huge amount, distorts the ratio, redeems at the manipulated rate and repays the flash
+    mint.
+  poc_recipe:
+  - Use an ERC3156 flash-mintable mock (or fork DAI's flash module).
+  - In onFlashLoan, call the vulnerable function while supply/balance is inflated.
+  - Assert the attacker's profit after repaying.
+  fix: >
+    Use snapshots or TWAP-style accounting, and avoid totalSupply/balance of flash-mintable tokens in
+    pricing.
+  protocol_types:
+  - amm
+  - insurance
+  - governance
+  - any
+  examples:
+  - x23:x23:680:0:any-token-with-large-volume-flash-minting-capability-can-be-stolen
+  - code4rena:2021-05-fairside-findings:0:18:M-11
+  - x23:x23:71:2:flash-minting-can-be-used-to-redeem-fydai
+- id: TKI-18
+  name: Caller-supplied token address not bound to the accounting it settles
+  severity: critical
+  root_cause: >
+    A function takes a token address from the caller (reward token, fee token, payment token, DAO/vault
+    contract returning a token) and uses it to move funds, but never checks that it matches the token
+    recorded for the pool, order or position being settled. Attackers pay with a worthless token or claim
+    one pool's accounting in another, more valuable token.
+  preconditions:
+  - Token address is a function argument or read from a caller-supplied contract.
+  - >-
+    The accounting key (pool id, order, DAO) records its own token that is not compared with the argument.
+  code_signals:
+  - claim(params) using params.incentiveToken with keys whose rewardToken is never compared
+  - fee.token taken from order data without a whitelist
+  - IDaosLive(dao).token() for an unverified dao address
+  - deposit/withdraw(address token, ...) on wallets with no token whitelist
+  questions:
+  - For each token address argument, which stored record should it match, and is that equality checked?
+  - >-
+    Can a caller-supplied contract return a legitimate token address while lying about balances or contributions?
+  - Can a worthless token satisfy a payment or fee requirement?
+  invariant: >
+    Tokens moved for a record are always the token stored in that record or an explicitly whitelisted
+    token.
+  false_positive_guards:
+  - The token is derived from storage, not from input.
+  - The argument is validated against a whitelist or the record's stored token.
+  exploit_scenario: >
+    A recurring incentive pool lets users claim with a list of pool keys and a single incentiveToken argument.
+    The attacker accrues rewards in a pool paying a cheap token, then claims them with incentiveToken
+    set to an expensive token held for other pools and drains it.
+  poc_recipe:
+  - Create two pools/records with different reward tokens and fund both.
+  - Accrue rewards in the cheap-token pool.
+  - Call claim with the cheap pool's key and the expensive token address.
+  - Assert the attacker received the expensive token.
+  fix: >
+    Read the token from the stored record or require the argument to equal it; whitelist fee/payment tokens
+    and deployer contracts.
+  protocol_types:
+  - rewards
+  - otc
+  - launchpad
+  - any
+  examples:
+  - pashov:team/md/Bunni-security-review-October.md:0:0:C-01
+  - pashov:team/md/Bunni-security-review-October.md:0:1:C-02
+  - x23:x23:924:1:f-2023-0718-missing-fee-token-and-platform-control
+  - x23:x23:252:12:qsp-20-zeroextradewallet-accepts-external-token-addresses-and-triggers-untrusted-code
+  - shieldify:DaosLive-Security-Review.md:0:0:C-01

@@ -803,6 +803,9 @@ variants:
   - >-
     permissionless refreshAccount(borrower) -> _updateDueInfo() that sets state = GoodStanding whenever
     a billing period passed and no payment is missed, without checking prior state == Approved
+  - >-
+    cancelSaleOrder(id) refunds remaining amount but leaves order active/amount intact; modifySaleOrder(id,
+    amount, false) refunds again without checking status
   questions:
   - >-
     Draw the state diagram; for each transition function, which source states does it accept, and is any
@@ -822,6 +825,9 @@ variants:
   - >-
     Starting from a freshly requested (unapproved) record, which sequence of permissionless calls reaches
     the state that allows withdrawals/borrows?
+  - >-
+    After cancel, does every other order operation (modify, fill, cancel again) revert on the cancelled
+    status?
   invariant: >
     Each transition is allowed only from its intended source states, every intermediate state has a defined
     exit, and irreversible effects are recorded before any rollback is possible.
@@ -854,11 +860,16 @@ variants:
   - code4rena:2022-07-fractional-findings:0:13:H-14
   - code4rena:2022-07-fractional-findings:0:4:H-05
   - defihacklabs:20260511:HumaFinance
+  - defihacklabs:20250720:Stepp2p
   incidents:
   - uid: defihacklabs:20260511:HumaFinance
     note: >-
       A permissionless account refresh promoted an unapproved, self-requested credit line to GoodStanding,
       bypassing the evaluation agent's approval and allowing the full pool liquidity to be drawn (~$101k).
+  - uid: defihacklabs:20250720:Stepp2p
+    note: >-
+      Stepp2p's cancelSaleOrder refunded the order without zeroing it, and modifySaleOrder on the cancelled
+      order refunded the same amount again, doubling a flash-loaned deposit (~$43k).
 - id: LOG-14
   name: Inverted, off-by-one or wrong-boundary condition
   severity: high

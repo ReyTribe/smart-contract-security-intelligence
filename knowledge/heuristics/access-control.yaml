@@ -79,6 +79,26 @@ variants:
     Settings / AddressRegistry setBatchAddress(ids[], addrs[]) without onlyOwner while other contracts
     authorise with require(msg.sender == settings.getContractAddress(SQContracts.X))
   - role checks implemented as registry lookups instead of AccessControl roles
+  - >-
+    addFixedDay(uint256) / setTimeOffset / fastForward-style time-shift helper that is public and feeds
+    the reward or vesting clock
+  - reward accrual computed from block.timestamp + storedOffset
+  - buyBYAdmin(tokens, sponsor, user) / *ByAdmin functions without onlyOwner that mint or credit tokens
+  - swap(tokens) that redeems the credited token for USDT from the contract
+  - >-
+    batch transfer/airdrop function taking (token, recipients[], amounts[]) that transfers from address(this)
+    with no onlyOwner
+  - >-
+    external function iterating (token, amount)[] and calling token.transfer(msg.sender, amount) with
+    owner checks applied to other selectors only
+  - function set(address _withdrawAddress) public  // no onlyOwner
+  - deposit() forwards msg.value to withdrawAddress immediately
+  - >-
+    function changeRouterVersion(address newRouter) public /* onlyOwner */ { router = newRouter; pair
+    = ...; }
+  - swapAndLiquify treats address(this).balance as swap proceeds and sends it to router.addLiquidityETH
+  - function setBurnRate(uint256 rate) public  // no owner check
+  - transfer to pair burns balanceOf(pair) * burnRate / 1000 then sync()
   questions:
   - >-
     For every function that writes an address, role, or boolean flag used elsewhere as a trust anchor,
@@ -110,6 +130,21 @@ variants:
   - >-
     Which privileged flows (unbondCommission, withdrawARequest) trust the registry-resolved caller, and
     what can they move?
+  - >-
+    Is there a debug or testing helper that shifts the contract's notion of time (day offset, epoch skip)
+    and is it callable by anyone in production?
+  - >-
+    Do functions whose name implies admin use (ByAdmin, adminMint, manual*) actually carry an access modifier?
+  - >-
+    Can an arbitrary caller choose the token, recipients and amounts of a distributor's batch-transfer
+    from its own balance?
+  - >-
+    Does every function that transfers the contract's own token balances carry the same owner check, including
+    ones reachable only by raw selector?
+  - Can anyone change the address that receives presale proceeds?
+  - Is the router/pair setter actually restricted (not just commented as onlyOwner)?
+  - Does swapAndLiquify use the ETH balance delta from the swap, or the whole contract balance?
+  - Can anyone change the burn/tax rate that the transfer hook applies to the AMM pair's balance?
   invariant: >
     Only the designated admin role can change trusted configuration; for any non-admin caller every setter
     and admin action reverts.
@@ -156,6 +191,13 @@ variants:
   - defihacklabs:20260529:YSDAO
   - defihacklabs:20260512:SQTokenStaking
   - defihacklabs:20260412:SubQuerySettings
+  - defihacklabs:20250823:ABCCApp
+  - defihacklabs:20250805:MyCoinMaster
+  - defihacklabs:20250609:BitCrown
+  - defihacklabs:20250525:Unverified_0000
+  - defihacklabs:20250519:BetaPresale
+  - defihacklabs:20250427:bitdog
+  - defihacklabs:20250404:AIRWA
   incidents:
   - uid: defihacklabs:20260926:DAOstack
     note: >-
@@ -175,6 +217,32 @@ variants:
       The settings registry batch setter had no access control while other contracts authorized callers
       by registry lookup, so anyone could register themselves as privileged modules and withdraw the staking
       balance (218M SQT).
+  - uid: defihacklabs:20250823:ABCCApp
+    note: >-
+      ABCCApp shipped a public addFixedDay() that advanced the internal day counter; a depositor jumped
+      the clock by 1e9 days and claimed the accrued DDDD rewards in one transaction (~$10k).
+  - uid: defihacklabs:20250805:MyCoinMaster
+    note: >-
+      MycoinmasterV7 exposed buyBYAdmin without an admin check, letting the attacker credit itself MYC
+      for free and redeem it for USDT through swap().
+  - uid: defihacklabs:20250609:BitCrown
+    note: >-
+      Distributor's batch-transfer entry point was unprotected, letting anyone send 100k BITCROWN from
+      the distributor to themselves and sell them.
+  - uid: defihacklabs:20250525:Unverified_0000
+    note: One unprotected selector transferred the victim's ERC20 balances to msg.sender.
+  - uid: defihacklabs:20250519:BetaPresale
+    note: >-
+      Public setter redirected presale proceeds to the attacker; a flash loan was recycled through 70
+      fresh depositors (per-sender cap) to mint and sell BETA.
+  - uid: defihacklabs:20250427:bitdog
+    note: >-
+      Router setter was public (onlyOwner only in a comment); a fake router performed no swap and received
+      the token's pre-existing BNB through addLiquidityETH.
+  - uid: defihacklabs:20250404:AIRWA
+    note: >-
+      Public setBurnRate plus a pair-burning transfer hook (NEW-pair-burn-sync): the attacker set 98%,
+      made a zero transfer to the pair to burn its reserve, reset the rate and sold.
 - id: ACL-02
   name: Unrestricted mint, or burn/transfer from an arbitrary holder
   severity: critical
@@ -199,6 +267,11 @@ variants:
     _debitFrom(address _from, ..., uint _tokenId) burning or transferring tokenId without ownerOf(tokenId)
     == _from == msg.sender
   - token.burn(o, amount) in a redeem path where o is a user parameter
+  - burn(address account, uint256 amount) external with no allowance or role check
+  - token paired in a V2 pool where sync() is permissionless
+  - >-
+    tokenMarketing()/tradingTake() public functions writing _balances[...] gated only by msg.sender.balance
+    < threshold
   questions:
   - >-
     For each mint/burn/debit entry point, what restricts the caller, and is the holder address compared
@@ -214,6 +287,10 @@ variants:
     ownership check?
   - >-
     Can the contract itself be passed as the holder so its own balance or its approvals are burned/moved?
+  - Can anyone burn tokens held by the AMM pair, and what does a subsequent sync() do to the price?
+  - >-
+    Can any function outside transfer/mint/burn write an arbitrary account's balance, and is its guard
+    something an attacker trivially satisfies (low native balance)?
   invariant: >
     A holder's balance only decreases when the holder or an address they approved (with allowance consumed)
     initiates it, and supply only increases through the authorised minter.
@@ -253,6 +330,17 @@ variants:
   - x23:x23:3174:0:F-2023-0701
   - x23:x23:937:8:unrestricted-access-to-minting-functions
   - pashov:team/md/NFTMirror-security-review_2024-12-30.md:0:0:C-01
+  - defihacklabs:20250713:UPENG
+  - defihacklabs:20250429:FlyLong
+  incidents:
+  - uid: defihacklabs:20250713:UPENG
+    note: >-
+      UPENG exposed burn(address,uint256) to anyone, so the attacker burned the pair's UPENG down to 1
+      wei, synced, and sold a dust buy for the pair's WBNB (see NEW-pair-burn-sync).
+  - uid: defihacklabs:20250429:FlyLong
+    note: >-
+      Balance-writing helpers were callable by any low-BNB caller; inside a flash swap the attacker forged
+      the pair's token balance to satisfy K and took the WBNB.
 - id: ACL-03
   name: Flow-internal function or helper exposed externally
   severity: high
@@ -369,6 +457,9 @@ variants:
     solve(offer, want, users, runData, solver) has no check solver==msg.sender; does want.safeTransferFrom(solver,
     user, assetsToUser) using the victim's standing allowance
   - assetsToUser = atomicPrice*offerAmount/1e18 comes from the attacker's own updateAtomicRequest
+  - >-
+    function buyFor(address customer, uint256 amount) public { token.transferFrom(customer, address(this),
+    amount); ... }
   questions:
   - >-
     For every transferFrom/safeTransferFrom/permit2.transferFrom, where does the `from` address come from,
@@ -390,6 +481,9 @@ variants:
     Can the caller name an arbitrary `solver`/counterparty whose standing allowance is then spent, with
     no consent from that address?
   - Are the amounts pulled set by attacker-controlled request data (atomicPrice, offerAmount)?
+  - >-
+    Can any caller make buyFor/depositFor pull tokens from an arbitrary address that approved the contract,
+    and does it change pool accounting that benefits the caller?
   invariant: >
     Tokens leave address A only in transactions where A is msg.sender or A explicitly authorised msg.sender
     for that amount.
@@ -401,6 +495,7 @@ variants:
   - >-
     The `from` is authenticated by a signature from `from` that binds the recipient and amount (signatures-and-proofs
     handles defects there).
+  - The payer is msg.sender and only the credited beneficiary is caller-chosen.
   exploit_scenario: >
     A bonding-curve token's sell(caller, amount) burns tokens from `caller` and sends ETH to msg.sender.
     A victim approved the contract to buy earlier. The attacker calls sell(victim, victimBalance) and
@@ -430,6 +525,7 @@ variants:
   - sherlock:2023-01-ajna-judging:0:1:H-2
   - defihacklabs:20260915:BonfireSwap
   - defihacklabs:20260909:EtherFiAtomicQueue
+  - defihacklabs:20250618:BankrollStackPlus
   incidents:
   - uid: defihacklabs:20260915:BonfireSwap
     note: >-
@@ -441,6 +537,10 @@ variants:
       updateAtomicRequest as a self-made user with a worthless offer and atomicPrice = min(victim balance,
       allowance), then solve(solver=victim): the queue pays the victim 1e18 of the worthless offer and
       pulls the max want out of the victim via its standing allowance; cash out on v4.
+  - uid: defihacklabs:20250618:BankrollStackPlus
+    note: >-
+      Public buyFor spent third parties' standing LINK allowances, forcing buys that injected fees into
+      the pool which the attacker's same-transaction position then sold and withdrew.
 - id: ACL-05
   name: Missing owner/approval check on a user-owned object (tokenId, position, loan, request)
   severity: high
@@ -677,6 +777,15 @@ variants:
   - >-
     core.forward(to) / lock forwarding that lets a different locker cause CORE to invoke a callback on
     another contract
+  - >-
+    uniswapV3SwapCallback(amount0Delta, amount1Delta, data) that decodes (token, payer/recipient) from
+    data and transfers without checking msg.sender is a factory-derived pool
+  - >-
+    Uniswap v4 hook (beforeSwap / unlock callback) that decodes caller-supplied hookData to mint or transfer
+    protocol tokens without checking msg.sender == poolManager and the pool key
+  - >-
+    permissionless initializeModuleCore(pa, ra, ...) accepting a protocol-issued derivative (DS/CT) as
+    the redemption asset of a new market
   questions:
   - >-
     For each callback, what proves msg.sender is the expected pool/vault/lender (CallbackValidation.verifyCallback,
@@ -697,6 +806,14 @@ variants:
   - >-
     Where does the payer in payCallback come from, and is it bound to the address that started this specific
     lock (transient storage set in the entry function)?
+  - >-
+    Does every swap/flash callback recompute the expected pool address from the factory and the decoded
+    pool key and require msg.sender to equal it?
+  - >-
+    Can an attacker create a market whose underlying is one of the protocol's own derivative tokens, and
+    does any accounting treat that market's tokens as interchangeable with the original?
+  - >-
+    Do hook callbacks validate the caller and that the market id in hookData matches the pool being swapped?
   invariant: >
     Callbacks only execute when this contract initiated the corresponding operation with the genuine counterparty,
     and pay exactly the amount owed for that operation.
@@ -711,6 +828,9 @@ variants:
   - >-
     The router stores the initiating user in transient storage at entry and payCallback reverts if it
     is unset or if the lock id differs.
+  - >-
+    CallbackValidation.verifyCallback(factory, poolKey) or an equivalent stored 'expected pool' transient
+    check is present.
   exploit_scenario: >
     A liquidity manager exposes uniswapV3MintCallback that decodes a payer address from data and transfers
     token0/token1 from it to the pool. The attacker calls it directly with data = a user who approved
@@ -737,12 +857,23 @@ variants:
   - x23:x23:1542:12:h-02-critical-malicious-user-can-delete-all-users-deposited-liquidity
   - pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:1:H-02
   - defihacklabs:20260505:Ekubo
+  - defihacklabs:20250820:0x8d2e
+  - defihacklabs:20250528:Corkprotocol
   incidents:
   - uid: defihacklabs:20260505:Ekubo
     note: >-
       The periphery's pay callback only checked that the singleton core was the caller, but the lock could
       be forwarded by another locker, so the callback settled debts with transferFrom from users who had
       approved the periphery (~$1.4M).
+  - uid: defihacklabs:20250820:0x8d2e
+    note: >-
+      The contract's uniswapV3SwapCallback paid out the token named in data to the address named in data
+      for any caller, so one direct call drained its 40k USDC.
+  - uid: defihacklabs:20250528:Corkprotocol
+    note: >-
+      Cork's hook trusted callback data and markets could be created permissionlessly with a legitimate
+      DS token as the redemption asset, letting the attacker obtain DS/CT for the real wstETH market cheaply
+      and redeem ~12M of wstETH.
 - id: ACL-09
   name: Delegatecall or callcode to a caller-supplied target
   severity: critical
@@ -862,6 +993,32 @@ variants:
     rebalance(amount, target, data, flag) doing target.call(data) from a contract that users granted Aave
     credit delegation (variableDebtToken.approveDelegation(rebalancer, max))
   - any contract that is both a delegatee (borrowAllowance > 0) and an arbitrary-call executor
+  - >-
+    swap(SwapParams{srcToken, dstToken, amount, executor, executeParams}) where executor.call(executeParams)
+    runs with no target or selector allowlist
+  - >-
+    router that users approve directly (transferFrom(msg.sender, ...)) and that also performs caller-directed
+    external calls
+  - >-
+    multicall(Call[]{target, callData, value, allowFailure}) helper that users approve tokens to (e.g.,
+    to batch approve+swap)
+  - >-
+    executeOrder(order, route) where the only check is msg.sender == order.user and route[i].target/data
+    are arbitrary
+  - zap router that users approve vault/LP tokens to directly
+  - >-
+    leverage helper takes flashLender, silo, collateral token and swap target/calldata from the caller
+    and executes swapTarget.call(swapData)
+  - helper holds borrower debt-receive approvals (setReceiveApproval / borrow on behalf of user)
+  - >-
+    router simpleSwap(callees[], exchangeData, startIndexes) executes caller-chosen calls from the router's
+    own context
+  - >-
+    token with move()/pull() or transferFrom that the router can invoke on behalf of addresses that authorised
+    it
+  - >-
+    swapIn(tokenIn, amount, swapRouter, data) { ... swapRouter.call(data); } while users hold standing
+    approvals to the aggregator
   questions:
   - >-
     Which addresses have approved this contract or granted it a role, and can any user-reachable function
@@ -905,6 +1062,33 @@ variants:
   - >-
     Is the target of any low-level call restricted to an allowlist that excludes lending pools and token
     contracts?
+  - >-
+    Can the executor/target of a swap be a token contract, and can executeParams encode transferFrom(anyUser,
+    attacker, amount) against users' standing approvals to this router?
+  - >-
+    Does the router check that the swap actually consumed srcToken from msg.sender and produced dstToken,
+    or does amount = 0 with srcToken == dstToken pass?
+  - >-
+    Does a project-deployed multicall/batch helper ever receive user approvals, and if so can any caller
+    make it call token.transferFrom(user, caller, amount)?
+  - >-
+    When order.user is the caller itself, what prevents route steps from calling transferFrom on tokens
+    other users approved to the router?
+  - >-
+    Are the flash lender, silo and swap target passed to the leverage helper validated against the protocol's
+    registry, or can the caller supply contracts that impersonate them?
+  - >-
+    Can the helper's arbitrary swap call target the lending market itself (borrow) while the helper holds
+    other users' borrow-on-behalf approvals?
+  - >-
+    Can any caller make the router call token.transferFrom/move on an arbitrary from address that once
+    approved the router?
+  - >-
+    Is the callee list restricted so that token contracts and the router's own allowance holders cannot
+    be targeted?
+  - >-
+    Can swapRouter be any address (including an ERC20) and data any calldata, so that the aggregator calls
+    token.transferFrom(victim, attacker, amount)?
   invariant: >
     Calls made by the deputy can only exercise authority belonging to the user who triggered them, never
     the deputy's own approvals or roles.
@@ -922,6 +1106,18 @@ variants:
   - >-
     forwarded calldata selectors are whitelisted (initializePool / mint only) and decoded parameters are
     validated
+  - >-
+    User funds are pulled only through a separate approval-holding contract that the executor cannot call,
+    or executor targets are restricted to vetted adapters.
+  - >-
+    The helper forwards msg.sender (ERC-2771 style) to targets and holds no approvals itself, or it only
+    calls allowlisted targets.
+  - >-
+    Token pulls go through a separate TokenManager that only transfers from order.user, and route steps
+    cannot target it.
+  - >-
+    Swap targets are restricted to an allowlist that excludes protocol markets, and flash-loan callbacks
+    verify msg.sender is the canonical lender.
   exploit_scenario: >
     A swap helper holds max approvals from users and executes `zrxTo.call(zrxData)` for the 0x quote.
     The attacker sets zrxTo to USDC and zrxData to transferFrom(victim, attacker, balance); the helper
@@ -959,6 +1155,12 @@ variants:
   - defihacklabs:20260822:SandboxOFT
   - defihacklabs:20260806:UnistreetLaunchpad
   - defihacklabs:20260419:AaveRebalancerCreditDelegation
+  - defihacklabs:20250913:Kame
+  - defihacklabs:20250726:MulticallWithETH
+  - defihacklabs:20250813:BeefyZapRouter
+  - defihacklabs:20250625:SiloFinance
+  - defihacklabs:20250625:ParaSwapDAIApproval
+  - defihacklabs:20250614:TSAggregatorGeneric
   incidents:
   - uid: defihacklabs:20261006:MakerDAOFlipKeeper
     note: >-
@@ -992,6 +1194,32 @@ variants:
     note: >-
       A rebalancer that held users' Aave credit delegation also executed caller-supplied target/data,
       so a caller could make it borrow on a delegator's behalf and transfer the proceeds out (~7k WAVAX).
+  - uid: defihacklabs:20250913:Kame
+    note: >-
+      Kame's aggregation router executed caller-chosen executor + calldata, so a zero-amount swap whose
+      executor was USDC and calldata was transferFrom(approvedUser, attacker, balance) drained every account
+      that had approved the router (~$18k).
+  - uid: defihacklabs:20250726:MulticallWithETH
+    note: >-
+      A multicall-with-value helper executed arbitrary (target, calldata) for anyone while users had approved
+      it, so a single transferFrom call moved an approver's entire USDC balance (~$10k).
+  - uid: defihacklabs:20250813:BeefyZapRouter
+    note: >-
+      BeefyZapRouter let the caller set order.user to itself and supply route steps targeting Beefy vault
+      tokens with transferFrom(victim, attacker) calldata, spending victims' approvals to the router (~$6.6k).
+  - uid: defihacklabs:20250625:SiloFinance
+    note: >-
+      A leverage helper trusted user-supplied lender/silo/swap targets; a fake lender callback re-pointed
+      the swap call to Silo.borrow, borrowing against every user who had granted the helper debt approval.
+  - uid: defihacklabs:20250625:ParaSwapDAIApproval
+    note: >-
+      Stale DAI authorisations to an aggregator router were drained because the router's simpleSwap executes
+      arbitrary callee/exchangeData from its own context; any approval to such a router is effectively
+      a public allowance.
+  - uid: defihacklabs:20250614:TSAggregatorGeneric
+    note: >-
+      Aggregator executed caller-chosen target/calldata with a zero input amount; targeting USDT.transferFrom
+      spent a victim's allowance to the aggregator.
 - id: ACL-11
   name: Authorization derived from caller-controlled data
   severity: critical
@@ -1184,6 +1412,10 @@ variants:
     if (msg.sender != creator && msg.sender != owner) intended as OR but written as two separate requires
   - if (_allowed == 0 || index[to] > _allowed) revert (index 0 passes)
   - onlyGovernance modifier followed by `if (isGovernance(msg.sender)) revert`
+  - >-
+    require(msg.sender != owner() || msg.sender != ADDR, ...) style guard combining two inequalities with
+    || (always true)
+  - updateMerkleRoot(bytes32) guarding a staking contract's claimable balance
   questions:
   - Does every check function's return value feed a require/revert, or does the check revert internally?
   - >-
@@ -1191,6 +1423,9 @@ variants:
     the intended callers?
   - For allowlist index/limit checks, what does a non-listed address (default 0) evaluate to?
   - Is there any revert inside the function body that contradicts its modifier?
+  - >-
+    Does every compound guard evaluate to false for an arbitrary caller (check De Morgan: != a || != b
+    is a tautology)?
   invariant: >
     For every sensitive function, the set of callers that pass the guard equals the documented set of
     authorised callers.
@@ -1220,6 +1455,12 @@ variants:
   - pashov:team/md/Nexus-security-review_2024-11-29.md:0:3:H-01
   - code4rena:2024-06-vultisig-findings:0:1:H-02
   - x23:x23:692:14:TOB-ATL-22
+  - defihacklabs:20250728:SuperRare
+  incidents:
+  - uid: defihacklabs:20250728:SuperRare
+    note: >-
+      SuperRare's staking updateMerkleRoot used a tautological ||-of-inequalities guard, so anyone set
+      a root containing their own leaf and claimed the contract's 11.9M RARE (~$730k).
 - id: ACL-14
   name: Default or zero-valued authority passes the check
   severity: high
@@ -1242,6 +1483,11 @@ variants:
   - if (by != address(0)) { require(approved) }
   - mapping(uint => Config) reads for an id that does not exist yet (publicMintTime == 0 passes)
   - delete or burn returning a token's lock flag to the default unlocked value
+  - >-
+    setMasterContractApproval(user, masterContract, approved, v, r, s) with a 'no signature' branch (v
+    == 0 && r == 0 && s == 0)
+  - >-
+    registerProtocol() callable by anyone and setting the registration that the no-signature branch trusts
   questions:
   - >-
     For each authority address or config used in a guard, can it be zero/unset in production, and what
@@ -1253,12 +1499,16 @@ variants:
   - >-
     After deletion/burn, does the object's default state grant more permissions than its pre-creation
     state should?
+  - >-
+    In the zero-signature approval branch, is user == msg.sender enforced, and can the status it trusts
+    (registered protocol/clone) be self-assigned?
   invariant: >
     Unset or default authority state denies access; only explicitly configured authorities and ids pass
     checks.
   false_positive_guards:
   - The authority is set in the constructor with a non-zero check and cannot be cleared.
   - Unconfigured ids revert because a required field (e.g. existence flag) is checked first.
+  - Zero-signature branch requires msg.sender == user and a governance-whitelisted master contract.
   exploit_scenario: >
     A vault's utilize() is restricted to the keeper, but keeper is only set by an optional setKeeper call;
     with keeper and controller both zero, the check is skipped and anyone can push the vault's available
@@ -1281,6 +1531,12 @@ variants:
   - pashov:team/md/OnchainHeroes-security-review_2025-01-13.md:0:0:C-01
   - pashov:team/md/NFTMirror-security-review_2024-12-30.md:0:0:C-01
   - x23:x23:1167:39:unprotected-storage-allows-compromise-during-deployment
+  - defihacklabs:20250524:RICE
+  incidents:
+  - uid: defihacklabs:20250524:RICE
+    note: >-
+      A BentoBox-style vault fork let anyone register as a protocol and then approve itself as master
+      contract for another user without a signature, after which it withdrew the user's RICE.
 - id: ACL-15
   name: Restriction enforced on one entry point but bypassable through another
   severity: high
@@ -1298,6 +1554,9 @@ variants:
   - batcher/manager with checks, underlying service manager createNewTask external and unguarded
   - implementation contract callable directly, bypassing the World/proxy's access control
   - omnichain contract deployed on every chain with host-only functions not restricted to the host chain
+  - >-
+    ERC721 transferFrom override: if (to == address(this)) { _claimRewards(from); ... } before/without
+    _isApprovedOrOwner(msg.sender, tokenId)
   questions:
   - >-
     For each restricted effect, list every function (including inherited and overloaded ones) that can
@@ -1308,6 +1567,9 @@ variants:
     When a function is overridden to add checks, are the internal hooks (_update, _beforeTokenTransfer,
     _safeTransfer) used by other overloads also covered?
   - Are host-chain-only actions restricted by chain id or deployment role on non-host chains?
+  - >-
+    When transferring an NFT to the contract itself triggers a reward claim, does the override still enforce
+    owner/approval, and to whom are rewards paid?
   invariant: >
     A restricted effect is unreachable for an unauthorised caller via any entry point, inherited function,
     or deployment of the contract.
@@ -1335,6 +1597,12 @@ variants:
   - sherlock:2025-03-crestal-network-judging:0:6:M-6
   - code4rena:2023-07-tapioca-findings:0:18:H-19
   - x23:x23:1001:1:core-system-can-be-disabled
+  - defihacklabs:20250418:BTNFT
+  incidents:
+  - uid: defihacklabs:20250418:BTNFT
+    note: >-
+      Transferring others' NFTs to the BTNFT contract triggered reward claims without approval checks,
+      letting the attacker claim every holder's BTT rewards and sell them.
 - id: ACL-16
   name: Role or owner wiring leaves privileged functions unreachable
   severity: medium
@@ -1485,6 +1753,8 @@ variants:
   - >-
     signature/nonce verification lives only in preRelayedCall on the paymaster the relay names, and the
     hub lets any staked relay pick any (paymaster, forwarder)
+  - function setTrustedForwarder(address f) external  // no access control
+  - _msgSender() reads the last 20 bytes of calldata when msg.sender == trustedForwarder
   questions:
   - >-
     For each privileged function, which identity does the guard use (msg.sender, _msgSender(), EVC owner),
@@ -1507,6 +1777,9 @@ variants:
   - >-
     Can an attacker register their own relay and name their own always-accept paymaster plus the victim
     handler as forwarder?
+  - >-
+    Who can set the ERC-2771 trusted forwarder, and once set can it spoof owner-only setters via the calldata
+    suffix?
   invariant: >
     The identity used for authorisation and accounting is the end user who authorised the action, consistently
     across every layer.
@@ -1541,6 +1814,7 @@ variants:
   - x23:x23:853:3:collateral-and-debt-position-may-be-accounted-to-silogateway-instead-of-user
   - defihacklabs:20260901:ReflexerGEB
   - defihacklabs:20260916:Nimiq
+  - defihacklabs:20250506:Crosswise
   incidents:
   - uid: defihacklabs:20260901:ReflexerGEB
     note: >-
@@ -1553,3 +1827,7 @@ variants:
       RelayRequest with request.from=victim and data=open(...recipient=CREATE2 addr); the hub calls the
       attacker paymaster (accepts) then the handler execute() which drains the victim's standing approvals;
       deploy the recipient and redeem each HTLC.
+  - uid: defihacklabs:20250506:Crosswise
+    note: >-
+      Public setTrustedForwarder let the attacker become forwarder, spoof the owner to set a 100% deposit
+      fee, spoof a staker to deposit, and route the fee into the pair for profit.

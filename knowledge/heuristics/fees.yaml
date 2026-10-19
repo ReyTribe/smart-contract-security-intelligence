@@ -1,992 +1,1119 @@
 family: fees
 version: 1
 summary: >
-  Bugs in how protocols compute, charge, accrue, segregate and pay out fees:
-  swap/deposit/withdraw/trading fees, time-based management fees, performance
-  fees with high-water marks, protocol/treasury cuts, referral and multi-party
-  splits, and gas or execution-fee reimbursements. The recurring failures are
-  a fee that can be avoided (rounding, alternate path, user-chosen parameter),
-  a fee computed with the wrong formula, base, units or time window, a fee
-  taken twice or never removed from user assets, and fee proceeds that are
-  sent nowhere, locked, or claimable by the wrong party.
+  Bugs in how protocols compute, charge, accrue, segregate and pay out fees: swap/deposit/withdraw/trading
+  fees, time-based management fees, performance fees with high-water marks, protocol/treasury cuts, referral
+  and multi-party splits, and gas or execution-fee reimbursements. The recurring failures are a fee that
+  can be avoided (rounding, alternate path, user-chosen parameter), a fee computed with the wrong formula,
+  base, units or time window, a fee taken twice or never removed from user assets, and fee proceeds that
+  are sent nowhere, locked, or claimable by the wrong party.
 specialist_brief: >
-  Start with a fee map: every place a fee is computed (grep fee, Fee, bps,
-  BPS, FEE_DENOMINATOR, feeRate, protocolFee, managementFee, performanceFee,
-  referral, treasury, feeRecipient, takeFee, chargeFee, accrue), and for each
-  one write down (1) the base it is applied to (gross or net amount, shares
-  or assets, totalSupply including or excluding fee shares, realised vs
-  unrealised profit), (2) the units and denominator, (3) the rounding
-  direction and the smallest amount that yields a non-zero fee, (4) for
-  time-based fees, which timestamp/checkpoint the elapsed time is measured
-  from and every function that should move it, (5) where the fee ends up
-  (transferred out, minted as shares, or merely counted in a variable) and
-  whether that amount is removed from totalAssets/poolSize/user balances.
-  Then enumerate every user entry point that moves value (deposit/mint,
-  withdraw/redeem, emergencyWithdraw, queued/async paths, batch, ragequit,
-  migrate, close/liquidate) and check each charges the same fee. Finally
-  check fee parameter setters only for the effects they have on pending
-  positions and accrual (retroactive application, missing checkpoint, sum of
-  splits != total). "Admin can set the fee to 100%" or "no timelock on
-  setFee" is centralization and should be reported only when the docs
-  promise a cap, the setter skips a documented bound, or the change applies
-  retroactively to already-committed user actions. Weird-token mechanics in
-  general belong to token-integration; reward-per-token emissions belong to
-  rewards-staking; funding/borrow fee math of perps belongs to
-  derivatives-perps unless the bug is in fee charging itself.
+  Start with a fee map: every place a fee is computed (grep fee, Fee, bps, BPS, FEE_DENOMINATOR, feeRate,
+  protocolFee, managementFee, performanceFee, referral, treasury, feeRecipient, takeFee, chargeFee, accrue),
+  and for each one write down (1) the base it is applied to (gross or net amount, shares or assets, totalSupply
+  including or excluding fee shares, realised vs unrealised profit), (2) the units and denominator, (3)
+  the rounding direction and the smallest amount that yields a non-zero fee, (4) for time-based fees,
+  which timestamp/checkpoint the elapsed time is measured from and every function that should move it,
+  (5) where the fee ends up (transferred out, minted as shares, or merely counted in a variable) and whether
+  that amount is removed from totalAssets/poolSize/user balances. Then enumerate every user entry point
+  that moves value (deposit/mint, withdraw/redeem, emergencyWithdraw, queued/async paths, batch, ragequit,
+  migrate, close/liquidate) and check each charges the same fee. Finally check fee parameter setters only
+  for the effects they have on pending positions and accrual (retroactive application, missing checkpoint,
+  sum of splits != total). "Admin can set the fee to 100%" or "no timelock on setFee" is centralization
+  and should be reported only when the docs promise a cap, the setter skips a documented bound, or the
+  change applies retroactively to already-committed user actions. Weird-token mechanics in general belong
+  to token-integration; reward-per-token emissions belong to rewards-staking; funding/borrow fee math
+  of perps belongs to derivatives-perps unless the bug is in fee charging itself.
 triggers:
-  - "fee / fees / Fee( / _fee / feeBps / feeRate / feePercent"
-  - "BPS / BASIS_POINTS / 10_000 / 1e4 / FEE_DENOMINATOR / MAX_FEE"
-  - "protocolFee / treasury / feeRecipient / feeTo / feeCollector"
-  - "managementFee / performanceFee / highWaterMark / lastFeeTimestamp / lastHarvest"
-  - "referrer / referral / referralFee / affiliate"
-  - "accFeePerShare / feeGrowthGlobal / feeGrowthInside / userFeeOffset"
-  - "takeFee / chargeFee / collectFees / claimFees / withdrawFees / sweep"
-  - "gasPrice / tokenGasPrice / executionFee / refund gas"
+- fee / fees / Fee( / _fee / feeBps / feeRate / feePercent
+- BPS / BASIS_POINTS / 10_000 / 1e4 / FEE_DENOMINATOR / MAX_FEE
+- protocolFee / treasury / feeRecipient / feeTo / feeCollector
+- managementFee / performanceFee / highWaterMark / lastFeeTimestamp / lastHarvest
+- referrer / referral / referralFee / affiliate
+- accFeePerShare / feeGrowthGlobal / feeGrowthInside / userFeeOffset
+- takeFee / chargeFee / collectFees / claimFees / withdrawFees / sweep
+- gasPrice / tokenGasPrice / executionFee / refund gas
 variants:
-  - id: FEE-01
-    name: Fee rounds to zero for small or split operations
-    severity: medium
-    root_cause: >
-      The fee is computed as amount * rate / DENOMINATOR with floor rounding
-      and no minimum, so any amount below DENOMINATOR / rate pays zero. A user
-      who splits a large action into many small ones, or picks a parameter
-      that shrinks the per-unit cost (e.g. a huge totalSlots), pays nothing.
-      Cheap on L2s and for high-value low-decimal tokens (WBTC, GUSD).
-    preconditions:
-      - Fee uses floor division on a user-controlled amount with no minimum fee or minimum amount.
-      - The action can be repeated or batched cheaply relative to the saved fee.
-    code_signals:
-      - "amount * feeBps / 10000 with no mulDivUp and no require(fee > 0)"
-      - "fee = amountIn / 100 with amountIn only checked > 0"
-      - "cost = price * a / b where the user controls b (slots, shares, period count)"
-      - "low-decimals tokens (GUSD 2 dp, USDC 6, WBTC 8) in the supported list"
-    questions:
-      - What is the largest amount for which this fee calculation returns 0, and is there a minimum amount or minimum fee that blocks it?
-      - Does the fee round in favour of the user or the protocol, and is the user the one choosing the amount?
-      - Can the same economic action be split across many calls or many array entries at a gas cost lower than the fee saved on the target chain?
-      - Does any user-supplied divisor (slots, duration, count) let the computed cost reach zero?
-    invariant: >
-      For any non-zero taxable amount, fee(amount) > 0, and the sum of fees
-      over a split of the amount is not materially less than fee(total).
-    false_positive_guards:
-      - The fee rounds up (mulDivUp / ceilDiv) or a minimum fee/amount is enforced.
-      - Gas cost of splitting dwarfs the saved fee for every supported token and chain (report as low at most).
-      - The fee is a fixed per-call amount, not a percentage.
-    exploit_scenario: >
-      A locker charges 2% (200 bps) on withdrawals. The owner withdraws a
-      high-value 8-decimal token in chunks of 49 units: 49 * 200 / 10000 = 0,
-      so the entire balance leaves without paying treasury or referral fees.
-    poc_recipe:
-      - Deploy with the token of lowest supported decimals and the configured fee rate.
-      - Compute the threshold amount (DENOMINATOR / rate - 1) and loop withdraw/swap with it N times.
-      - Assert the fee recipient balance did not change while the user moved N * threshold.
-      - Compare against a single call with the same total and assert the fee difference.
-    fix: >
-      Round fees up, enforce a minimum taxable amount or minimum fee, and
-      reject user-controlled divisors that can push a cost to zero.
-    protocol_types: [any]
-    examples:
-      - "pashov:team/md/Interpol-security-review.md:0:6:M-03"
-      - "x23:x23:2488:10:legacy-0002-cfd4c26e28e1"
-      - "sherlock:2023-09-Gitcoin-judging:0:8:M-4"
-      - "pashov:team/md/RipIt-security-review_2025-04-25.md:0:0:H-01"
-      - "pashov:team/md/Fyde-security-review.md:0:1:H-01"
+- id: FEE-01
+  name: Fee rounds to zero for small or split operations
+  severity: medium
+  root_cause: >
+    The fee is computed as amount * rate / DENOMINATOR with floor rounding and no minimum, so any amount
+    below DENOMINATOR / rate pays zero. A user who splits a large action into many small ones, or picks
+    a parameter that shrinks the per-unit cost (e.g. a huge totalSlots), pays nothing. Cheap on L2s and
+    for high-value low-decimal tokens (WBTC, GUSD).
+  preconditions:
+  - Fee uses floor division on a user-controlled amount with no minimum fee or minimum amount.
+  - The action can be repeated or batched cheaply relative to the saved fee.
+  code_signals:
+  - amount * feeBps / 10000 with no mulDivUp and no require(fee > 0)
+  - fee = amountIn / 100 with amountIn only checked > 0
+  - cost = price * a / b where the user controls b (slots, shares, period count)
+  - low-decimals tokens (GUSD 2 dp, USDC 6, WBTC 8) in the supported list
+  questions:
+  - >-
+    What is the largest amount for which this fee calculation returns 0, and is there a minimum amount
+    or minimum fee that blocks it?
+  - >-
+    Does the fee round in favour of the user or the protocol, and is the user the one choosing the amount?
+  - >-
+    Can the same economic action be split across many calls or many array entries at a gas cost lower
+    than the fee saved on the target chain?
+  - Does any user-supplied divisor (slots, duration, count) let the computed cost reach zero?
+  invariant: >
+    For any non-zero taxable amount, fee(amount) > 0, and the sum of fees over a split of the amount is
+    not materially less than fee(total).
+  false_positive_guards:
+  - The fee rounds up (mulDivUp / ceilDiv) or a minimum fee/amount is enforced.
+  - >-
+    Gas cost of splitting dwarfs the saved fee for every supported token and chain (report as low at most).
+  - The fee is a fixed per-call amount, not a percentage.
+  exploit_scenario: >
+    A locker charges 2% (200 bps) on withdrawals. The owner withdraws a high-value 8-decimal token in
+    chunks of 49 units: 49 * 200 / 10000 = 0, so the entire balance leaves without paying treasury or
+    referral fees.
+  poc_recipe:
+  - Deploy with the token of lowest supported decimals and the configured fee rate.
+  - Compute the threshold amount (DENOMINATOR / rate - 1) and loop withdraw/swap with it N times.
+  - Assert the fee recipient balance did not change while the user moved N * threshold.
+  - Compare against a single call with the same total and assert the fee difference.
+  fix: >
+    Round fees up, enforce a minimum taxable amount or minimum fee, and reject user-controlled divisors
+    that can push a cost to zero.
+  protocol_types:
+  - any
+  examples:
+  - pashov:team/md/Interpol-security-review.md:0:6:M-03
+  - x23:x23:2488:10:legacy-0002-cfd4c26e28e1
+  - sherlock:2023-09-Gitcoin-judging:0:8:M-4
+  - pashov:team/md/RipIt-security-review_2025-04-25.md:0:0:H-01
+  - pashov:team/md/Fyde-security-review.md:0:1:H-01
+- id: FEE-02
+  name: Precision loss in fee accumulators and per-period fee math
+  severity: medium
+  root_cause: >
+    Fee-per-share accumulators or periodic fee terms divide before they multiply or use a scale factor
+    too small for the token decimals and liquidity magnitudes, so each update truncates to zero or loses
+    a large fraction. When updates are permissionless, an attacker can call them frequently to make every
+    increment round to zero, permanently losing fees for LPs or the protocol.
+  preconditions:
+  - Fees are accumulated per unit of liquidity/share or per time slice with integer division.
+  - The divisor (liquidity, totalSupply, DENOM) can be large relative to the per-update fee.
+  code_signals:
+  - accFeePerShare += amount * 1e12 / liquidity (scale factor below 1e18 with uint128 liquidity)
+  - feePct = rate * dt / YEAR; fee = supply * feePct / BASE (division mid-formula)
+  - DENOM = 1e9 with small per-block fee rates
+  - updateFarm/accrue/poke callable by anyone
+  questions:
+  - >-
+    With a 6-decimal token and the largest realistic liquidity/supply, does one update's increment round
+    to zero?
+  - Is every division performed after all multiplications in the fee formula?
+  - Can anyone trigger the accrual often enough to make each increment truncate?
+  - Is the truncated remainder carried over to the next update or lost?
+  invariant: >
+    Total fees credited to recipients over a period are independent (within dust) of how often accrual
+    is triggered.
+  false_positive_guards:
+  - >-
+    The remainder is stored and carried forward, or the scale factor is >= 1e18 relative to the maximum
+    liquidity.
+  - Accrual is only triggered at coarse intervals by a trusted keeper and loss is bounded to dust.
+  exploit_scenario: >
+    A farm accrues USDC fees as amount * 1e12 / liquidity with liquidity around 1e20. A griefer calls
+    updateFarm every block so each collected amount is a few USDC units; the increment is 0 every time
+    and LPs never receive fees that keep accumulating in the contract.
+  poc_recipe:
+  - Seed a pool with large liquidity in a 6-decimal token and generate small fee amounts.
+  - Call the public accrual function every block in a loop.
+  - Assert accFeePerShare did not change and claimable fees stay zero while fees were collected.
+  - Compare with a single accrual over the same period.
+  fix: >
+    Multiply before dividing, use a scale of at least 1e18 (or Q128 like Uniswap), and carry remainders
+    forward.
+  protocol_types:
+  - dex
+  - yield
+  - derivatives
+  examples:
+  - pashov:team/md/TitanX-security-review.md:0:0:H-01
+  - sherlock:2024-08-velar-artha-judging:0:0:H-1
+  - code4rena:2021-12-defiprotocol-findings:0:8:M-08
+- id: FEE-03
+  name: Wrong fee formula, denominator or inclusive/exclusive mix-up
+  severity: medium
+  root_cause: >
+    The fee formula does not express the documented rate: dividing by (BASE - fee) instead of BASE, using
+    the cap constant as the denominator, computing an inclusive fee as if it were exclusive (or vice versa),
+    computing several fee components independently on a shrinking base so the total exceeds the advertised
+    sum, or converting a price delta to fee shares without dividing by price.
+  preconditions:
+  - A fee is derived from a formula more complex than amount * bps / BPS_DENOMINATOR.
+  - The intended rate is documented or implied by naming (bps, D6, percent).
+  code_signals:
+  - / (BASE - feePct) or / (10000 - fee)
+  - fee = amount * feeBps / MAX_BPS where MAX_BPS is the cap, not 10000
+  - fee = mulDiv(priceDelta, feeRate * totalShares, 1e24) without dividing by price
+  - applyFees computing protocolFee, donationFee, poolFee each via calcFee on the remaining amount
+  - amount / (1 + fee) vs amount * (1 - fee) used inconsistently across preview and execute
+  questions:
+  - >-
+    Plug in a 10% rate and 1000 units; does the formula return exactly 100 (or the documented inclusive
+    value)?
+  - Is the denominator the full-scale constant (10_000, 1e18, 1e6) or a cap or a difference?
+  - >-
+    When several fees are taken, is each computed on the same gross base, and do they sum to the advertised
+    total?
+  - >-
+    When a fee is denominated in price units, is it converted to shares/assets with the correct division?
+  invariant: >
+    For every rate r and amount a, the charged fee equals the specification (a * r / SCALE for exclusive,
+    a - a / (1 + r) for inclusive) within one unit of rounding.
+  false_positive_guards:
+  - >-
+    The (BASE - fee) denominator is intentional because fee is minted as new shares and must equal r of
+    the post-mint supply (check the docs).
+  - Deviation is only rounding dust.
+  exploit_scenario: >
+    Platform fee is fee = amount * platformFeeBps / MAX_BPS where MAX_BPS = 500 is meant as a 5% cap.
+    Setting platformFeeBps to its maximum 500 makes fee == amount, so every transfer sends 100% to the
+    treasury and the recipient gets nothing.
+  poc_recipe:
+  - Set the fee rate to a round value (10%) and call the fee function with a round amount.
+  - Assert the result differs from amount * rate / SCALE.
+  - Show the cumulative overcharge/undercharge over a realistic volume or at the max allowed rate.
+  fix: >
+    Use one full-scale denominator, compute all components from the same gross base, and document and
+    test the inclusive vs exclusive semantics.
+  protocol_types:
+  - any
+  examples:
+  - code4rena:2021-09-defiprotocol-findings:0:11:M-09
+  - code4rena:2021-12-defiprotocol-findings:0:9:M-09
+  - x23:x23:2756:13:incorrect-fee-calculation-denominator-subtraction
+  - sherlock:2022-11-buffer-judging:0:3:M-2
+  - sherlock:2025-07-mellow-flexible-vaults-judging:0:4:H-5
+  - code4rena:2023-04-rubicon-findings:0:17:M-01
+  - sherlock:2024-11-ethos-network-ii-judging:0:6:M-3
+  - x23:x23:3126:0:h-01-storagetoken-setplatformfee-max_bps-allows-100-fee-capture
+- id: FEE-04
+  name: Fee applied to the wrong base, variable, sign or units
+  severity: high
+  root_cause: >
+    The fee rate is right but it is applied to the wrong quantity: an uninitialised return variable, the
+    gross instead of the net amount (or vice versa), the desired instead of the actually used amount,
+    the wrong fee type, the full principal instead of the fee portion, an amount in one token's decimals
+    paid out in another, or with the wrong sign (added to one side instead of subtracted).
+  preconditions:
+  - The fee computation references a variable that is not the economic base of the fee.
+  code_signals:
+  - named return variable (removedBalance, amountOut) read before it is assigned
+  - safeTransfer(feeReceiver, creditToYield) next to fee = creditToYield * fee / BPS
+  - fee computed on desiredAmount / amountIn while netAmount or used amount is what moves
+  - managementFee used where tradingFee is stored
+  - fee in debt-token units paid from an underlying-token vault without normalisation
+  - balance[short] -= fee; balance[long] += fee
+  questions:
+  - >-
+    Trace the fee base variable back; is it assigned before use and does it equal the amount the fee is
+    meant to tax?
+  - Is the transferred fee amount the computed fee, or the base it was computed from?
+  - Are the fee and the amount it is deducted from in the same token and decimals?
+  - >-
+    If only part of the requested amount is actually used (leftover refunded), is the fee recomputed on
+    the used part?
+  - Is the fee subtracted from every paying side and added only to the recipient?
+  invariant: >
+    fee == rate * (economic amount actually taxed), denominated in the token that is transferred, and
+    total debits == total credits.
+  false_positive_guards:
+  - The variable is assigned on every path before use (check modifiers and earlier internal calls).
+  - The spec explicitly charges on the requested amount.
+  exploit_scenario: >
+    removeValueSingle computes realTax = mulDiv(removedBalance, nominalTax, removedNominal) while removedBalance
+    (the named return) is still 0. Every single-token removal pays zero fees, so LPs lose all removal
+    fee revenue while users exit for free.
+  poc_recipe:
+  - Call the affected function with a non-trivial amount and a non-zero fee rate.
+  - Record fee recipient and user balances before/after.
+  - Assert the fee received differs from rate * correct base (zero, too high, or wrong decimals).
+  fix: >
+    Compute fees from the actual taxed amount after it is known, transfer only the fee portion, and normalise
+    decimals when fee and payout tokens differ.
+  protocol_types:
+  - any
+  examples:
+  - sherlock:2025-04-burve-judging:0:5:H-6
+  - pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:11:M-03
+  - sherlock:2025-01-peapods-finance-judging:0:12:M-6
+  - shieldify:HarmonixFinance-Hyperliquid-Security-Review.md:0:7:H-05
+  - x23:x23:1938:1:incorrect-protocol-fee-transfer-amount-in-alchemistv3-repay
+  - x23:x23:1938:3:liquidate-fee-amount-not-normalized-for-underlying-token
+  - code4rena:2021-06-tracer-findings:0:3:H-04
+  - code4rena:2023-04-caviar-findings:0:5:M-03
+  - code4rena:2022-06-canto-v2-findings:0:7:H-08
+- id: FEE-05
+  name: Fee charged or counted twice
+  severity: high
+  root_cause: >
+    The same fee is deducted in two places along one flow (once by the counterparty and again from the
+    user), a helper that already processes fees is followed by a second explicit fee step, fee points/tiers
+    are bumped twice, or a time-based fee is accrued once per item in a batch without moving the checkpoint,
+    overcharging users or overpaying fee receivers.
+  preconditions:
+  - >-
+    A flow calls more than one function that touches fees, or iterates a fee accrual over several reports/assets/positions.
+  code_signals:
+  - processOpeningFees(...) followed by updateFeeTierPoints(...) for the same delta
+  - maker pays premium - fee to taker and taker then transfers fee again
+  - >-
+    calculateFee(block.timestamp - lastTimestamp) inside a loop where lastTimestamp is updated only for
+    one asset
+  - platformFee subtracted in both repay and the emergency branch
+  questions:
+  - >-
+    Along each user flow, list every statement that reduces the user's amount for fees; is any fee type
+    deducted twice?
+  - Does an internal helper already charge the fee that the caller charges again?
+  - >-
+    In batch processing, is the fee checkpoint updated after each accrual so later items see elapsed time
+    0?
+  - Is the fee receiver credited once per fee, not once per component of the computation?
+  invariant: >
+    For each economic action, each fee type is charged exactly once and the receiver's credit equals the
+    user's debit.
+  false_positive_guards:
+  - The two deductions are distinct documented fees (e.g. maker fee and protocol fee).
+  - The second call is a no-op because the first set the checkpoint/flag.
+  exploit_scenario: >
+    An oracle submits reports for three assets in one call; each report accrues protocol fees for (now
+    - lastTimestamp) but the timestamp is only updated for the base asset, so the same period is charged
+    three times and depositors are diluted by triple protocol fee shares.
+  poc_recipe:
+  - Execute the flow once with a known fee rate and amount.
+  - Compute the expected single fee and compare with the observed user debit / receiver credit.
+  - For batch accrual, submit N items in one transaction and assert minted fee shares ~ N x expected.
+  fix: >
+    Centralise fee charging in one function per flow and update the accrual checkpoint immediately after
+    each accrual.
+  protocol_types:
+  - any
+  examples:
+  - code4rena:2021-09-swivel-findings:0:1:H-02
+  - sherlock:2023-02-gmx-judging:0:11:H-12
+  - pashov:team/md/Wagmi-security-review.md:0:0:M-01
+  - pashov:team/md/GainsNetwork-security-review-May.md:0:1:H-01
+  - sherlock:2025-07-mellow-flexible-vaults-judging:0:3:H-4
+  - code4rena:2021-12-defiprotocol-findings:0:11:M-11
+- id: FEE-06
+  name: Fee bypass through an alternate entry point or flow
+  severity: high
+  root_cause: >
+    The fee is enforced on the main path but an equivalent path that moves the same value skips it: emergencyWithdraw,
+    queued/async deposit-redeem, ragequit vs distribution, batch mint, withdraw-with- interest, mint vs
+    deposit, a module the user can disable, or a fee timestamp the user can reset. Users route through
+    the cheap path.
+  preconditions:
+  - At least two functions let a user achieve the same economic outcome.
+  - Only some of them call the fee logic, or the fee state is user-writable.
+  code_signals:
+  - emergencyWithdraw / rageQuit / redeemQueue / mintDepositInQueue without fee code
+  - fee charged in deposit() but not in mint() (ERC4626 pair) or in single but not batch
+  - fee accrual reads lastFeeTimestamp that has a public/user-callable setter
+  - fee module installed in a user-controlled Safe (disableModule)
+  - treasury cut computed in _withdrawAccountInterest but not in withdrawEthWithInterest
+  questions:
+  - List every function that lets value leave or enter the system; does each charge the same fee(s)?
+  - >-
+    Can a user reach the post-fee state (e.g. queued deposit minted) through a path that skips the time-dependent
+    fee?
+  - Can the user write any input of the fee calculation (timestamp, module, flag) directly?
+  - In batch versions of an action, is the fee multiplied by the batch size?
+  invariant: >
+    Any sequence of calls that moves value V into or out of the system pays at least the fee charged by
+    the canonical path for V.
+  false_positive_guards:
+  - >-
+    The alternate path is admin-only or documented as fee-free (e.g. emergency exit forfeits rewards worth
+    more than the fee).
+  - The alternate path charges an equivalent fee in another form (penalty, forfeited yield).
+  exploit_scenario: >
+    Deposit fee rises linearly through the deposit window, but queued deposits minted via mintDepositInQueue
+    pay none. A user queues and mints in the same transaction at the end of the window, entering the vault
+    fee-free while other depositors pay up to the max fee.
+  poc_recipe:
+  - Perform the action through the canonical path and record the fee paid.
+  - >-
+    Perform the same economic action through the alternate path (emergencyWithdraw, queue, batch, ragequit).
+  - Assert the alternate path paid less fee for the same value moved.
+  fix: >
+    Route every value-moving path through a single fee function, keep fee state protocol-controlled, and
+    test fee parity across entry points.
+  protocol_types:
+  - vault
+  - yield
+  - staking
+  - nft
+  - any
+  examples:
+  - x23:x23:2751:9:emergencywithdraw-fee-bypass-possible
+  - sherlock:2023-03-Y2K-judging:0:2:H-3
+  - code4rena:2023-05-party-findings:0:7:M-07
+  - code4rena:2023-05-particle-findings:0:1:H-02
+  - sherlock:2025-07-mellow-flexible-vaults-judging:0:5:H-6
+  - sherlock:2024-04-titles-judging:0:0:H-1
+  - x23:x23:1565:8:protocol-fees-can-be-bypassed-by-users
+  - x23:x23:1565:0:disabling-fee-module-from-the-safe-wallet-prevents-fee-collection
+- id: FEE-07
+  name: Fee amount, mode or reimbursement controlled by the payer
+  severity: high
+  root_cause: >
+    An input that determines the fee is supplied by the party that pays (or is reimbursed) and is not
+    bounded or signed: a proxy fee argument, a fee-mode enum outside {0,1}, a gas price or payload size
+    used to size a reimbursement, an order amount hidden from the fee calculation, or an unsigned gas-price
+    factor in a meta-transaction refund.
+  preconditions:
+  - A fee or refund formula reads calldata that the payer or relayer chooses.
+  - No on-chain bound, signature or oracle constrains that input.
+  code_signals:
+  - msg.value - _proxyFeeInWei with _proxyFeeInWei a parameter
+  - (feeIn, feeOut) = (feeOn == 0, feeOn == 1) with uint8 feeOn
+  - gasFee = (gasUsed + baseGas) * gasPrice / tokenGasPriceFactor with factor not in the signed hash
+  - getMinFees(connector, gasLimit, payloadSize) with user payloadSize paid from protocol balance
+  - refund = gasUsed * tx.gasprice
+  - required = gasLimit * gas_price with no minimum gas_price
+  questions:
+  - >-
+    Which fee inputs come from calldata, and can the payer set them to values that make the fee zero or
+    the refund huge?
+  - Are enum-like fee selectors validated to their exact allowed set?
+  - >-
+    Is every parameter of a gas reimbursement covered by the user's signature or capped by an oracle/max?
+  - Can the order/trade amount used for fees be decoupled from the amount actually exchanged?
+  invariant: >
+    The fee paid depends only on protocol-controlled parameters and the actual traded amount; reimbursements
+    never exceed actual cost plus a bounded premium.
+  false_positive_guards:
+  - The parameter is validated against an admin-set minimum or exact value.
+  - The parameter is part of a signed payload from the payee (not the payer).
+  exploit_scenario: >
+    A router chooses feeIn/feeOut from a user-supplied uint8 feeOn. Passing feeOn = 2 sets both flags
+    false, so swaps execute with no fee even though fee > 0 is configured.
+  poc_recipe:
+  - Call the function once with the honest parameter and record the fee.
+  - >-
+    Call again with the boundary value (0, 2, max payloadSize, tiny gas price, modified unsigned factor).
+  - Assert the fee is zero or the reimbursement exceeds the real gas cost.
+  fix: >
+    Derive fees from protocol state, validate enums strictly, include every reimbursement parameter in
+    the signature, and cap gas prices.
+  protocol_types:
+  - dex
+  - account-abstraction
+  - bridge
+  - any
+  examples:
+  - pashov:solo/md/Pino-security-review.md:0:1:C-02
+  - pashov:team/md/Kekotron-security-review.md:0:0:H-01
+  - code4rena:2023-01-biconomy-findings:0:5:H-06
+  - pashov:team/md/ReyaNetwork-security-review.md:0:1:C-02
+  - sherlock:2024-12-seda-protocol-judging:0:16:H-17
+  - code4rena:2022-07-golom-findings:0:7:H-08
+  - code4rena:2022-02-skale-findings:0:1:H-02
+- id: FEE-08
+  name: Time-based fee accrued over a stale or wrong window
+  severity: high
+  root_cause: >
+    Management/streaming fees are computed as base * rate * (now - last), but `last` is not moved on every
+    path (e.g. skipped when supply is 0), is initialised at deployment instead of first deposit, or the
+    base (balance/supply) is read at claim time and applied to the whole elapsed window even though it
+    changed in between. Fees are charged for time nobody was invested, or on balances that were not there.
+  preconditions:
+  - A fee depends on elapsed time since a stored timestamp.
+  - Some path changes the base (supply/balance) or returns early without updating the timestamp.
+  code_signals:
+  - if (startSupply == 0) return; before lastFee = block.timestamp
+  - lastHarvestManagementFeeTime = block.timestamp in initializer/setup
+  - fee = balanceOf(this) * fee * (block.timestamp - lastFeeClaimTime) / YEAR evaluated only on claim
+  - management fee charged when totalAssets == 0
+  questions:
+  - On every path, including early returns and zero-supply branches, is the fee timestamp updated?
+  - >-
+    Is the base used for the fee the base that existed throughout the elapsed window, or is it checkpointed
+    whenever deposits/withdrawals change it?
+  - >-
+    When the vault is first funded, or reopened after being empty/paused, does accrual start from that
+    moment?
+  - >-
+    Can someone change the base (flash deposit, donation) right before accrual to inflate or deflate the
+    fee?
+  invariant: >
+    Fee(t0, t1) = integral of rate * base(t) dt over periods where base > 0; no fee is charged for time
+    when nothing was invested.
+  false_positive_guards:
+  - >-
+    Accrual is called at the top of every deposit/withdraw (checkpoint pattern) and on zero supply resets
+    the timestamp.
+  - The protocol documents fees on a snapshot base and the error is bounded by a short keeper interval.
+  exploit_scenario: >
+    A basket mints fee tokens on supply * rate * dt. After all holders exit (supply 0) handleFees returns
+    early without updating lastFee. A month later a user deposits; the next handleFees charges a month
+    of fees on the new deposit and mints them to the publisher.
+  poc_recipe:
+  - Bring the base to zero (or deploy without deposits) and warp a long period.
+  - Deposit and trigger fee accrual.
+  - Assert minted/collected fee corresponds to the full warped period rather than time since deposit.
+  fix: >
+    Checkpoint fees on every base change, reset the timestamp when the base is zero or on first deposit,
+    and never charge for periods with no base.
+  protocol_types:
+  - vault
+  - yield
+  - index
+  - any
+  examples:
+  - code4rena:2021-12-defiprotocol-findings:0:0:H-01
+  - shieldify:HarmonixFinance-Hyperliquid-Security-Review.md:0:4:H-02
+  - sherlock:2024-12-plaza-finance-judging:0:7:H-8
+  - code4rena:2023-01-popcorn-findings:0:26:M-15
+- id: FEE-09
+  name: Fee rate change applied retroactively without checkpointing accrual
+  severity: medium
+  root_cause: >
+    A setter changes a time- or yield-based fee rate without first accruing interest/yield/fees under
+    the old rate, so the new rate is applied to the whole period since the last checkpoint. Raising a
+    fee taxes past yield; lowering or zeroing it forfeits revenue; changing it after a long zero-fee period
+    charges the new rate for the entire idle span.
+  preconditions:
+  - Fees accrue lazily (on harvest/claim/interaction) using the current rate.
+  - The rate setter does not call the accrual function first.
+  code_signals:
+  - setFee / setYieldFee / setManagementFeeBps / changeFee that only writes the rate
+  - _addInterest / accrue / harvest / _calculateAndCollectYield not called at the top of the setter
+  - feeFactor written without updateInterestIndexs
+  questions:
+  - Does the fee setter accrue everything owed under the old rate before writing the new one?
+  - >-
+    If the fee was 0 for a long time, does raising it charge for the whole period since lastFeeTimestamp?
+  - Are dependent rates (interest rate model, liquidity rate) recomputed after the fee change?
+  invariant: 'Fees accrued for any interval are computed with the rate that was in force during that interval.
 
-  - id: FEE-02
-    name: Precision loss in fee accumulators and per-period fee math
-    severity: medium
-    root_cause: >
-      Fee-per-share accumulators or periodic fee terms divide before they
-      multiply or use a scale factor too small for the token decimals and
-      liquidity magnitudes, so each update truncates to zero or loses a large
-      fraction. When updates are permissionless, an attacker can call them
-      frequently to make every increment round to zero, permanently losing
-      fees for LPs or the protocol.
-    preconditions:
-      - Fees are accumulated per unit of liquidity/share or per time slice with integer division.
-      - The divisor (liquidity, totalSupply, DENOM) can be large relative to the per-update fee.
-    code_signals:
-      - "accFeePerShare += amount * 1e12 / liquidity (scale factor below 1e18 with uint128 liquidity)"
-      - "feePct = rate * dt / YEAR; fee = supply * feePct / BASE (division mid-formula)"
-      - "DENOM = 1e9 with small per-block fee rates"
-      - "updateFarm/accrue/poke callable by anyone"
-    questions:
-      - With a 6-decimal token and the largest realistic liquidity/supply, does one update's increment round to zero?
-      - Is every division performed after all multiplications in the fee formula?
-      - Can anyone trigger the accrual often enough to make each increment truncate?
-      - Is the truncated remainder carried over to the next update or lost?
-    invariant: >
-      Total fees credited to recipients over a period are independent (within
-      dust) of how often accrual is triggered.
-    false_positive_guards:
-      - The remainder is stored and carried forward, or the scale factor is >= 1e18 relative to the maximum liquidity.
-      - Accrual is only triggered at coarse intervals by a trusted keeper and loss is bounded to dust.
-    exploit_scenario: >
-      A farm accrues USDC fees as amount * 1e12 / liquidity with liquidity
-      around 1e20. A griefer calls updateFarm every block so each collected
-      amount is a few USDC units; the increment is 0 every time and LPs never
-      receive fees that keep accumulating in the contract.
-    poc_recipe:
-      - Seed a pool with large liquidity in a 6-decimal token and generate small fee amounts.
-      - Call the public accrual function every block in a loop.
-      - Assert accFeePerShare did not change and claimable fees stay zero while fees were collected.
-      - Compare with a single accrual over the same period.
-    fix: >
-      Multiply before dividing, use a scale of at least 1e18 (or Q128 like
-      Uniswap), and carry remainders forward.
-    protocol_types: [dex, yield, derivatives]
-    examples:
-      - "pashov:team/md/TitanX-security-review.md:0:0:H-01"
-      - "sherlock:2024-08-velar-artha-judging:0:0:H-1"
-      - "code4rena:2021-12-defiprotocol-findings:0:8:M-08"
+    '
+  false_positive_guards:
+  - The setter calls the accrual function before changing the rate.
+  - Accrual happens every block or the rate change is time-locked with accrual at execution.
+  exploit_scenario: >
+    A lending pair accrues protocol fees in _addInterest using feeToProtocolRate. Governance raises the
+    fee without calling _addInterest; the next interaction applies the higher rate to interest accrued
+    over the previous weeks, taking yield lenders had already earned.
+  poc_recipe:
+  - Accrue yield/interest for a period without triggering accrual.
+  - Change the fee rate through its setter.
+  - Trigger accrual and assert fees for the prior period used the new rate.
+  fix: 'Call the accrual/checkpoint at the start of every fee setter (and update dependent rates after).
 
-  - id: FEE-03
-    name: Wrong fee formula, denominator or inclusive/exclusive mix-up
-    severity: medium
-    root_cause: >
-      The fee formula does not express the documented rate: dividing by
-      (BASE - fee) instead of BASE, using the cap constant as the
-      denominator, computing an inclusive fee as if it were exclusive (or vice
-      versa), computing several fee components independently on a shrinking
-      base so the total exceeds the advertised sum, or converting a price
-      delta to fee shares without dividing by price.
-    preconditions:
-      - A fee is derived from a formula more complex than amount * bps / BPS_DENOMINATOR.
-      - The intended rate is documented or implied by naming (bps, D6, percent).
-    code_signals:
-      - "/ (BASE - feePct) or / (10000 - fee)"
-      - "fee = amount * feeBps / MAX_BPS where MAX_BPS is the cap, not 10000"
-      - "fee = mulDiv(priceDelta, feeRate * totalShares, 1e24) without dividing by price"
-      - "applyFees computing protocolFee, donationFee, poolFee each via calcFee on the remaining amount"
-      - "amount / (1 + fee) vs amount * (1 - fee) used inconsistently across preview and execute"
-    questions:
-      - Plug in a 10% rate and 1000 units; does the formula return exactly 100 (or the documented inclusive value)?
-      - Is the denominator the full-scale constant (10_000, 1e18, 1e6) or a cap or a difference?
-      - When several fees are taken, is each computed on the same gross base, and do they sum to the advertised total?
-      - When a fee is denominated in price units, is it converted to shares/assets with the correct division?
-    invariant: >
-      For every rate r and amount a, the charged fee equals the specification
-      (a * r / SCALE for exclusive, a - a / (1 + r) for inclusive) within one
-      unit of rounding.
-    false_positive_guards:
-      - The (BASE - fee) denominator is intentional because fee is minted as new shares and must equal r of the post-mint supply (check the docs).
-      - Deviation is only rounding dust.
-    exploit_scenario: >
-      Platform fee is fee = amount * platformFeeBps / MAX_BPS where MAX_BPS =
-      500 is meant as a 5% cap. Setting platformFeeBps to its maximum 500
-      makes fee == amount, so every transfer sends 100% to the treasury and
-      the recipient gets nothing.
-    poc_recipe:
-      - Set the fee rate to a round value (10%) and call the fee function with a round amount.
-      - Assert the result differs from amount * rate / SCALE.
-      - Show the cumulative overcharge/undercharge over a realistic volume or at the max allowed rate.
-    fix: >
-      Use one full-scale denominator, compute all components from the same
-      gross base, and document and test the inclusive vs exclusive semantics.
-    protocol_types: [any]
-    examples:
-      - "code4rena:2021-09-defiprotocol-findings:0:11:M-09"
-      - "code4rena:2021-12-defiprotocol-findings:0:9:M-09"
-      - "x23:x23:2756:13:incorrect-fee-calculation-denominator-subtraction"
-      - "sherlock:2022-11-buffer-judging:0:3:M-2"
-      - "sherlock:2025-07-mellow-flexible-vaults-judging:0:4:H-5"
-      - "code4rena:2023-04-rubicon-findings:0:17:M-01"
-      - "sherlock:2024-11-ethos-network-ii-judging:0:6:M-3"
-      - "x23:x23:3126:0:h-01-storagetoken-setplatformfee-max_bps-allows-100-fee-capture"
+    '
+  protocol_types:
+  - lending
+  - vault
+  - liquid-staking
+  - yield
+  examples:
+  - pashov:team/md/Blueberry-security-review_2025-03-12.md:0:4:M-01
+  - code4rena:2022-08-frax-findings:0:8:M-07
+  - code4rena:2024-07-benddao-findings:0:25:M-18
+  - x23:x23:2136:7:m-03-liquidstakedv2-setyieldfee-retroactive-fee-application
+  - x23:x23:1394:5:new-protocol-fee-applies-retroactively-on-debt-before-fee-change
+  - code4rena:2023-01-popcorn-findings:0:30:M-19
+- id: FEE-10
+  name: Fee not snapshotted for committed orders or pending requests
+  severity: medium
+  root_cause: >
+    A user commits to an action (signs an order, opens a loan, queues an unstake, sends a bridge transfer)
+    under fee F, but settlement reads the current global fee, so a later change, or a deliberate front-run
+    of the settlement, alters what the user pays. Also arises when request and approval compute the same
+    fee at different times and disagree.
+  preconditions:
+  - Actions settle in a later transaction than the one in which the user committed.
+  - The fee is read from global storage at settlement rather than stored with the order/position.
+  code_signals:
+  - Loan/Order struct has a protocolFee field but settlement uses _protocolFee.fraction
+  - fee read from storage in fill/fulfill/unstake/claim while computed separately at request
+  - setFees() with no per-transaction fee stored at send time
+  questions:
+  - When the user commits, is the fee recorded in the order/position struct or signed payload?
+  - At settlement, which fee value is used, the stored one or the current global one?
+  - >-
+    If request-time and execution-time both compute the fee, can they diverge and break accounting (underflow,
+    shortfall)?
+  - Can the fee setter be called between commit and settlement to change what a specific user pays?
+  invariant: >
+    The fee applied to a committed action equals the fee in force (and displayed) when the user committed.
+  false_positive_guards:
+  - >-
+    Fee changes are only possible via a timelock longer than the max pending period, and the docs accept
+    current-fee semantics.
+  - >-
+    Only a fully trusted admin can change the fee and no doc promises fixed fees (centralization; at most
+    low).
+  exploit_scenario: >
+    Loans store protocolFee at origination, but addNewTranche transfers renegotiation fees using the current
+    global fraction. After a fee increase, lenders adding tranches to old loans pay the new rate despite
+    the loan terms.
+  poc_recipe:
+  - Create an order/loan/request under fee F1.
+  - Change the fee to F2 via the setter.
+  - Settle and assert the fee charged equals F2 instead of F1 (or the flow reverts).
+  fix: 'Store the fee with each order/position/request at commit time and use that value at settlement.
 
-  - id: FEE-04
-    name: Fee applied to the wrong base, variable, sign or units
-    severity: high
-    root_cause: >
-      The fee rate is right but it is applied to the wrong quantity: an
-      uninitialised return variable, the gross instead of the net amount (or
-      vice versa), the desired instead of the actually used amount, the wrong
-      fee type, the full principal instead of the fee portion, an amount in
-      one token's decimals paid out in another, or with the wrong sign
-      (added to one side instead of subtracted).
-    preconditions:
-      - The fee computation references a variable that is not the economic base of the fee.
-    code_signals:
-      - "named return variable (removedBalance, amountOut) read before it is assigned"
-      - "safeTransfer(feeReceiver, creditToYield) next to fee = creditToYield * fee / BPS"
-      - "fee computed on desiredAmount / amountIn while netAmount or used amount is what moves"
-      - "managementFee used where tradingFee is stored"
-      - "fee in debt-token units paid from an underlying-token vault without normalisation"
-      - "balance[short] -= fee; balance[long] += fee"
-    questions:
-      - Trace the fee base variable back; is it assigned before use and does it equal the amount the fee is meant to tax?
-      - Is the transferred fee amount the computed fee, or the base it was computed from?
-      - Are the fee and the amount it is deducted from in the same token and decimals?
-      - If only part of the requested amount is actually used (leftover refunded), is the fee recomputed on the used part?
-      - Is the fee subtracted from every paying side and added only to the recipient?
-    invariant: >
-      fee == rate * (economic amount actually taxed), denominated in the token
-      that is transferred, and total debits == total credits.
-    false_positive_guards:
-      - The variable is assigned on every path before use (check modifiers and earlier internal calls).
-      - The spec explicitly charges on the requested amount.
-    exploit_scenario: >
-      removeValueSingle computes realTax = mulDiv(removedBalance, nominalTax,
-      removedNominal) while removedBalance (the named return) is still 0.
-      Every single-token removal pays zero fees, so LPs lose all removal fee
-      revenue while users exit for free.
-    poc_recipe:
-      - Call the affected function with a non-trivial amount and a non-zero fee rate.
-      - Record fee recipient and user balances before/after.
-      - Assert the fee received differs from rate * correct base (zero, too high, or wrong decimals).
-    fix: >
-      Compute fees from the actual taxed amount after it is known, transfer
-      only the fee portion, and normalise decimals when fee and payout tokens
-      differ.
-    protocol_types: [any]
-    examples:
-      - "sherlock:2025-04-burve-judging:0:5:H-6"
-      - "pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:11:M-03"
-      - "sherlock:2025-01-peapods-finance-judging:0:12:M-6"
-      - "shieldify:HarmonixFinance-Hyperliquid-Security-Review.md:0:7:H-05"
-      - "x23:x23:1938:1:incorrect-protocol-fee-transfer-amount-in-alchemistv3-repay"
-      - "x23:x23:1938:3:liquidate-fee-amount-not-normalized-for-underlying-token"
-      - "code4rena:2021-06-tracer-findings:0:3:H-04"
-      - "code4rena:2023-04-caviar-findings:0:5:M-03"
-      - "code4rena:2022-06-canto-v2-findings:0:7:H-08"
+    '
+  protocol_types:
+  - nft
+  - lending
+  - bridge
+  - liquid-staking
+  - orderbook
+  examples:
+  - code4rena:2024-04-gondi-findings:0:19:M-03
+  - code4rena:2022-06-putty-findings:0:14:M-11
+  - x23:x23:766:25:inconsistent-data-fee-change-after-send
+  - pashov:team/md/Rivus-security-review.md:0:3:M-01
+  - code4rena:2022-06-infinity-findings:0:13:M-03
+  - pashov:solo/md/Pump-security-review.md:0:1:M-02
+- id: FEE-11
+  name: Performance fee charged on the wrong profit (high-water mark and gain errors)
+  severity: high
+  root_cause: >
+    Performance fees should tax realised net profit above a high-water mark once. Implementations reset
+    the high-water mark on every deposit/withdraw (losing fees) or let it decrease (charging again on
+    recovered losses), treat new deposits or donations as yield, compute gain over lifetime instead of
+    per withdrawal (double charging or underflow), skip some profit sources, or let early withdrawers
+    escape fees that are then taken from remaining users.
+  preconditions:
+  - A fee is proportional to profit, share-price increase or totalAssets growth.
+  code_signals:
+  - highWaterMark = convertToAssets(1e18) inside deposit/withdraw/syncFeeCheckpoint
+  - profit = totalAssets() - lastTotalAssets after deposit already increased totalAssets
+  - gain = amount - (deposited - withdrawn) (underflows once withdrawn > deposited)
+  - adjustedTotalAssets = _totalAssets() + totalWithdrawals
+  - performance fee minted, later burned if TVL drops
+  questions:
+  - >-
+    Which functions write the high-water mark, and can it ever decrease or be reset by an ordinary user
+    action?
+  - Is the profit computed after deposits/withdrawals are netted out, so new principal is not taxed?
+  - >-
+    Per withdrawal, is only the marginal profit taxed, and does the formula handle withdrawn > deposited?
+  - Do users who leave before the fee epoch avoid their share, shifting it to remaining users?
+  - >-
+    Are all profit sources (unstaking gains, premiums) included in the fee base consistently with the
+    share price?
+  invariant: >
+    Total performance fees equal rate * (cumulative net realised profit above the high-water mark); no
+    unit of profit is taxed twice, and no principal is taxed.
+  false_positive_guards:
+  - The high-water mark is per-share and only increases at fee collection.
+  - Deposits/withdrawals are excluded from the profit delta explicitly.
+  exploit_scenario: >
+    A vault stores highWaterMark = share price on every deposit. An attacker deposits 1 wei right before
+    takeFees each period; the mark tracks the current price, profit is always 0, and the protocol never
+    collects performance fees.
+  poc_recipe:
+  - >-
+    Deposit, simulate yield (mock strategy gain), then perform the ordinary action that touches the mark
+    (deposit 1 wei).
+  - Call the fee-taking function and assert zero or wrong fee.
+  - For deposit-as-yield bugs, deposit with no yield and assert fee shares were minted.
+  fix: >
+    Keep a monotonic per-share high-water mark updated only on fee collection, compute profit net of flows,
+    and tax marginal gains.
+  protocol_types:
+  - vault
+  - yield
+  - asset-management
+  examples:
+  - code4rena:2023-01-popcorn-findings:0:10:H-11
+  - code4rena:2023-01-popcorn-findings:0:34:M-23
+  - x23:x23:1473:2:claggbaseadapter-handlefee-incorrect-gain-calculation
+  - x23:x23:1439:19:externalfee-charges-performance-fee-on-newly-deposited-shares
+  - code4rena:2023-03-polynomial-findings:0:4:H-05
+  - sherlock:2022-09-knox-judging:0:7:M-4
+  - x23:x23:1739:4:ethena-unstaking-profit-is-not-subjected-to-performance-fee
+- id: FEE-12
+  name: Collected fees not segregated from user or pool assets
+  severity: high
+  root_cause: >
+    A fee is deducted from the user but stays inside the pool's accounted assets (poolSize, totalAssets,
+    balanceOf used for compounding or rewards), so it is redistributed to remaining holders or recompounded
+    instead of reaching the protocol; or fees are accounted on a balance that can be withdrawn while they
+    may still be refundable; or totals (fundsPaid, totalActiveDeposits) include fees that already left,
+    blocking later withdrawals.
+  preconditions:
+  - Fees are retained in the same contract/balance as user funds.
+  - Share price, reward or withdrawal math reads balanceOf/totalAssets without subtracting accrued fees.
+  code_signals:
+  - _protocolFees += fee with later balanceOf(address(this)) used to compound or distribute
+  - fee deducted from assets out but poolSize -= assetsOut (not assetsOut + fee)
+  - totalAssets() returning asset.balanceOf(this) with fees held in the vault
+  - feeCollector balance in the same balances mapping and withdrawable while fees may be returned
+  - marketFunds += fundsPaid where fundsPaid already includes fees sent out
+  questions:
+  - >-
+    After a fee is taken, which storage variable or balance holds it, and is it excluded from totalAssets,
+    share price and reward/compound loops?
+  - >-
+    Can a fee that may later be refunded (cancelled order, expired quote) be withdrawn by the collector
+    first?
+  - Do the protocol's aggregate counters subtract fees that were transferred out?
+  - Is a fee that is subtracted from LP yield actually minted/credited to someone?
+  invariant: >
+    sum(user claims) + accrued protocol fees == contract balance, and fees never contribute to user share
+    value or are counted twice.
+  false_positive_guards:
+  - The design intends withdrawal fees to accrue to remaining holders (documented).
+  - Fees are transferred out immediately or tracked and subtracted in totalAssets.
+  exploit_scenario: >
+    A redemption fee of 10% is deducted from the redeemer's assets but left in poolSize. Two equal holders
+    redeem one after another: the second receives part of the first's fee, so the effective fee is far
+    below 10% and the protocol collects nothing.
+  poc_recipe:
+  - Have two users deposit, set a non-zero fee.
+  - User A withdraws; record protocol fee balance and share price.
+  - >-
+    Assert share price rose by the fee and the protocol/treasury received nothing (or rewards loop compounded
+    the fee).
+  fix: >
+    Transfer fees out or track them in a dedicated variable subtracted from totalAssets and from any balance-based
+    compounding.
+  protocol_types:
+  - vault
+  - yield
+  - staking
+  - perps
+  examples:
+  - pashov:team/md/YuzuUSD-security-review_2025-08-28.md:0:2:H-03
+  - pashov:team/md/Peapods-security-review_2024-11-16.md:0:6:H-02
+  - pashov:team/md/TapiocaDAO-security-review-february.md:0:0:C-01
+  - sherlock:2023-06-symmetrical-judging:0:30:M-23
+  - sherlock:2024-11-ethos-network-ii-judging:0:2:H-3
+  - pashov:team/md/RegnumAurum-security-review_2025-08-12.md:0:4:M-03
+- id: FEE-13
+  name: Fee proceeds sent to zero address, locked, or not transferred
+  severity: high
+  root_cause: >
+    Fees are routed to a recipient that is never initialised and has no setter, to a contract (factory,
+    staking wrapper, treasury) that cannot move them, or the storage accumulator is zeroed before the
+    transfer reads it; fees are deducted from users but never credited anywhere, so they are lost or permanently
+    locked.
+  preconditions:
+  - Fee recipient is a storage variable or a contract address computed at deployment.
+  code_signals:
+  - _mint(protocolFeeAddress, fee) with protocolFeeAddress never assigned
+  - feeRecipient declared but no constructor assignment and no setter
+  - platformFee[id] = 0; ... transfer(treasury, platformFee[id])
+  - claimFee sends to msg.sender == factory and factory has no withdraw
+  - setFeeRecipient without zero-address check while setFee requires recipient != 0
+  - user.amount += amount - depositFee with depositFee credited to nobody
+  questions:
+  - >-
+    For each fee transfer or mint, where is the recipient assigned, and can it be zero or a contract with
+    no way to forward funds?
+  - Is the fee amount read into a local before the storage accumulator is cleared?
+  - Is there any function that can move fees out of the intermediate contract that receives them?
+  - Can the recipient be changed to zero after the fee is enabled, bypassing the check in setFee?
+  invariant: 'Every fee deducted from users is eventually withdrawable by a non-zero, controllable recipient.
 
-  - id: FEE-05
-    name: Fee charged or counted twice
-    severity: high
-    root_cause: >
-      The same fee is deducted in two places along one flow (once by the
-      counterparty and again from the user), a helper that already processes
-      fees is followed by a second explicit fee step, fee points/tiers are
-      bumped twice, or a time-based fee is accrued once per item in a batch
-      without moving the checkpoint, overcharging users or overpaying fee
-      receivers.
-    preconditions:
-      - A flow calls more than one function that touches fees, or iterates a fee accrual over several reports/assets/positions.
-    code_signals:
-      - "processOpeningFees(...) followed by updateFeeTierPoints(...) for the same delta"
-      - "maker pays premium - fee to taker and taker then transfers fee again"
-      - "calculateFee(block.timestamp - lastTimestamp) inside a loop where lastTimestamp is updated only for one asset"
-      - "platformFee subtracted in both repay and the emergency branch"
-    questions:
-      - Along each user flow, list every statement that reduces the user's amount for fees; is any fee type deducted twice?
-      - Does an internal helper already charge the fee that the caller charges again?
-      - In batch processing, is the fee checkpoint updated after each accrual so later items see elapsed time 0?
-      - Is the fee receiver credited once per fee, not once per component of the computation?
-    invariant: >
-      For each economic action, each fee type is charged exactly once and the
-      receiver's credit equals the user's debit.
-    false_positive_guards:
-      - The two deductions are distinct documented fees (e.g. maker fee and protocol fee).
-      - The second call is a no-op because the first set the checkpoint/flag.
-    exploit_scenario: >
-      An oracle submits reports for three assets in one call; each report
-      accrues protocol fees for (now - lastTimestamp) but the timestamp is
-      only updated for the base asset, so the same period is charged three
-      times and depositors are diluted by triple protocol fee shares.
-    poc_recipe:
-      - Execute the flow once with a known fee rate and amount.
-      - Compute the expected single fee and compare with the observed user debit / receiver credit.
-      - For batch accrual, submit N items in one transaction and assert minted fee shares ~ N x expected.
-    fix: >
-      Centralise fee charging in one function per flow and update the accrual
-      checkpoint immediately after each accrual.
-    protocol_types: [any]
-    examples:
-      - "code4rena:2021-09-swivel-findings:0:1:H-02"
-      - "sherlock:2023-02-gmx-judging:0:11:H-12"
-      - "pashov:team/md/Wagmi-security-review.md:0:0:M-01"
-      - "pashov:team/md/GainsNetwork-security-review-May.md:0:1:H-01"
-      - "sherlock:2025-07-mellow-flexible-vaults-judging:0:3:H-4"
-      - "code4rena:2021-12-defiprotocol-findings:0:11:M-11"
+    '
+  false_positive_guards:
+  - Burning fees to address(0) is the intended tokenomics.
+  - The receiving contract is upgradeable or has a sweep/rescue function controlled by governance.
+  exploit_scenario: >
+    A staking contract mints deposit-fee shares to protocolFeeAddress, which is never set and has no setter.
+    All fee shares are minted to address(0) and the protocol permanently loses its revenue.
+  poc_recipe:
+  - Deploy using the real constructor/initializer arguments.
+  - Execute a fee-bearing action.
+  - >-
+    Assert the fee went to address(0) or to a contract, and that no call path can move it out (try all
+    functions as admin).
+  fix: >
+    Initialise and validate recipients, add a governed setter, transfer before zeroing accumulators, and
+    give intermediate contracts a withdraw.
+  protocol_types:
+  - any
+  examples:
+  - pashov:team/md/Lucidly-security-review-June.md:0:0:C-01
+  - sherlock:2025-02-yieldoor-judging:0:6:H-7
+  - sherlock:2023-07-perennial-judging:0:2:H-3
+  - x23:x23:1465:1:all-fees-are-locked-within-the-protocol
+  - sherlock:2023-03-notional-judging:0:4:H-5
+  - sherlock:2023-02-surge-judging:0:6:M-5
+  - code4rena:2022-02-concur-findings:0:1:H-02
+  - sherlock:2024-11-autonomint-judging:0:49:M-13
+- id: FEE-14
+  name: Fee-per-share accumulator not checkpointed on balance changes
+  severity: high
+  root_cause: >
+    Fees distributed to holders use an accumulator (accFeePerShare, feeGrowth) and a per-user offset/debt.
+    If the offset is not updated on every balance change (transfers, mints, burns, wrapping), a new holder
+    inherits fees accumulated before they held, or an address exempted from caching can overflow/steal;
+    disabling the fee also stops checkpoints so past fees become stealable. Fee-growth math that needs
+    wrapping arithmetic reverts when compiled with checked math.
+  preconditions:
+  - Fees are distributed pro rata to a transferable balance via an accumulator.
+  code_signals:
+  - onBalanceChange / updateFeeCredit called only from buy/sell, not from transfer
+  - _cacheFees skipped for address(0) or specific addresses
+  - if (holdersFeePercent > 0) feeRedistributor.onBalanceChange(...)
+  - feeGrowthInside = global - below - above without unchecked/wrapping
+  - increaseLiquidity(tokenId, 0) callable by non-owner to realise fees
+  questions:
+  - >-
+    Is the user's fee checkpoint updated on every path that changes their balance, including ERC20/ERC1155
+    transfers and both sender and receiver?
+  - Does disabling or zeroing the fee stop checkpoints while undistributed fees remain?
+  - Are any addresses exempt from checkpointing, and can someone claim on their behalf?
+  - Does fee-growth subtraction rely on intended overflow, and is it in an unchecked block?
+  - Who can trigger fee realisation for a position, and where do realised fees go?
+  invariant: >
+    A holder's claimable fees equal the sum over time of (their balance * fee per share accrued while
+    they held it).
+  false_positive_guards:
+  - The token's _update/_beforeTokenTransfer hook calls the checkpoint for from and to.
+  - Fee-bearing positions are non-transferable.
+  exploit_scenario: >
+    A fee splitter credits holders via userFeeOffset updated only on buy/sell. An attacker transfers the
+    same tokens through fresh addresses, each with offset 0, claiming the full accumulated fee per share
+    every time until the splitter is drained.
+  poc_recipe:
+  - Accrue fees to holders via trades.
+  - Transfer tokens to a fresh address and call claimFees from it.
+  - Repeat across addresses and assert total claimed exceeds total fees accrued.
+  fix: >
+    Checkpoint fees in the token transfer hook for both parties, never exempt addresses, and use unchecked
+    arithmetic where fee growth wraps.
+  protocol_types:
+  - dex
+  - social
+  - token
+  - any
+  examples:
+  - code4rena:2024-01-curves-findings:0:1:H-02
+  - code4rena:2024-01-curves-findings:0:6:M-02
+  - code4rena:2022-10-traderjoe-findings:0:4:H-05
+  - code4rena:2024-08-superposition-findings:0:5:H-06
+  - x23:x23:1351:0:accrued-fees-can-be-stolen
+  - code4rena:2021-09-sushitrident-2-findings:0:16:H-17
+- id: FEE-15
+  name: Fee redistributed to holders recapturable by the payer or JIT liquidity
+  severity: high
+  root_cause: >
+    Fees are paid into a pool and distributed instantly to current holders or in-range LPs. The payer
+    can become (or temporarily become, with a flash loan) the dominant holder right before the fee is
+    distributed and leave right after, recapturing most of their own fee; or split an action so later
+    parts pay fees that flow back to themselves.
+  preconditions:
+  - Fees are distributed pro rata to holders at the moment of payment, without time weighting or lockup.
+  - Entering and exiting the holder set is permissionless and cheap within one block.
+  code_signals:
+  - fees distributed to LPs only on position close
+  - donate() to in-range liquidity with no per-block cap
+  - vouchersPoolFee distributed to existing vouchers including the payer
+  - deposit/withdraw with no cooldown next to a fee distribution
+  - >-
+    tokenSupply += newShares executed before profitPerShare += fee * MAG / tokenSupply in buy()/deposit()
+  - >-
+    public donatePool()/drip pool added to dividends with no time weighting, plus resolve()/harvest()
+    callable in the same tx as deposit
+  - donate() increases profitPerShare immediately; buy/sell/withdraw callable atomically
+  - >-
+    Bankroll/P3D fork: buy() -> sell() -> withdraw() with dividend fee distributed over tokenSupply that
+    already includes the buyer
+  - >-
+    donatePool(amount) followed by buy() lets the donor be the dominant holder when the donation is distributed
+  questions:
+  - Can the fee payer hold a share of the recipient set at distribution time, and is it excluded?
+  - Can a flash-loaned deposit be added and removed around the fee-distributing call?
+  - Is the distribution streamed or time-weighted, or credited instantly?
+  - >-
+    Can splitting an action into an initial small one and later increases recapture part of the later
+    fees?
+  - >-
+    In a P3D-style dividend contract, are the buyer's fresh shares included in the supply when its own
+    entry fee and pending drip are distributed, and is payoutsTo adjusted so the buyer cannot claim them?
+  - >-
+    Can an account buy, donate, sell and withdraw in one transaction, and does the round trip return more
+    than it put in?
+  - Are donation-funded dividends claimable by an account that bought in the same transaction?
+  - >-
+    Does a buy-then-sell of the whole position in one transaction yield positive withdrawable dividends
+    for the round-tripper?
+  - >-
+    Is a donation distributed to holders at the moment of the next buy, so that the donor can donate,
+    buy as the dominant holder and recapture its own donation plus others' fees?
+  invariant: 'A fee payer cannot recover more than their pre-existing pro-rata share of the fee they pay.
 
-  - id: FEE-06
-    name: Fee bypass through an alternate entry point or flow
-    severity: high
-    root_cause: >
-      The fee is enforced on the main path but an equivalent path that moves
-      the same value skips it: emergencyWithdraw, queued/async
-      deposit-redeem, ragequit vs distribution, batch mint, withdraw-with-
-      interest, mint vs deposit, a module the user can disable, or a fee
-      timestamp the user can reset. Users route through the cheap path.
-    preconditions:
-      - At least two functions let a user achieve the same economic outcome.
-      - Only some of them call the fee logic, or the fee state is user-writable.
-    code_signals:
-      - "emergencyWithdraw / rageQuit / redeemQueue / mintDepositInQueue without fee code"
-      - "fee charged in deposit() but not in mint() (ERC4626 pair) or in single but not batch"
-      - "fee accrual reads lastFeeTimestamp that has a public/user-callable setter"
-      - "fee module installed in a user-controlled Safe (disableModule)"
-      - "treasury cut computed in _withdrawAccountInterest but not in withdrawEthWithInterest"
-    questions:
-      - List every function that lets value leave or enter the system; does each charge the same fee(s)?
-      - Can a user reach the post-fee state (e.g. queued deposit minted) through a path that skips the time-dependent fee?
-      - Can the user write any input of the fee calculation (timestamp, module, flag) directly?
-      - In batch versions of an action, is the fee multiplied by the batch size?
-    invariant: >
-      Any sequence of calls that moves value V into or out of the system pays
-      at least the fee charged by the canonical path for V.
-    false_positive_guards:
-      - The alternate path is admin-only or documented as fee-free (e.g. emergency exit forfeits rewards worth more than the fee).
-      - The alternate path charges an equivalent fee in another form (penalty, forfeited yield).
-    exploit_scenario: >
-      Deposit fee rises linearly through the deposit window, but queued
-      deposits minted via mintDepositInQueue pay none. A user queues and
-      mints in the same transaction at the end of the window, entering the
-      vault fee-free while other depositors pay up to the max fee.
-    poc_recipe:
-      - Perform the action through the canonical path and record the fee paid.
-      - Perform the same economic action through the alternate path (emergencyWithdraw, queue, batch, ragequit).
-      - Assert the alternate path paid less fee for the same value moved.
-    fix: >
-      Route every value-moving path through a single fee function, keep fee
-      state protocol-controlled, and test fee parity across entry points.
-    protocol_types: [vault, yield, staking, nft, any]
-    examples:
-      - "x23:x23:2751:9:emergencywithdraw-fee-bypass-possible"
-      - "sherlock:2023-03-Y2K-judging:0:2:H-3"
-      - "code4rena:2023-05-party-findings:0:7:M-07"
-      - "code4rena:2023-05-particle-findings:0:1:H-02"
-      - "sherlock:2025-07-mellow-flexible-vaults-judging:0:5:H-6"
-      - "sherlock:2024-04-titles-judging:0:0:H-1"
-      - "x23:x23:1565:8:protocol-fees-can-be-bypassed-by-users"
-      - "x23:x23:1565:0:disabling-fee-module-from-the-safe-wallet-prevents-fee-collection"
+    '
+  false_positive_guards:
+  - Distribution is streamed over time or requires a lockup longer than one block.
+  - The payer is explicitly excluded from receiving their own fee.
+  - >-
+    payoutsTo[buyer] is credited with profitPerShare * newShares after the fee is distributed, and drip/donations
+    are streamed over time.
+  exploit_scenario: >
+    Borrow fees are distributed to LPs when a position closes. A trader flash-loans a large deposit into
+    the LP pool, closes their position, receives most of their own borrow fees as an LP, withdraws and
+    repays the loan, paying almost no fees.
+  poc_recipe:
+  - Open a fee-bearing position and let fees accrue.
+  - In one transaction, flash-loan and deposit as LP, close the position, withdraw.
+  - Assert the trader's net fee paid is a small fraction of the nominal fee.
+  fix: >
+    Stream fees over time, time-weight LP shares, add deposit cooldowns or exclude the payer from the
+    distribution.
+  protocol_types:
+  - perps
+  - dex
+  - social
+  - nft
+  examples:
+  - sherlock:2024-08-velar-artha-judging:0:1:H-2
+  - sherlock:2024-11-ethos-network-ii-judging:0:3:H-4
+  - sherlock:2024-08-flayer-judging:0:19:H-20
+  - sherlock:2024-03-zivoe-judging:0:17:M-11
+  - defihacklabs:20250620:TokenVault
+  - defihacklabs:20250619:SinstakeZombie
+  - defihacklabs:20250619:BankrollStack
+  - defihacklabs:20250619:BankrollNetwork
+  incidents:
+  - uid: defihacklabs:20250620:TokenVault
+    note: >-
+      Fresh vault shares joined the accounting round before deposit fees were allocated and could resolve+harvest
+      in the same transaction, so a flash-loaned deposit recaptured its own fee plus a donated drip pool.
+  - uid: defihacklabs:20250619:SinstakeZombie
+    note: >-
+      Donation-funded dividends were instantly claimable by a same-transaction buyer; flash-borrowed tokens
+      bought pool shares, realised the dividend balance and left with more than the principal.
+  - uid: defihacklabs:20250619:BankrollStack
+    note: >-
+      Flash-loan buy/sell/withdraw in one transaction captured more dividends than fees paid because the
+      dividend split counted the buyer's own fresh tokens.
+  - uid: defihacklabs:20250619:BankrollNetwork
+    note: >-
+      Same Bankroll dividend flaw across forks: the attacker donated, bought as the dominant holder, sold
+      and withdrew, extracting other holders' accumulated dividends.
+- id: FEE-16
+  name: Fee split components do not sum to the collected fee
+  severity: high
+  root_cause: >
+    A collected fee is divided among treasury, stakers, referrers, LPs or creators, but the shares are
+    computed independently (round up, separate bases, an extra referral share not deducted from any bucket,
+    config sums not equal to the stored total, setters that recompute totals from a subset of components).
+    The payouts exceed the fee (reverts, shortfalls, others' funds used) or fall short (dust or chunks
+    stuck).
+  preconditions:
+  - A fee is split among two or more recipients with separately configured percentages.
+  code_signals:
+  - amount.mulWadUp(share) per recipient in a distribution loop
+  - refFee[id] recorded in addition to platform and owner shares
+  - require(lp + front + dao <= ONE) but not == total
+  - totalFees recomputed in some setters without burnFee
+  - platformFee -= referralFee where platformFee can be 0
+  - reward * 9 / 10 to player and (reward * 9 / 10) / 10 to referrer
+  - batch distribute recomputing share from address(this).balance each call
+  questions:
+  - >-
+    Sum every payout computed from one fee; is it exactly equal to the amount taken from the user in all
+    rounding cases?
+  - Is the referral/affiliate cut deducted from an existing bucket or added on top?
+  - >-
+    Do the setters enforce sum(components) == total and total <= 100%, and recompute totals from all components?
+  - In batched distributions, is the total snapshotted once or re-read from a shrinking balance?
+  invariant: 'sum(split payouts) == fee collected, for every configuration the setters allow and every
+    amount.
 
-  - id: FEE-07
-    name: Fee amount, mode or reimbursement controlled by the payer
-    severity: high
-    root_cause: >
-      An input that determines the fee is supplied by the party that pays (or
-      is reimbursed) and is not bounded or signed: a proxy fee argument, a
-      fee-mode enum outside {0,1}, a gas price or payload size used to size a
-      reimbursement, an order amount hidden from the fee calculation, or an
-      unsigned gas-price factor in a meta-transaction refund.
-    preconditions:
-      - A fee or refund formula reads calldata that the payer or relayer chooses.
-      - No on-chain bound, signature or oracle constrains that input.
-    code_signals:
-      - "msg.value - _proxyFeeInWei with _proxyFeeInWei a parameter"
-      - "(feeIn, feeOut) = (feeOn == 0, feeOn == 1) with uint8 feeOn"
-      - "gasFee = (gasUsed + baseGas) * gasPrice / tokenGasPriceFactor with factor not in the signed hash"
-      - "getMinFees(connector, gasLimit, payloadSize) with user payloadSize paid from protocol balance"
-      - "refund = gasUsed * tx.gasprice"
-      - "required = gasLimit * gas_price with no minimum gas_price"
-    questions:
-      - Which fee inputs come from calldata, and can the payer set them to values that make the fee zero or the refund huge?
-      - Are enum-like fee selectors validated to their exact allowed set?
-      - Is every parameter of a gas reimbursement covered by the user's signature or capped by an oracle/max?
-      - Can the order/trade amount used for fees be decoupled from the amount actually exchanged?
-    invariant: >
-      The fee paid depends only on protocol-controlled parameters and the
-      actual traded amount; reimbursements never exceed actual cost plus a
-      bounded premium.
-    false_positive_guards:
-      - The parameter is validated against an admin-set minimum or exact value.
-      - The parameter is part of a signed payload from the payee (not the payer).
-    exploit_scenario: >
-      A router chooses feeIn/feeOut from a user-supplied uint8 feeOn. Passing
-      feeOn = 2 sets both flags false, so swaps execute with no fee even
-      though fee > 0 is configured.
-    poc_recipe:
-      - Call the function once with the honest parameter and record the fee.
-      - Call again with the boundary value (0, 2, max payloadSize, tiny gas price, modified unsigned factor).
-      - Assert the fee is zero or the reimbursement exceeds the real gas cost.
-    fix: >
-      Derive fees from protocol state, validate enums strictly, include every
-      reimbursement parameter in the signature, and cap gas prices.
-    protocol_types: [dex, account-abstraction, bridge, any]
-    examples:
-      - "pashov:solo/md/Pino-security-review.md:0:1:C-02"
-      - "pashov:team/md/Kekotron-security-review.md:0:0:H-01"
-      - "code4rena:2023-01-biconomy-findings:0:5:H-06"
-      - "pashov:team/md/ReyaNetwork-security-review.md:0:1:C-02"
-      - "sherlock:2024-12-seda-protocol-judging:0:16:H-17"
-      - "code4rena:2022-07-golom-findings:0:7:H-08"
-      - "code4rena:2022-02-skale-findings:0:1:H-02"
+    '
+  false_positive_guards:
+  - The last recipient receives fee minus the sum of the others (remainder pattern).
+  - Rounding dust only, swept by an admin function.
+  exploit_scenario: >
+    A raise records platform, owner and referral fees, but the referral fee is not subtracted from either
+    of the other shares. On completion the contract tries to transfer more fees than it holds and completeRaise
+    reverts, locking the raise (or pays from other raises' funds).
+  poc_recipe:
+  - Configure the split as the protocol would (including a referrer).
+  - Run the fee-bearing action and the distribution.
+  - Assert sum of transfers != fee collected, or the distribution reverts / leaves funds stuck.
+  fix: >
+    Compute all but one share and give the last recipient the remainder; validate that configured percentages
+    sum to the stored total.
+  protocol_types:
+  - launchpad
+  - nft
+  - gaming
+  - perps
+  - any
+  examples:
+  - pashov:team/md/HoneyJar-security-review.md:0:1:H-01
+  - x23:x23:1465:4:double-counting-of-referral-fees-leading-to-fund-shortages-on-raise-completion
+  - pashov:solo/md/Azuro-third-security-review.md:0:1:M-01
+  - shieldify:PearLabs-V0.9-Security-Review.md:0:4:H-05
+  - x23:x23:708:2:h02-denial-of-service-platformfee-underflow
+  - pashov:team/md/Dumont-security-review.md:0:7:M-05
+  - x23:x23:2514:1:h-02-resellercommunityrewards-distribute-later-batches-underpaid
+  - x23:x23:351:0:incorrect-fee-calculations
+- id: FEE-17
+  name: Referral fee self-dealing, overwrite or uncapped referral share
+  severity: medium
+  root_cause: >
+    Referral/affiliate fees are paid to an address chosen by the payer (so users refer themselves and
+    rebate the protocol fee), the pending referral amount is overwritten instead of accumulated, the referral
+    cap is mutated in storage during calculation, or a creator-set referral share can reach 100% of the
+    protocol fee.
+  preconditions:
+  - A referral/affiliate address or share influences fee routing.
+  code_signals:
+  - buy(..., address referral) paying referralFee to the passed address with no registration
+  - pendingReferrerFeeAmounts[adapter][referrer] = amount (not +=)
+  - maxAmountOfRefRev updated inside the reward calculation
+  - referralFee = baseFee + creatorReferralFee with no max
+  - >-
+    _incrementUplineTeamCount() / milestone bonus gated on totalInvested (cumulative, includes withdrawn)
+    rather than active stake
+  - referrer address freely chosen at first deposit with no cost beyond a minimum deposit
+  questions:
+  - >-
+    Who chooses the referrer for a given fee payment, and can it be the payer or an address they control?
+  - Are pending referral balances accumulated or overwritten on each new fee?
+  - Is there an upper bound on the referral share so the protocol always keeps a minimum fee?
+  - Do volume/referral statistics use the same base as the fee itself?
+  - >-
+    Do referral team counts and milestone bonuses use active (unwithdrawn) stake, and can a chain of sybil
+    accounts each with the minimum deposit unlock bonuses paid from other users' deposits?
+  invariant: >
+    Referral payouts never exceed the configured share of fees generated by genuinely referred users,
+    and accrue additively.
+  false_positive_guards:
+  - Self-referral is prevented (referrer bound once per user and != user) or the rebate is intended.
+  - Referral share is capped below 100% of the protocol fee.
+  exploit_scenario: >
+    sellPasses lets the caller pass any referral address and pays it a referral fee carved out of the
+    protocol fee. A trader passes their own second wallet and reclaims that portion of every fee.
+  poc_recipe:
+  - Call the fee-bearing function with referral = attacker-controlled address.
+  - Assert the attacker receives the referral cut and protocol revenue drops.
+  - For overwrite bugs, generate two fees for the same referrer and assert only the last is pending.
+  fix: >
+    Bind referrers at registration, forbid self-referral, accumulate pending amounts, and cap referral
+    shares.
+  protocol_types:
+  - perps
+  - social
+  - launchpad
+  - any
+  examples:
+  - shieldify:Berally-Pass-Security-Review.md:0:0:H-01
+  - shieldify:PearLabs-V1-Security-Review.md:0:1:H-02
+  - x23:x23:1465:29:unintended-increase-of-maxamountofrefrev-on-each-referral-reward-calculation
+  - sherlock:2024-06-boost-aa-wallet-judging:0:3:M-2
+  - pashov:team/md/GainsNetwork-security-review-February.md:0:13:M-04
+  - pashov:team/md/GainsNetwork-security-review-February.md:0:12:M-03
+  - defihacklabs:20250813:Grizzifi
+  incidents:
+  - uid: defihacklabs:20250813:Grizzifi
+    note: >-
+      Grizzifi counted team members by cumulative totalInvested, so a chain of 30 sybil referral contracts
+      with minimum deposits unlocked referral and milestone bonuses that exceeded their cost (~$61k);
+      see also NEW-sybil-eligibility.
+- id: FEE-18
+  name: Fee push-payment to recipient blocks the core flow
+  severity: medium
+  root_cause: >
+    Fees are pushed inside the user's transaction to one or more recipients (ETH call, ERC20 transfer
+    of a zero or tiny fee). A recipient that reverts, cannot receive ETH, is blacklisted, or a token that
+    reverts on zero-value transfer makes the whole mint/withdraw/close revert, locking user funds or halting
+    the protocol.
+  preconditions:
+  - Fee transfers happen synchronously in a user-facing flow.
+  - At least one recipient is user/creator-controlled or the fee can be 0.
+  code_signals:
+  - 'recipient.call{value: fee}(""); require(success)'
+  - safeTransfer(feeRecipient, fee) without if (fee > 0)
+  - loop over creator/referrer/royalty recipients paying fees in mint()
+  - fundingSplitRecipient paid with ETH and no fallback
+  questions:
+  - If any fee recipient reverts on receipt, which user operations revert with it?
+  - Is a fee transfer skipped when the fee is zero for tokens that revert on zero-value transfers?
+  - Can a fee recipient be set by an untrusted party (creator, referrer, user)?
+  - Is there a pull-based fallback (escrow the fee) when a push fails?
+  invariant: >
+    User operations succeed regardless of the behaviour of fee recipients; undeliverable fees are escrowed.
+  false_positive_guards:
+  - All recipients are trusted protocol addresses that accept the token/ETH.
+  - Fee transfers are pull-based or wrapped in try/catch with escrow.
+  exploit_scenario: >
+    Minting pays fees to the work creator, referrer and protocol by direct ETH transfers. A malicious
+    creator sets a contract that reverts on receive as their fee recipient, so every mint of that work
+    reverts and other fee recipients never get paid.
+  poc_recipe:
+  - >-
+    Set a fee recipient to a contract whose receive/fallback reverts (or use a revert-on-zero token with
+    zero fee).
+  - Execute the user flow (mint, withdraw, close, decreaseLiquidity).
+  - Assert it reverts and user funds remain stuck.
+  fix: 'Escrow fees for pull-based claiming, skip zero transfers, and catch failed pushes.
 
-  - id: FEE-08
-    name: Time-based fee accrued over a stale or wrong window
-    severity: high
-    root_cause: >
-      Management/streaming fees are computed as base * rate * (now - last),
-      but `last` is not moved on every path (e.g. skipped when supply is 0),
-      is initialised at deployment instead of first deposit, or the base
-      (balance/supply) is read at claim time and applied to the whole
-      elapsed window even though it changed in between. Fees are charged for
-      time nobody was invested, or on balances that were not there.
-    preconditions:
-      - A fee depends on elapsed time since a stored timestamp.
-      - Some path changes the base (supply/balance) or returns early without updating the timestamp.
-    code_signals:
-      - "if (startSupply == 0) return; before lastFee = block.timestamp"
-      - "lastHarvestManagementFeeTime = block.timestamp in initializer/setup"
-      - "fee = balanceOf(this) * fee * (block.timestamp - lastFeeClaimTime) / YEAR evaluated only on claim"
-      - "management fee charged when totalAssets == 0"
-    questions:
-      - On every path, including early returns and zero-supply branches, is the fee timestamp updated?
-      - Is the base used for the fee the base that existed throughout the elapsed window, or is it checkpointed whenever deposits/withdrawals change it?
-      - When the vault is first funded, or reopened after being empty/paused, does accrual start from that moment?
-      - Can someone change the base (flash deposit, donation) right before accrual to inflate or deflate the fee?
-    invariant: >
-      Fee(t0, t1) = integral of rate * base(t) dt over periods where base > 0;
-      no fee is charged for time when nothing was invested.
-    false_positive_guards:
-      - Accrual is called at the top of every deposit/withdraw (checkpoint pattern) and on zero supply resets the timestamp.
-      - The protocol documents fees on a snapshot base and the error is bounded by a short keeper interval.
-    exploit_scenario: >
-      A basket mints fee tokens on supply * rate * dt. After all holders exit
-      (supply 0) handleFees returns early without updating lastFee. A month
-      later a user deposits; the next handleFees charges a month of fees on
-      the new deposit and mints them to the publisher.
-    poc_recipe:
-      - Bring the base to zero (or deploy without deposits) and warp a long period.
-      - Deposit and trigger fee accrual.
-      - Assert minted/collected fee corresponds to the full warped period rather than time since deposit.
-    fix: >
-      Checkpoint fees on every base change, reset the timestamp when the base
-      is zero or on first deposit, and never charge for periods with no base.
-    protocol_types: [vault, yield, index, any]
-    examples:
-      - "code4rena:2021-12-defiprotocol-findings:0:0:H-01"
-      - "shieldify:HarmonixFinance-Hyperliquid-Security-Review.md:0:4:H-02"
-      - "sherlock:2024-12-plaza-finance-judging:0:7:H-8"
-      - "code4rena:2023-01-popcorn-findings:0:26:M-15"
+    '
+  protocol_types:
+  - nft
+  - crowdfund
+  - dex
+  - any
+  examples:
+  - sherlock:2024-04-titles-judging:0:8:M-6
+  - code4rena:2023-04-party-findings:0:15:M-08
+  - sherlock:2024-04-arcadia-pricing-module-judging:0:2:M-3
+  - x23:x23:2871:1:missing-input-validations-setpaymentconfig
+- id: FEE-19
+  name: Fee-on-transfer and transfer-tax interplay with protocol fees
+  severity: medium
+  root_cause: >
+    The protocol computes its own fee or mints receipts from the nominal transfer amount while the token
+    (or the protocol's own taxed token) delivers less, letting users mint fee-free or causing balance
+    shortfalls; or limits and fees are checked against the pre-tax amount.
+  preconditions:
+  - A supported token, or the protocol's own token, deducts a fee on transfer.
+  - Accounting uses the amount argument rather than the balance delta.
+  code_signals:
+  - transferFrom(user, this, amount); fee = amount * rate; mint(amount - fee)
+  - no balanceAfter - balanceBefore around transferFrom
+  - maxWallet check on value before tax is deducted
+  questions:
+  - Does the protocol fee use the received amount (balance delta) or the requested amount?
+  - >-
+    Can a fee-on-transfer underlying make the protocol fee effectively zero or let users receive more
+    than they paid?
+  - Are limits checked on the post-tax credited amount?
+  invariant: 'Fees and receipts are computed from the amount actually received.
 
-  - id: FEE-09
-    name: Fee rate change applied retroactively without checkpointing accrual
-    severity: medium
-    root_cause: >
-      A setter changes a time- or yield-based fee rate without first accruing
-      interest/yield/fees under the old rate, so the new rate is applied to
-      the whole period since the last checkpoint. Raising a fee taxes past
-      yield; lowering or zeroing it forfeits revenue; changing it after a
-      long zero-fee period charges the new rate for the entire idle span.
-    preconditions:
-      - Fees accrue lazily (on harvest/claim/interaction) using the current rate.
-      - The rate setter does not call the accrual function first.
-    code_signals:
-      - "setFee / setYieldFee / setManagementFeeBps / changeFee that only writes the rate"
-      - "_addInterest / accrue / harvest / _calculateAndCollectYield not called at the top of the setter"
-      - "feeFactor written without updateInterestIndexs"
-    questions:
-      - Does the fee setter accrue everything owed under the old rate before writing the new one?
-      - If the fee was 0 for a long time, does raising it charge for the whole period since lastFeeTimestamp?
-      - Are dependent rates (interest rate model, liquidity rate) recomputed after the fee change?
-    invariant: >
-      Fees accrued for any interval are computed with the rate that was in
-      force during that interval.
-    false_positive_guards:
-      - The setter calls the accrual function before changing the rate.
-      - Accrual happens every block or the rate change is time-locked with accrual at execution.
-    exploit_scenario: >
-      A lending pair accrues protocol fees in _addInterest using
-      feeToProtocolRate. Governance raises the fee without calling
-      _addInterest; the next interaction applies the higher rate to interest
-      accrued over the previous weeks, taking yield lenders had already earned.
-    poc_recipe:
-      - Accrue yield/interest for a period without triggering accrual.
-      - Change the fee rate through its setter.
-      - Trigger accrual and assert fees for the prior period used the new rate.
-    fix: >
-      Call the accrual/checkpoint at the start of every fee setter (and
-      update dependent rates after).
-    protocol_types: [lending, vault, liquid-staking, yield]
-    examples:
-      - "pashov:team/md/Blueberry-security-review_2025-03-12.md:0:4:M-01"
-      - "code4rena:2022-08-frax-findings:0:8:M-07"
-      - "code4rena:2024-07-benddao-findings:0:25:M-18"
-      - "x23:x23:2136:7:m-03-liquidstakedv2-setyieldfee-retroactive-fee-application"
-      - "x23:x23:1394:5:new-protocol-fee-applies-retroactively-on-debt-before-fee-change"
-      - "code4rena:2023-01-popcorn-findings:0:30:M-19"
+    '
+  false_positive_guards:
+  - Fee-on-transfer tokens are explicitly unsupported and not whitelisted.
+  - Accounting uses balance deltas.
+  exploit_scenario: >
+    A lender takes its fee from the nominal amount of a fee-on-transfer underlying. Users mint principal
+    tokens equal to amount while the contract received less, effectively paying no protocol fee and leaving
+    a shortfall for later redeemers.
+  poc_recipe:
+  - Deploy a mock token with a 1% transfer tax and list it.
+  - Execute the fee-bearing deposit/mint and compare receipt and fee to the balance delta.
+  - Assert fee or receipt is based on the nominal amount.
+  fix: 'Measure balance deltas and compute fees and receipts from them.
 
-  - id: FEE-10
-    name: Fee not snapshotted for committed orders or pending requests
-    severity: medium
-    root_cause: >
-      A user commits to an action (signs an order, opens a loan, queues an
-      unstake, sends a bridge transfer) under fee F, but settlement reads the
-      current global fee, so a later change, or a deliberate front-run of the
-      settlement, alters what the user pays. Also arises when request and
-      approval compute the same fee at different times and disagree.
-    preconditions:
-      - Actions settle in a later transaction than the one in which the user committed.
-      - The fee is read from global storage at settlement rather than stored with the order/position.
-    code_signals:
-      - "Loan/Order struct has a protocolFee field but settlement uses _protocolFee.fraction"
-      - "fee read from storage in fill/fulfill/unstake/claim while computed separately at request"
-      - "setFees() with no per-transaction fee stored at send time"
-    questions:
-      - When the user commits, is the fee recorded in the order/position struct or signed payload?
-      - At settlement, which fee value is used, the stored one or the current global one?
-      - If request-time and execution-time both compute the fee, can they diverge and break accounting (underflow, shortfall)?
-      - Can the fee setter be called between commit and settlement to change what a specific user pays?
-    invariant: >
-      The fee applied to a committed action equals the fee in force (and
-      displayed) when the user committed.
-    false_positive_guards:
-      - Fee changes are only possible via a timelock longer than the max pending period, and the docs accept current-fee semantics.
-      - Only a fully trusted admin can change the fee and no doc promises fixed fees (centralization; at most low).
-    exploit_scenario: >
-      Loans store protocolFee at origination, but addNewTranche transfers
-      renegotiation fees using the current global fraction. After a fee
-      increase, lenders adding tranches to old loans pay the new rate despite
-      the loan terms.
-    poc_recipe:
-      - Create an order/loan/request under fee F1.
-      - Change the fee to F2 via the setter.
-      - Settle and assert the fee charged equals F2 instead of F1 (or the flow reverts).
-    fix: >
-      Store the fee with each order/position/request at commit time and use
-      that value at settlement.
-    protocol_types: [nft, lending, bridge, liquid-staking, orderbook]
-    examples:
-      - "code4rena:2024-04-gondi-findings:0:19:M-03"
-      - "code4rena:2022-06-putty-findings:0:14:M-11"
-      - "x23:x23:766:25:inconsistent-data-fee-change-after-send"
-      - "pashov:team/md/Rivus-security-review.md:0:3:M-01"
-      - "code4rena:2022-06-infinity-findings:0:13:M-03"
-      - "pashov:solo/md/Pump-security-review.md:0:1:M-02"
-
-  - id: FEE-11
-    name: Performance fee charged on the wrong profit (high-water mark and gain errors)
-    severity: high
-    root_cause: >
-      Performance fees should tax realised net profit above a high-water mark
-      once. Implementations reset the high-water mark on every
-      deposit/withdraw (losing fees) or let it decrease (charging again on
-      recovered losses), treat new deposits or donations as yield, compute
-      gain over lifetime instead of per withdrawal (double charging or
-      underflow), skip some profit sources, or let early withdrawers escape
-      fees that are then taken from remaining users.
-    preconditions:
-      - A fee is proportional to profit, share-price increase or totalAssets growth.
-    code_signals:
-      - "highWaterMark = convertToAssets(1e18) inside deposit/withdraw/syncFeeCheckpoint"
-      - "profit = totalAssets() - lastTotalAssets after deposit already increased totalAssets"
-      - "gain = amount - (deposited - withdrawn) (underflows once withdrawn > deposited)"
-      - "adjustedTotalAssets = _totalAssets() + totalWithdrawals"
-      - "performance fee minted, later burned if TVL drops"
-    questions:
-      - Which functions write the high-water mark, and can it ever decrease or be reset by an ordinary user action?
-      - Is the profit computed after deposits/withdrawals are netted out, so new principal is not taxed?
-      - Per withdrawal, is only the marginal profit taxed, and does the formula handle withdrawn > deposited?
-      - Do users who leave before the fee epoch avoid their share, shifting it to remaining users?
-      - Are all profit sources (unstaking gains, premiums) included in the fee base consistently with the share price?
-    invariant: >
-      Total performance fees equal rate * (cumulative net realised profit
-      above the high-water mark); no unit of profit is taxed twice, and no
-      principal is taxed.
-    false_positive_guards:
-      - The high-water mark is per-share and only increases at fee collection.
-      - Deposits/withdrawals are excluded from the profit delta explicitly.
-    exploit_scenario: >
-      A vault stores highWaterMark = share price on every deposit. An attacker
-      deposits 1 wei right before takeFees each period; the mark tracks the
-      current price, profit is always 0, and the protocol never collects
-      performance fees.
-    poc_recipe:
-      - Deposit, simulate yield (mock strategy gain), then perform the ordinary action that touches the mark (deposit 1 wei).
-      - Call the fee-taking function and assert zero or wrong fee.
-      - For deposit-as-yield bugs, deposit with no yield and assert fee shares were minted.
-    fix: >
-      Keep a monotonic per-share high-water mark updated only on fee
-      collection, compute profit net of flows, and tax marginal gains.
-    protocol_types: [vault, yield, asset-management]
-    examples:
-      - "code4rena:2023-01-popcorn-findings:0:10:H-11"
-      - "code4rena:2023-01-popcorn-findings:0:34:M-23"
-      - "x23:x23:1473:2:claggbaseadapter-handlefee-incorrect-gain-calculation"
-      - "x23:x23:1439:19:externalfee-charges-performance-fee-on-newly-deposited-shares"
-      - "code4rena:2023-03-polynomial-findings:0:4:H-05"
-      - "sherlock:2022-09-knox-judging:0:7:M-4"
-      - "x23:x23:1739:4:ethena-unstaking-profit-is-not-subjected-to-performance-fee"
-
-  - id: FEE-12
-    name: Collected fees not segregated from user or pool assets
-    severity: high
-    root_cause: >
-      A fee is deducted from the user but stays inside the pool's accounted
-      assets (poolSize, totalAssets, balanceOf used for compounding or
-      rewards), so it is redistributed to remaining holders or recompounded
-      instead of reaching the protocol; or fees are accounted on a balance
-      that can be withdrawn while they may still be refundable; or totals
-      (fundsPaid, totalActiveDeposits) include fees that already left,
-      blocking later withdrawals.
-    preconditions:
-      - Fees are retained in the same contract/balance as user funds.
-      - Share price, reward or withdrawal math reads balanceOf/totalAssets without subtracting accrued fees.
-    code_signals:
-      - "_protocolFees += fee with later balanceOf(address(this)) used to compound or distribute"
-      - "fee deducted from assets out but poolSize -= assetsOut (not assetsOut + fee)"
-      - "totalAssets() returning asset.balanceOf(this) with fees held in the vault"
-      - "feeCollector balance in the same balances mapping and withdrawable while fees may be returned"
-      - "marketFunds += fundsPaid where fundsPaid already includes fees sent out"
-    questions:
-      - After a fee is taken, which storage variable or balance holds it, and is it excluded from totalAssets, share price and reward/compound loops?
-      - Can a fee that may later be refunded (cancelled order, expired quote) be withdrawn by the collector first?
-      - Do the protocol's aggregate counters subtract fees that were transferred out?
-      - Is a fee that is subtracted from LP yield actually minted/credited to someone?
-    invariant: >
-      sum(user claims) + accrued protocol fees == contract balance, and fees
-      never contribute to user share value or are counted twice.
-    false_positive_guards:
-      - The design intends withdrawal fees to accrue to remaining holders (documented).
-      - Fees are transferred out immediately or tracked and subtracted in totalAssets.
-    exploit_scenario: >
-      A redemption fee of 10% is deducted from the redeemer's assets but left
-      in poolSize. Two equal holders redeem one after another: the second
-      receives part of the first's fee, so the effective fee is far below
-      10% and the protocol collects nothing.
-    poc_recipe:
-      - Have two users deposit, set a non-zero fee.
-      - User A withdraws; record protocol fee balance and share price.
-      - Assert share price rose by the fee and the protocol/treasury received nothing (or rewards loop compounded the fee).
-    fix: >
-      Transfer fees out or track them in a dedicated variable subtracted from
-      totalAssets and from any balance-based compounding.
-    protocol_types: [vault, yield, staking, perps]
-    examples:
-      - "pashov:team/md/YuzuUSD-security-review_2025-08-28.md:0:2:H-03"
-      - "pashov:team/md/Peapods-security-review_2024-11-16.md:0:6:H-02"
-      - "pashov:team/md/TapiocaDAO-security-review-february.md:0:0:C-01"
-      - "sherlock:2023-06-symmetrical-judging:0:30:M-23"
-      - "sherlock:2024-11-ethos-network-ii-judging:0:2:H-3"
-      - "pashov:team/md/RegnumAurum-security-review_2025-08-12.md:0:4:M-03"
-
-  - id: FEE-13
-    name: Fee proceeds sent to zero address, locked, or not transferred
-    severity: high
-    root_cause: >
-      Fees are routed to a recipient that is never initialised and has no
-      setter, to a contract (factory, staking wrapper, treasury) that cannot
-      move them, or the storage accumulator is zeroed before the transfer
-      reads it; fees are deducted from users but never credited anywhere, so
-      they are lost or permanently locked.
-    preconditions:
-      - Fee recipient is a storage variable or a contract address computed at deployment.
-    code_signals:
-      - "_mint(protocolFeeAddress, fee) with protocolFeeAddress never assigned"
-      - "feeRecipient declared but no constructor assignment and no setter"
-      - "platformFee[id] = 0; ... transfer(treasury, platformFee[id])"
-      - "claimFee sends to msg.sender == factory and factory has no withdraw"
-      - "setFeeRecipient without zero-address check while setFee requires recipient != 0"
-      - "user.amount += amount - depositFee with depositFee credited to nobody"
-    questions:
-      - For each fee transfer or mint, where is the recipient assigned, and can it be zero or a contract with no way to forward funds?
-      - Is the fee amount read into a local before the storage accumulator is cleared?
-      - Is there any function that can move fees out of the intermediate contract that receives them?
-      - Can the recipient be changed to zero after the fee is enabled, bypassing the check in setFee?
-    invariant: >
-      Every fee deducted from users is eventually withdrawable by a non-zero,
-      controllable recipient.
-    false_positive_guards:
-      - Burning fees to address(0) is the intended tokenomics.
-      - The receiving contract is upgradeable or has a sweep/rescue function controlled by governance.
-    exploit_scenario: >
-      A staking contract mints deposit-fee shares to protocolFeeAddress, which
-      is never set and has no setter. All fee shares are minted to address(0)
-      and the protocol permanently loses its revenue.
-    poc_recipe:
-      - Deploy using the real constructor/initializer arguments.
-      - Execute a fee-bearing action.
-      - Assert the fee went to address(0) or to a contract, and that no call path can move it out (try all functions as admin).
-    fix: >
-      Initialise and validate recipients, add a governed setter, transfer
-      before zeroing accumulators, and give intermediate contracts a withdraw.
-    protocol_types: [any]
-    examples:
-      - "pashov:team/md/Lucidly-security-review-June.md:0:0:C-01"
-      - "sherlock:2025-02-yieldoor-judging:0:6:H-7"
-      - "sherlock:2023-07-perennial-judging:0:2:H-3"
-      - "x23:x23:1465:1:all-fees-are-locked-within-the-protocol"
-      - "sherlock:2023-03-notional-judging:0:4:H-5"
-      - "sherlock:2023-02-surge-judging:0:6:M-5"
-      - "code4rena:2022-02-concur-findings:0:1:H-02"
-      - "sherlock:2024-11-autonomint-judging:0:49:M-13"
-
-  - id: FEE-14
-    name: Fee-per-share accumulator not checkpointed on balance changes
-    severity: high
-    root_cause: >
-      Fees distributed to holders use an accumulator (accFeePerShare,
-      feeGrowth) and a per-user offset/debt. If the offset is not updated on
-      every balance change (transfers, mints, burns, wrapping), a new holder
-      inherits fees accumulated before they held, or an address exempted from
-      caching can overflow/steal; disabling the fee also stops checkpoints so
-      past fees become stealable. Fee-growth math that needs wrapping
-      arithmetic reverts when compiled with checked math.
-    preconditions:
-      - Fees are distributed pro rata to a transferable balance via an accumulator.
-    code_signals:
-      - "onBalanceChange / updateFeeCredit called only from buy/sell, not from transfer"
-      - "_cacheFees skipped for address(0) or specific addresses"
-      - "if (holdersFeePercent > 0) feeRedistributor.onBalanceChange(...)"
-      - "feeGrowthInside = global - below - above without unchecked/wrapping"
-      - "increaseLiquidity(tokenId, 0) callable by non-owner to realise fees"
-    questions:
-      - Is the user's fee checkpoint updated on every path that changes their balance, including ERC20/ERC1155 transfers and both sender and receiver?
-      - Does disabling or zeroing the fee stop checkpoints while undistributed fees remain?
-      - Are any addresses exempt from checkpointing, and can someone claim on their behalf?
-      - Does fee-growth subtraction rely on intended overflow, and is it in an unchecked block?
-      - Who can trigger fee realisation for a position, and where do realised fees go?
-    invariant: >
-      A holder's claimable fees equal the sum over time of (their balance *
-      fee per share accrued while they held it).
-    false_positive_guards:
-      - The token's _update/_beforeTokenTransfer hook calls the checkpoint for from and to.
-      - Fee-bearing positions are non-transferable.
-    exploit_scenario: >
-      A fee splitter credits holders via userFeeOffset updated only on
-      buy/sell. An attacker transfers the same tokens through fresh addresses,
-      each with offset 0, claiming the full accumulated fee per share every
-      time until the splitter is drained.
-    poc_recipe:
-      - Accrue fees to holders via trades.
-      - Transfer tokens to a fresh address and call claimFees from it.
-      - Repeat across addresses and assert total claimed exceeds total fees accrued.
-    fix: >
-      Checkpoint fees in the token transfer hook for both parties, never
-      exempt addresses, and use unchecked arithmetic where fee growth wraps.
-    protocol_types: [dex, social, token, any]
-    examples:
-      - "code4rena:2024-01-curves-findings:0:1:H-02"
-      - "code4rena:2024-01-curves-findings:0:6:M-02"
-      - "code4rena:2022-10-traderjoe-findings:0:4:H-05"
-      - "code4rena:2024-08-superposition-findings:0:5:H-06"
-      - "x23:x23:1351:0:accrued-fees-can-be-stolen"
-      - "code4rena:2021-09-sushitrident-2-findings:0:16:H-17"
-
-  - id: FEE-15
-    name: Fee redistributed to holders recapturable by the payer or JIT liquidity
-    severity: high
-    root_cause: >
-      Fees are paid into a pool and distributed instantly to current holders
-      or in-range LPs. The payer can become (or temporarily become, with a
-      flash loan) the dominant holder right before the fee is distributed and
-      leave right after, recapturing most of their own fee; or split an
-      action so later parts pay fees that flow back to themselves.
-    preconditions:
-      - Fees are distributed pro rata to holders at the moment of payment, without time weighting or lockup.
-      - Entering and exiting the holder set is permissionless and cheap within one block.
-    code_signals:
-      - "fees distributed to LPs only on position close"
-      - "donate() to in-range liquidity with no per-block cap"
-      - "vouchersPoolFee distributed to existing vouchers including the payer"
-      - "deposit/withdraw with no cooldown next to a fee distribution"
-    questions:
-      - Can the fee payer hold a share of the recipient set at distribution time, and is it excluded?
-      - Can a flash-loaned deposit be added and removed around the fee-distributing call?
-      - Is the distribution streamed or time-weighted, or credited instantly?
-      - Can splitting an action into an initial small one and later increases recapture part of the later fees?
-    invariant: >
-      A fee payer cannot recover more than their pre-existing pro-rata share
-      of the fee they pay.
-    false_positive_guards:
-      - Distribution is streamed over time or requires a lockup longer than one block.
-      - The payer is explicitly excluded from receiving their own fee.
-    exploit_scenario: >
-      Borrow fees are distributed to LPs when a position closes. A trader
-      flash-loans a large deposit into the LP pool, closes their position,
-      receives most of their own borrow fees as an LP, withdraws and repays
-      the loan, paying almost no fees.
-    poc_recipe:
-      - Open a fee-bearing position and let fees accrue.
-      - In one transaction, flash-loan and deposit as LP, close the position, withdraw.
-      - Assert the trader's net fee paid is a small fraction of the nominal fee.
-    fix: >
-      Stream fees over time, time-weight LP shares, add deposit cooldowns or
-      exclude the payer from the distribution.
-    protocol_types: [perps, dex, social, nft]
-    examples:
-      - "sherlock:2024-08-velar-artha-judging:0:1:H-2"
-      - "sherlock:2024-11-ethos-network-ii-judging:0:3:H-4"
-      - "sherlock:2024-08-flayer-judging:0:19:H-20"
-      - "sherlock:2024-03-zivoe-judging:0:17:M-11"
-
-  - id: FEE-16
-    name: Fee split components do not sum to the collected fee
-    severity: high
-    root_cause: >
-      A collected fee is divided among treasury, stakers, referrers, LPs or
-      creators, but the shares are computed independently (round up, separate
-      bases, an extra referral share not deducted from any bucket, config
-      sums not equal to the stored total, setters that recompute totals from
-      a subset of components). The payouts exceed the fee (reverts,
-      shortfalls, others' funds used) or fall short (dust or chunks stuck).
-    preconditions:
-      - A fee is split among two or more recipients with separately configured percentages.
-    code_signals:
-      - "amount.mulWadUp(share) per recipient in a distribution loop"
-      - "refFee[id] recorded in addition to platform and owner shares"
-      - "require(lp + front + dao <= ONE) but not == total"
-      - "totalFees recomputed in some setters without burnFee"
-      - "platformFee -= referralFee where platformFee can be 0"
-      - "reward * 9 / 10 to player and (reward * 9 / 10) / 10 to referrer"
-      - "batch distribute recomputing share from address(this).balance each call"
-    questions:
-      - Sum every payout computed from one fee; is it exactly equal to the amount taken from the user in all rounding cases?
-      - Is the referral/affiliate cut deducted from an existing bucket or added on top?
-      - Do the setters enforce sum(components) == total and total <= 100%, and recompute totals from all components?
-      - In batched distributions, is the total snapshotted once or re-read from a shrinking balance?
-    invariant: >
-      sum(split payouts) == fee collected, for every configuration the setters
-      allow and every amount.
-    false_positive_guards:
-      - The last recipient receives fee minus the sum of the others (remainder pattern).
-      - Rounding dust only, swept by an admin function.
-    exploit_scenario: >
-      A raise records platform, owner and referral fees, but the referral fee
-      is not subtracted from either of the other shares. On completion the
-      contract tries to transfer more fees than it holds and completeRaise
-      reverts, locking the raise (or pays from other raises' funds).
-    poc_recipe:
-      - Configure the split as the protocol would (including a referrer).
-      - Run the fee-bearing action and the distribution.
-      - Assert sum of transfers != fee collected, or the distribution reverts / leaves funds stuck.
-    fix: >
-      Compute all but one share and give the last recipient the remainder;
-      validate that configured percentages sum to the stored total.
-    protocol_types: [launchpad, nft, gaming, perps, any]
-    examples:
-      - "pashov:team/md/HoneyJar-security-review.md:0:1:H-01"
-      - "x23:x23:1465:4:double-counting-of-referral-fees-leading-to-fund-shortages-on-raise-completion"
-      - "pashov:solo/md/Azuro-third-security-review.md:0:1:M-01"
-      - "shieldify:PearLabs-V0.9-Security-Review.md:0:4:H-05"
-      - "x23:x23:708:2:h02-denial-of-service-platformfee-underflow"
-      - "pashov:team/md/Dumont-security-review.md:0:7:M-05"
-      - "x23:x23:2514:1:h-02-resellercommunityrewards-distribute-later-batches-underpaid"
-      - "x23:x23:351:0:incorrect-fee-calculations"
-
-  - id: FEE-17
-    name: Referral fee self-dealing, overwrite or uncapped referral share
-    severity: medium
-    root_cause: >
-      Referral/affiliate fees are paid to an address chosen by the payer (so
-      users refer themselves and rebate the protocol fee), the pending
-      referral amount is overwritten instead of accumulated, the referral cap
-      is mutated in storage during calculation, or a creator-set referral
-      share can reach 100% of the protocol fee.
-    preconditions:
-      - A referral/affiliate address or share influences fee routing.
-    code_signals:
-      - "buy(..., address referral) paying referralFee to the passed address with no registration"
-      - "pendingReferrerFeeAmounts[adapter][referrer] = amount (not +=)"
-      - "maxAmountOfRefRev updated inside the reward calculation"
-      - "referralFee = baseFee + creatorReferralFee with no max"
-    questions:
-      - Who chooses the referrer for a given fee payment, and can it be the payer or an address they control?
-      - Are pending referral balances accumulated or overwritten on each new fee?
-      - Is there an upper bound on the referral share so the protocol always keeps a minimum fee?
-      - Do volume/referral statistics use the same base as the fee itself?
-    invariant: >
-      Referral payouts never exceed the configured share of fees generated by
-      genuinely referred users, and accrue additively.
-    false_positive_guards:
-      - Self-referral is prevented (referrer bound once per user and != user) or the rebate is intended.
-      - Referral share is capped below 100% of the protocol fee.
-    exploit_scenario: >
-      sellPasses lets the caller pass any referral address and pays it a
-      referral fee carved out of the protocol fee. A trader passes their own
-      second wallet and reclaims that portion of every fee.
-    poc_recipe:
-      - Call the fee-bearing function with referral = attacker-controlled address.
-      - Assert the attacker receives the referral cut and protocol revenue drops.
-      - For overwrite bugs, generate two fees for the same referrer and assert only the last is pending.
-    fix: >
-      Bind referrers at registration, forbid self-referral, accumulate
-      pending amounts, and cap referral shares.
-    protocol_types: [perps, social, launchpad, any]
-    examples:
-      - "shieldify:Berally-Pass-Security-Review.md:0:0:H-01"
-      - "shieldify:PearLabs-V1-Security-Review.md:0:1:H-02"
-      - "x23:x23:1465:29:unintended-increase-of-maxamountofrefrev-on-each-referral-reward-calculation"
-      - "sherlock:2024-06-boost-aa-wallet-judging:0:3:M-2"
-      - "pashov:team/md/GainsNetwork-security-review-February.md:0:13:M-04"
-      - "pashov:team/md/GainsNetwork-security-review-February.md:0:12:M-03"
-
-  - id: FEE-18
-    name: Fee push-payment to recipient blocks the core flow
-    severity: medium
-    root_cause: >
-      Fees are pushed inside the user's transaction to one or more recipients
-      (ETH call, ERC20 transfer of a zero or tiny fee). A recipient that
-      reverts, cannot receive ETH, is blacklisted, or a token that reverts on
-      zero-value transfer makes the whole mint/withdraw/close revert, locking
-      user funds or halting the protocol.
-    preconditions:
-      - Fee transfers happen synchronously in a user-facing flow.
-      - At least one recipient is user/creator-controlled or the fee can be 0.
-    code_signals:
-      - "recipient.call{value: fee}(\"\"); require(success)"
-      - "safeTransfer(feeRecipient, fee) without if (fee > 0)"
-      - "loop over creator/referrer/royalty recipients paying fees in mint()"
-      - "fundingSplitRecipient paid with ETH and no fallback"
-    questions:
-      - If any fee recipient reverts on receipt, which user operations revert with it?
-      - Is a fee transfer skipped when the fee is zero for tokens that revert on zero-value transfers?
-      - Can a fee recipient be set by an untrusted party (creator, referrer, user)?
-      - Is there a pull-based fallback (escrow the fee) when a push fails?
-    invariant: >
-      User operations succeed regardless of the behaviour of fee recipients;
-      undeliverable fees are escrowed.
-    false_positive_guards:
-      - All recipients are trusted protocol addresses that accept the token/ETH.
-      - Fee transfers are pull-based or wrapped in try/catch with escrow.
-    exploit_scenario: >
-      Minting pays fees to the work creator, referrer and protocol by direct
-      ETH transfers. A malicious creator sets a contract that reverts on
-      receive as their fee recipient, so every mint of that work reverts and
-      other fee recipients never get paid.
-    poc_recipe:
-      - Set a fee recipient to a contract whose receive/fallback reverts (or use a revert-on-zero token with zero fee).
-      - Execute the user flow (mint, withdraw, close, decreaseLiquidity).
-      - Assert it reverts and user funds remain stuck.
-    fix: >
-      Escrow fees for pull-based claiming, skip zero transfers, and catch
-      failed pushes.
-    protocol_types: [nft, crowdfund, dex, any]
-    examples:
-      - "sherlock:2024-04-titles-judging:0:8:M-6"
-      - "code4rena:2023-04-party-findings:0:15:M-08"
-      - "sherlock:2024-04-arcadia-pricing-module-judging:0:2:M-3"
-      - "x23:x23:2871:1:missing-input-validations-setpaymentconfig"
-
-  - id: FEE-19
-    name: Fee-on-transfer and transfer-tax interplay with protocol fees
-    severity: medium
-    root_cause: >
-      The protocol computes its own fee or mints receipts from the nominal
-      transfer amount while the token (or the protocol's own taxed token)
-      delivers less, letting users mint fee-free or causing balance
-      shortfalls; or limits and fees are checked against the pre-tax amount.
-    preconditions:
-      - A supported token, or the protocol's own token, deducts a fee on transfer.
-      - Accounting uses the amount argument rather than the balance delta.
-    code_signals:
-      - "transferFrom(user, this, amount); fee = amount * rate; mint(amount - fee)"
-      - "no balanceAfter - balanceBefore around transferFrom"
-      - "maxWallet check on value before tax is deducted"
-    questions:
-      - Does the protocol fee use the received amount (balance delta) or the requested amount?
-      - Can a fee-on-transfer underlying make the protocol fee effectively zero or let users receive more than they paid?
-      - Are limits checked on the post-tax credited amount?
-    invariant: >
-      Fees and receipts are computed from the amount actually received.
-    false_positive_guards:
-      - Fee-on-transfer tokens are explicitly unsupported and not whitelisted.
-      - Accounting uses balance deltas.
-    exploit_scenario: >
-      A lender takes its fee from the nominal amount of a fee-on-transfer
-      underlying. Users mint principal tokens equal to amount while the
-      contract received less, effectively paying no protocol fee and leaving
-      a shortfall for later redeemers.
-    poc_recipe:
-      - Deploy a mock token with a 1% transfer tax and list it.
-      - Execute the fee-bearing deposit/mint and compare receipt and fee to the balance delta.
-      - Assert fee or receipt is based on the nominal amount.
-    fix: >
-      Measure balance deltas and compute fees and receipts from them.
-    protocol_types: [any]
-    examples:
-      - "sherlock:2022-10-illuminate-judging:0:20:M-5"
-      - "sherlock:2023-06-unstoppable-judging:0:10:M-3"
-      - "x23:x23:3117:10:token-update-size-limit-checked-against-pre-fee-amount"
+    '
+  protocol_types:
+  - any
+  examples:
+  - sherlock:2022-10-illuminate-judging:0:20:M-5
+  - sherlock:2023-06-unstoppable-judging:0:10:M-3
+  - x23:x23:3117:10:token-update-size-limit-checked-against-pre-fee-amount

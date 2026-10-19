@@ -76,6 +76,12 @@ variants:
   - >-
     earned(account) = balanceOf(account) * (rewardPerToken - userRewardPerTokenPaid[account]) where a
     new address has paid index 0
+  - >-
+    staking vault whose share token is a transferable ERC20 with no _update/_beforeTokenTransfer hook
+    that settles rewardDebt for from and to
+  - >-
+    public getReward(address account) that computes balance * accRewardPerShare - rewardDebt[account]
+    for any address
   questions:
   - >-
     For every function that changes balanceOf/stake/totalSupply (including token transfers, mint to a
@@ -102,6 +108,10 @@ variants:
   - >-
     Can the same staked balance be moved through fresh addresses (CREATE2 helpers), each claiming the
     full historical accumulator?
+  - >-
+    When vault shares are transferred, are pending rewards of both sender and receiver checkpointed so
+    the receiver's rewardDebt starts at balance * acc?
+  - Can the same shares be moved to a fresh address, claimed on, and moved again within one transaction?
   invariant: >
     The sum of all users' earned rewards for any interval equals the rewards emitted in that interval,
     and each user's share uses the balance they held during that interval.
@@ -115,6 +125,8 @@ variants:
     The missing update is on a path where the index cannot have moved (same block as a prior update and
     no rewards in between).
   - Receipt token is non-transferable or its transfer hook settles rewards for both parties.
+  - >-
+    Share transfers are disabled, or the ERC20 transfer hook calls the reward checkpoint for both parties.
   exploit_scenario: >
     A staking vault calls the gauge's userCheckpoint() in every function except transfer(), where it runs
     after balances are updated. Alice stakes once, waits, then transfers her vault tokens to a fresh address
@@ -149,6 +161,7 @@ variants:
   - code4rena:2023-12-ethereumcreditguild-findings:0:3:H-04
   - defihacklabs:20260609:NovaBox
   - defihacklabs:20260101:PRXVT
+  - defihacklabs:20250823:EquilibriaEPendle
   incidents:
   - uid: defihacklabs:20260609:NovaBox
     note: >-
@@ -159,6 +172,10 @@ variants:
     note: >-
       The staking receipt was transferable without checkpointing rewards, so moving the same staked balance
       to fresh addresses let each claim the full historical reward accumulator (32.8 ETH).
+  - uid: defihacklabs:20250823:EquilibriaEPendle
+    note: >-
+      VaultEPendle did not update reward debt on share transfers, so flash-minted stk-ePendle shares were
+      cycled through fresh receivers that each claimed the full historical native reward (~$62k).
 - id: RWD-02
   name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
   severity: medium
@@ -409,6 +426,9 @@ variants:
   - pending -= pending * elapsed / day inside an upkeep that can run many times per day
   - monthly emission step computed from lastDropUpdate with integer months elapsed
   - setRewards(start, end) callable multiple times without checks
+  - >-
+    public distribute()/rebase() that mints rewards into the staking pool with no lastDistribution timestamp
+    check
   questions:
   - >-
     If a period is active, does the new rate equal oldRate + newAmount/remaining (or (leftover + new)/duration)
@@ -416,6 +436,9 @@ variants:
   - Who can call notifyRewardAmount, and can a 1-wei call extend periodFinish and lower rewardRate?
   - Is the total emitted over a day/week independent of how often the update/upkeep function is called?
   - Can the schedule (start, end, duration) be changed after users staked based on it?
+  - >-
+    Can the reward distributor or rebase be triggered repeatedly in one block or transaction, compounding
+    minted rewards?
   invariant: >
     Adding rewards never decreases the instantaneous reward rate, and the total emitted over an interval
     does not depend on call frequency.
@@ -425,6 +448,7 @@ variants:
   - >-
     The rate formula already adds leftover and new rewards over the remaining time without extending the
     period.
+  - Distribution amount is a function of elapsed time since the last call and is zero on repeat calls.
   exploit_scenario: >
     A staking contract lets anyone call notifyRewardAmount. Halfway through a 100 USDC/week period, an
     attacker adds 1 wei: the remaining 50 USDC are re-spread over a fresh week, halving the rate. Repeating
@@ -452,6 +476,12 @@ variants:
   - code4rena:2024-01-salty-findings:0:28:M-23
   - code4rena:2022-03-paladin-findings:0:0:H-01
   - pashov:solo/md/TopiaStaking-security-review.md:0:1:M-01
+  - defihacklabs:20250525:Dumbo
+  incidents:
+  - uid: defihacklabs:20250525:Dumbo
+    note: >-
+      A public distributor minted rewards on every call; a flash-funded staker called it repeatedly, then
+      unstaked and sold the inflated balance.
 - id: RWD-06
   name: Reward liabilities not reserved or segregated from principal (insolvent reward promises)
   severity: high
@@ -1454,6 +1484,9 @@ variants:
   - bonus paid on stake(amount, lockPeriod) while existing position's unlockTimestamp is not updated
   - discount/bonus computed from current investment value that the user can shrink by transferring NFTs
   - boost/drop functions that require a queue step never called (boost never adjusted)
+  - >-
+    proxyDeposit(asset, recipient, amount) adds a fixed boost from the contract's reserve to every call,
+    with no require(amount >= MIN)
   questions:
   - Is every duration or multiplier input clamped to the documented maximum?
   - >-
@@ -1466,6 +1499,9 @@ variants:
     every branch?
   - >-
     If bonus parameters change, do existing positions keep unfair advantages or get stuck with stale ones?
+  - >-
+    Is a per-call bonus or boost granted independently of the amount deposited, so that zero-amount calls
+    repeated in a loop drain the bonus reserve?
   invariant: >
     A position's bonus or boost is never greater than the documented maximum for the lock it actually
     holds, and is accrued at most once per unit of time.
@@ -1474,6 +1510,7 @@ variants:
     The bonus is capped by a min() and paid only from a pre-funded bonus budget with lock enforced on
     the whole position.
   - Multiplier inputs are immutable once staked.
+  - The bonus is proportional to the deposit and capped per account/epoch.
   exploit_scenario: >
     A staking contract computes stakedTimeBonus from _unlockTime without enforcing maxStakeBonusTime.
     An attacker stakes one NFT with an unlockTime far in the future (or via a wrapper whose lock is then
@@ -1501,3 +1538,9 @@ variants:
   - x23:x23:955:7:historical-investment-bypass-in-staking-discount-calculation
   - sherlock:2022-11-frankendao-judging:0:9:M-6
   - pashov:team/md/Roots-security-review_2025-02-09.md:0:3:H-03
+  - defihacklabs:20250612:AAVEBoost
+  incidents:
+  - uid: defihacklabs:20250612:AAVEBoost
+    note: >-
+      Each proxyDeposit added a fixed boost from the contract's AAVE reserve to the recipient's lending
+      position even with amount 0; 163 zero deposits followed by a withdraw emptied the reserve.

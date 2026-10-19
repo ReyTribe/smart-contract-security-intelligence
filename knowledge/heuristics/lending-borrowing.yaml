@@ -420,6 +420,12 @@ variants:
   - >-
     Pool.repayWithATokens permissionless (onBehalfOf=msg.sender) marks the full variableDebt repaid while
     the clamped aToken burn destroys ~nothing
+  - >-
+    exchangeRate = 1e36 / oracle.getPrices(collateral) used as a multiplier in the solvency check (borrowed
+    * exchangeRate / collateral <= maxLTV)
+  - >-
+    collateral is an ERC4626 vault share priced by convertToAssets on a newly launched or nearly empty
+    vault
   questions:
   - >-
     On borrow, does the debt share calculation round up (against the borrower), and does it revert if
@@ -435,6 +441,11 @@ variants:
     Does a burn-clamp meant to absorb a <=1-wei rounding overshoot lack a max-difference check, so a caller
     holding zero shares clears a debt by burning nothing?
   - Is debt marked repaid before/independently of how much aToken actually burned?
+  - >-
+    If the collateral price becomes extremely large (donation into an empty ERC4626 collateral vault),
+    can the inverted exchange rate round to zero and make any borrow look solvent?
+  - >-
+    Does the solvency check revert when exchangeRate or the collateral value is zero or outside sane bounds?
   invariant: >
     Every unit of principal transferred to a borrower creates a non-zero debt and requires non-zero collateral;
     interest is never lost to truncation when time passes.
@@ -444,6 +455,9 @@ variants:
     Accrual does not advance the timestamp when computed interest is zero, or debt is stored with extra
     precision.
   - Minimum borrow sizes make the rounded-away amount negligible and unprofitable.
+  - >-
+    The market cannot open until the collateral vault has a seeded dead-share supply and the price feed
+    is bounded.
   exploit_scenario: >
     A bank has 1,000,000 debt over 100,000 shares. Bob borrows 9 tokens repeatedly; each borrow mints
     9*100000/1000000 = 0 shares, so he drains the pool without accruing debt. In a P2P aggregator with
@@ -465,12 +479,18 @@ variants:
   - sherlock:2023-02-surge-judging:0:10:M-9
   - sherlock:2024-10-debita-judging:0:21:M-17
   - defihacklabs:20260909:ZentraFinance
+  - defihacklabs:20250626:ResupplyFi
   incidents:
   - uid: defihacklabs:20260909:ZentraFinance
     note: >-
       Flash-loan, supply collateral, borrow, then repayWithATokens(debt+1) while holding zero aTokens
       so the burn clamps to 0 but the Pool records full repayment, withdraw the collateral in full, repeat
       per asset, repay the flash.
+  - uid: defihacklabs:20250626:ResupplyFi
+    note: >-
+      A new market accepted shares of an almost-empty ERC4626 vault; a donation inflated the share price
+      so 1e36/price rounded to 0, the LTV check computed 0 debt value, and ~10M of reUSD was borrowed
+      against 1 wei of shares.
 - id: LND-07
   name: Solvency check missing, misplaced, inverted or using the wrong quantity
   severity: high
@@ -1240,6 +1260,12 @@ variants:
   - '`depositEUR(address from, ...)` doing transferFrom(from) for arbitrary from'
   - public `updateBaseRate()` with only a time gate
   - approvedCreditor / callback flags not reset on account or loan transfer
+  - >-
+    sell(loanId, sellingCode, tokenHolder, inchRouter, integratorFeeAddress, whitelistedDex) where tokenHolder
+    / router / dex are function arguments instead of stored protocol addresses
+  - >-
+    loan data read via ITokenHolder(tokenHolder).loans(id) and repay/privileged calls dispatched to the
+    same caller-supplied address
   questions:
   - >-
     For each function that touches a specific loan, who should be allowed to call it, and is that enforced?
@@ -1251,6 +1277,13 @@ variants:
     When ownership of an account/loan changes (including via liquidation buy-in), are delegated roles
     reset?
   - Can transferFrom be invoked with a `from` other than msg.sender?
+  - >-
+    Is every core dependency (token holder / treasury, router, whitelisted DEX) read from storage or an
+    allowlist, or can the caller pass an arbitrary contract that answers loans()/repayLoan() however it
+    likes?
+  - >-
+    If the caller-supplied 'holder' returns a fabricated loan struct, what does the function then do with
+    the protocol's own funds or privileged-loan rights?
   invariant: >
     Only the loan's designated parties can trigger actions that move that loan's funds or alter its structure,
     and protocol parameters come only from trusted storage.
@@ -1259,6 +1292,9 @@ variants:
     The function is intentionally permissionless and its effect is strictly beneficial to the loan owner
     (e.g. repaying with the caller's own funds).
   - The caller-supplied contract is checked against a registry/factory allowlist.
+  - >-
+    The address parameter is checked against an immutable or governance-set registry before any call or
+    payout.
   exploit_scenario: >
     Right after funding a loan, a malicious lender calls makePayment() repeatedly; each call pays the
     next instalment out of the borrower's undrawn funds, returning most of the principal to the lender
@@ -1285,6 +1321,13 @@ variants:
   - pashov:team/md/Arcadia-security-review.md:0:0:H-01
   - code4rena:2022-06-canto-findings:0:0:H-01
   - pashov:solo/md/FlorenceFinance-security-review.md:0:0:C-01
+  - defihacklabs:20251007:TokenHolder
+  incidents:
+  - uid: defihacklabs:20251007:TokenHolder
+    note: >-
+      BorrowerOperations.sell() accepted the TokenHolder, router and DEX addresses as parameters and trusted
+      the loan data the caller's contract returned, letting an attacker fabricate a loan and route a privileged
+      WBNB loan to itself (20 WBNB).
 - id: LND-19
   name: Counterparty can worsen loan terms after the borrower commits
   severity: medium
@@ -1415,6 +1458,9 @@ variants:
   - piecewiseLinear lookup with no handling for x < xArray[0]
   - 'redeem rate `collateralLevel > THRESHOLD ? 100 : tvl * 80% / supply` with a jump at the threshold'
   - '`_requireLUSDBalanceCoversRedemption` against per-collateral debt that the last trove cannot satisfy'
+  - >-
+    urgentRedemption(boldAmount, troveIds[], minCollateral) available after branch shutdown with caller-chosen
+    troves and a fixed collateral bonus
   questions:
   - >-
     Does every function that changes a position's collateral ratio update the fields used by redemption
@@ -1422,12 +1468,20 @@ variants:
   - Are ownership/eligibility checks using the right boolean operator for every field?
   - Is the redemption price function continuous and defined over its whole input domain?
   - Can the final position or the final unit of debt always be redeemed?
+  - >-
+    After shutdown, does urgent redemption cap the bonus to the trove's actual collateral, and is it acceptable
+    that redeemers pick which troves (and their owners' surplus) to take?
+  - >-
+    Can the debt token be sourced cheaply in the same transaction so that redemption at oracle price plus
+    bonus is risk-free?
   invariant: >
     Redemptions follow the specified ordering and price curve for all reachable states, and only the rightful
     owner can claim leftover collateral.
   false_positive_guards:
   - The discontinuity is intended and arbitrage around it is bounded by fees.
   - The curve's first point is enforced to be 0 at configuration time.
+  - >-
+    Bonus is zero or bounded so redeemed troves keep their surplus, and redemption order is protocol-determined.
   exploit_scenario: >
     A redeemer proposes the lowest-CR short records. An attacker then calls decreaseCollateral on another
     record, which does not bump updatedAt, making it lower-CR than the proposal while appearing older
@@ -1452,3 +1506,10 @@ variants:
   - code4rena:2023-06-angle-findings:0:3:M-01
   - sherlock:2024-12-plaza-finance-judging:0:8:H-9
   - code4rena:2023-02-ethos-findings:0:11:M-09
+  - defihacklabs:20250702:ActivePoolUrgentRedemption
+  incidents:
+  - uid: defihacklabs:20250702:ActivePoolUrgentRedemption
+    note: >-
+      In a Liquity-v2 fork, shutdown-only urgentRedemption let anyone redeem flash-sourced BOLD against
+      hand-picked undercollateralized troves for collateral plus bonus, extracting trove owners' remaining
+      collateral.

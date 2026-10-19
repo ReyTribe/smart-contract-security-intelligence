@@ -1,837 +1,989 @@
 family: native-eth
 version: 1
 summary: >
-  Bugs in how contracts receive, account for, forward and return the chain's
-  native coin (ETH, AVAX, MATIC, BNB...). The recurring failures are that
-  msg.value is treated as a budget that can be spent more than once, a
-  declared amount is credited without matching msg.value, excess or unused
-  ETH is not returned (or is returned to the wrong party), contract balance is
-  used where a per-call delta was meant, ETH has no exit path, and native ETH
-  is confused with its wrapped or sentinel representation. Push-style ETH
-  transfers to untrusted recipients also turn into denial of service.
+  Bugs in how contracts receive, account for, forward and return the chain's native coin (ETH, AVAX, MATIC,
+  BNB...). The recurring failures are that msg.value is treated as a budget that can be spent more than
+  once, a declared amount is credited without matching msg.value, excess or unused ETH is not returned
+  (or is returned to the wrong party), contract balance is used where a per-call delta was meant, ETH
+  has no exit path, and native ETH is confused with its wrapped or sentinel representation. Push-style
+  ETH transfers to untrusted recipients also turn into denial of service.
 specialist_brief: >
-  Start by listing every payable function (including receive/fallback,
-  multicall/batch, execute, router entry points) and every place value
-  leaves the contract (call{value:}, transfer, send, sendValue,
-  safeTransferETH, WETH.deposit/withdraw, bridge/LayerZero/Arbitrum calls
-  with {value:}). For each payable entry point write down (1) what msg.value
-  is supposed to pay for and the exact check against it (==, >=, none); (2)
-  whether the same msg.value can be read again in a loop, a multicall or a
-  delegatecall batch; (3) where the excess goes and who receives it; (4) for
-  each ERC20/native branch, whether msg.value is required to be zero on the
-  ERC20 path and the sentinel rejected on the ERC20 path. Then grep for
-  address(this).balance and check each use: is it a per-call delta, or does
-  it sweep pre-existing/forced ETH or the caller's fee? For every contract
-  that ends up holding ETH, confirm there is a receive path when ETH is
-  pushed to it (WETH.withdraw, refunds, bridge refunds) and an exit path for
-  what accumulates. For outbound transfers, decide whether the recipient set
-  includes contracts (multisigs, Safes, routers, users) and whether a revert
-  or gas-heavy receive blocks other users. Ignore plain "use call instead of
-  transfer" remarks when the recipient is a fixed EOA or admin, and receive()
-  without withdraw when the contract is not expected to hold ETH and no
-  protocol path sends it there. Generic reentrancy via ETH callbacks belongs
+  Start by listing every payable function (including receive/fallback, multicall/batch, execute, router
+  entry points) and every place value leaves the contract (call{value:}, transfer, send, sendValue, safeTransferETH,
+  WETH.deposit/withdraw, bridge/LayerZero/Arbitrum calls with {value:}). For each payable entry point
+  write down (1) what msg.value is supposed to pay for and the exact check against it (==, >=, none);
+  (2) whether the same msg.value can be read again in a loop, a multicall or a delegatecall batch; (3)
+  where the excess goes and who receives it; (4) for each ERC20/native branch, whether msg.value is required
+  to be zero on the ERC20 path and the sentinel rejected on the ERC20 path. Then grep for address(this).balance
+  and check each use: is it a per-call delta, or does it sweep pre-existing/forced ETH or the caller's
+  fee? For every contract that ends up holding ETH, confirm there is a receive path when ETH is pushed
+  to it (WETH.withdraw, refunds, bridge refunds) and an exit path for what accumulates. For outbound transfers,
+  decide whether the recipient set includes contracts (multisigs, Safes, routers, users) and whether a
+  revert or gas-heavy receive blocks other users. Ignore plain "use call instead of transfer" remarks
+  when the recipient is a fixed EOA or admin, and receive() without withdraw when the contract is not
+  expected to hold ETH and no protocol path sends it there. Generic reentrancy via ETH callbacks belongs
   to the reentrancy specialist; fee math belongs to fees.
 triggers:
-  - "payable"
-  - "msg.value"
-  - "receive() external payable / fallback() external payable"
-  - "call{value: / .transfer( / .send( / sendValue( / safeTransferETH("
-  - "address(this).balance"
-  - "multicall / batch( / delegatecall( inside a payable function"
-  - "WETH.deposit / WETH.withdraw / IWETH9"
-  - "NATIVE / ETH_ADDRESS / 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE / address(0) as token"
-  - "refundAddress / excessFeeRefundAddress / _refundExcess"
-  - "lzSend / endpoint.send{value: / createRetryableTicket{value:"
+- payable
+- msg.value
+- receive() external payable / fallback() external payable
+- 'call{value: / .transfer( / .send( / sendValue( / safeTransferETH('
+- address(this).balance
+- multicall / batch( / delegatecall( inside a payable function
+- WETH.deposit / WETH.withdraw / IWETH9
+- NATIVE / ETH_ADDRESS / 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE / address(0) as token
+- refundAddress / excessFeeRefundAddress / _refundExcess
+- 'lzSend / endpoint.send{value: / createRetryableTicket{value:'
 variants:
-  - id: ETH-01
-    name: msg.value reused across loop iterations, multicall or batched delegatecalls
-    severity: high
-    root_cause: >
-      msg.value is constant for the whole transaction. A function that loops
-      over items, or a payable multicall/batch that delegatecalls back into
-      the contract, lets every iteration or sub-call validate or forward the
-      same msg.value. Each inner check (`msg.value == amount`,
-      `msg.value >= price`) passes again, so one payment buys many items or
-      the contract's own ETH funds the extra iterations. The mirror bug
-      forwards the entire msg.value on every iteration, so the second
-      iteration reverts and the batch feature is unusable.
-    preconditions:
-      - A payable function iterates over items or sub-calls and some code inside the loop reads msg.value.
-      - Or a payable multicall/batch uses delegatecall (BoringBatchable, Multicall) and at least one target function reads msg.value.
-      - No running "remaining value" counter is decremented per item and checked against the total.
-    code_signals:
-      - "for (...) { ... msg.value ... } in a payable function"
-      - "function multicall(bytes[] calldata data) external payable with address(this).delegatecall(data[i])"
-      - "BoringBatchable / Multicall inherited by a contract with payable functions"
-      - "inner call{value: msg.value} or collectFee{value: msg.value} inside a loop"
-      - "address(0)/NATIVE branch in a multiTransferFrom/createLots loop checking msg.value == amount"
-    questions:
-      - Can any function that reads msg.value be reached more than once in one transaction (loop, batch, multicall, delegatecall to self)?
-      - Inside a loop, is the native amount drawn from a local `remaining` that is decremented per item, or is msg.value re-read each time?
-      - At the end of the batch, is the total native consumed required to equal (or be at most) msg.value?
-      - If every iteration forwards msg.value, does the contract hold enough ETH from other users to fund the second iteration (drain) or does it revert (DoS)?
-    invariant: >
-      Sum of native value credited or forwarded across all sub-operations of
-      a transaction is less than or equal to msg.value of that transaction.
-    false_positive_guards:
-      - The multicall is non-payable, or every function it can reach rejects msg.value != 0.
-      - A transient VALUE_SPENT flag or a running remaining-value counter makes the second payable sub-call revert.
-      - The loop computes a total first and checks msg.value against the total once, then forwards per-item amounts.
-    exploit_scenario: >
-      A marketplace exposes payable multicall(bytes[]) that delegatecalls
-      createLots. createLots checks msg.value == lot.amount for native lots.
-      The attacker sends 1 ETH with ten createLots payloads; every inner
-      check sees msg.value == 1 ETH, ten 1-ETH lots are created, and when they
-      settle the attacker withdraws 10 ETH paid out of other users' deposits.
-    poc_recipe:
-      - Fund the contract with ETH from an honest user (deal + deposit) so there is something to drain.
-      - Encode N calls to the payable target inside multicall/batch (or pass N items to the loop) and send msg.value for one.
-      - Assert N items were created/credited, then withdraw/settle and assert attacker balance increased by more than msg.value.
-      - For the DoS form, send the exact total for N items and assert the call reverts on the second iteration.
-    fix: >
-      Never read msg.value inside loops or delegatecall targets reachable from
-      a batch; track a local remaining-value counter, deduct per item, and
-      require it to be zero (or refund it) at the end. Make multicall
-      non-payable or block a second payable sub-call.
-    protocol_types: [nft, marketplace, dex, bridge, any]
-    examples:
-      - "x23:x23:930:3:c01-reusable-msg-value-allows-multiple-lot-creation-with-single-payment-in-multicall-function"
-      - "x23:x23:930:5:c03-inadequate-msgvalue-validation-in-createlots-allows-multiple-lot-creation-with-single-payment"
-      - "x23:x23:2709:32:hnkl-33-multitransferfrom-could-drain-native-tokens"
-      - "code4rena:2024-06-thorchain-findings:0:3:M-02"
-      - "code4rena:2022-08-mimo-findings:0:7:M-04"
-      - "sherlock:2024-04-titles-judging:0:12:M-10"
-      - "pashov:team/md/Sofamon-security-review-August.md:0:1:H-02"
-      - "pashov:team/md/apDAO-security-review_2024-10-03.md:0:4:H-03"
+- id: ETH-01
+  name: msg.value reused across loop iterations, multicall or batched delegatecalls
+  severity: high
+  root_cause: >
+    msg.value is constant for the whole transaction. A function that loops over items, or a payable multicall/batch
+    that delegatecalls back into the contract, lets every iteration or sub-call validate or forward the
+    same msg.value. Each inner check (`msg.value == amount`, `msg.value >= price`) passes again, so one
+    payment buys many items or the contract's own ETH funds the extra iterations. The mirror bug forwards
+    the entire msg.value on every iteration, so the second iteration reverts and the batch feature is
+    unusable.
+  preconditions:
+  - A payable function iterates over items or sub-calls and some code inside the loop reads msg.value.
+  - >-
+    Or a payable multicall/batch uses delegatecall (BoringBatchable, Multicall) and at least one target
+    function reads msg.value.
+  - No running "remaining value" counter is decremented per item and checked against the total.
+  code_signals:
+  - for (...) { ... msg.value ... } in a payable function
+  - function multicall(bytes[] calldata data) external payable with address(this).delegatecall(data[i])
+  - BoringBatchable / Multicall inherited by a contract with payable functions
+  - 'inner call{value: msg.value} or collectFee{value: msg.value} inside a loop'
+  - address(0)/NATIVE branch in a multiTransferFrom/createLots loop checking msg.value == amount
+  questions:
+  - >-
+    Can any function that reads msg.value be reached more than once in one transaction (loop, batch, multicall,
+    delegatecall to self)?
+  - >-
+    Inside a loop, is the native amount drawn from a local `remaining` that is decremented per item, or
+    is msg.value re-read each time?
+  - At the end of the batch, is the total native consumed required to equal (or be at most) msg.value?
+  - >-
+    If every iteration forwards msg.value, does the contract hold enough ETH from other users to fund
+    the second iteration (drain) or does it revert (DoS)?
+  invariant: >
+    Sum of native value credited or forwarded across all sub-operations of a transaction is less than
+    or equal to msg.value of that transaction.
+  false_positive_guards:
+  - The multicall is non-payable, or every function it can reach rejects msg.value != 0.
+  - >-
+    A transient VALUE_SPENT flag or a running remaining-value counter makes the second payable sub-call
+    revert.
+  - >-
+    The loop computes a total first and checks msg.value against the total once, then forwards per-item
+    amounts.
+  exploit_scenario: >
+    A marketplace exposes payable multicall(bytes[]) that delegatecalls createLots. createLots checks
+    msg.value == lot.amount for native lots. The attacker sends 1 ETH with ten createLots payloads; every
+    inner check sees msg.value == 1 ETH, ten 1-ETH lots are created, and when they settle the attacker
+    withdraws 10 ETH paid out of other users' deposits.
+  poc_recipe:
+  - Fund the contract with ETH from an honest user (deal + deposit) so there is something to drain.
+  - >-
+    Encode N calls to the payable target inside multicall/batch (or pass N items to the loop) and send
+    msg.value for one.
+  - >-
+    Assert N items were created/credited, then withdraw/settle and assert attacker balance increased by
+    more than msg.value.
+  - >-
+    For the DoS form, send the exact total for N items and assert the call reverts on the second iteration.
+  fix: >
+    Never read msg.value inside loops or delegatecall targets reachable from a batch; track a local remaining-value
+    counter, deduct per item, and require it to be zero (or refund it) at the end. Make multicall non-payable
+    or block a second payable sub-call.
+  protocol_types:
+  - nft
+  - marketplace
+  - dex
+  - bridge
+  - any
+  examples:
+  - >-
+    x23:x23:930:3:c01-reusable-msg-value-allows-multiple-lot-creation-with-single-payment-in-multicall-function
+  - >-
+    x23:x23:930:5:c03-inadequate-msgvalue-validation-in-createlots-allows-multiple-lot-creation-with-single-payment
+  - x23:x23:2709:32:hnkl-33-multitransferfrom-could-drain-native-tokens
+  - code4rena:2024-06-thorchain-findings:0:3:M-02
+  - code4rena:2022-08-mimo-findings:0:7:M-04
+  - sherlock:2024-04-titles-judging:0:12:M-10
+  - pashov:team/md/Sofamon-security-review-August.md:0:1:H-02
+  - pashov:team/md/apDAO-security-review_2024-10-03.md:0:4:H-03
+- id: ETH-02
+  name: Declared native amount credited without matching msg.value
+  severity: critical
+  root_cause: >
+    A function takes an `amount` parameter (or decodes one from calldata or a signed order) and, when
+    the asset is native, credits, bridges or records that amount without requiring msg.value to equal
+    it. Variants: the native branch trusts `amount` while the function is not even payable; the native
+    sentinel is accepted by an ERC20 path where safeTransferFrom to the sentinel address (an EOA) silently
+    succeeds; or the shortfall is silently covered from ETH already held by the contract.
+  preconditions:
+  - Native and ERC20 assets share a code path keyed by a token address or a flag.
+  - >-
+    The native branch sets received = amount (or emits a deposit/bridge event with amount) without msg.value
+    == amount.
+  code_signals:
+  - if (token == NATIVE) { received = amount; } with no msg.value check
+  - depositErc20(token, amount) that does not reject token == NATIVE / address(0) / 0xEeee...
+  - SafeERC20.safeTransferFrom(IERC20(NATIVE), ...) (call to an EOA returns success)
+  - wrapAndDeposit(bytes data) decoding the bridge amount from data instead of msg.value
+  - 'forwarder execute(req) calling target{value: req.value} without msg.value == req.value'
+  - require(msg.sender.balance >= price) instead of require(msg.value == price)
+  - >-
+    payable(address(this)).call{value: price}('') used to 'fund' a purchase from the contract's own balance
+  questions:
+  - On the native branch, which line proves the contract received exactly `amount` wei in this call?
+  - >-
+    Can the native sentinel be passed to the ERC20 entry point, and what does safeTransferFrom do when
+    the token address has no code?
+  - >-
+    If msg.value is less than the declared amount, does the call revert or does it spend ETH the contract
+    already holds?
+  - >-
+    Is the amount used on the destination chain or in accounting derived from msg.value or from user-supplied
+    data?
+  - >-
+    Does the purchase require msg.value equal to the price, or does it only check the buyer's ETH balance
+    and then pay vendor/referrer cuts from contract funds?
+  invariant: >
+    For every native deposit, the amount credited, recorded or bridged equals the msg.value received in
+    that call.
+  false_positive_guards:
+  - The native branch uses msg.value as the amount and ignores the parameter.
+  - require(msg.value == amount) (or msg.value == amount + fee) is enforced before any accounting.
+  - >-
+    The ERC20 path rejects the native sentinel, and SafeERC20 checks token.code.length (OZ >= 4.x Address.functionCall
+    does).
+  exploit_scenario: >
+    A bridge's depositErc20(token, amount) does not reject the NATIVE sentinel 0xEeee.... The attacker
+    calls it with token = NATIVE and amount = 1000 ETH; safeTransferFrom to the sentinel EOA succeeds
+    with no data, the Deposit event is emitted, and relayers release 1000 ETH to the attacker on the destination
+    chain.
+  poc_recipe:
+  - >-
+    Call the deposit/bridge/query function with the native sentinel and a large amount, sending msg.value
+    = 0 (or 1 wei).
+  - Assert the call succeeds and the recorded/emitted/credited amount equals the large declared amount.
+  - Withdraw or redeem the credited amount and assert attacker profit equals other users' ETH.
+  fix: >
+    Derive native amounts from msg.value only; require msg.value == amount on native branches and msg.value
+    == 0 plus token != NATIVE on ERC20 branches; never top up underpayments from contract balance.
+  protocol_types:
+  - bridge
+  - payments
+  - dex
+  - any
+  examples:
+  - code4rena:2022-03-biconomy-findings:0:0:H-01
+  - pashov:team/md/SXT-security-review_2025-03-31.md:0:0:C-02
+  - x23:x23:881:8:unvalidated-deposit-amount
+  - x23:x23:1869:3:missing-check-of-msg-value-in-bridgeout-function-allows-dos-or-stealing-funds
+  - x23:x23:2073:0:h-01-exchange-depositexchange-missing-native-token-validation-allows-fund-drainage
+  - x23:x23:780:7:inconsistent-data
+  - sherlock:2022-11-telcoin-judging:0:3:M-4
+  - x23:x23:1599:6:incorrect-native-token-handling-in-deposit-function
+  - defihacklabs:20250603:PegaBall
+  incidents:
+  - uid: defihacklabs:20250603:PegaBall
+    note: >-
+      buyGamesFrom checked the buyer's ETH balance and self-funded the purchase, so a self-registered
+      vendor/referrer repeatedly bought without msg.value and pocketed the cuts from the contract's balance.
+- id: ETH-03
+  name: ETH sent on an ERC20 or no-op path is silently kept
+  severity: medium
+  root_cause: >
+    A payable function serves both native and ERC20 assets (or has branches that do not use ETH), but
+    the ERC20 branch / unused branch does not require msg.value == 0 and does not refund it. ETH attached
+    by mistake, or a fee pre-paid for a branch that is skipped, stays in the contract with no accounting
+    entry.
+  preconditions:
+  - The function is payable because one branch needs ETH.
+  - At least one branch does not consume msg.value and neither reverts on nor refunds it.
+  code_signals:
+  - >-
+    if (token != ETH) { IERC20(token).safeTransferFrom(...) } in a payable function with no msg.value
+    == 0 check
+  - payable cross-chain function that only uses msg.value as a messaging fee in some branches
+  - payable buy(token, amount) where token can be a stablecoin
+  questions:
+  - For each branch of this payable function, where does msg.value go?
+  - On ERC20 branches, is msg.value required to be zero?
+  - If a branch skips the external call that consumes a native fee, is the fee returned to the caller?
+  invariant: >
+    After any call, the ETH the contract retained equals the amount the function recorded as received
+    for that call.
+  false_positive_guards:
+  - ERC20 branches revert when msg.value != 0.
+  - >-
+    Leftover msg.value is refunded at the end of every branch, or credited to the caller's withdrawable
+    balance.
+  exploit_scenario: >
+    A credit line's addCollateral(token, amount) is payable for ETH. A borrower's integration sends 1
+    ETH with an ERC20 deposit; the ERC20 is pulled and the ETH is kept with no record, unrecoverable by
+    anyone.
+  poc_recipe:
+  - Call the payable function on an ERC20 (or non-consuming) branch with msg.value > 0.
+  - >-
+    Assert the call succeeds, the contract ETH balance increased, and no accounting variable for the caller
+    changed.
+  - Show no function can return that ETH to the caller.
+  fix: >
+    Require msg.value == 0 on ERC20 and non-consuming branches, or refund unused msg.value at the end
+    of the call.
+  protocol_types:
+  - lending
+  - bridge
+  - launchpad
+  - any
+  examples:
+  - code4rena:2022-11-debtdao-findings:0:13:M-08
+  - x23:x23:2458:4:ico-sol-buytokens-missing-msgvalue-zero-check-for-stablecoin-purchases
+  - sherlock:2023-01-derby-judging:0:14:M-2
+  - x23:x23:788:17:funds-lock-undocumented-behavior
+- id: ETH-04
+  name: Overpayment accepted with >= and the excess never refunded
+  severity: medium
+  root_cause: >
+    The price or fee is computed on-chain at execution time but the payment check is `msg.value >= cost`
+    and nothing returns msg.value - cost. Price changes between signing and inclusion (bonding curves,
+    admin fee updates, dynamic bridge fees) or integrator mistakes leave the excess in the contract.
+  preconditions:
+  - The exact cost is only known at execution time or can change after the user built the transaction.
+  - The check is >= (or missing) and there is no refund of the difference.
+  code_signals:
+  - require(msg.value >= price) / if (msg.value < cost) revert with no msg.value - cost transfer
+  - 'deposit{value: price}() where price < msg.value'
+  - bridge cost from estimateFees() and msg.value > cost not returned
+  - setEntryFee / setPrice callable while user transactions are pending
+  questions:
+  - >-
+    Is the cost deterministic from user inputs (then == is safe) or does it depend on state that can change
+    before inclusion?
+  - Where does msg.value - cost go, and is there a path for the payer to recover it?
+  - If a refund exists, is it sent before the contract's state is final and to the actual payer?
+  invariant: >
+    The payer ends the call having spent exactly the computed cost (plus declared fees); any surplus is
+    returned or rejected.
+  false_positive_guards:
+  - The check is msg.value == cost.
+  - Excess is refunded or credited to a withdrawable balance of the payer.
+  - >-
+    The documentation explicitly treats overpayment as a tip and the excess goes to a recipient the payer
+    chose.
+  exploit_scenario: >
+    A bonding-curve buy requires msg.value >= price + fees. A user sends 1.1 ETH as slippage buffer; a
+    preceding buy lowers nothing, the price is 1.0 ETH, and 0.1 ETH stays in the contract where only the
+    owner can sweep it.
+  poc_recipe:
+  - Read the quoted cost, then send cost + delta to the payable function.
+  - Assert the call succeeds and the payer's balance decreased by cost + delta.
+  - >-
+    Assert no refund was emitted and the contract balance grew by delta with no withdrawal path for the
+    payer.
+  fix: >
+    Require exact payment when the cost is deterministic; otherwise refund msg.value - cost to the payer
+    at the end of the call (or credit it to a pull balance).
+  protocol_types:
+  - nft
+  - launchpad
+  - social-fi
+  - bridge
+  - any
+  examples:
+  - code4rena:2024-01-curves-findings:0:13:M-09
+  - x23:x23:2443:13:users-can-lose-funds-when-minting-overpayment-accepted
+  - pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:9:M-05
+  - pashov:team/md/FrontrunMarket-security-review.md:0:0:M-01
+  - code4rena:2022-11-debtdao-findings:0:8:M-03
+  - shieldify:BullasV2-Security-Review.md:0:0:H-01
+  - code4rena:2022-09-party-findings:0:18:M-12
+  - code4rena:2024-05-olas-findings:0:21:M-20
+- id: ETH-05
+  name: Refund logic computes the wrong amount or the excess never comes back
+  severity: high
+  root_cause: >
+    A refund of unused ETH exists, but it is computed from the wrong quantity or the ETH it expects is
+    no longer in the contract: the whole msg.value was forwarded to a downstream contract that keeps the
+    excess, a flag selecting the refund amount is never set, a failed sub-call in a non-reverting batch
+    is not refunded, or the refund uses the transaction value instead of the amount actually consumed.
+  preconditions:
+  - A refund step exists (_refundExcess, msg.value - used, refund on failure).
+  - >-
+    The amount refunded is derived from something other than the exact ETH left from this call, or the
+    excess was forwarded elsewhere first.
+  code_signals:
+  - 'external{value: msg.value}(...) followed by _refundExcess() that refunds address(this).balance'
+  - bool isToken0Weth; declared but never assigned before the refund branch
+  - batch with revertOnFailure=false and try/catch that does not refund the failed item's value
+  - refund(msg.value / tx.value) on a validation-failure path
+  - router forwarding msg.value to an executor that keeps leftovers
+  - >-
+    for (...) { amounts = router.swapETHForExactTokens{value: ...}(...); } refund = msg.value - amounts[0];  //
+    last iteration only
+  questions:
+  - Trace each wei of msg.value; which contract holds it when the refund executes?
+  - >-
+    Is every variable the refund depends on (WETH side flag, used amount) actually assigned on this path?
+  - In a non-reverting batch, is the value of each failed sub-call returned or carried forward?
+  - >-
+    Can a caller make the refund larger than what they paid (e.g. refunding a large outer value for a
+    small failed inner op)?
+  - >-
+    Is the ETH refund computed from the cumulative ETH spent across every loop iteration, or only from
+    the last swap's amounts[0]?
+  invariant: >
+    Refund paid to the caller equals msg.value minus the ETH actually consumed by this call, and is never
+    greater than msg.value.
+  false_positive_guards:
+  - >-
+    Only the exact required fee is forwarded downstream and the refund is computed from a local remaining-value
+    variable.
+  - The downstream contract returns excess to the original caller (documented and verified).
+  exploit_scenario: >
+    An NFT edition mint forwards the full msg.value to a fee manager, which pays the 0.03 ETH fee and
+    keeps the remaining 0.02 ETH; the edition's _refundExcess then finds a zero balance and refunds nothing,
+    so every overpaying minter loses the excess to the fee manager.
+  poc_recipe:
+  - Call the function with msg.value larger than the required cost.
+  - Assert the caller's net ETH change is greater than the cost (excess lost).
+  - >-
+    Locate the excess (downstream contract or this contract) with address(x).balance and show no path
+    returns it to the caller.
+  fix: >
+    Forward only the computed required amount downstream, keep a local remaining counter, refund it at
+    the end, and set every flag the refund depends on before use.
+  protocol_types:
+  - nft
+  - dex
+  - crowdfund
+  - router
+  - any
+  examples:
+  - sherlock:2024-04-titles-judging:0:9:M-7
+  - sherlock:2023-06-arrakis-judging:0:1:H-2
+  - code4rena:2023-04-party-findings:0:6:H-07
+  - x23:x23:1764:30:transaction-value-is-used-to-refund-invalid-burns
+  - shieldify:GlueX-Security-Review.md:0:1:M-02
+  - defihacklabs:20250427:multitransferswap
+  incidents:
+  - uid: defihacklabs:20250427:multitransferswap
+    note: >-
+      Multi-swap refunded msg.value minus only the final iteration's input; attacker-made pairs made that
+      input tiny and the oversized refund came from the contract's ETH.
+- id: ETH-06
+  name: Excess or refund sent to the wrong recipient
+  severity: medium
+  root_cause: >
+    The refund destination is msg.sender (or address(this)) in a context where msg.sender is an intermediary:
+    a factory or router calling on the user's behalf, a bridge adapter, an operator/keeper, or a messaging
+    endpoint's refund address. The surplus lands in the intermediary (often stuck) or with the wrong user.
+  preconditions:
+  - Calls reach the refunding function through a router, factory, adapter or keeper.
+  - >-
+    The refund recipient is msg.sender / address(this) / a stored owner rather than the original payer
+    passed through explicitly.
+  code_signals:
+  - _msgSender().safeTransferETH(etherValue - fee) in a function also reachable from a factory or batch
+  - 'endpoint.send{value: msg.value}(..., payable(msg.sender), ...) inside an adapter called by a bridge'
+  - >-
+    createRetryableTicket(..., address(this), address(this), ...) for excessFeeRefundAddress/callValueRefundAddress
+  - 'refundAccount == address(0) ? msg.sender : refundAccount'
+  - liquidation/keeper path refunding msg.value to the borrower or user instead of the caller
+  questions:
+  - >-
+    For each refund, who paid the ETH, and is that address (not the immediate caller) the recipient on
+    every entry path?
+  - >-
+    When a bridge or messaging layer refunds excess fees, which address does it refund, and can that address
+    receive and forward ETH?
+  - >-
+    If a keeper/operator pays msg.value for an action, does the refund go to the keeper or to the position
+    owner?
+  invariant: >
+    Surplus ETH from a payment is returned to the account that supplied it, regardless of how many contracts
+    the call passed through.
+  false_positive_guards:
+  - The intermediary forwards the refund to the original payer (and has receive()).
+  - The refund recipient is an explicit parameter validated or chosen by the payer.
+  exploit_scenario: >
+    A factory's batchClaim calls the art contract, where _processClaim refunds msg.value - mintFee to
+    _msgSender(); the sender is the factory, so the user's excess ETH remains in the factory and can be
+    swept by the next caller or the owner.
+  poc_recipe:
+  - Route a payable call through the intermediary (factory/router/adapter) with excess msg.value.
+  - Assert the end user's balance did not receive the refund and the intermediary's balance increased.
+  - If the intermediary exposes a sweep, show a third party collects it.
+  fix: >
+    Pass the original payer as an explicit refund address through every layer and use it for refunds and
+    messaging-layer refund parameters.
+  protocol_types:
+  - bridge
+  - cross-chain
+  - nft
+  - perps
+  - any
+  examples:
+  - code4rena:2024-08-phi-findings:0:14:M-08
+  - sherlock:2024-11-autonomint-judging:0:29:H-30
+  - x23:x23:1441:38:refundaddress-forwarded-incorrectly-causing-stuck-refunds
+  - pashov:team/md/Hytopia-security-review.md:0:1:M-01
+  - code4rena:2024-05-olas-findings:0:20:M-19
+  - x23:x23:912:23:h-04-incorrect-execution-fee-refund-address-on-failed-deposits-or-withdrawals
+- id: ETH-07
+  name: Push ETH transfer to a user-controlled recipient lets one party block others
+  severity: high
+  root_cause: >
+    A critical or shared operation (auction bid, game resolution, payout loop, order execution, liquidation,
+    fee split) sends ETH directly to an address the attacker controls and reverts if the send fails. A
+    contract with a reverting or gas-burning receive() blocks the operation for everyone, freezes a queue,
+    or avoids liquidation.
+  preconditions:
+  - >-
+    An ETH send to a user/creator/bidder-controlled address happens inside a function other parties depend
+    on.
+  - Failure of the send reverts the whole function (require(success), transfer, sendValue).
+  code_signals:
+  - previous highest bidder refunded inside bid()
+  - 'for (...) payable(recipients[i]).call{value: ...}(""); require(ok)'
+  - keeper executeOrder refunding execution fee to order.account
+  - 'creatorFeeRecipient.call{value: fee}; if (!ok) revert'
+  - WETH unwrap + ETH send to borrower during closeCreditAccount/liquidation
+  questions:
+  - >-
+    Which ETH sends in this function go to addresses chosen by users (bidder, creator, referrer, position
+    owner)?
+  - >-
+    If that recipient reverts or consumes all forwarded gas, does the function revert, and who else is
+    blocked?
+  - >-
+    Can the recipient choose to revert selectively (only for some callers or only when it benefits them)?
+  - Is there a fallback (wrap to WETH, credit a pull balance) on failure?
+  invariant: 'No single recipient can make an operation that other participants rely on revert or run
+    out of gas.
 
-  - id: ETH-02
-    name: Declared native amount credited without matching msg.value
-    severity: critical
-    root_cause: >
-      A function takes an `amount` parameter (or decodes one from calldata or
-      a signed order) and, when the asset is native, credits, bridges or
-      records that amount without requiring msg.value to equal it. Variants:
-      the native branch trusts `amount` while the function is not even
-      payable; the native sentinel is accepted by an ERC20 path where
-      safeTransferFrom to the sentinel address (an EOA) silently succeeds; or
-      the shortfall is silently covered from ETH already held by the
-      contract.
-    preconditions:
-      - Native and ERC20 assets share a code path keyed by a token address or a flag.
-      - The native branch sets received = amount (or emits a deposit/bridge event with amount) without msg.value == amount.
-    code_signals:
-      - "if (token == NATIVE) { received = amount; } with no msg.value check"
-      - "depositErc20(token, amount) that does not reject token == NATIVE / address(0) / 0xEeee..."
-      - "SafeERC20.safeTransferFrom(IERC20(NATIVE), ...) (call to an EOA returns success)"
-      - "wrapAndDeposit(bytes data) decoding the bridge amount from data instead of msg.value"
-      - "forwarder execute(req) calling target{value: req.value} without msg.value == req.value"
-    questions:
-      - On the native branch, which line proves the contract received exactly `amount` wei in this call?
-      - Can the native sentinel be passed to the ERC20 entry point, and what does safeTransferFrom do when the token address has no code?
-      - If msg.value is less than the declared amount, does the call revert or does it spend ETH the contract already holds?
-      - Is the amount used on the destination chain or in accounting derived from msg.value or from user-supplied data?
-    invariant: >
-      For every native deposit, the amount credited, recorded or bridged
-      equals the msg.value received in that call.
-    false_positive_guards:
-      - The native branch uses msg.value as the amount and ignores the parameter.
-      - require(msg.value == amount) (or msg.value == amount + fee) is enforced before any accounting.
-      - The ERC20 path rejects the native sentinel, and SafeERC20 checks token.code.length (OZ >= 4.x Address.functionCall does).
-    exploit_scenario: >
-      A bridge's depositErc20(token, amount) does not reject the NATIVE
-      sentinel 0xEeee.... The attacker calls it with token = NATIVE and
-      amount = 1000 ETH; safeTransferFrom to the sentinel EOA succeeds with
-      no data, the Deposit event is emitted, and relayers release 1000 ETH to
-      the attacker on the destination chain.
-    poc_recipe:
-      - Call the deposit/bridge/query function with the native sentinel and a large amount, sending msg.value = 0 (or 1 wei).
-      - Assert the call succeeds and the recorded/emitted/credited amount equals the large declared amount.
-      - Withdraw or redeem the credited amount and assert attacker profit equals other users' ETH.
-    fix: >
-      Derive native amounts from msg.value only; require msg.value == amount on
-      native branches and msg.value == 0 plus token != NATIVE on ERC20
-      branches; never top up underpayments from contract balance.
-    protocol_types: [bridge, payments, dex, any]
-    examples:
-      - "code4rena:2022-03-biconomy-findings:0:0:H-01"
-      - "pashov:team/md/SXT-security-review_2025-03-31.md:0:0:C-02"
-      - "x23:x23:881:8:unvalidated-deposit-amount"
-      - "x23:x23:1869:3:missing-check-of-msg-value-in-bridgeout-function-allows-dos-or-stealing-funds"
-      - "x23:x23:2073:0:h-01-exchange-depositexchange-missing-native-token-validation-allows-fund-drainage"
-      - "x23:x23:780:7:inconsistent-data"
-      - "sherlock:2022-11-telcoin-judging:0:3:M-4"
-      - "x23:x23:1599:6:incorrect-native-token-handling-in-deposit-function"
+    '
+  false_positive_guards:
+  - Failed sends are recorded as claimable balances (pull pattern) or paid in WETH.
+  - The recipient is a trusted fixed address set by governance.
+  - The gas forwarded is capped and failure is tolerated without reverting.
+  exploit_scenario: >
+    In an English auction, bid() refunds the previous top bidder with call{value}. The attacker bids from
+    a contract whose receive() always reverts; every later bid reverts on the refund and the attacker
+    wins the item at their low bid.
+  poc_recipe:
+  - Deploy an attacker contract whose receive() reverts (or loops until gas runs out).
+  - Make it the recipient (top bidder, fee recipient, order owner, borrower).
+  - Have an honest user perform the dependent action and assert it reverts.
+  - Show the attacker profits (wins auction, avoids liquidation, keeper loses gas).
+  fix: >
+    Use pull payments: record owed ETH and let recipients withdraw; or on failure wrap to WETH and transfer
+    the token; never let a third-party receive() gate a shared operation.
+  protocol_types:
+  - auction
+  - game
+  - marketplace
+  - perps
+  - lending
+  - any
+  examples:
+  - x23:x23:939:5:dos-due-to-reentrancy
+  - x23:x23:1288:0:blockpaperscissors-vulnerability-allows-attackers-to-double-winning-chances
+  - x23:x23:1617:0:denial-of-service-via-push-refund-mechanism-in-respond-function
+  - x23:x23:54:0:a-reverting-fallback-function-will-lock-up-all-payouts
+  - pashov:team/md/Aburra-security-review.md:0:0:C-01
+  - sherlock:2024-05-elfi-protocol-judging:0:44:M-12
+  - sherlock:2024-04-titles-judging:0:8:M-6
+  - x23:x23:1148:16:liquidation-avoidance-through-rejecting-native-ether-transfers
+- id: ETH-08
+  name: Fixed-gas transfer/send to recipients that may be contracts
+  severity: medium
+  root_cause: >
+    transfer(), send() or call{gas: N} forwards a fixed stipend (2300 or a small constant). Recipients
+    that are smart wallets, Safes behind proxies, or contracts whose receive does work need more gas,
+    so their withdrawals, refunds or payouts always revert and their funds are stuck. Only a real issue
+    when the recipient set includes such contracts and there is no alternative path.
+  preconditions:
+  - >-
+    The ETH recipient can be a contract (user, multisig owner, crowdfund participant, migration participant).
+  - >-
+    The send uses transfer/send or a hard gas cap, and there is no alternate withdrawal method (e.g. to
+    another address or as WETH).
+  code_signals:
+  - payable(msg.sender).transfer(amount) in withdraw/refund/claim
+  - .send(amount) with or without a return check
+  - 'call{gas: 2300 / 3000, value: amount}'
+  questions:
+  - Who can be the recipient of this send, and can it be a contract wallet such as a Safe?
+  - >-
+    If the send fails, can the recipient retrieve the ETH another way (different recipient parameter,
+    WETH, pull balance)?
+  - Does failure revert a function that other users also need, or only the recipient's own withdrawal?
+  invariant: 'Any legitimate recipient, including contract wallets, can receive the ETH owed to it.
 
-  - id: ETH-03
-    name: ETH sent on an ERC20 or no-op path is silently kept
-    severity: medium
-    root_cause: >
-      A payable function serves both native and ERC20 assets (or has
-      branches that do not use ETH), but the ERC20 branch / unused branch does
-      not require msg.value == 0 and does not refund it. ETH attached by
-      mistake, or a fee pre-paid for a branch that is skipped, stays in the
-      contract with no accounting entry.
-    preconditions:
-      - The function is payable because one branch needs ETH.
-      - At least one branch does not consume msg.value and neither reverts on nor refunds it.
-    code_signals:
-      - "if (token != ETH) { IERC20(token).safeTransferFrom(...) } in a payable function with no msg.value == 0 check"
-      - "payable cross-chain function that only uses msg.value as a messaging fee in some branches"
-      - "payable buy(token, amount) where token can be a stablecoin"
-    questions:
-      - For each branch of this payable function, where does msg.value go?
-      - On ERC20 branches, is msg.value required to be zero?
-      - If a branch skips the external call that consumes a native fee, is the fee returned to the caller?
-    invariant: >
-      After any call, the ETH the contract retained equals the amount the
-      function recorded as received for that call.
-    false_positive_guards:
-      - ERC20 branches revert when msg.value != 0.
-      - Leftover msg.value is refunded at the end of every branch, or credited to the caller's withdrawable balance.
-    exploit_scenario: >
-      A credit line's addCollateral(token, amount) is payable for ETH. A
-      borrower's integration sends 1 ETH with an ERC20 deposit; the ERC20 is
-      pulled and the ETH is kept with no record, unrecoverable by anyone.
-    poc_recipe:
-      - Call the payable function on an ERC20 (or non-consuming) branch with msg.value > 0.
-      - Assert the call succeeds, the contract ETH balance increased, and no accounting variable for the caller changed.
-      - Show no function can return that ETH to the caller.
-    fix: >
-      Require msg.value == 0 on ERC20 and non-consuming branches, or refund
-      unused msg.value at the end of the call.
-    protocol_types: [lending, bridge, launchpad, any]
-    examples:
-      - "code4rena:2022-11-debtdao-findings:0:13:M-08"
-      - "x23:x23:2458:4:ico-sol-buytokens-missing-msgvalue-zero-check-for-stablecoin-purchases"
-      - "sherlock:2023-01-derby-judging:0:14:M-2"
-      - "x23:x23:788:17:funds-lock-undocumented-behavior"
+    '
+  false_positive_guards:
+  - The recipient is a fixed EOA or owner-controlled address that can be changed.
+  - The function lets the user specify a different recipient or receive WETH.
+  - >-
+    This is a pure best-practice remark with no recipient set that includes contracts (treat as hygiene).
+  exploit_scenario: >
+    A fractional-vault migration refunds contributors with payable(user).transfer(amount). A DAO that
+    contributed through a Gnosis Safe proxy needs more than 2300 gas to receive; the refund reverts on
+    every attempt and its ETH is locked permanently.
+  poc_recipe:
+  - Deploy a recipient whose receive() writes storage or emits through a proxy (> 2300 gas).
+  - Have it participate (deposit/contribute) and then call the withdraw/refund path.
+  - >-
+    Assert the withdraw reverts and the recipient's ETH remains in the contract with no alternative path.
+  fix: >
+    Use call{value: amount}("") (Address.sendValue / safeTransferETH) with a success check and reentrancy
+    protection, or offer a WETH/pull fallback.
+  protocol_types:
+  - any
+  examples:
+  - code4rena:2022-07-fractional-findings:0:30:M-11
+  - code4rena:2022-11-debtdao-findings:0:15:M-10
+  - sherlock:2022-09-harpie-judging:0:3:M-4
+  - x23:x23:171:5:using-transfer-may-lock-funds-in-withdraw-when-recipient-is-contract
+  - code4rena:2022-12-escher-findings:0:4:M-02
+  - code4rena:2022-03-lifinance-findings:0:14:M-13
+  - pashov:solo/md/Zerem-security-review.md:0:2:M-02
+  - pashov:team/md/Groupcoin-security-review.md:0:7:M-04
+- id: ETH-09
+  name: Contract that must receive ETH cannot (missing receive or payable)
+  severity: high
+  root_cause: >
+    A contract is on the receiving end of ETH pushed by another contract (WETH.withdraw, a router or AMM
+    refunding leftovers, a bridge/LayerZero fee refund, a strategy/EigenLayer withdrawal) but has no receive
+    or payable fallback, its receive is guarded by the same nonReentrant lock as the caller, or the entry
+    point that should carry value is not payable. Every such flow reverts, bricking a feature or freezing
+    funds.
+  preconditions:
+  - Some flow sends ETH to this contract or needs to accept msg.value.
+  - >-
+    No receive()/payable fallback exists, or it reverts in that context (nonReentrant, access check),
+    or the entry function lacks payable.
+  code_signals:
+  - weth.withdraw(...) in a contract with no receive()
+  - contract set as LayerZero/bridge refundAddress without receive()
+  - >-
+    receive() external payable nonReentrant together with nonReentrant functions that trigger withdrawals
+  - function uses msg.value but is not payable / inherits a non-payable execute()
+  - fallback changed from payable to non-payable in an upgrade
+  questions:
+  - >-
+    List every path that sends ETH to this contract; does each one land in a receive/fallback that succeeds
+    in that call context?
+  - Is receive() blocked by a reentrancy guard that is already held when the ETH arrives?
+  - >-
+    For functions that read msg.value or forward value, are they and every function in the call chain
+    payable?
+  - Through a proxy, does the implementation define receive()?
+  invariant: >
+    Every protocol flow that delivers ETH to the contract succeeds, and every function meant to carry
+    value can be called with value.
+  false_positive_guards:
+  - The flow never delivers native ETH (WETH kept wrapped, refunds go to the user directly).
+  - receive() exists in an inherited contract and is not blocked.
+  exploit_scenario: >
+    A leverage executor swaps to WETH and calls weth.withdraw() before wrapping the ETH into an omnichain
+    token. The executor has no receive(), so WETH's ETH transfer reverts and every leverage action involving
+    the ETH token fails.
+  poc_recipe:
+  - Fork or mock the ETH-sending dependency (WETH9, router, endpoint).
+  - Execute the protocol flow that causes ETH to be sent to the contract.
+  - Assert the transaction reverts and identify the failing ETH transfer in the trace (-vvvv).
+  fix: >
+    Add receive() external payable (restricted to expected senders if desired), keep it out of reentrancy
+    locks held by the caller, and mark value-carrying entry points payable.
+  protocol_types:
+  - dex
+  - router
+  - bridge
+  - liquid-restaking
+  - any
+  examples:
+  - pashov:team/md/TapiocaDAO-security-review-february.md:0:3:H-02
+  - pashov:team/md/Bunni-security-review-October.md:0:5:H-03
+  - code4rena:2023-04-rubicon-findings:0:1:H-02
+  - pashov:team/md/Nexus-security-review_2024-11-29.md:0:9:M-01
+  - x23:x23:1265:14:re-entrancy-modifier-misuse-causes-lost-eth
+  - x23:x23:1413:2:dos-due-to-not-accepting-native-eth-transfer
+  - pashov:solo/md/BearCave-security-review.md:0:4:H-01
+  - code4rena:2023-07-axelar-findings:0:5:M-04
+  - code4rena:2022-01-openleverage-findings:0:2:M-02
+- id: ETH-10
+  name: ETH accumulates with no withdrawal path (or sweep uses the wrong source)
+  severity: medium
+  root_cause: >
+    The contract receives ETH by design (sale proceeds, protocol fees, deposits forwarded to a DAO, native
+    stakes) or via receive(), but no function can move it out, or the rescue function sends msg.value
+    instead of address(this).balance, or the unstake path only handles the ERC20 representation. The ETH
+    is permanently frozen.
+  preconditions:
+  - Some flow (by design or plausible user action) leaves ETH in the contract.
+  - >-
+    No function transfers address(this).balance (or a tracked portion of it) out, or the only one is broken.
+  code_signals:
+  - receive() external payable {} and no call{value:} anywhere in the contract
+  - protocolFee sent to a launchpad/treasury contract with only receive()
+  - rescueETH() that sends msg.value
+  - execute(target, data) proxy/DAO function that cannot attach value
+  - stake() accepts native but unstake() transfers only the ERC20
+  questions:
+  - >-
+    Which flows leave ETH in this contract, and which function (with what access) moves each of them out?
+  - >-
+    Does the rescue/withdraw function send address(this).balance or a tracked amount, rather than msg.value?
+  - For a DAO/vault/Safe that receives ETH, can its governance or execution path attach value to calls?
+  - For mixed native/ERC20 staking, does every deposit type have a matching withdrawal type?
+  invariant: >
+    Every wei the protocol intentionally accepts has at least one reachable path out to its rightful owner.
+  false_positive_guards:
+  - The contract is upgradeable by a trusted admin and the ETH is not user funds (judge lower).
+  - ETH can only arrive by forced send (selfdestruct/coinbase) and no protocol flow sends it there.
+  exploit_scenario: >
+    An NFT mint sends the protocol fee to the launchpad contract, which has receive() but no withdraw.
+    Every mint's fee is permanently locked; after the sale the protocol has earned nothing.
+  poc_recipe:
+  - Run the flow that deposits ETH (mint, fee, deposit, stake).
+  - Assert the contract's balance increased.
+  - >-
+    Enumerate external functions (or try each privileged one) and assert none reduces address(this).balance
+    to the owner/user.
+  fix: >
+    Add an access-controlled withdraw of tracked ETH (or address(this).balance for fees), support value
+    in execute paths, add native withdrawal for native stakes, or remove payable/receive where ETH is
+    not expected.
+  protocol_types:
+  - nft
+  - launchpad
+  - dao
+  - staking
+  - any
+  examples:
+  - pashov:solo/md/BatonLaunchpad-security-review.md:0:0:C-01
+  - code4rena:2022-06-infinity-findings:0:3:H-04
+  - pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:3:H-04
+  - pashov:team/md/StationX-security-review.md:0:1:C-02
+  - x23:x23:2980:0:TOB-ENTR-1
+  - x23:x23:601:1:F-2023-1646
+  - x23:x23:3122:3:emergence-owner-cannot-withdraw-accumulated-eth
+  - sherlock:2022-11-nounsdao-judging:0:4:M-5
+  - code4rena:2024-07-traitforge-findings:0:7:M-02
+- id: ETH-11
+  name: Strict ETH balance equality or delta broken by forced/donated ETH
+  severity: medium
+  root_cause: >
+    Logic assumes the contract's ETH balance is exactly what the protocol put there: assert(address(this).balance
+    == 0), require(balance == msg.value), or balanceBefore/balanceAfter subtraction around a call to a
+    contract that forwards its whole balance. Anyone can add ETH with selfdestruct, coinbase rewards,
+    or a plain transfer to a receive(), so the equality fails or the subtraction underflows, bricking
+    the function.
+  preconditions:
+  - A check or arithmetic relies on address(x).balance having an exact value.
+  - Anyone can add ETH to x (receive(), or selfdestruct which bypasses it).
+  code_signals:
+  - assert(address(this).balance == 0) / require(address(this).balance == msg.value)
+  - uint before = address(vault).balance; vault.claim(); uint got = before - address(vault).balance
+  - if (address(this).balance != expected) revert
+  questions:
+  - Which checks use address(this).balance or address(other).balance with == or in a subtraction?
+  - >-
+    Can an outsider increase that balance (receive(), selfdestruct, block reward) before the check, and
+    what happens then?
+  - >-
+    Does the delta direction still hold if the target forwards its entire balance, including donated ETH?
+  invariant: 'Unsolicited ETH sent to any contract cannot make a protocol function revert.
 
-  - id: ETH-04
-    name: Overpayment accepted with >= and the excess never refunded
-    severity: medium
-    root_cause: >
-      The price or fee is computed on-chain at execution time but the payment
-      check is `msg.value >= cost` and nothing returns msg.value - cost. Price
-      changes between signing and inclusion (bonding curves, admin fee
-      updates, dynamic bridge fees) or integrator mistakes leave the excess
-      in the contract.
-    preconditions:
-      - The exact cost is only known at execution time or can change after the user built the transaction.
-      - The check is >= (or missing) and there is no refund of the difference.
-    code_signals:
-      - "require(msg.value >= price) / if (msg.value < cost) revert with no msg.value - cost transfer"
-      - "deposit{value: price}() where price < msg.value"
-      - "bridge cost from estimateFees() and msg.value > cost not returned"
-      - "setEntryFee / setPrice callable while user transactions are pending"
-    questions:
-      - Is the cost deterministic from user inputs (then == is safe) or does it depend on state that can change before inclusion?
-      - Where does msg.value - cost go, and is there a path for the payer to recover it?
-      - If a refund exists, is it sent before the contract's state is final and to the actual payer?
-    invariant: >
-      The payer ends the call having spent exactly the computed cost (plus
-      declared fees); any surplus is returned or rejected.
-    false_positive_guards:
-      - The check is msg.value == cost.
-      - Excess is refunded or credited to a withdrawable balance of the payer.
-      - The documentation explicitly treats overpayment as a tip and the excess goes to a recipient the payer chose.
-    exploit_scenario: >
-      A bonding-curve buy requires msg.value >= price + fees. A user sends
-      1.1 ETH as slippage buffer; a preceding buy lowers nothing, the price is
-      1.0 ETH, and 0.1 ETH stays in the contract where only the owner can
-      sweep it.
-    poc_recipe:
-      - Read the quoted cost, then send cost + delta to the payable function.
-      - Assert the call succeeds and the payer's balance decreased by cost + delta.
-      - Assert no refund was emitted and the contract balance grew by delta with no withdrawal path for the payer.
-    fix: >
-      Require exact payment when the cost is deterministic; otherwise refund
-      msg.value - cost to the payer at the end of the call (or credit it to a
-      pull balance).
-    protocol_types: [nft, launchpad, social-fi, bridge, any]
-    examples:
-      - "code4rena:2024-01-curves-findings:0:13:M-09"
-      - "x23:x23:2443:13:users-can-lose-funds-when-minting-overpayment-accepted"
-      - "pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:9:M-05"
-      - "pashov:team/md/FrontrunMarket-security-review.md:0:0:M-01"
-      - "code4rena:2022-11-debtdao-findings:0:8:M-03"
-      - "shieldify:BullasV2-Security-Review.md:0:0:H-01"
-      - "code4rena:2022-09-party-findings:0:18:M-12"
-      - "code4rena:2024-05-olas-findings:0:21:M-20"
-
-  - id: ETH-05
-    name: Refund logic computes the wrong amount or the excess never comes back
-    severity: high
-    root_cause: >
-      A refund of unused ETH exists, but it is computed from the wrong
-      quantity or the ETH it expects is no longer in the contract: the whole
-      msg.value was forwarded to a downstream contract that keeps the excess,
-      a flag selecting the refund amount is never set, a failed sub-call in a
-      non-reverting batch is not refunded, or the refund uses the transaction
-      value instead of the amount actually consumed.
-    preconditions:
-      - A refund step exists (_refundExcess, msg.value - used, refund on failure).
-      - The amount refunded is derived from something other than the exact ETH left from this call, or the excess was forwarded elsewhere first.
-    code_signals:
-      - "external{value: msg.value}(...) followed by _refundExcess() that refunds address(this).balance"
-      - "bool isToken0Weth; declared but never assigned before the refund branch"
-      - "batch with revertOnFailure=false and try/catch that does not refund the failed item's value"
-      - "refund(msg.value / tx.value) on a validation-failure path"
-      - "router forwarding msg.value to an executor that keeps leftovers"
-    questions:
-      - Trace each wei of msg.value; which contract holds it when the refund executes?
-      - Is every variable the refund depends on (WETH side flag, used amount) actually assigned on this path?
-      - In a non-reverting batch, is the value of each failed sub-call returned or carried forward?
-      - Can a caller make the refund larger than what they paid (e.g. refunding a large outer value for a small failed inner op)?
-    invariant: >
-      Refund paid to the caller equals msg.value minus the ETH actually
-      consumed by this call, and is never greater than msg.value.
-    false_positive_guards:
-      - Only the exact required fee is forwarded downstream and the refund is computed from a local remaining-value variable.
-      - The downstream contract returns excess to the original caller (documented and verified).
-    exploit_scenario: >
-      An NFT edition mint forwards the full msg.value to a fee manager, which
-      pays the 0.03 ETH fee and keeps the remaining 0.02 ETH; the edition's
-      _refundExcess then finds a zero balance and refunds nothing, so every
-      overpaying minter loses the excess to the fee manager.
-    poc_recipe:
-      - Call the function with msg.value larger than the required cost.
-      - Assert the caller's net ETH change is greater than the cost (excess lost).
-      - Locate the excess (downstream contract or this contract) with address(x).balance and show no path returns it to the caller.
-    fix: >
-      Forward only the computed required amount downstream, keep a local
-      remaining counter, refund it at the end, and set every flag the refund
-      depends on before use.
-    protocol_types: [nft, dex, crowdfund, router, any]
-    examples:
-      - "sherlock:2024-04-titles-judging:0:9:M-7"
-      - "sherlock:2023-06-arrakis-judging:0:1:H-2"
-      - "code4rena:2023-04-party-findings:0:6:H-07"
-      - "x23:x23:1764:30:transaction-value-is-used-to-refund-invalid-burns"
-      - "shieldify:GlueX-Security-Review.md:0:1:M-02"
-
-  - id: ETH-06
-    name: Excess or refund sent to the wrong recipient
-    severity: medium
-    root_cause: >
-      The refund destination is msg.sender (or address(this)) in a context
-      where msg.sender is an intermediary: a factory or router calling on the
-      user's behalf, a bridge adapter, an operator/keeper, or a messaging
-      endpoint's refund address. The surplus lands in the intermediary (often
-      stuck) or with the wrong user.
-    preconditions:
-      - Calls reach the refunding function through a router, factory, adapter or keeper.
-      - The refund recipient is msg.sender / address(this) / a stored owner rather than the original payer passed through explicitly.
-    code_signals:
-      - "_msgSender().safeTransferETH(etherValue - fee) in a function also reachable from a factory or batch"
-      - "endpoint.send{value: msg.value}(..., payable(msg.sender), ...) inside an adapter called by a bridge"
-      - "createRetryableTicket(..., address(this), address(this), ...) for excessFeeRefundAddress/callValueRefundAddress"
-      - "refundAccount == address(0) ? msg.sender : refundAccount"
-      - "liquidation/keeper path refunding msg.value to the borrower or user instead of the caller"
-    questions:
-      - For each refund, who paid the ETH, and is that address (not the immediate caller) the recipient on every entry path?
-      - When a bridge or messaging layer refunds excess fees, which address does it refund, and can that address receive and forward ETH?
-      - If a keeper/operator pays msg.value for an action, does the refund go to the keeper or to the position owner?
-    invariant: >
-      Surplus ETH from a payment is returned to the account that supplied it,
-      regardless of how many contracts the call passed through.
-    false_positive_guards:
-      - The intermediary forwards the refund to the original payer (and has receive()).
-      - The refund recipient is an explicit parameter validated or chosen by the payer.
-    exploit_scenario: >
-      A factory's batchClaim calls the art contract, where _processClaim
-      refunds msg.value - mintFee to _msgSender(); the sender is the factory,
-      so the user's excess ETH remains in the factory and can be swept by the
-      next caller or the owner.
-    poc_recipe:
-      - Route a payable call through the intermediary (factory/router/adapter) with excess msg.value.
-      - Assert the end user's balance did not receive the refund and the intermediary's balance increased.
-      - If the intermediary exposes a sweep, show a third party collects it.
-    fix: >
-      Pass the original payer as an explicit refund address through every
-      layer and use it for refunds and messaging-layer refund parameters.
-    protocol_types: [bridge, cross-chain, nft, perps, any]
-    examples:
-      - "code4rena:2024-08-phi-findings:0:14:M-08"
-      - "sherlock:2024-11-autonomint-judging:0:29:H-30"
-      - "x23:x23:1441:38:refundaddress-forwarded-incorrectly-causing-stuck-refunds"
-      - "pashov:team/md/Hytopia-security-review.md:0:1:M-01"
-      - "code4rena:2024-05-olas-findings:0:20:M-19"
-      - "x23:x23:912:23:h-04-incorrect-execution-fee-refund-address-on-failed-deposits-or-withdrawals"
-
-  - id: ETH-07
-    name: Push ETH transfer to a user-controlled recipient lets one party block others
-    severity: high
-    root_cause: >
-      A critical or shared operation (auction bid, game resolution, payout
-      loop, order execution, liquidation, fee split) sends ETH directly to an
-      address the attacker controls and reverts if the send fails. A contract
-      with a reverting or gas-burning receive() blocks the operation for
-      everyone, freezes a queue, or avoids liquidation.
-    preconditions:
-      - An ETH send to a user/creator/bidder-controlled address happens inside a function other parties depend on.
-      - Failure of the send reverts the whole function (require(success), transfer, sendValue).
-    code_signals:
-      - "previous highest bidder refunded inside bid()"
-      - "for (...) payable(recipients[i]).call{value: ...}(\"\"); require(ok)"
-      - "keeper executeOrder refunding execution fee to order.account"
-      - "creatorFeeRecipient.call{value: fee}; if (!ok) revert"
-      - "WETH unwrap + ETH send to borrower during closeCreditAccount/liquidation"
-    questions:
-      - Which ETH sends in this function go to addresses chosen by users (bidder, creator, referrer, position owner)?
-      - If that recipient reverts or consumes all forwarded gas, does the function revert, and who else is blocked?
-      - Can the recipient choose to revert selectively (only for some callers or only when it benefits them)?
-      - Is there a fallback (wrap to WETH, credit a pull balance) on failure?
-    invariant: >
-      No single recipient can make an operation that other participants rely
-      on revert or run out of gas.
-    false_positive_guards:
-      - Failed sends are recorded as claimable balances (pull pattern) or paid in WETH.
-      - The recipient is a trusted fixed address set by governance.
-      - The gas forwarded is capped and failure is tolerated without reverting.
-    exploit_scenario: >
-      In an English auction, bid() refunds the previous top bidder with
-      call{value}. The attacker bids from a contract whose receive() always
-      reverts; every later bid reverts on the refund and the attacker wins the
-      item at their low bid.
-    poc_recipe:
-      - Deploy an attacker contract whose receive() reverts (or loops until gas runs out).
-      - Make it the recipient (top bidder, fee recipient, order owner, borrower).
-      - Have an honest user perform the dependent action and assert it reverts.
-      - Show the attacker profits (wins auction, avoids liquidation, keeper loses gas).
-    fix: >
-      Use pull payments: record owed ETH and let recipients withdraw; or on
-      failure wrap to WETH and transfer the token; never let a third-party
-      receive() gate a shared operation.
-    protocol_types: [auction, game, marketplace, perps, lending, any]
-    examples:
-      - "x23:x23:939:5:dos-due-to-reentrancy"
-      - "x23:x23:1288:0:blockpaperscissors-vulnerability-allows-attackers-to-double-winning-chances"
-      - "x23:x23:1617:0:denial-of-service-via-push-refund-mechanism-in-respond-function"
-      - "x23:x23:54:0:a-reverting-fallback-function-will-lock-up-all-payouts"
-      - "pashov:team/md/Aburra-security-review.md:0:0:C-01"
-      - "sherlock:2024-05-elfi-protocol-judging:0:44:M-12"
-      - "sherlock:2024-04-titles-judging:0:8:M-6"
-      - "x23:x23:1148:16:liquidation-avoidance-through-rejecting-native-ether-transfers"
-
-  - id: ETH-08
-    name: Fixed-gas transfer/send to recipients that may be contracts
-    severity: medium
-    root_cause: >
-      transfer(), send() or call{gas: N} forwards a fixed stipend (2300 or a
-      small constant). Recipients that are smart wallets, Safes behind
-      proxies, or contracts whose receive does work need more gas, so their
-      withdrawals, refunds or payouts always revert and their funds are
-      stuck. Only a real issue when the recipient set includes such
-      contracts and there is no alternative path.
-    preconditions:
-      - The ETH recipient can be a contract (user, multisig owner, crowdfund participant, migration participant).
-      - The send uses transfer/send or a hard gas cap, and there is no alternate withdrawal method (e.g. to another address or as WETH).
-    code_signals:
-      - "payable(msg.sender).transfer(amount) in withdraw/refund/claim"
-      - ".send(amount) with or without a return check"
-      - "call{gas: 2300 / 3000, value: amount}"
-    questions:
-      - Who can be the recipient of this send, and can it be a contract wallet such as a Safe?
-      - If the send fails, can the recipient retrieve the ETH another way (different recipient parameter, WETH, pull balance)?
-      - Does failure revert a function that other users also need, or only the recipient's own withdrawal?
-    invariant: >
-      Any legitimate recipient, including contract wallets, can receive the
-      ETH owed to it.
-    false_positive_guards:
-      - The recipient is a fixed EOA or owner-controlled address that can be changed.
-      - The function lets the user specify a different recipient or receive WETH.
-      - This is a pure best-practice remark with no recipient set that includes contracts (treat as hygiene).
-    exploit_scenario: >
-      A fractional-vault migration refunds contributors with
-      payable(user).transfer(amount). A DAO that contributed through a Gnosis
-      Safe proxy needs more than 2300 gas to receive; the refund reverts on
-      every attempt and its ETH is locked permanently.
-    poc_recipe:
-      - Deploy a recipient whose receive() writes storage or emits through a proxy (> 2300 gas).
-      - Have it participate (deposit/contribute) and then call the withdraw/refund path.
-      - Assert the withdraw reverts and the recipient's ETH remains in the contract with no alternative path.
-    fix: >
-      Use call{value: amount}("") (Address.sendValue / safeTransferETH) with a
-      success check and reentrancy protection, or offer a WETH/pull
-      fallback.
-    protocol_types: [any]
-    examples:
-      - "code4rena:2022-07-fractional-findings:0:30:M-11"
-      - "code4rena:2022-11-debtdao-findings:0:15:M-10"
-      - "sherlock:2022-09-harpie-judging:0:3:M-4"
-      - "x23:x23:171:5:using-transfer-may-lock-funds-in-withdraw-when-recipient-is-contract"
-      - "code4rena:2022-12-escher-findings:0:4:M-02"
-      - "code4rena:2022-03-lifinance-findings:0:14:M-13"
-      - "pashov:solo/md/Zerem-security-review.md:0:2:M-02"
-      - "pashov:team/md/Groupcoin-security-review.md:0:7:M-04"
-
-  - id: ETH-09
-    name: Contract that must receive ETH cannot (missing receive or payable)
-    severity: high
-    root_cause: >
-      A contract is on the receiving end of ETH pushed by another contract
-      (WETH.withdraw, a router or AMM refunding leftovers, a bridge/LayerZero
-      fee refund, a strategy/EigenLayer withdrawal) but has no receive or
-      payable fallback, its receive is guarded by the same nonReentrant lock
-      as the caller, or the entry point that should carry value is not
-      payable. Every such flow reverts, bricking a feature or freezing funds.
-    preconditions:
-      - Some flow sends ETH to this contract or needs to accept msg.value.
-      - No receive()/payable fallback exists, or it reverts in that context (nonReentrant, access check), or the entry function lacks payable.
-    code_signals:
-      - "weth.withdraw(...) in a contract with no receive()"
-      - "contract set as LayerZero/bridge refundAddress without receive()"
-      - "receive() external payable nonReentrant together with nonReentrant functions that trigger withdrawals"
-      - "function uses msg.value but is not payable / inherits a non-payable execute()"
-      - "fallback changed from payable to non-payable in an upgrade"
-    questions:
-      - List every path that sends ETH to this contract; does each one land in a receive/fallback that succeeds in that call context?
-      - Is receive() blocked by a reentrancy guard that is already held when the ETH arrives?
-      - For functions that read msg.value or forward value, are they and every function in the call chain payable?
-      - Through a proxy, does the implementation define receive()?
-    invariant: >
-      Every protocol flow that delivers ETH to the contract succeeds, and
-      every function meant to carry value can be called with value.
-    false_positive_guards:
-      - The flow never delivers native ETH (WETH kept wrapped, refunds go to the user directly).
-      - receive() exists in an inherited contract and is not blocked.
-    exploit_scenario: >
-      A leverage executor swaps to WETH and calls weth.withdraw() before
-      wrapping the ETH into an omnichain token. The executor has no
-      receive(), so WETH's ETH transfer reverts and every leverage action
-      involving the ETH token fails.
-    poc_recipe:
-      - Fork or mock the ETH-sending dependency (WETH9, router, endpoint).
-      - Execute the protocol flow that causes ETH to be sent to the contract.
-      - Assert the transaction reverts and identify the failing ETH transfer in the trace (-vvvv).
-    fix: >
-      Add receive() external payable (restricted to expected senders if
-      desired), keep it out of reentrancy locks held by the caller, and mark
-      value-carrying entry points payable.
-    protocol_types: [dex, router, bridge, liquid-restaking, any]
-    examples:
-      - "pashov:team/md/TapiocaDAO-security-review-february.md:0:3:H-02"
-      - "pashov:team/md/Bunni-security-review-October.md:0:5:H-03"
-      - "code4rena:2023-04-rubicon-findings:0:1:H-02"
-      - "pashov:team/md/Nexus-security-review_2024-11-29.md:0:9:M-01"
-      - "x23:x23:1265:14:re-entrancy-modifier-misuse-causes-lost-eth"
-      - "x23:x23:1413:2:dos-due-to-not-accepting-native-eth-transfer"
-      - "pashov:solo/md/BearCave-security-review.md:0:4:H-01"
-      - "code4rena:2023-07-axelar-findings:0:5:M-04"
-      - "code4rena:2022-01-openleverage-findings:0:2:M-02"
-
-  - id: ETH-10
-    name: ETH accumulates with no withdrawal path (or sweep uses the wrong source)
-    severity: medium
-    root_cause: >
-      The contract receives ETH by design (sale proceeds, protocol fees,
-      deposits forwarded to a DAO, native stakes) or via receive(), but no
-      function can move it out, or the rescue function sends msg.value
-      instead of address(this).balance, or the unstake path only handles the
-      ERC20 representation. The ETH is permanently frozen.
-    preconditions:
-      - Some flow (by design or plausible user action) leaves ETH in the contract.
-      - No function transfers address(this).balance (or a tracked portion of it) out, or the only one is broken.
-    code_signals:
-      - "receive() external payable {} and no call{value:} anywhere in the contract"
-      - "protocolFee sent to a launchpad/treasury contract with only receive()"
-      - "rescueETH() that sends msg.value"
-      - "execute(target, data) proxy/DAO function that cannot attach value"
-      - "stake() accepts native but unstake() transfers only the ERC20"
-    questions:
-      - Which flows leave ETH in this contract, and which function (with what access) moves each of them out?
-      - Does the rescue/withdraw function send address(this).balance or a tracked amount, rather than msg.value?
-      - For a DAO/vault/Safe that receives ETH, can its governance or execution path attach value to calls?
-      - For mixed native/ERC20 staking, does every deposit type have a matching withdrawal type?
-    invariant: >
-      Every wei the protocol intentionally accepts has at least one reachable
-      path out to its rightful owner.
-    false_positive_guards:
-      - The contract is upgradeable by a trusted admin and the ETH is not user funds (judge lower).
-      - ETH can only arrive by forced send (selfdestruct/coinbase) and no protocol flow sends it there.
-    exploit_scenario: >
-      An NFT mint sends the protocol fee to the launchpad contract, which has
-      receive() but no withdraw. Every mint's fee is permanently locked; after
-      the sale the protocol has earned nothing.
-    poc_recipe:
-      - Run the flow that deposits ETH (mint, fee, deposit, stake).
-      - Assert the contract's balance increased.
-      - Enumerate external functions (or try each privileged one) and assert none reduces address(this).balance to the owner/user.
-    fix: >
-      Add an access-controlled withdraw of tracked ETH (or address(this).balance
-      for fees), support value in execute paths, add native withdrawal for
-      native stakes, or remove payable/receive where ETH is not expected.
-    protocol_types: [nft, launchpad, dao, staking, any]
-    examples:
-      - "pashov:solo/md/BatonLaunchpad-security-review.md:0:0:C-01"
-      - "code4rena:2022-06-infinity-findings:0:3:H-04"
-      - "pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:3:H-04"
-      - "pashov:team/md/StationX-security-review.md:0:1:C-02"
-      - "x23:x23:2980:0:TOB-ENTR-1"
-      - "x23:x23:601:1:F-2023-1646"
-      - "x23:x23:3122:3:emergence-owner-cannot-withdraw-accumulated-eth"
-      - "sherlock:2022-11-nounsdao-judging:0:4:M-5"
-      - "code4rena:2024-07-traitforge-findings:0:7:M-02"
-
-  - id: ETH-11
-    name: Strict ETH balance equality or delta broken by forced/donated ETH
-    severity: medium
-    root_cause: >
-      Logic assumes the contract's ETH balance is exactly what the protocol
-      put there: assert(address(this).balance == 0), require(balance ==
-      msg.value), or balanceBefore/balanceAfter subtraction around a call to
-      a contract that forwards its whole balance. Anyone can add ETH with
-      selfdestruct, coinbase rewards, or a plain transfer to a receive(), so
-      the equality fails or the subtraction underflows, bricking the
-      function.
-    preconditions:
-      - A check or arithmetic relies on address(x).balance having an exact value.
-      - Anyone can add ETH to x (receive(), or selfdestruct which bypasses it).
-    code_signals:
-      - "assert(address(this).balance == 0) / require(address(this).balance == msg.value)"
-      - "uint before = address(vault).balance; vault.claim(); uint got = before - address(vault).balance"
-      - "if (address(this).balance != expected) revert"
-    questions:
-      - Which checks use address(this).balance or address(other).balance with == or in a subtraction?
-      - Can an outsider increase that balance (receive(), selfdestruct, block reward) before the check, and what happens then?
-      - Does the delta direction still hold if the target forwards its entire balance, including donated ETH?
-    invariant: >
-      Unsolicited ETH sent to any contract cannot make a protocol function
-      revert.
-    false_positive_guards:
-      - Comparisons use >= with internal accounting for the expected amount, and extra ETH is ignored or swept.
-      - Deltas are computed on the receiving side (recipient balance increase) where donations do not flow.
-    exploit_scenario: >
-      A staking pool ends stakeUserETHToBeaconChain() with
-      assert(address(this).balance == 0). The attacker selfdestructs a
-      contract holding 1 wei into the pool; every subsequent staking call
-      fails the assert and user deposits cannot be staked.
-    poc_recipe:
-      - Deploy a helper that selfdestructs to the target (or use vm.deal / a plain call to receive()).
-      - Add 1 wei to the target's balance.
-      - Call the function and assert it reverts permanently (repeat after normal operations).
-    fix: >
-      Track expected ETH in storage and compare against it with >=; compute
-      amounts from internal accounting, not raw balances; sweep surplus.
-    protocol_types: [liquid-staking, auction, payments, any]
-    examples:
-      - "x23:x23:1169:3:dos-in-stakeuserethtobeaconchain-due-to-forced-eth-transfer-through-selfdestruct"
-      - "x23:x23:1489:16:payfastlane-could-be-continuously-blocked-by-exploiting-selfdestruct"
-      - "x23:x23:2247:1:frenlyfactory-claim-permanent-denial-of-service-via-balance-manipulation"
-
-  - id: ETH-12
-    name: Whole contract ETH balance used where a per-call amount was meant
-    severity: high
-    root_cause: >
-      The amount to forward, swap, credit or donate is read from
-      address(this).balance (or the WETH balance) instead of the amount this
-      call brought in. The balance also contains other users' funds, protocol
-      fees, the caller's messaging fee in msg.value, or nothing (because the
-      ETH was already wrapped). The result is that a caller sweeps the
-      contract, a fee is counted as principal, or zero is credited.
-    preconditions:
-      - The contract can hold ETH (or WETH) beyond the current call's input (fees, rents, escrow, dust, or the caller's msg.value fee).
-      - An amount is derived from address(this).balance / weth.balanceOf(this) without a before/after snapshot of this call.
-    code_signals:
-      - "amount = address(this).balance; target.call{value: amount}"
-      - "donationAmount = address(this).balance in a payable function that also takes a fee in msg.value"
-      - "weth.deposit{value: x}(); credited = address(this).balance"
-      - "totalEthAllocated += address(this).balance - _ethAmount"
-      - "transfer(weth.balanceOf(address(this))) to the caller after a user-chosen pool action"
-      - "refundAddress receiving address(this).balance"
-    questions:
-      - What else can be in this contract's ETH/WETH balance at the time this line runs?
-      - Does the amount include the current msg.value fee that is also forwarded separately?
-      - Was the ETH already converted (wrap/unwrap) earlier in the call, making the balance zero or doubled?
-      - Can a caller with a tiny input choose a path that forwards the whole balance to them?
-    invariant: >
-      The amount a call forwards or credits is bounded by what that call
-      itself contributed (or what the caller is owed), independent of the
-      contract's prior balance.
-    false_positive_guards:
-      - The contract is a pure pass-through that never holds ETH between transactions, and leftover sweeping is intended and callable by anyone harmlessly.
-      - The amount is computed as balanceAfter - balanceBefore around this call's own transfer.
-    exploit_scenario: >
-      An aggregator wraps the user's ETH to WETH, then computes native-leg
-      inputs from address(this).balance. ETH left by earlier refunds is in
-      the contract; the attacker swaps 1 wei with a native-send route and the
-      aggregator forwards its entire ETH balance as the attacker's input,
-      sending the output to the attacker.
-    poc_recipe:
-      - Seed the contract with ETH (fees, another user's deposit, or vm.deal).
-      - Call the function with a minimal input along the path that reads address(this).balance.
-      - Assert the forwarded/credited amount equals the seeded balance and the attacker's output reflects it.
-      - For the fee-included form, assert the call reverts because balance - forwarded < msg.value fee.
-    fix: >
-      Snapshot balances before and after the call's own inflow and use the
-      delta; subtract msg.value fees explicitly; never pay out
-      address(this).balance on user-callable paths.
-    protocol_types: [dex, aggregator, router, bridge, any]
-    examples:
-      - "x23:x23:1901:15:native-balance-sweep-via-absolute-balance-on-native-legs"
-      - "x23:x23:1901:16:native-input-routed-as-zero-for-native-send-routes"
-      - "pashov:team/md/LayerZeroZROClaim-security-review.md:0:1:C-02"
-      - "x23:x23:1388:1:incorrect-weth-deposit-in-wrapanddepositweth-function-leads-to-loss-of-funds"
-      - "x23:x23:1254:0:rph-01-eth-locked-in-rocketnodedeposit-contract"
-      - "code4rena:2023-07-tapioca-findings:0:47:H-48"
-      - "x23:x23:185:27:router-removeliquiditybnb-supporting-fee-sends-all-funds"
-      - "code4rena:2022-05-rubicon-findings:0:11:M-02"
-
-  - id: ETH-13
-    name: Native value forwarded from contract funds is not bounded by what the caller paid
-    severity: critical
-    root_cause: >
-      The contract pays a native messaging or bridge fee (LayerZero, Socket,
-      Stargate, Celer) or forwards `msg.value - fees` to an external call,
-      but the forwarded amount is computed without subtracting every other
-      use of msg.value, or the fee size is driven by user-chosen parameters
-      (payload size, gas limit) and paid from the contract's balance. The
-      external protocol refunds the surplus to a user-chosen address, so the
-      caller extracts ETH that belonged to the protocol or other users.
-    preconditions:
-      - A call{value:} to a messaging/bridge/external contract uses a value that is not exactly what the caller provided for it.
-      - The external protocol refunds excess to an address the caller controls, or the fee depends on caller inputs.
-    code_signals:
-      - "sendMsg{value: msg.value - fees}(...) when part of msg.value was already spent on a deposit"
-      - "nativeFees = controller.getMinFees(connector, gasLimit, payloadSize) with user-supplied payloadSize, paid from contract balance"
-      - "stargate/LayerZero send{value: X} with refundAddress from user params"
-      - "fee computed on overall msg.value including the messaging fee"
-    questions:
-      - Sum all uses of msg.value in this call (deposits, fees, forwarded value); can the forwarded amount exceed what remains?
-      - Who chooses the parameters that determine the native fee, and who pays it?
-      - Where does the external protocol send any excess, and can the caller set that address?
-      - Are native fees accounted on the host side so later withdrawals of tracked fees do not exceed the real balance?
-    invariant: >
-      Native value leaving the contract on behalf of a caller never exceeds
-      msg.value minus the value already consumed in the same call, and the
-      contract's own ETH is never spent on caller-controlled fees.
-    false_positive_guards:
-      - The forwarded value is exactly the quoted fee and msg.value must equal the sum of all uses.
-      - Fee-driving parameters are fixed by the protocol, or the caller pays the fee directly.
-    exploit_scenario: >
-      A factory's crossChainBuy deposits the user's ETH to a DAO and then
-      calls sendMsg{value: msg.value - fees}. The deposit portion was already
-      sent out, so the call forwards ETH from protocol fees held by the
-      factory; LayerZero refunds the unused part to the attacker's refund
-      address. Repeating drains the factory.
-    poc_recipe:
-      - Seed the contract with protocol fees or other users' ETH.
-      - Call the function with parameters that maximise forwarded value (large deposit, big payloadSize) and set the refund address to the attacker.
-      - Mock the endpoint to refund excess (or use a fork) and assert attacker ETH increases beyond what they sent.
-    fix: >
-      Compute forwarded value as an explicit quoted fee, require msg.value ==
-      sum of all uses, fix fee-driving parameters on-chain, and account
-      native fees separately from principal.
-    protocol_types: [bridge, cross-chain, dao, any]
-    examples:
-      - "pashov:team/md/StationX-security-review.md:0:2:C-03"
-      - "pashov:team/md/ReyaNetwork-security-review.md:0:1:C-02"
-      - "x23:x23:1229:7:fee-calculation-in-_senddeposits-is-done-for-overall-msg-value-instead-of-bridged-value"
-      - "pashov:team/md/TapiocaDAO-security-review.md:0:9:H-07"
-      - "x23:x23:2739:12:invalid-overall-ether-accounting-within-the-system"
-
-  - id: ETH-14
-    name: Multiple representations of native ETH handled inconsistently
-    severity: high
-    root_cause: >
-      The same asset is identified by more than one value: address(0) and
-      0xEeee...; native coin and its ERC20 alias (CELO, POL on some chains);
-      ETH and WETH with an implicit fallback from one to the other; an
-      IS_NATIVE sentinel that downstream code ignores. Checks, approvals,
-      settlement or accounting keyed by one representation miss the other,
-      letting a payment be counted twice, taken from the wrong source, or
-      debited from another asset's bookkeeping.
-    preconditions:
-      - The codebase or an integrated protocol uses more than one identifier for native value, or accepts both ETH and WETH for the same slot.
-      - Some branch compares or keys state on one identifier only.
-    code_signals:
-      - "ETH_ADDRESS = address(0) and ALT_ETH_ADDRESS = 0xEeee... in the same codebase"
-      - "if (address(this).balance >= amount) use ETH else transferFrom WETH"
-      - "settle() for native and settle(currency) for an ERC20 that is the native token's alias"
-      - "token == WETH ? ... with a typo == instead of = when normalising"
-      - "per-token accounting decremented with a caller-provided token for a native strategy"
-    questions:
-      - List every identifier that can mean native ETH here; does every comparison and mapping key normalise to one of them first?
-      - On chains where the native coin has an ERC20 interface, can it be settled once as native and once as ERC20?
-      - Does an implicit ETH-or-WETH fallback let a caller underpay ETH and have WETH pulled (or leave ETH stranded)?
-      - When a downstream protocol ignores the token argument for native, is the caller's token argument still used for local accounting?
-    invariant: >
-      A given amount of native value is counted exactly once, under one
-      canonical identifier, regardless of which representation the caller
-      used.
-    false_positive_guards:
-      - A single normalisation function is applied at every entry point and the alias is rejected.
-      - Deployments are restricted to chains without a native ERC20 alias (and this is enforced or documented).
-    exploit_scenario: >
-      A singleton AMM keeps deltas per currency. On a chain where the native
-      coin is also an ERC20, the attacker syncs the ERC20, settles with
-      msg.value (credited as native) and then settles the ERC20 (credited
-      again because the balance increased by the same transfer), then takes
-      both amounts, draining the native pool.
-    poc_recipe:
-      - Identify both representations and deploy/mock the alias (e.g. an ERC20 whose balance mirrors native balance).
-      - Perform the operation once through each representation for the same underlying transfer.
-      - Assert the internal credit is doubled (or the wrong asset's accounting is changed) and withdraw the excess.
-    fix: >
-      Normalise all native identifiers to one canonical value at the
-      boundary, reject aliases, require an explicit ETH sentinel instead of
-      balance-based ETH/WETH fallback, and validate token/strategy pairs.
-    protocol_types: [dex, vault, liquid-restaking, any]
-    examples:
-      - "x23:x23:1343:3:erc-20-representation-of-native-currency-can-be-used-to-drain-native-currency-pools"
-      - "sherlock:2023-02-notional-judging:0:9:M-4"
-      - "x23:x23:1172:9:interaction-of-eth-and-weth-tokens-in-_deposittoken"
-      - "x23:x23:1265:4:lost-funds-due-to-specifying-wrong-eth-address-in-completequeuedwithdrawal"
-      - "x23:x23:2756:2:assignment-operator-bug-in-eth-weth-normalization-logic"
-
-  - id: ETH-15
-    name: Native ETH routed through ERC20 transfer logic (or WETH where ETH arrives)
-    severity: medium
-    root_cause: >
-      Transfer helpers are chosen by the wrong asset type: ERC20
-      safeTransfer is used for a native asset (call to address(0) or a
-      sentinel, value 0), or a component assumes WETH but receives unwrapped
-      ETH (or vice versa, e.g. a pool returning native ETH, a hardcoded
-      mainnet WETH address on another chain). Refunds, migrations, fee
-      splits or withdrawals revert or mis-deliver, stranding funds.
-    preconditions:
-      - An asset that can be native is moved with an ERC20-only helper, or an ERC20 path receives native ETH it does not expect.
-      - The asset kind is decided by configuration or upstream behaviour rather than checked at the transfer site.
-    code_signals:
-      - "TransferHelper.safeTransfer(token, to, amount) in onRevert/refund for a native-capable token"
-      - "ERC20(token0).safeTransfer(migrator, amount) where token0 may be address(0)"
-      - "unwrapWeth maker trait sending ETH to a hook that only transfers WETH"
-      - "Curve remove_liquidity returning ETH while code expects WETH balance"
-      - "WETH9 constant WETH = WETH9(0xC02aaA39...) in code deployed to L2s"
-    questions:
-      - For each outbound transfer, is there an explicit native branch, and is it taken for every identifier of native ETH?
-      - Can an upstream component (order protocol, AMM, bridge) deliver native ETH where this code expects WETH, or the reverse?
-      - Is the WETH address configurable per chain and checked to have code?
-    invariant: >
-      Each asset is moved with the mechanism matching its type, so every
-      refund, migration and payout of native value succeeds.
-    false_positive_guards:
-      - The helper used (e.g. Currency.transfer, Solady SafeTransferLib with native branch) handles native and ERC20 internally.
-      - Native assets are wrapped at entry and only WETH is handled thereafter.
-    exploit_scenario: >
-      A cross-chain gateway's onRevert refunds the user with
-      TransferHelper.safeTransfer(asset, user, amount). When the failed
-      transfer was in native ETH, safeTransfer calls transfer() on the
-      sentinel address and reverts, so the revert handler can never complete
-      and the ETH is stuck.
-    poc_recipe:
-      - Configure the flow with the native asset (address(0) or sentinel) or fork the target chain.
-      - Trigger the refund/migration/withdrawal path.
-      - Assert it reverts or delivers nothing while the contract still holds the ETH.
-    fix: >
-      Branch explicitly on native vs ERC20 at every transfer site (or wrap to
-      WETH at entry), add receive() where ETH may arrive, and make the WETH
-      address a per-chain constructor argument.
-    protocol_types: [bridge, dex, launchpad, vault, any]
-    examples:
-      - "sherlock:2025-05-dodo-cross-chain-dex-judging:0:13:M-9"
-      - "x23:x23:1541:1:airlock-migrate-attempts-to-transfer-native-eth-on-safetransfer-calls"
-      - "pashov:team/md/1inch-security-review.md:0:0:M-01"
-      - "sherlock:2023-10-notional-judging:0:7:H-8"
-      - "sherlock:2025-06-notional-exponent-judging:0:11:M-1"
-      - "x23:x23:1148:9:incomplete-implementation-of-native-ether-transfers-in-lidov1_wethgateway"
+    '
+  false_positive_guards:
+  - >-
+    Comparisons use >= with internal accounting for the expected amount, and extra ETH is ignored or swept.
+  - Deltas are computed on the receiving side (recipient balance increase) where donations do not flow.
+  exploit_scenario: >
+    A staking pool ends stakeUserETHToBeaconChain() with assert(address(this).balance == 0). The attacker
+    selfdestructs a contract holding 1 wei into the pool; every subsequent staking call fails the assert
+    and user deposits cannot be staked.
+  poc_recipe:
+  - Deploy a helper that selfdestructs to the target (or use vm.deal / a plain call to receive()).
+  - Add 1 wei to the target's balance.
+  - Call the function and assert it reverts permanently (repeat after normal operations).
+  fix: >
+    Track expected ETH in storage and compare against it with >=; compute amounts from internal accounting,
+    not raw balances; sweep surplus.
+  protocol_types:
+  - liquid-staking
+  - auction
+  - payments
+  - any
+  examples:
+  - x23:x23:1169:3:dos-in-stakeuserethtobeaconchain-due-to-forced-eth-transfer-through-selfdestruct
+  - x23:x23:1489:16:payfastlane-could-be-continuously-blocked-by-exploiting-selfdestruct
+  - x23:x23:2247:1:frenlyfactory-claim-permanent-denial-of-service-via-balance-manipulation
+- id: ETH-12
+  name: Whole contract ETH balance used where a per-call amount was meant
+  severity: high
+  root_cause: >
+    The amount to forward, swap, credit or donate is read from address(this).balance (or the WETH balance)
+    instead of the amount this call brought in. The balance also contains other users' funds, protocol
+    fees, the caller's messaging fee in msg.value, or nothing (because the ETH was already wrapped). The
+    result is that a caller sweeps the contract, a fee is counted as principal, or zero is credited.
+  preconditions:
+  - >-
+    The contract can hold ETH (or WETH) beyond the current call's input (fees, rents, escrow, dust, or
+    the caller's msg.value fee).
+  - >-
+    An amount is derived from address(this).balance / weth.balanceOf(this) without a before/after snapshot
+    of this call.
+  code_signals:
+  - 'amount = address(this).balance; target.call{value: amount}'
+  - donationAmount = address(this).balance in a payable function that also takes a fee in msg.value
+  - 'weth.deposit{value: x}(); credited = address(this).balance'
+  - totalEthAllocated += address(this).balance - _ethAmount
+  - transfer(weth.balanceOf(address(this))) to the caller after a user-chosen pool action
+  - refundAddress receiving address(this).balance
+  questions:
+  - What else can be in this contract's ETH/WETH balance at the time this line runs?
+  - Does the amount include the current msg.value fee that is also forwarded separately?
+  - Was the ETH already converted (wrap/unwrap) earlier in the call, making the balance zero or doubled?
+  - Can a caller with a tiny input choose a path that forwards the whole balance to them?
+  invariant: >
+    The amount a call forwards or credits is bounded by what that call itself contributed (or what the
+    caller is owed), independent of the contract's prior balance.
+  false_positive_guards:
+  - >-
+    The contract is a pure pass-through that never holds ETH between transactions, and leftover sweeping
+    is intended and callable by anyone harmlessly.
+  - The amount is computed as balanceAfter - balanceBefore around this call's own transfer.
+  exploit_scenario: >
+    An aggregator wraps the user's ETH to WETH, then computes native-leg inputs from address(this).balance.
+    ETH left by earlier refunds is in the contract; the attacker swaps 1 wei with a native-send route
+    and the aggregator forwards its entire ETH balance as the attacker's input, sending the output to
+    the attacker.
+  poc_recipe:
+  - Seed the contract with ETH (fees, another user's deposit, or vm.deal).
+  - Call the function with a minimal input along the path that reads address(this).balance.
+  - >-
+    Assert the forwarded/credited amount equals the seeded balance and the attacker's output reflects
+    it.
+  - For the fee-included form, assert the call reverts because balance - forwarded < msg.value fee.
+  fix: >
+    Snapshot balances before and after the call's own inflow and use the delta; subtract msg.value fees
+    explicitly; never pay out address(this).balance on user-callable paths.
+  protocol_types:
+  - dex
+  - aggregator
+  - router
+  - bridge
+  - any
+  examples:
+  - x23:x23:1901:15:native-balance-sweep-via-absolute-balance-on-native-legs
+  - x23:x23:1901:16:native-input-routed-as-zero-for-native-send-routes
+  - pashov:team/md/LayerZeroZROClaim-security-review.md:0:1:C-02
+  - x23:x23:1388:1:incorrect-weth-deposit-in-wrapanddepositweth-function-leads-to-loss-of-funds
+  - x23:x23:1254:0:rph-01-eth-locked-in-rocketnodedeposit-contract
+  - code4rena:2023-07-tapioca-findings:0:47:H-48
+  - x23:x23:185:27:router-removeliquiditybnb-supporting-fee-sends-all-funds
+  - code4rena:2022-05-rubicon-findings:0:11:M-02
+- id: ETH-13
+  name: Native value forwarded from contract funds is not bounded by what the caller paid
+  severity: critical
+  root_cause: >
+    The contract pays a native messaging or bridge fee (LayerZero, Socket, Stargate, Celer) or forwards
+    `msg.value - fees` to an external call, but the forwarded amount is computed without subtracting every
+    other use of msg.value, or the fee size is driven by user-chosen parameters (payload size, gas limit)
+    and paid from the contract's balance. The external protocol refunds the surplus to a user-chosen address,
+    so the caller extracts ETH that belonged to the protocol or other users.
+  preconditions:
+  - >-
+    A call{value:} to a messaging/bridge/external contract uses a value that is not exactly what the caller
+    provided for it.
+  - >-
+    The external protocol refunds excess to an address the caller controls, or the fee depends on caller
+    inputs.
+  code_signals:
+  - 'sendMsg{value: msg.value - fees}(...) when part of msg.value was already spent on a deposit'
+  - >-
+    nativeFees = controller.getMinFees(connector, gasLimit, payloadSize) with user-supplied payloadSize,
+    paid from contract balance
+  - 'stargate/LayerZero send{value: X} with refundAddress from user params'
+  - fee computed on overall msg.value including the messaging fee
+  questions:
+  - >-
+    Sum all uses of msg.value in this call (deposits, fees, forwarded value); can the forwarded amount
+    exceed what remains?
+  - Who chooses the parameters that determine the native fee, and who pays it?
+  - Where does the external protocol send any excess, and can the caller set that address?
+  - >-
+    Are native fees accounted on the host side so later withdrawals of tracked fees do not exceed the
+    real balance?
+  invariant: >
+    Native value leaving the contract on behalf of a caller never exceeds msg.value minus the value already
+    consumed in the same call, and the contract's own ETH is never spent on caller-controlled fees.
+  false_positive_guards:
+  - The forwarded value is exactly the quoted fee and msg.value must equal the sum of all uses.
+  - Fee-driving parameters are fixed by the protocol, or the caller pays the fee directly.
+  exploit_scenario: >
+    A factory's crossChainBuy deposits the user's ETH to a DAO and then calls sendMsg{value: msg.value
+    - fees}. The deposit portion was already sent out, so the call forwards ETH from protocol fees held
+    by the factory; LayerZero refunds the unused part to the attacker's refund address. Repeating drains
+    the factory.
+  poc_recipe:
+  - Seed the contract with protocol fees or other users' ETH.
+  - >-
+    Call the function with parameters that maximise forwarded value (large deposit, big payloadSize) and
+    set the refund address to the attacker.
+  - >-
+    Mock the endpoint to refund excess (or use a fork) and assert attacker ETH increases beyond what they
+    sent.
+  fix: >
+    Compute forwarded value as an explicit quoted fee, require msg.value == sum of all uses, fix fee-driving
+    parameters on-chain, and account native fees separately from principal.
+  protocol_types:
+  - bridge
+  - cross-chain
+  - dao
+  - any
+  examples:
+  - pashov:team/md/StationX-security-review.md:0:2:C-03
+  - pashov:team/md/ReyaNetwork-security-review.md:0:1:C-02
+  - >-
+    x23:x23:1229:7:fee-calculation-in-_senddeposits-is-done-for-overall-msg-value-instead-of-bridged-value
+  - pashov:team/md/TapiocaDAO-security-review.md:0:9:H-07
+  - x23:x23:2739:12:invalid-overall-ether-accounting-within-the-system
+- id: ETH-14
+  name: Multiple representations of native ETH handled inconsistently
+  severity: high
+  root_cause: >
+    The same asset is identified by more than one value: address(0) and 0xEeee...; native coin and its
+    ERC20 alias (CELO, POL on some chains); ETH and WETH with an implicit fallback from one to the other;
+    an IS_NATIVE sentinel that downstream code ignores. Checks, approvals, settlement or accounting keyed
+    by one representation miss the other, letting a payment be counted twice, taken from the wrong source,
+    or debited from another asset's bookkeeping.
+  preconditions:
+  - >-
+    The codebase or an integrated protocol uses more than one identifier for native value, or accepts
+    both ETH and WETH for the same slot.
+  - Some branch compares or keys state on one identifier only.
+  code_signals:
+  - ETH_ADDRESS = address(0) and ALT_ETH_ADDRESS = 0xEeee... in the same codebase
+  - if (address(this).balance >= amount) use ETH else transferFrom WETH
+  - settle() for native and settle(currency) for an ERC20 that is the native token's alias
+  - token == WETH ? ... with a typo == instead of = when normalising
+  - per-token accounting decremented with a caller-provided token for a native strategy
+  questions:
+  - >-
+    List every identifier that can mean native ETH here; does every comparison and mapping key normalise
+    to one of them first?
+  - >-
+    On chains where the native coin has an ERC20 interface, can it be settled once as native and once
+    as ERC20?
+  - >-
+    Does an implicit ETH-or-WETH fallback let a caller underpay ETH and have WETH pulled (or leave ETH
+    stranded)?
+  - >-
+    When a downstream protocol ignores the token argument for native, is the caller's token argument still
+    used for local accounting?
+  invariant: >
+    A given amount of native value is counted exactly once, under one canonical identifier, regardless
+    of which representation the caller used.
+  false_positive_guards:
+  - A single normalisation function is applied at every entry point and the alias is rejected.
+  - >-
+    Deployments are restricted to chains without a native ERC20 alias (and this is enforced or documented).
+  exploit_scenario: >
+    A singleton AMM keeps deltas per currency. On a chain where the native coin is also an ERC20, the
+    attacker syncs the ERC20, settles with msg.value (credited as native) and then settles the ERC20 (credited
+    again because the balance increased by the same transfer), then takes both amounts, draining the native
+    pool.
+  poc_recipe:
+  - >-
+    Identify both representations and deploy/mock the alias (e.g. an ERC20 whose balance mirrors native
+    balance).
+  - Perform the operation once through each representation for the same underlying transfer.
+  - >-
+    Assert the internal credit is doubled (or the wrong asset's accounting is changed) and withdraw the
+    excess.
+  fix: >
+    Normalise all native identifiers to one canonical value at the boundary, reject aliases, require an
+    explicit ETH sentinel instead of balance-based ETH/WETH fallback, and validate token/strategy pairs.
+  protocol_types:
+  - dex
+  - vault
+  - liquid-restaking
+  - any
+  examples:
+  - x23:x23:1343:3:erc-20-representation-of-native-currency-can-be-used-to-drain-native-currency-pools
+  - sherlock:2023-02-notional-judging:0:9:M-4
+  - x23:x23:1172:9:interaction-of-eth-and-weth-tokens-in-_deposittoken
+  - x23:x23:1265:4:lost-funds-due-to-specifying-wrong-eth-address-in-completequeuedwithdrawal
+  - x23:x23:2756:2:assignment-operator-bug-in-eth-weth-normalization-logic
+- id: ETH-15
+  name: Native ETH routed through ERC20 transfer logic (or WETH where ETH arrives)
+  severity: medium
+  root_cause: >
+    Transfer helpers are chosen by the wrong asset type: ERC20 safeTransfer is used for a native asset
+    (call to address(0) or a sentinel, value 0), or a component assumes WETH but receives unwrapped ETH
+    (or vice versa, e.g. a pool returning native ETH, a hardcoded mainnet WETH address on another chain).
+    Refunds, migrations, fee splits or withdrawals revert or mis-deliver, stranding funds.
+  preconditions:
+  - >-
+    An asset that can be native is moved with an ERC20-only helper, or an ERC20 path receives native ETH
+    it does not expect.
+  - >-
+    The asset kind is decided by configuration or upstream behaviour rather than checked at the transfer
+    site.
+  code_signals:
+  - TransferHelper.safeTransfer(token, to, amount) in onRevert/refund for a native-capable token
+  - ERC20(token0).safeTransfer(migrator, amount) where token0 may be address(0)
+  - unwrapWeth maker trait sending ETH to a hook that only transfers WETH
+  - Curve remove_liquidity returning ETH while code expects WETH balance
+  - WETH9 constant WETH = WETH9(0xC02aaA39...) in code deployed to L2s
+  questions:
+  - >-
+    For each outbound transfer, is there an explicit native branch, and is it taken for every identifier
+    of native ETH?
+  - >-
+    Can an upstream component (order protocol, AMM, bridge) deliver native ETH where this code expects
+    WETH, or the reverse?
+  - Is the WETH address configurable per chain and checked to have code?
+  invariant: >
+    Each asset is moved with the mechanism matching its type, so every refund, migration and payout of
+    native value succeeds.
+  false_positive_guards:
+  - >-
+    The helper used (e.g. Currency.transfer, Solady SafeTransferLib with native branch) handles native
+    and ERC20 internally.
+  - Native assets are wrapped at entry and only WETH is handled thereafter.
+  exploit_scenario: >
+    A cross-chain gateway's onRevert refunds the user with TransferHelper.safeTransfer(asset, user, amount).
+    When the failed transfer was in native ETH, safeTransfer calls transfer() on the sentinel address
+    and reverts, so the revert handler can never complete and the ETH is stuck.
+  poc_recipe:
+  - Configure the flow with the native asset (address(0) or sentinel) or fork the target chain.
+  - Trigger the refund/migration/withdrawal path.
+  - Assert it reverts or delivers nothing while the contract still holds the ETH.
+  fix: >
+    Branch explicitly on native vs ERC20 at every transfer site (or wrap to WETH at entry), add receive()
+    where ETH may arrive, and make the WETH address a per-chain constructor argument.
+  protocol_types:
+  - bridge
+  - dex
+  - launchpad
+  - vault
+  - any
+  examples:
+  - sherlock:2025-05-dodo-cross-chain-dex-judging:0:13:M-9
+  - x23:x23:1541:1:airlock-migrate-attempts-to-transfer-native-eth-on-safetransfer-calls
+  - pashov:team/md/1inch-security-review.md:0:0:M-01
+  - sherlock:2023-10-notional-judging:0:7:H-8
+  - sherlock:2025-06-notional-exponent-judging:0:11:M-1
+  - x23:x23:1148:9:incomplete-implementation-of-native-ether-transfers-in-lidov1_wethgateway

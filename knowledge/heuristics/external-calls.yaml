@@ -150,6 +150,14 @@ variants:
   - sendParam.amountLD / minAmountLD taken from user while debtOut computed internally
   - fee computed on params.amount but swap uses amount decoded from calldata
   - liquidation/close position with user-provided swap data for the borrower's collateral
+  - >-
+    SwapMethod.GenericRoute decoded as (router, tokenIn, data) followed by IERC20(tokenIn).approve(router,
+    amount); router.call(data)
+  - public loop/leverage periphery that users approve collateral tokens to
+  - >-
+    settle(order, signature, interactions, hooks, balanceRecipient) where the signature check is skipped
+    when order.taker == msg.sender
+  - interaction blocklist that only forbids the balance-manager address, not token contracts
   questions:
   - >-
     Which values in the opaque payload (amountIn, minOut, recipient, tokenIn/out, path) duplicate the
@@ -162,6 +170,17 @@ variants:
     unwrap, callback)?
   - >-
     If the payload is empty or the callee returns 0, does the flow still release the counterparty's funds?
+  - >-
+    In a generic-route swap, can router be a token contract and data be transferFrom(thirdParty, attacker,
+    amount)?
+  - >-
+    Is the generic route reachable from a public entry point whose market/size argument is also caller-supplied?
+  - >-
+    Are interactions bound to the validated order's tokens and amounts, or can an order with empty arrays
+    carry arbitrary token transferFrom calls?
+  - >-
+    Do any users have direct approvals to the settlement contract (rather than to the balance manager),
+    and can interactions spend them?
   invariant: >
     The externally executed payload can only produce the exact transfer the protocol validated: input
     spent <= validated amount, output >= validated minimum, and output delivered to the validated recipient.
@@ -173,6 +192,12 @@ variants:
     Balance diffs of both input and output tokens are checked against the validated bounds and the recipient
     is the contract itself.
   - Only allowlisted (target, selector) pairs are callable and the selector cannot redirect output.
+  - >-
+    Router is checked against an allowlist and the selector set is restricted, or the periphery never
+    holds standing user approvals.
+  - >-
+    Interactions cannot target any address that holds or is approved user funds, and settlement verifies
+    balance deltas match the order.
   exploit_scenario: >
     A liquidation helper takes `dexTxnData` and only checks its PAR balance grew. The liquidator passes
     data for swapExactTokensForETH with a tiny amount and their contract as ETH recipient; during the
@@ -204,6 +229,18 @@ variants:
     x23:x23:1459:22:manipulated-sendparam-in-swapexactcollateralfordebtandlzsend-function-allows-unauthorized-token-minting
   - x23:x23:1358:0:anyone-can-steal-all-funds-from-a-dca-order
   - x23:x23:2497:5:silverdca-executeorder-arbitrary-external-call-execution
+  - defihacklabs:20250815:SizeFlashLoanLooping
+  - defihacklabs:20250812:Bebop
+  incidents:
+  - uid: defihacklabs:20250815:SizeFlashLoanLooping
+    note: >-
+      Size's FlashLoanLooping periphery executed a caller-supplied GenericRoute (router + calldata), so
+      the 'router' was a PT token and the calldata spent a victim's allowance to the periphery.
+  - uid: defihacklabs:20250812:Bebop
+    note: >-
+      Bebop's JAM settlement accepted a self-taken order with empty token lists and arbitrary interactions,
+      so interactions called USDC.transferFrom on users who had approved the settlement contract directly
+      (~$21k).
 - id: EXT-03
   name: Low-level call or delegatecall to an address with no code treated as success
   severity: medium
@@ -895,6 +932,21 @@ variants:
   - >-
     ERC1155 accountant balances keyed by token IDs that the fake reserve can report, moved by a liquidator
     that trusts the reserve's answers
+  - >-
+    reflect(bytes routerCalldata) that decodes market and limit-router fields from caller calldata and
+    calls market.readTokens()
+  - >-
+    amount in the calldata overwritten with the contract's full PT balance before approving the real router
+  - >-
+    collectFees(tokenId) authorises via IToken(pos.token0).creator() == msg.sender (identity read from
+    an arbitrary token)
+  - >-
+    IWETH(token1).withdraw(amount) followed by payable(creator).transfer(amount) without require(token1
+    == WETH)
+  - >-
+    createToken(..., router, factory) uses IRouter(router).factory().createPair()/getPair() result without
+    checking it against a canonical factory
+  - factory later transfers LP tokens to the stored pair and calls burn()
   questions:
   - For every view call used in an authorization or safety check, can the callee be attacker-deployed?
   - Does a codehash/proxy check also verify the implementation/singleton behind it?
@@ -922,6 +974,18 @@ variants:
   - >-
     Can a fake component report the real accounting token IDs while returning a price that rounds the
     liquidation cost to zero?
+  - >-
+    Is the market (and any limit-order router inside the calldata) validated against the Pendle factory/registry,
+    or does the contract trust whatever tokens a caller-supplied market reports?
+  - >-
+    When a fee-collection path reads the position's tokens from the NFT manager, does it require that
+    the pair was created by this factory and that the quote token equals the canonical WETH address?
+  - >-
+    Is native ETH paid out based on a balance delta of a token the caller chose, rather than on WETH actually
+    unwrapped by the canonical contract?
+  - >-
+    Are router and factory addresses supplied by the caller, and is the returned pair checked to contain
+    the newly created token?
   invariant: >
     Every property used for a security decision about an external contract is established by a trusted
     source, not by the contract's own answers.
@@ -934,6 +998,9 @@ variants:
   - >-
     The source must satisfy DIRECTORY.isTerminalOf(projectId, terminal) and the token must be in that
     terminal's accounting contexts.
+  - >-
+    The factory keeps its own registry of tokenId -> (token, creator) written at launch and never reads
+    identity from the token contract.
   exploit_scenario: >
     An options teller supports permissionless option tokens and reads the payout token's decimals() on
     create and on exercise. The attacker's token returns 18 on create and 0 on exercise, so the quote
@@ -961,6 +1028,9 @@ variants:
   - defihacklabs:20260909:UnifiProtocol
   - defihacklabs:20260420:JuiceboxREVLoans
   - defihacklabs:20260324:XocolatlLiquidator
+  - defihacklabs:20250801:PendleReflector
+  - defihacklabs:20250628:InitcodeFactoryFees
+  - defihacklabs:20250608:TokenFactory
   incidents:
   - uid: defihacklabs:20260921:InternetToken
     note: >-
@@ -983,6 +1053,19 @@ variants:
       The liquidator trusted a caller-supplied reserve contract for token IDs and price, so a fake reserve
       reporting real accounting IDs and a near-zero price moved victims' collateral claims to the caller
       for free.
+  - uid: defihacklabs:20250801:PendleReflector
+    note: >-
+      Pendle Reflector trusted a caller-supplied market and limit router inside router calldata while
+      scaling the call to its own full PT balance, so a fake limit router pulled the tokens to the attacker
+      (~$2.3k).
+  - uid: defihacklabs:20250628:InitcodeFactoryFees
+    note: >-
+      Factory fee collection trusted token0.creator() and assumed token1 was WETH; an attacker-minted
+      position with a fake token1 whose withdraw() was a no-op made the factory pay real ETH to the attacker.
+  - uid: defihacklabs:20250608:TokenFactory
+    note: >-
+      Token factory trusted caller-supplied router/factory; the fake factory returned an existing HODOGE/WBNB
+      pair, so the factory moved its unrelated stuck LP to that pair and burned it to the attacker.
 - id: EXT-16
   name: >-
     External protocol behaviour assumed wrongly (refunds, fees, returned amounts, availability, required

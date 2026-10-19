@@ -161,6 +161,9 @@ variants:
   - >-
     the flag is set via tstore in the AccountProxy constructor; EIP-1153 transient storage is tx-scoped,
     not frame-scoped, so it persists after CREATE returns
+  - >-
+    function initialize(address router) public { owner = ...; router = ...; pair = ...; _approve(address(this),
+    router, max); }  // no initializer modifier
   questions:
   - >-
     What storage read makes the second call to the initializer revert, and is it written unconditionally
@@ -175,6 +178,9 @@ variants:
     Is a one-time init guard stored in transient storage set during construction, so it stays set for
     the rest of the transaction after the CREATE frame returns?
   - Can init be re-called within the same tx with a malicious bootstrap/delegatecall target?
+  - >-
+    After deployment, can initialize() be called again to overwrite owner, router or pair and the contract's
+    own allowances?
   invariant: >
     After the first successful initialization, no call can change the values set by the initializer except
     via the dedicated access-controlled setters.
@@ -214,12 +220,17 @@ variants:
   - code4rena:2022-10-holograph-findings:0:17:M-10
   - code4rena:2022-06-canto-v2-findings:0:9:M-02
   - defihacklabs:20260916:Startale
+  - defihacklabs:20250615:WaleCoin
   incidents:
   - uid: defihacklabs:20260916:Startale
     note: >-
       In one tx, let the factory deploy and legitimately init a counterfactual account users pre-funded,
       then call initializeAccount() a second time on it with a malicious bootstrap; the transient flag
       is still set so the guard passes and the bootstrap delegatecall sweeps the account's tokens.
+  - uid: defihacklabs:20250615:WaleCoin
+    note: >-
+      A live token's initialize() could be re-called, letting the attacker install a malicious router
+      that became authorised and then drained the token contract's BNB via the buyback path.
 - id: UPG-03
   name: Unprotected reinitializer or migration entry point
   severity: high
@@ -244,6 +255,10 @@ variants:
   - >-
     as manager, updateContract(impl, 'stealNFT(...)') registers attacker code as the body clones delegatecall
     into
+  - >-
+    initVRF(coordinator, link) / setup-style function with no onlyOwner or initializer guard that overwrites
+    external dependency addresses
+  - later function that transfers LINK (or fee tokens) to the stored coordinator address
   questions:
   - >-
     For each reinitializer(n), what is _getInitializedVersion() on every live proxy and on a freshly deployed
@@ -255,6 +270,9 @@ variants:
   - >-
     Does becoming manager let the attacker register the delegate implementation that clones execute, with
     no owner/approval checks in that body?
+  - >-
+    Can any configuration entry point named init*/setup* be called after deployment by anyone, and does
+    it change an address that later receives the contract's funds?
   invariant: >
     Only the upgrade authority can run version-n initialization, and only once, on proxies that are actually
     being upgraded to version n.
@@ -282,12 +300,17 @@ variants:
   - x23:x23:44:41:unpredictable-behavior-due-to-front-running-or-bad-timing
   - x23:x23:1629:9:fix-review-admin-can-reinitialize-config
   - defihacklabs:20260826:EnjinCryptoItems
+  - defihacklabs:20250827:0xf340
   incidents:
   - uid: defihacklabs:20260826:EnjinCryptoItems
     note: >-
       Call registry.initialize(1) then acceptManager() to become the registry manager, updateContract()
       to install a malicious adapter body with no approval check, then drive the platform's item-transfer
       and melt paths to pull arbitrary holders' items and melt them for their ENJ backing.
+  - uid: defihacklabs:20250827:0xf340
+    note: >-
+      initVRF() lacked access control, so an attacker re-pointed the VRF coordinator to itself and then
+      called the request function repeatedly, each call paying LINK to the attacker-set coordinator (~$4k).
 - id: UPG-04
   name: Implementation contract left initializable and destroyable via delegatecall
   severity: high

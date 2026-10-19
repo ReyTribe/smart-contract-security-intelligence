@@ -869,6 +869,12 @@ variants:
   - verifyCallback() returning factory.isSwapper(msg.sender) only
   - DSProxy permit given to flash-loan wrapper until recipe end; executeAction callable during recipe
   - forward(evmScript) allowing calls back to the forwarder or lock token
+  - >-
+    keeper path that temporarily enables a privileged flag (timelock.enableLeverage / isLeverageEnabled)
+    and then sends ETH or calls a position callback before disabling it
+  - >-
+    pool valuation input (globalShortAveragePrices) maintained by a wrapper (ShortsTracker / PositionRouter)
+    but not by the core Vault.increasePosition
   questions:
   - >-
     What prevents a contract called during the window from calling the privileged/callback function itself?
@@ -877,6 +883,12 @@ variants:
     membership check?
   - >-
     Can the injected call target the forwarder, its lock token, or the user's proxy with arbitrary actions?
+  - >-
+    While a keeper has temporarily unlocked a core function, does execution transfer ETH or call user
+    code that could invoke that function directly?
+  - >-
+    Is every input to AUM / LP price updated inside the core state change, or only by the wrapper paths
+    that are supposed to be the sole callers?
   invariant: >
     Privileged callback entry points execute only the actions of the initiating request and only while
     that request is in progress.
@@ -885,6 +897,9 @@ variants:
     The callback checks msg.sender == expected pool AND a stored in-progress flag/request hash set by
     the initiator.
   - The entire callback path is under a mutex and arbitrary targets cannot be called during it.
+  - >-
+    The core contract itself updates all valuation inputs, and the unlock flag is scoped to the specific
+    account/order being executed.
   exploit_scenario: >
     During a flash-loan recipe the wrapper is authorised on the user's DSProxy. One recipe step calls
     a malicious token, which re-enters the wrapper's executeAction and injects a task transferring the
@@ -906,6 +921,13 @@ variants:
   - x23:x23:1972:6:random-task-execution-reentrancy-in-flash-loan-callback
   - sherlock:2023-04-splits-judging:0:0:M-1
   - x23:x23:33:10:timelock-spam-prevention-can-be-bypassed
+  - defihacklabs:20250709:GMX
+  incidents:
+  - uid: defihacklabs:20250709:GMX
+    note: >-
+      GMX v1 refunded ETH to the order owner during executeDecreaseOrder while leverage was enabled, letting
+      the attacker call Vault.increasePosition directly and skew globalShortAveragePrices (bypassing ShortsTracker),
+      which inflated AUM and GLP redemptions (~$42M).
 - id: REE-14
   name: Attacker-supplied contract address gives the attacker control flow
   severity: high

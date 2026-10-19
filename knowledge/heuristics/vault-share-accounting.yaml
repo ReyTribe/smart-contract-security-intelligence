@@ -65,6 +65,11 @@ variants:
   - >-
     initWithdraw(type(uint256).max) clamps the request to the caller's share balance and pays pro-rata
     of the full asset balance
+  - >-
+    Aave-v3 fork reserve with tiny scaledTotalSupply where flash-loan premiums are added to liquidityIndex
+    (cumulateToLiquidityIndex)
+  - newly listed or empty reserve accepted as collateral with non-zero LTV
+  - lending market whitelists an ERC4626 collateral vault with near-zero totalSupply
   questions:
   - >-
     With totalSupply == 0, what does the first deposit mint, and can the depositor then redeem down to
@@ -87,6 +92,13 @@ variants:
   - >-
     Does the first deposit after a zero-supply state mint shares against the existing balance (shares
     = amount * supply / assets) or 1:1?
+  - >-
+    If a reserve has 1 wei of scaled supply, can repeated flash loans with premium to suppliers inflate
+    liquidityIndex so the dust aToken is valued as large collateral?
+  - Are new reserves seeded with dead supply or listed with LTV 0 until supply is non-trivial?
+  - >-
+    When a protocol lists a third-party ERC4626 share as collateral, what stops a donation to that vault's
+    controller/asset balance from inflating the share price used as the collateral oracle?
   invariant: >
     For any deposit of A assets into a vault with supply S > 0, convertToAssets(sharesMinted) >= A - epsilon,
     independent of donations made before the deposit; a deposit never mints zero shares.
@@ -105,6 +117,7 @@ variants:
   - >-
     Dead shares are minted at initialization and can never be redeemed, or residual balance is swept to
     treasury when supply hits 0.
+  - Reserve has meaningful locked seed supply, or flash-loan premium to LPs is zero / capped.
   exploit_scenario: >
     Attacker front-runs the first deposit of 100e18 DAI by depositing 1 wei (receives 1 share) and transferring
     100e18 DAI directly to the vault. Victim's deposit mints 100e18 * 1 / (100e18 + 1) = 0 shares. Attacker
@@ -138,11 +151,21 @@ variants:
   - sherlock:2024-02-smilee-finance-judging:0:2:M-1
   - pashov:team/md/Increment-security-review.md:0:1:H-01
   - defihacklabs:20260420:ThetanutsVaultShareRounding
+  - defihacklabs:20250721:BoJLeverageMarket
+  - defihacklabs:20250626:ResupplyFi
   incidents:
   - uid: defihacklabs:20260420:ThetanutsVaultShareRounding
     note: >-
       The vault could reach zero share supply while still holding assets, and the next deposit minted
       at the zero-supply rate, letting a depositor capture the residual balance on withdrawal.
+  - uid: defihacklabs:20250721:BoJLeverageMarket
+    note: >-
+      BoJ's Aave-v3-derived pool let an attacker create a dust cbBTC reserve position and compound flash-loan
+      premiums into the liquidity index, inflating its collateral value and borrowing other assets (~$7.2k).
+  - uid: defihacklabs:20250626:ResupplyFi
+    note: >-
+      Donation inflation of an external, empty collateral vault fed directly into a lender's price; the
+      inflation itself only needed a crvUSD transfer to the vault's controller and a 1-wei-share mint.
 - id: VLT-02
   name: Inflation via repeated rounding (no donation needed) or broken bootstrap guard
   severity: high

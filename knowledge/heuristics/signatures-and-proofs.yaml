@@ -229,6 +229,10 @@ variants:
     EIP-712 struct hash built from keccak256(abi.encodePacked(keccak256(swap.data) ...)) while SwapInfo
     also carries fromToken, toToken, amount, aggregator that are used for approve/call
   - compound(auth) that approves swap.aggregator for swap.amount (type(uint256).max) from the strategy
+  - >-
+    digest = keccak256(abi.encodePacked(timeBucket, recipient)) while the function also takes victim/token/amount
+    parameters
+  - transferFrom(victim, recipient, victimBalance) gated only by that signature
   questions:
   - >-
     For every argument and every struct field this function reads, is it in the signed preimage, and if
@@ -244,6 +248,9 @@ variants:
     List every field of the signed struct used during execution (token, amount, target, recipient); is
     each one inside the digest, or only a hash of an opaque `data` blob?
   - Does the executor approve or call an address that is outside the signed payload?
+  - >-
+    Which parameters that steer funds (from, token, amount, contract, chain, nonce) are absent from the
+    signed digest?
   invariant: >
     Changing any parameter that affects value, pricing, routing or authority changes the digest and invalidates
     the signature.
@@ -287,12 +294,17 @@ variants:
   - x23:x23:2793:3:incomplete-eip-712-signature-verification-allows-parameter
   - code4rena:2024-06-krystal-defi-findings:0:1:M-02
   - defihacklabs:20260423:GiddyVaultV3
+  - defihacklabs:20250717:unverified
   incidents:
   - uid: defihacklabs:20260423:GiddyVaultV3
     note: >-
       The signed authorization hashed only each swap's data blob, not its token, amount or aggregator
       fields, so a valid signature could be reused with substituted fields that made strategies approve
       an attacker-chosen address (~$1.3M).
+  - uid: defihacklabs:20250717:unverified
+    note: >-
+      An unverified proxy signed only a 5-minute time bucket and recipient, so one signature authorised
+      draining any victim that had approved the proxy to that recipient.
 - id: SIG-04
   name: Cross-function or cross-contract replay (missing action type or verifyingContract)
   severity: high
@@ -897,6 +909,9 @@ variants:
     target.call(actionCalldata) where actionCalldata is supposed to be a permit but selector is not checked
   - single global nonce passed to Permit2.permit for different (token, spender) pairs
   - isValidSignature on a vault/pool approving Permit2 signatures without binding the receiver
+  - >-
+    token.permit(owner, address(this), value, deadline, v, r, s) followed by transferFrom(owner, ...)
+    with no check that the token implements EIP-2612
   questions:
   - Is permit.owner/user equal to the account whose position is being credited/debited?
   - >-
@@ -906,6 +921,10 @@ variants:
     Is the 4-byte selector and target of a "permit" call restricted to the permit function of the expected
     token?
   - Are Permit2 nonces tracked per (owner, token, spender) and can external calls invalidate them?
+  - >-
+    If the token has no permit() but has a fallback (e.g. WETH), does the permit call silently succeed
+    and get treated as the owner's authorization?
+  - Does the code verify the allowance actually increased (or the nonce advanced) after calling permit?
   invariant: >
     Funds pulled via a permit always come from the user being acted for, are the token the protocol accounts
     for, and are at least the amount credited.
@@ -942,6 +961,12 @@ variants:
     x23:x23:1812:11:erc1271-signature-validation-in-aspispool-lacks-transfer-receiver-verification-allowing-front-running-attacks
   - x23:x23:1783:2:incorrect-nonce-passed-to-permit2-permit
   - x23:x23:1358:17:incorrect-integration-of-permit2-in-starbasedca-starbaselimitorder
+  - defihacklabs:20250729:AnyswapWETHPermit
+  incidents:
+  - uid: defihacklabs:20250729:AnyswapWETHPermit
+    note: >-
+      permit() on a token without EIP-2612 but with a non-reverting fallback is a no-op that succeeds;
+      the router treated it as the owner's authorization and pulled funds via standing approvals.
 - id: SIG-15
   name: Contract-signature path trusts attacker-controlled code (EIP-1271/6492 misuse)
   severity: critical
@@ -1090,6 +1115,9 @@ variants:
   - attesting balance summed per submission without per-validator dedupe
   - removeSigner comparing signers.length (not length - 1) with threshold
   - anyone can call verifyMessage with an arbitrary validator set
+  - >-
+    custom on-chain ring-signature verification (withdrawStart(signature[], x0, Ix, Iy) / withdrawStep
+    / withdrawFinal) over elliptic-curve points supplied by the caller
   questions:
   - >-
     Is each counted signer distinct (strictly increasing addresses or a seen-set), and is the empty array
@@ -1102,6 +1130,9 @@ variants:
     For aggregate signatures, is every public key registered with proof of possession and is the message
     bound to the public key?
   - After add/remove signer, is threshold <= number of signers enforced?
+  - >-
+    Does the custom ring/aggregate signature verifier check that every caller-supplied point (key image,
+    commitments) is on the curve and in the right subgroup, and that the key image is unused?
   invariant: >
     An action executes only if at least threshold distinct, currently authorised signers signed exactly
     this message.
@@ -1134,6 +1165,13 @@ variants:
   - x23:x23:1300:8:insufficient-validation-in-addvotes-and-verifyvoteextension
   - pashov:team/md/HYTOPIAWallet-security-review.md:0:4:M-02
   - x23:x23:271:6:no-restrictions-on-the-message
+  - defihacklabs:20250408:Laundromat
+  incidents:
+  - uid: defihacklabs:20250408:Laundromat
+    note: >-
+      Per the alert, a mixer's hand-rolled ring-signature withdrawal accepted crafted signature data,
+      letting the attacker withdraw deposits after four small deposits; custom curve verifiers need point
+      validation and audited reference vectors.
 - id: SIG-18
   name: Nonce, cancellation or verification state mutable by the wrong party
   severity: medium

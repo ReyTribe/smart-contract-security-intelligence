@@ -790,6 +790,9 @@ variants:
   - setStablePrice(token, 1e6) governance function
   - pool priced in USDC then multiplied by 1 as USD
   - PegOracle pricing asset A in terms of pegged asset B instead of USD/ETH
+  - >-
+    VaultRouter.deposit accepts a locked/bond token (USD0++) and converts it to the base stable at 1:1
+    using a privileged unwrap, then swaps via caller-supplied ParaSwap calldata with caller-chosen minAmountOut
   questions:
   - Which assets are priced by a constant or admin-set value, and can their market price move?
   - Can a user deposit asset A and withdraw asset B where both are treated as $1?
@@ -797,6 +800,10 @@ variants:
   - >-
     If a price is measured against another pegged asset, what happens when that reference asset itself
     depegs?
+  - >-
+    Does a public router expose a privileged at-par conversion of an asset that trades below par, and
+    can the caller route the converted value through a pool they control?
+  - Is the swap leg's route and minimum bound to an oracle rather than chosen by the depositor?
   invariant: >
     The value the protocol assigns to any asset tracks its market price within a bounded tolerance, including
     during depeg events.
@@ -835,6 +842,13 @@ variants:
   - sherlock:2023-04-hubble-exchange-judging:0:5:M-3
   - pashov:team/md/LayerZeroZROClaim-security-review.md:0:6:M-03
   - code4rena:2022-09-y2k-finance-findings:0:2:H-03
+  - defihacklabs:20250527:UsualMoney
+  incidents:
+  - uid: defihacklabs:20250527:UsualMoney
+    note: >-
+      The vault router unwrapped USD0++ at par for any depositor and executed an attacker-chosen swap
+      through the attacker's own tiny pool, so the attacker harvested par USD0 and sold it against the
+      depegged USD0++ market.
 - id: ORC-13
   name: Mint/redeem at oracle price without fees covering feed deviation threshold
   severity: high
@@ -972,6 +986,9 @@ variants:
   - >-
     if undisputed within liveness, priceSettled flips the trigger TRIGGERED with no secondary event verification;
     eligibility not snapshotted before the proposal
+  - >-
+    router.getAmountsIn(fixedOut, path) where path is a caller argument, then tokenA.transferFrom(msg.sender,
+    ...) of that quote
   questions:
   - Is any oracle address or price value supplied by the caller rather than read from protocol storage?
   - If both parties agree on loan terms, is the oracle part of the agreed, immutable terms?
@@ -983,6 +1000,10 @@ variants:
   - >-
     Is payout eligibility snapshotted before the proposal, or can the attacker buy the claim in the same
     tx as the proposal?
+  - >-
+    Is the payment token and pricing path supplied by the caller, so that a fake token with a fresh pair
+    can quote any price?
+  - Is the amount actually received measured by balance delta of an allowlisted token?
   invariant: >
     No party can influence the price used to settle their own position beyond what the counterparty or
     protocol agreed to.
@@ -1014,12 +1035,18 @@ variants:
   - sherlock:2024-11-autonomint-judging:0:34:H-35
   - x23:x23:794:8:c08-requirements-violation
   - defihacklabs:20260907:CozyFinance
+  - defihacklabs:20250615:FixedTokenBSwap
   incidents:
   - uid: defihacklabs:20260907:CozyFinance
     note: >-
       Buy protection cheaply, propose a fraudulent unchallenged YES to the permissionless UMA oracle freezing
       the market, wait out liveness, settle the oracle to flip the trigger TRIGGERED, then claim the full
       protection payout, draining the Set's reserve.
+  - uid: defihacklabs:20250615:FixedTokenBSwap
+    note: >-
+      Fixed-output swap priced the input via getAmountsIn over a caller-chosen path; a fake token with
+      a no-op transferFrom and self-made pair 'paid' for 10 RTV per call, and fresh senders bypassed the
+      one-swap-per-day gate.
 - id: ORC-16
   name: Feed configuration errors (wrong address or token mapping, unsafe replacement or removal)
   severity: high

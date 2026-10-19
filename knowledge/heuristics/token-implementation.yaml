@@ -330,6 +330,7 @@ variants:
     wrap(from, to, amount) that checks allowance(from, msg.sender) on the underlying but moves tokens
     via the contract's own approval
   - two allowance sources where the first insufficient one reverts instead of falling back
+  - _allowed[msg.sender][to] = _allowed[msg.sender][to].sub(value) after _transfer(from, to, value)
   questions:
   - >-
     On every path that moves tokens of `from` on behalf of msg.sender, which storage write reduces msg.sender's
@@ -338,6 +339,8 @@ variants:
   - >-
     If multiple allowance mechanisms exist, can a spender reuse one without decrementing it, or does a
     valid allowance get rejected?
+  - >-
+    Does transferFrom check and decrement _allowed[from][msg.sender], or some other key such as [msg.sender][to]?
   invariant: >
     The total amount a spender can move from an owner never exceeds the sum of allowances the owner granted,
     in the units the owner approved.
@@ -365,6 +368,12 @@ variants:
   - code4rena:2023-07-tapioca-findings:0:57:H-58
   - code4rena:2021-10-badgerdao-findings:0:1:H-02
   - code4rena:2021-08-notional-findings:0:12:M-03
+  - defihacklabs:20250428:tcdp
+  incidents:
+  - uid: defihacklabs:20250428:tcdp
+    note: >-
+      transferFrom decremented the caller's self-approval instead of the owner's allowance, so anyone
+      pulled all tCDP from holders and redeemed the Compound ETH collateral.
 - id: TKN-07
   name: Transfer logic acts on msg.sender instead of the `from` argument
   severity: high

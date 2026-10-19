@@ -94,6 +94,24 @@ variants:
     level/tier staking where deposit(level) charges a USD price converted to tokens via Algebra globalState().price
     and withdraw() returns tokens converted at the current spot price
   - getPriceForLevel(level) returning (cesAmount, levelAmount) computed from pool spot
+  - >-
+    presale buyWithEth/buyWithToken that prices the sale token from IUniswapV3Pool(pool).slot0().sqrtPriceX96
+  - sale token also tradeable (and flash-borrowable) in the same pool used for pricing
+  - >-
+    burnToHolder(amount) computing the BNB reward with uniswapRouter.getAmountsOut(amount, [token, WBNB])
+  - reward paid from a contract-held BNB pool, claimable via receiveRewards() in the same transaction
+  - >-
+    sellToken(amount) buyback that pays USDT from the contract treasury at the PancakeSwap V3 pool's current
+    price
+  - >-
+    provideLiquidity(token, amount) values the token leg with router.getAmountsOut / pair reserves at
+    call time and mints pool shares from that value
+  - stake value requirement checked with router.getAmountsOut(amount, [HS, WBNB, USDT])
+  - referral reward denominated in USD but paid in the token at spot
+  - >-
+    ticket purchase and DestructionOfLotteryTickets() redemption both priced from the Nalakuvara/USDC
+    pair reserves
+  - lending pair oracle for a long-tail collateral derived from DEX reserves or a short window
   questions:
   - >-
     For each price used in borrow, mint, redeem, liquidate or rebalance, which contract and function does
@@ -140,6 +158,27 @@ variants:
     If deposit and withdraw convert a fixed USD amount using spot price at each time, how many tokens
     does the user get back if he dumps the token between the two calls?
   - Can helper contracts bypass per-address limits so the manipulation is amortised over many deposits?
+  - >-
+    Is the presale price derived from slot0 or getReserves of a pool the buyer can trade against in the
+    same transaction?
+  - >-
+    Is a burn or contribution reward valued with router.getAmountsOut, and can the caller pump the token
+    in the same transaction before burning?
+  - >-
+    Does a treasury buyback or redemption pay the current AMM price, and can the seller pump that price
+    with a flash loan first?
+  - >-
+    When a maker pool mints shares for a token+ETH deposit, is the token valued from same-block AMM reserves
+    that the depositor can move with a flash loan?
+  - >-
+    Are stake minimums, referral rewards or USD-denominated entitlements computed from spot AMM quotes
+    that the staker can move in the same transaction?
+  - >-
+    Are tickets bought at one spot price and redeemed at another that the redeemer can move in between
+    within one transaction?
+  - >-
+    Can the collateral's oracle price be moved by buying the collateral across its main pools in the same
+    transaction as add-collateral and borrow?
   invariant: >
     No value the protocol releases or credits can be changed by trades the caller makes earlier in the
     same transaction.
@@ -157,6 +196,7 @@ variants:
     cannot be unwound in the same transaction.
   - >-
     Option collateral is valued with an external oracle and a haircut, not a Quoter call against AMM spot.
+  - Price comes from a TWAP with an adequate window or a fixed admin price.
   exploit_scenario: >
     A stablecoin rebalancer reads the DAI-USSD price from slot0. The attacker flash-borrows DAI, buys
     USSD to push its price above peg, calls rebalance(), which sells protocol collateral into the skewed
@@ -200,6 +240,13 @@ variants:
   - defihacklabs:20260519:ElevateFi
   - defihacklabs:20260501:SharwaMarginTrading
   - defihacklabs:20260331:WhalebitOracleManipulation
+  - defihacklabs:20250819:PresaleV5
+  - defihacklabs:20250815:PDZ
+  - defihacklabs:20250813:YuliAI
+  - defihacklabs:20250623:GradientMakerPool
+  - defihacklabs:20250620:HoldSafe
+  - defihacklabs:20250509:Nalakuvara_LotteryTicket50
+  - defihacklabs:20250407:AmpKashi
   incidents:
   - uid: defihacklabs:20261015:KolanHook
     note: >-
@@ -233,6 +280,35 @@ variants:
     note: >-
       Deposits and withdrawals of a USD-denominated staking level were converted to tokens at pool spot
       price, so moving the spot price between deposit and withdraw returned more tokens than paid (~$824k).
+  - uid: defihacklabs:20250819:PresaleV5
+    note: >-
+      PresaleV5 priced buyWithEth from the V3 pool's slot0, so the attacker dumped flash-borrowed sale
+      tokens into the pool, bought presale tokens at the depressed price, sold them back and repeated
+      (~$9.8k).
+  - uid: defihacklabs:20250815:PDZ
+    note: >-
+      PDZ's burnToHolder priced the BNB reward with router.getAmountsOut, so a flash-loaned buy inflated
+      the token price, a small burn earned an outsized reward, and the attacker sold back (3.3 BNB).
+  - uid: defihacklabs:20250813:YuliAI
+    note: >-
+      YuliAI's sellToken paid USDT at the V3 pool's spot price, so the attacker pumped the pool with 200k
+      flash-loaned USDT and sold tokens to the contract 40 times at the inflated price (~$78k).
+  - uid: defihacklabs:20250623:GradientMakerPool
+    note: >-
+      Pool share minting priced the deposited token from the live Uniswap pair; buying the token first
+      inflated the deposit's value and withdrawLiquidity paid out more ETH than was contributed.
+  - uid: defihacklabs:20250620:HoldSafe
+    note: >-
+      Stake and referral rewards were valued with getAmountsOut on a manipulable route; inflated HS price
+      let cheap stakes satisfy a 2,000 USDT threshold and referral rewards were paid out in HS.
+  - uid: defihacklabs:20250509:Nalakuvara_LotteryTicket50
+    note: >-
+      Ticket swap valued tickets from the live token/USDC pair; pumping the pair, buying tickets, dumping,
+      then destroying tickets for USDC drained ~105k.
+  - uid: defihacklabs:20250407:AmpKashi
+    note: >-
+      AMP bought across three pools inflated its oracle value as Kashi collateral, letting the attacker
+      borrow more USDC than the AMP was worth.
 - id: MEV-02
   name: LP token or liquidity position valued from manipulable reserves or composition
   severity: high
@@ -263,6 +339,10 @@ variants:
   - >-
     TWAP / maxSlippage check present only in the manager rebalance()/executiveRebalance() path, not in
     mint/burn
+  - >-
+    collateral value of a concentrated-liquidity NFT includes uncollected fees (tokensOwed / feeGrowthInside)
+    at spot sqrtPriceX96
+  - reinvest/restructureBadDebt callable by anyone on an underwater position
   questions:
   - >-
     Does the LP or position valuation use current reserves or spot-derived amounts, or a fair-reserves
@@ -281,6 +361,11 @@ variants:
   - >-
     Do the user-facing mint and burn paths of the LP vault apply the same TWAP or deviation guard as the
     manager rebalance path, or only the latter?
+  - >-
+    Can a borrower inflate the collateral value of an LP NFT by wash-trading through its own narrow range
+    to accrue fees, then borrow against them?
+  - >-
+    Is the LP position valued at a manipulation-resistant price rather than the pool's current sqrtPrice?
   invariant: >
     The valuation of one LP token or position stays within fee-sized bounds when anyone swaps through
     the underlying pool.
@@ -322,6 +407,7 @@ variants:
   - code4rena:2021-07-spartan-findings:0:12:H-13
   - defihacklabs:20260831:FloatProtocol
   - defihacklabs:20260823:ArrakisGUNI
+  - defihacklabs:20250426:ImpermaxV3
   incidents:
   - uid: defihacklabs:20260831:FloatProtocol
     note: >-
@@ -333,6 +419,11 @@ variants:
       Arrakis V1 vault priced share mint/burn from the live Uniswap V3 slot0; the TWAP guard wrapped only
       rebalance(), so a flash-loan tick push let an attacker mint at a skewed composition and burn for
       a richer mix (~2.9 ETH).
+  - uid: defihacklabs:20250426:ImpermaxV3
+    note: >-
+      Uniswap V3 LP collateral was valued from spot price plus unclaimed fees; flash-loan wash trades
+      generated fees and moved price so the position over-borrowed, then bad-debt restructuring socialised
+      the loss.
 - id: MEV-03
   name: Value derived from protocol state the caller can change instantly (TVL, share rate, supply)
   severity: high
@@ -369,6 +460,9 @@ variants:
   - >-
     permissionless updateTotalAum() that sums stored position values and moves the share price used by
     mint/redeem or a DUSD/USDC pool
+  - >-
+    payout = amount * reserveOut / (totalSupply - balanceOf(pair) - balanceOf(dead)) where the denominator
+    is read from live balances
   questions:
   - >-
     Which public functions change the numerator or denominator of this ratio, and can they be called right
@@ -398,6 +492,9 @@ variants:
   - >-
     Is the stored AUM bounded by a max change per update or a cooldown, and is it sourced from manipulation-resistant
     prices?
+  - >-
+    Is a redemption payout priced from a circulating-supply figure derived from the AMM pair's live balance
+    that a buy just changed?
   invariant: >
     Value-bearing ratios used for pricing cannot be moved by an atomic sequence of the caller's own deposits,
     mints, transfers or claims.
@@ -445,6 +542,7 @@ variants:
   - defihacklabs:20260929:LPBonus
   - defihacklabs:20260315:Venus THE
   - defihacklabs:20260120:Makina
+  - defihacklabs:20250619:BasePricePool
   incidents:
   - uid: defihacklabs:20260929:LPBonus
     note: >-
@@ -460,6 +558,10 @@ variants:
     note: >-
       Permissionless position accounting and AUM update read manipulable Curve pool state, so the AUM
       (and token value) could be inflated and sold into within one transaction (~$5.1M).
+  - uid: defihacklabs:20250619:BasePricePool
+    note: >-
+      withdrawGOUT priced the payout from a circulating-supply denominator derived from pair balances;
+      buying QCD shrank that denominator so freshly bought QCD redeemed for more GOUT than it cost.
 - id: MEV-04
   name: TWAP window too short, observation cardinality too low, or silent fallback to recent price
   severity: medium
@@ -733,6 +835,9 @@ variants:
     public swapToWETH(amount) on a vault that swaps vault USDC on a V3 pool with amountOutMinimum = 0
     / sqrtPriceLimit = 0
   - keeper-style rebalancing function with no access control and no oracle-based minimum output
+  - >-
+    public function that takes a token and pushes the contract's whole balance of it through an AMM /
+    liquidity path with no caller check and no minimum output
   questions:
   - >-
     Who can call this function, and which of its swap parameters (fee tier, path, minOut, amount) does
@@ -748,6 +853,9 @@ variants:
   - >-
     Can anyone trigger the vault's internal swap with a caller-chosen amount, and what minimum output
     protects it?
+  - >-
+    Can an outsider force the contract to swap or add liquidity with its own balances at a moment the
+    outsider chooses, and is there any minOut that would stop a sandwich?
   invariant: 'A third party cannot choose when, or with what bounds, the protocol''s own funds are traded.
 
     '
@@ -756,6 +864,7 @@ variants:
     The function is keeper/owner-restricted and the keeper supplies an off-chain minOut, or the swap uses
     an oracle-derived bound.
   - Amounts swapped are dust relative to pool depth, so a sandwich is unprofitable after fees.
+  - The function is keeper-only, or it enforces an oracle-derived minimum output.
   exploit_scenario: >
     A treasury has a public veCRVlock() that swaps its holdings for CRV with no minimum. The attacker
     flash-borrows, buys CRV, calls veCRVlock() so the treasury buys CRV at the inflated price, then sells
@@ -788,11 +897,17 @@ variants:
   - code4rena:2022-03-sublime-findings:0:4:M-03
   - x23:x23:1003:101:sandwich-claim-reward-swap
   - defihacklabs:20251110:DRLVaultV3
+  - defihacklabs:20250822:Unverified_6f7a
   incidents:
   - uid: defihacklabs:20251110:DRLVaultV3
     note: >-
       A permissionless vault swap function traded vault funds with no minimum output, so it could be sandwiched
       by moving the pool price before and after the call (~$100k).
+  - uid: defihacklabs:20250822:Unverified_6f7a
+    note: >-
+      An unverified contract exposed a selector that pushed its live DAI/WETH/FEI balances through its
+      liquidity path for any caller, so the attacker triggered it once per token and captured the induced
+      imbalance via a flash swap (~$7.6k).
 - id: MEV-08
   name: Discrete price, rate or distribution update can be traded around (instant mint/redeem at stale
     rate)
@@ -819,6 +934,9 @@ variants:
   - >-
     public compute() advancing period and token price, with deposit() and withdraw() priced at getTokenPrice()
     and no lock between
+  - >-
+    order(makerToken, takerToken) returning an admin-set fixed price and amount with no expiry, consumed
+    by public swap()
   questions:
   - >-
     Can a user see the next rate before it applies (pending tx, off-chain trigger, cross-chain delay),
@@ -832,6 +950,9 @@ variants:
   - >-
     Can a user deposit, trigger the discrete price update themselves (public compute/rebase), and withdraw
     at the new price in the same transaction?
+  - >-
+    Do standing fixed-price orders on protocol inventory expire or track an oracle, or can they become
+    stale versus market and be taken by anyone?
   invariant: >
     Holders entering or exiting around a rate update cannot capture more than the update's fee-adjusted
     value; a known future rate change does not create a risk-free trade.
@@ -872,11 +993,16 @@ variants:
   - sherlock:2023-04-hubble-exchange-judging:0:6:M-4
   - x23:x23:995:5:front-running-allows-claiming-rewards-twice
   - defihacklabs:20260522:FractalProtocol
+  - defihacklabs:20250724:EmptySetReserve
   incidents:
   - uid: defihacklabs:20260522:FractalProtocol
     note: >-
       Fractal's vault let an attacker deposit, call the public compute() to step the token price, and
       withdraw repeatedly up to getMaxWithdrawalAmount at the new price (~$13.7K).
+  - uid: defihacklabs:20250724:EmptySetReserve
+    note: >-
+      Empty Set Reserve kept a stale fixed COMP/ESS order that anyone could fill, so the attacker bought
+      the reserve's COMP below market and sold it on Uniswap (~$1.5k).
 - id: MEV-09
   name: Absolute-value state update from an admin or keeper races with user flows
   severity: high
@@ -1164,6 +1290,9 @@ variants:
   - flashLoan(receiver, token, amount, data) where receiver is arbitrary and fee is burned from receiver
   - flashRepayFromColl(loanId, ...) with no ownership check
   - account can be transferred to itself, making transfers 'from owner' come from the account
+  - >-
+    receiveFlashLoan(tokens, amounts, fees, userData) that does not check msg.sender == BalancerVault
+    and that an in-flight flag was set by the contract itself
   questions:
   - >-
     In the callback, is initiator == address(this) checked, and is a stored hash of the expected params
@@ -1175,6 +1304,9 @@ variants:
   - >-
     Can flash-action entry points act on another user's loan or account, or on an account whose owner
     is the account itself?
+  - >-
+    Can an attacker take a flash loan to its own contract and forward a callback-shaped call into the
+    victim so that the victim repays the attacker's loan?
   invariant: >
     Callback logic runs only for loans this contract itself started with parameters it chose, and flash
     actions affect only the caller's own positions.
@@ -1212,6 +1344,12 @@ variants:
   - code4rena:2023-07-tapioca-findings:0:14:H-15
   - x23:x23:1468:0:anyone-can-call-the-flashrepayfromcoll-function-for-any-loan
   - sherlock:2023-12-arcadia-judging:0:0:H-1
+  - defihacklabs:20250726:Unverified670471
+  incidents:
+  - uid: defihacklabs:20250726:Unverified670471
+    note: >-
+      The proxy accepted a forwarded Balancer receiveFlashLoan callback without validating the caller
+      or initiator, so it repaid a loan the attacker kept (~$1.8k).
 - id: MEV-14
   name: Reentrancy through flash-loan or flash-action callbacks breaks limits or accounting
   severity: high
@@ -1230,6 +1368,10 @@ variants:
   - proxy gives the flash wrapper execute permission for the whole recipe (DSProxy permit)
   - flashAction(actionTarget, data) where actionTarget is arbitrary and the asset can be ERC777
   - max flash amount checked against totalSupply that the nested call changes
+  - flashSwap() that sends outputs, calls the borrower's callback, and only afterwards checks repayment
+  - >-
+    addLiquidity()/removeLiquidity() lacking the same lock as flashSwap and computing LP shares from current
+    balances
   questions:
   - >-
     During the callback, which invariants of the lender/executor are temporarily false, and which public
@@ -1243,6 +1385,9 @@ variants:
   - >-
     Can token hooks (ERC777/721/1155 receive) during the flash action re-enter auction, liquidation, or
     withdraw paths?
+  - >-
+    During a flash swap callback, can the borrower call addLiquidity/removeLiquidity, and are LP shares
+    computed from balances that the flash swap has temporarily distorted?
   invariant: >
     While a flash loan or flash action is in progress, no other state-changing entry point of the same
     system can be entered.
@@ -1253,6 +1398,7 @@ variants:
   - >-
     The cap is enforced on the global outstanding amount, which nested loans increase before their callbacks
     run.
+  - A shared nonReentrant lock covers flashSwap, addLiquidity and removeLiquidity.
   exploit_scenario: >
     A stablecoin's flashLoan mints amount to the receiver, calls onFlashLoan, then burns. It checks amount
     <= maxFlashMint per call but has no reentrancy guard. Inside onFlashLoan the attacker calls flashLoan
@@ -1279,6 +1425,12 @@ variants:
   - x23:x23:1972:6:random-task-execution-reentrancy-in-flash-loan-callback
   - x23:x23:136:5:random-task-execution
   - sherlock:2023-12-arcadia-judging:0:1:H-2
+  - defihacklabs:20250728:AvaxBIFKNPair
+  incidents:
+  - uid: defihacklabs:20250728:AvaxBIFKNPair
+    note: >-
+      BIFKN314 flashSwap let the borrower call addLiquidity in the callback while pool balances were depleted,
+      minting oversized LP shares for dust that were then burned for AVAX (~$2.4k).
 - id: MEV-15
   name: Flash-loan fee or amount mishandled (repayment reverts, free flash loans, balance-based amounts)
   severity: medium
@@ -1528,6 +1680,19 @@ variants:
   - >-
     redeem pays a reward token from a separate Distributor contract whose balance is not ring-fenced per
     position
+  - >-
+    proxy exchange(fromToken, toToken, amount) that buys and sells the project token for USDT at a price
+    read from the PancakeSwap pair at execution time
+  - exchange inventory (USDT) held by the contract and no per-block or per-user buy/sell limits
+  - >-
+    treasury paying a fixed singleReward per redeemed legendary NFT/ERC1155 while the legendary item is
+    mintable from cheaper component recipes
+  - >-
+    deposit(token, amount) minting the wrapper token at one rate, while transferring the wrapper to its
+    own contract address redeems the underlying 1:1
+  - >-
+    buy() raises the stepwise price after each purchase but sell() pays at the current (raised) price
+    without stepping it back down symmetrically
   questions:
   - >-
     If a user converts X to Y and immediately back, with no price move, do they get at most X minus fees
@@ -1549,6 +1714,18 @@ variants:
   - >-
     If the open path and the redeem path use different prices (or one uses a price and the other a fixed
     amount), what does a flash-loaned open->redeem loop of N iterations net?
+  - >-
+    If a user buys through the exchange, moves the pair price with a flash loan, then sells back through
+    the exchange, what is the net USDT outflow from the exchange?
+  - >-
+    Is a fixed payout per item bounded by the cheapest way to obtain the item (recipes, crafting, market
+    price)?
+  - >-
+    Do the mint path and the transfer-to-self redeem path use the same conversion rate, and can a deposit-then-redeem
+    round trip return more underlying than was deposited?
+  - >-
+    If an account performs N buys followed by N sells of the same size, is the total received ever more
+    than the total paid?
   invariant: >
     For every amount, sell(buy(x)) <= x and redeem(mint(x)) <= x; pool reserves never decrease from a
     round trip.
@@ -1560,6 +1737,8 @@ variants:
   - >-
     Redeem is time-locked (>= one block, preferably epochs) and priced from a TWAP or oracle independent
     of the caller's swaps.
+  - Exchange prices come from a TWAP or fixed schedule and buy/sell cannot occur in the same block.
+  - Price update is a pure function of supply so buy and sell traverse the same curve.
   exploit_scenario: >
     A liquid staking program mints reward tokens as amount * liquid_amount / supply, inverted from the
     correct supply / liquid_amount. The attacker stakes, receives inflated reward tokens, unstakes through
@@ -1585,6 +1764,10 @@ variants:
   - pashov:team/md/GainsNetwork-security-July2.md:0:0:H-01
   - defihacklabs:20260625:OceanBPoolSideStaking
   - defihacklabs:20260517:SEAToken
+  - defihacklabs:20250816:d3xai
+  - defihacklabs:20250725:WhereIsMyDragonTreasure
+  - defihacklabs:20250716:VDS
+  - defihacklabs:20250426:Lifeprotocol
   incidents:
   - uid: defihacklabs:20260625:OceanBPoolSideStaking
     note: >-
@@ -1596,6 +1779,23 @@ variants:
       Positions could be opened and redeemed in the same transaction with redemption priced off a manipulable
       pair, so repeated flash-funded open/redeem round trips returned more value than deposited and drained
       the reward distributor (~$110k).
+  - uid: defihacklabs:20250816:d3xai
+    note: >-
+      d3xai's exchange() quoted buys and sells from the live pair, so the attacker bought cheap via exchange(),
+      pumped the pair with flash-loaned USDT, and sold back through exchange() at the inflated price (190
+      BNB).
+  - uid: defihacklabs:20250725:WhereIsMyDragonTreasure
+    note: >-
+      WhereIsMyDragonTreasure paid a fixed ETH reward per legendary card while the card could be crafted
+      from cheaper commons, so the attacker crafted and redeemed it for profit (~$47k).
+  - uid: defihacklabs:20250716:VDS
+    note: >-
+      VDS minted on deposit at one rate but returned AVD 1:1 when VDS was sent to its contract address,
+      so a flash-funded deposit-then-redeem loop extracted AVD (~$13k).
+  - uid: defihacklabs:20250426:Lifeprotocol
+    note: >-
+      Stepwise buy/sell pricing was asymmetric; 53 buys followed by 53 sells inside a flash loan returned
+      more BUSD than paid.
 - id: MEV-19
   name: Terms of a pending user action can be changed under it by a counterparty or admin
   severity: medium
