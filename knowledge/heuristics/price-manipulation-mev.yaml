@@ -155,6 +155,10 @@ variants:
   - >-
     treasury mint(TRUNK) / redeem that prices ELEPHANT and BUSD legs with router.getAmountsOut or reserves
     at call time
+  - >-
+    bZx/Fulcrum-style LoanToken.borrow(..., collateralTokenSent, collateralTokenAddress, ...) whose collateral
+    value comes from a price feed contract that reads a DEX pair's reserves (protocol's own Twindex pair)
+    for a thin governance/protocol token
   questions:
   - >-
     For each price used in borrow, mint, redeem, liquidate or rebalance, which contract and function does
@@ -263,6 +267,10 @@ variants:
   - >-
     Do mint/redeem functions that buy or sell protocol tokens through the AMM price the leg from spot
     reserves the caller can move first?
+  - >-
+    For each accepted collateral token, is its price read from a pool whose depth is small enough that
+    one flash-loaned swap can multiply its value, and does the same transaction allow borrowing against
+    it?
   invariant: >
     No value the protocol releases or credits can be changed by trades the caller makes earlier in the
     same transaction.
@@ -282,6 +290,7 @@ variants:
     Option collateral is valued with an external oracle and a haircut, not a Quoter call against AMM spot.
   - Price comes from a TWAP with an adequate window or a fixed admin price.
   - Collateral is valued by Chainlink or a TWAP and minting has a delay or per-block cap.
+  - Thin collateral has a hard borrow cap or a TWAP/Chainlink feed with deviation bounds.
   exploit_scenario: >
     A stablecoin rebalancer reads the DAI-USSD price from slot0. The attacker flash-borrows DAI, buys
     USSD to push its price above peg, calls rebalance(), which sells protocol collateral into the skewed
@@ -348,6 +357,7 @@ variants:
   - defihacklabs:20220606:Discover
   - defihacklabs:20220428:DEUS DAO
   - defihacklabs:20220412:ElephantMoney
+  - defihacklabs:20211123:Ploutoz
   incidents:
   - uid: defihacklabs:20261015:KolanHook
     note: >-
@@ -478,6 +488,11 @@ variants:
     note: >-
       Elephant Money's reserve minted TRUNK and bought ELEPHANT through the pool at spot, so the attacker
       pumped/dumped ELEPHANT around mint and redeem and drained ~27k BNB.
+  - uid: defihacklabs:20211123:Ploutoz
+    note: >-
+      Ploutoz accepted its DOP token as collateral priced from the DOP pairs' spot reserves; the attacker
+      pumped DOP with flash-loaned BUSD and borrowed CAKE, WETH, BTCB, USDT and BUSD against a small amount
+      of overvalued DOP (~$365k).
 - id: MEV-02
   name: LP token or liquidity position valued from manipulable reserves or composition
   severity: high
@@ -534,6 +549,9 @@ variants:
   - >-
     vault getSharePrice() derived from strategy LP holdings valued with live Solidly pair reserves; depositSafe/withdraw
     priced from it in the same tx
+  - >-
+    BunnyMinter.mintForV2 values the harvested performance fee (WBNB-USDT LP) via PriceCalculator using
+    pair reserves/spot balances and mints BUNNY proportional to that USD value
   questions:
   - >-
     Does the LP or position valuation use current reserves or spot-derived amounts, or a fair-reserves
@@ -581,6 +599,9 @@ variants:
   - >-
     Is the vault's share price computed from LP reserves that can be skewed between a deposit and a withdrawal
     in the same transaction?
+  - >-
+    Is the reward mint amount derived from an LP or token valuation that a flash swap in the same transaction
+    can inflate?
   invariant: >
     The valuation of one LP token or position stays within fee-sized bounds when anyone swaps through
     the underlying pool.
@@ -598,6 +619,7 @@ variants:
     not mid-operation.
   - Migration ratio is fixed (snapshot) or computed from oracle prices with per-call slippage bounds.
   - LP priced with fair-reserve math (sqrt(k*p0*p1)) and the LP reserve is not borrowable.
+  - Fee value is computed from oracle prices with fair-LP-price formula.
   exploit_scenario: >
     A lending market accepts LP tokens as collateral and values them as reserve0*p0 + reserve1*p1 over
     supply. The attacker flash-borrows token0, dumps it into the pool, deposits the LP (now valued higher
@@ -639,6 +661,7 @@ variants:
   - defihacklabs:20230111:- RoeFinance
   - defihacklabs:20220616:InverseFinance
   - defihacklabs:20220321:OneRing Finance
+  - defihacklabs:20210519:PancakeBunny
   incidents:
   - uid: defihacklabs:20260831:FloatProtocol
     note: >-
@@ -688,6 +711,10 @@ variants:
     note: >-
       OneRing's vault priced shares from its Solidly LP positions at live reserves, so a flash-loan deposit
       followed by reserve manipulation and withdrawal extracted ~$1.45M.
+  - uid: defihacklabs:20210519:PancakeBunny
+    note: >-
+      PancakeBunny minted BUNNY rewards based on the spot-valued performance fee; manipulating the WBNB/USDT
+      and BUNNY/BNB pairs before withdrawing yield minted ~7M BUNNY (~$45M).
 - id: MEV-03
   name: Value derived from protocol state the caller can change instantly (TVL, share rate, supply)
   severity: high
@@ -736,6 +763,16 @@ variants:
   - >-
     bridge liquidity pool whose swap price is a function of tokenBalance vs vUsdBalance, with deposit/withdraw
     liquidity and swap all callable in one tx and withdraw paying at the current, skewed ratio
+  - >-
+    weighted index pool (Balancer-like) where a token being added during reindex is 'not ready' and its
+    balance is replaced by a stored minimumBalance in join/swap math
+  - >-
+    controller.reindexPool / updateMinimumBalance callable by anyone, with minimumBalance derived from
+    current pool value
+  - >-
+    vault share price = underlyingBalanceWithInvestment / totalSupply where the invested balance is valued
+    through Curve Y pool exchange rates (calc_withdraw_one_coin/get_dy) at call time
+  - deposit and withdraw allowed in the same transaction with only a small arbitrage check
   questions:
   - >-
     Which public functions change the numerator or denominator of this ratio, and can they be called right
@@ -777,6 +814,12 @@ variants:
   - >-
     Can a single actor deposit, swap through the pool, and withdraw liquidity in one transaction so that
     withdrawal or swap output is priced from a balance they just distorted?
+  - >-
+    When a token is added to a weighted pool but not yet funded, what balance does the pool use for it
+    in join/swap pricing, and can a caller make that virtual balance cheap relative to the real assets?
+  - >-
+    Can a flash-loaned swap in the strategy's underlying pool move the vault's share price between a user's
+    deposit and withdraw in one transaction?
   invariant: >
     Value-bearing ratios used for pricing cannot be moved by an atomic sequence of the caller's own deposits,
     mints, transfers or claims.
@@ -793,6 +836,12 @@ variants:
   - >-
     Withdrawals are proportional to LP share of both legs, or the pool enforces a same-block deposit/withdraw
     lock.
+  - >-
+    Uninitialised tokens are excluded from all join/exit/swap paths until fully funded at an oracle-checked
+    value.
+  - >-
+    Same-block deposit/withdraw blocked and share price bounded by a tolerance that exceeds achievable
+    manipulation.
   exploit_scenario: >
     A protocol prices its secondary token as (TVL - stablecoin supply) / token supply. A whale mints a
     large amount of stablecoin against their collateral, which instantly drops the token's price. Positions
@@ -831,6 +880,8 @@ variants:
   - defihacklabs:20230814:ZunamiProtocol
   - defihacklabs:20231012:Platypus
   - defihacklabs:20230402:Allbridge
+  - defihacklabs:20211015:Indexed Finance
+  - defihacklabs:20201026:Harvest Finance
   incidents:
   - uid: defihacklabs:20260929:LPBonus
     note: >-
@@ -863,6 +914,15 @@ variants:
     note: >-
       Allbridge Core's BSC stable pools were distorted with flash-loaned deposits and swaps. The attacker
       withdrew liquidity at the skewed price and swapped back for ~$550K.
+  - uid: defihacklabs:20211015:Indexed Finance
+    note: >-
+      Indexed Finance's DEFI5 pool priced a newly added, unfunded token at a virtual minimumBalance; after
+      draining the pool's real token balances with swaps and triggering reindex, the attacker joined with
+      the cheap new token and minted pool shares worth far more (~$16M).
+  - uid: defihacklabs:20201026:Harvest Finance
+    note: >-
+      Harvest's fUSDC/fUSDT vaults priced invested funds via Curve Y pool rates; swinging the pool around
+      deposit and withdraw let the attacker buy shares cheap and redeem dear (~$33.8M).
 - id: MEV-04
   name: TWAP window too short, observation cardinality too low, or silent fallback to recent price
   severity: medium
@@ -1206,6 +1266,12 @@ variants:
   - >-
     token exposes public swapTokensForOther(uint256) / swapAndLiquify-style helper with no access control
     that swaps the token's own balance at the current pool price
+  - >-
+    WUSDMaster.stake(amount) swaps a fixed share of the user's USDT into WEX via router.swapExactTokensForTokens(...,
+    0, path, ...) on every call
+  - >-
+    SushiMaker.convert(token0, token1) callable by anyone, swapping accrued fee tokens through factory.getPair(token,
+    WETH) with no minimum output, even when that pair was just created by the caller
   questions:
   - >-
     Who can call this function, and which of its swap parameters (fee tier, path, minOut, amount) does
@@ -1252,6 +1318,12 @@ variants:
   - >-
     Can anyone invoke the token's internal swap-back/liquify routine with an arbitrary amount at a moment
     of their choosing?
+  - >-
+    Does a user-facing mint/stake function perform a protocol-owned market buy without a minimum output,
+    so a user can repeat it inside a sandwich?
+  - >-
+    Does a permissionless fee-conversion route trade through any existing pool, including a thin or attacker-created
+    one, without an oracle-based minimum?
   invariant: 'A third party cannot choose when, or with what bounds, the protocol''s own funds are traded.
 
     '
@@ -1263,6 +1335,8 @@ variants:
   - The function is keeper-only, or it enforces an oracle-derived minimum output.
   - Swap is keeper-only and uses an oracle-derived minimum output.
   - deposit() is keeper-only and passes a min_mint_amount derived from get_virtual_price with tolerance.
+  - Protocol buys are batched by a keeper with oracle-bounded slippage.
+  - convert is restricted to EOAs/keepers and uses allowlisted bridges with price checks.
   exploit_scenario: >
     A treasury has a public veCRVlock() that swaps its holdings for CRV with no minimum. The attacker
     flash-borrows, buys CRV, calls veCRVlock() so the treasury buys CRV at the inflated price, then sells
@@ -1308,6 +1382,8 @@ variants:
   - defihacklabs:20230531:ERC20TokenBank
   - defihacklabs:20230512:LW
   - defihacklabs:20220713:SpaceGodzilla
+  - defihacklabs:20210804:WaultFinace
+  - defihacklabs:20210125:Sushi Badger Digg
   incidents:
   - uid: defihacklabs:20251110:DRLVaultV3
     note: >-
@@ -1368,6 +1444,14 @@ variants:
       SpaceGodzilla's swapTokensForOther was public and swapped the contract's token holdings with no
       minimum output, so an attacker pumped the pool price, triggered the protocol swap into it and sold,
       taking ~25k BUSD.
+  - uid: defihacklabs:20210804:WaultFinace
+    note: >-
+      Wault's WUSD stake() market-bought WEX with no slippage limit; the attacker pre-bought WEX, called
+      stake 68 times to push the price up, and sold, draining ~390 ETH.
+  - uid: defihacklabs:20210125:Sushi Badger Digg
+    note: >-
+      The attacker created a WETH/DIGG Sushi pair with a skewed ratio, called SushiMaker.convert to dump
+      the fee pool's DIGG-related value into it, then removed liquidity (~81 ETH).
 - id: MEV-08
   name: Discrete price, rate or distribution update can be traded around (instant mint/redeem at stale
     rate)

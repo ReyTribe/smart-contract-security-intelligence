@@ -65,6 +65,9 @@ variants:
   - >-
     exitProgram() refunds user.balance (including buy credit) but join() re-registers without the previous
     balance being cleared
+  - >-
+    MasterChef emergencyWithdraw(pid) transfers user.amount but does not set user.amount = 0 and user.rewardDebt
+    = 0
   questions:
   - >-
     Which storage write makes a second identical call to this payout function revert or pay zero, and
@@ -84,6 +87,9 @@ variants:
   - >-
     After exitProgram pays out, are all of the user's balances (deposit, bought credit, rewards) zeroed
     so join+exit cannot pay them again?
+  - >-
+    Does every exit path including emergencyWithdraw zero the user's recorded amount before or with the
+    transfer?
   invariant: >
     For any user, the sum of all payouts across all exit functions never exceeds that user's recorded
     entitlement.
@@ -116,6 +122,7 @@ variants:
   - x23:x23:1838:15:missing-status-check-allows-repeated-payouts-in-releaseescrow
   - defihacklabs:20250817:AutoPooledTradingBot
   - defihacklabs:20250106:Mosca
+  - defihacklabs:20210728:Levyathan Finance
   incidents:
   - uid: defihacklabs:20250817:AutoPooledTradingBot
     note: >-
@@ -126,6 +133,10 @@ variants:
       Per the PoC shape, Mosca's exitProgram paid a buy-credited balance that survived re-joining, so
       20 join/exit cycles under a flash loan repeatedly withdrew it (~19k). Root cause inferred; no published
       post-mortem.
+  - uid: defihacklabs:20210728:Levyathan Finance
+    note: >-
+      Levyathan's emergencyWithdraw paid out user.amount without zeroing it, so the same deposit could
+      be withdrawn repeatedly; compounded by a leaked deployer key that minted LEV (~$1.5M).
 - id: WDR-02
   name: Emergency or rescue exit cannot actually pay out
   severity: high
@@ -210,6 +221,9 @@ variants:
   - triggerEmergencyWithdraw(bool trigger) / setEmergency(false)
   - single paused flag used both to stop deposits and to gate withdrawals after emergencyWithdraw
   - _beforeTokenTransfer still calls _updateUserRewards during emergency
+  - >-
+    vault emergencyBurn() withdraws the caller's share of assets from the strategy and transfers them,
+    but never _burn(msg.sender, shares)
   questions:
   - >-
     Diff the emergency exit against the normal exit; which checks, fees, lock periods and accounting writes
@@ -226,6 +240,7 @@ variants:
   - >-
     Does any other function (token transfer hook, reward update) keep accruing value while the emergency
     state is active?
+  - Does every emergency exit burn the caller's shares (or zero their balance) before paying out?
   invariant: >
     A user exiting through the emergency path never receives more than the normal path would pay net of
     fees and of value already received.
@@ -258,6 +273,12 @@ variants:
   - code4rena:2022-03-paladin-findings:0:14:M-13
   - code4rena:2022-03-paladin-findings:0:12:M-11
   - pashov:team/md/TapiocaDAO-security-review-february.md:0:2:H-01
+  - defihacklabs:20210622:Eleven Finance
+  incidents:
+  - uid: defihacklabs:20210622:Eleven Finance
+    note: >-
+      Eleven's NRV/BUSD vault emergencyBurn() returned the user's LP without burning shares, so withdrawAll()
+      paid again; the attacker repeated this with a flash loan (~$4.5M).
 - id: WDR-04
   name: Principal exit coupled to a side step that can revert (rewards, pause, hooks)
   severity: medium

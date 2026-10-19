@@ -1042,6 +1042,10 @@ variants:
     anySwapOutUnderlyingWithPermit(from, token, ...) calling AnyswapV1ERC20(token).underlying() on a caller-supplied
     token, then IERC20Permit(underlying).permit(...) and safeTransferFrom(from, ...)
   - underlying token (WETH) with a fallback that silently accepts permit() calls
+  - >-
+    ControllerV4.swapExactJarForJar(_fromJar, _toJar, _fromJarAmount, _toJarMinAmount, _targets[], _data[])
+    accepts arbitrary jar addresses and calls _fromJar.token(), withdraws strategy funds and delegatecalls
+    approved converters with user data
   questions:
   - For every view call used in an authorization or safety check, can the callee be attacker-deployed?
   - Does a codehash/proxy check also verify the implementation/singleton behind it?
@@ -1091,6 +1095,9 @@ variants:
   - >-
     Would permit() on the underlying revert when unsupported, or can a no-op fallback make it 'succeed'
     while transferFrom uses an existing approval?
+  - >-
+    Are jar/vault addresses passed to the controller checked against the registry, or does the controller
+    trust token() and getRatio() from a caller-supplied contract?
   invariant: >
     Every property used for a security decision about an external contract is established by a trusted
     source, not by the contract's own answers.
@@ -1106,6 +1113,7 @@ variants:
   - >-
     The factory keeps its own registry of tokenId -> (token, creator) written at launch and never reads
     identity from the token contract.
+  - Jars are looked up from controller.jars(token) mappings, not from calldata.
   exploit_scenario: >
     An options teller supports permissionless option tokens and reads the payout token's decimals() on
     create and on exercise. The attacker's token returns 18 on create and 0 on exercise, so the quote
@@ -1138,6 +1146,7 @@ variants:
   - defihacklabs:20250608:TokenFactory
   - defihacklabs:20231220:TransitFinance
   - defihacklabs:20220118:Multichain (Anyswap)
+  - defihacklabs:20201121:Pickle Finance
   incidents:
   - uid: defihacklabs:20260921:InternetToken
     note: >-
@@ -1182,6 +1191,10 @@ variants:
       Multichain's router trusted a caller-supplied 'anyToken' to report its underlying (WETH) and called
       permit on WETH, which no-ops via fallback, then pulled WETH from victims who had approved the router
       (~$1.4M).
+  - uid: defihacklabs:20201121:Pickle Finance
+    note: >-
+      Pickle's controller trusted caller-supplied fake jars and let user-built converter data withdraw
+      the strategy's DAI into them, stealing ~$20M of cDAI-backed funds.
 - id: EXT-16
   name: >-
     External protocol behaviour assumed wrongly (refunds, fees, returned amounts, availability, required

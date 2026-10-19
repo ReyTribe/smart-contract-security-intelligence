@@ -383,6 +383,10 @@ variants:
   - >-
     HATEStaking.stake(to, amount) followed by unstake(to, amount, trigger=true) with rebase on lagging
     epochs
+  - >-
+    Subscribe(tradeParams) mints fund shares and credits subscription reward plus referral reward proportional
+    to the subscribed amount, with referral = any address and priceImpactTolerance chosen by the caller
+  - Redeem allowed in the same block with no holding period
   questions:
   - >-
     When rewards enter the contract, are they released over a duration (rewardRate) or credited instantly
@@ -404,6 +408,12 @@ variants:
   - >-
     Can a flash-borrowed balance be staked and unstaked repeatedly to collect rebase distributions meant
     for long-term stakers?
+  - >-
+    Can a user subscribe and redeem in the same transaction and keep rewards accrued on the subscription
+    amount?
+  - >-
+    Can the referral be a contract controlled by the subscriber, earning referral rewards on self-referred
+    flow?
   invariant: >
     Rewards attributable to period P are paid only to stake that was present during P, in proportion to
     stake x time.
@@ -419,6 +429,7 @@ variants:
   - >-
     warmupPeriod > 0 so new stake does not participate in the next rebase, or rebase catches up all elapsed
     epochs in a single call.
+  - Rewards vest over time or are forfeited on early redemption; self-referral is blocked.
   exploit_scenario: >
     The staking manager periodically calls rewardValidators(), crediting the reward to all current delegators
     pro rata. An attacker watches the mempool, stakes a large amount just before the call and immediately
@@ -458,6 +469,7 @@ variants:
   - defihacklabs:20230905:HeavensGate
   - defihacklabs:20230905:JumpFarm
   - defihacklabs:20230905:QuantumWN
+  - defihacklabs:20210625:xWin Finance
   incidents:
   - uid: defihacklabs:20260617:LBP
     note: >-
@@ -480,6 +492,10 @@ variants:
     note: >-
       QWA staking reused the Olympus stake-triggers-rebase pattern without warmup; flash-loaned stake/unstake
       loops harvested many rebases in one transaction.
+  - uid: defihacklabs:20210625:xWin Finance
+    note: >-
+      xWin paid rewards (and referral rewards to a self-controlled referrer) on each subscription with
+      no holding requirement; a flash-loaned subscribe/redeem loop farmed ~$300k of XWIN.
 - id: RWD-04
   name: Rewards emitted while total staked is zero are lost or stuck
   severity: medium
@@ -737,6 +753,12 @@ variants:
   - >-
     caller-supplied tokenIds; an empty array makes claimable==0 so the bump runs while the refresh does
     not
+  - >-
+    SafeMasterChef updatePool: lpSupply = pool.lpToken.balanceOf(address(this)); accRewardPerShare +=
+    reward * 1e12 / lpSupply for a deflationary pool token (PLX)
+  - >-
+    minter mintFor(): uint hunnyBNBAmount = tokenToHunnyBNB(flip, IBEP20(flip).balanceOf(address(this)))
+    and mints reward HUNNY proportional to that value
   questions:
   - >-
     Which deposits, refunds, pending requests or failed payouts change the balance that the reward/share
@@ -751,6 +773,12 @@ variants:
     Is a reward accumulator derived from (balance - lastSeenBalance) where the lastSeenBalance refresh
     can be skipped while the accumulator still bumps?
   - Can an empty/no-op call re-count the same balance delta into the accumulator repeatedly?
+  - >-
+    Can a user cause the farm's raw balance of the staking token to fall (transfer tax, self-transfers,
+    burns) while recorded deposits stay the same, inflating reward per share?
+  - >-
+    Is the performance-fee amount that drives reward minting read from the minter's whole balance instead
+    of the fee actually transferred in this call?
   invariant: >
     Reward income credited to stakers equals tokens actually received as rewards; deposits, pending requests
     and internal transfers never change accRewardPerShare or share price.
@@ -759,6 +787,8 @@ variants:
     The contract tracks reward income through explicit internal counters (e.g. notified amounts) and never
     reads balanceOf for accrual.
   - Pool creation rejects stakingToken == rewardToken and the balance is otherwise exclusively rewards.
+  - lpSupply is an internal counter updated from measured balance deltas.
+  - Minter uses the amount parameter passed by the vault and sweeps residuals separately.
   exploit_scenario: >
     A giant pool computes rewards as balance + claimed - idleETH - seen. bringUnusedETHBackIntoGiantPool
     returns ETH from a staking pool without increasing idleETH, so the returned principal is treated as
@@ -792,12 +822,22 @@ variants:
   - x23:x23:1023:1:calculation-discrepancy-in-marketplacepool-post-campaign-distribution
   - pashov:team/md/Coinflip-security-review_2025-02-19.md:0:3:M-02
   - defihacklabs:20261008:X7Finance
+  - defihacklabs:20210628:SafeDollar
+  - defihacklabs:20210603:PancakeHunny
   incidents:
   - uid: defihacklabs:20261008:X7Finance
     note: >-
       Flash-loan and donate ETH into the contract to create a balance delta, call claimRewards([]) repeatedly
       to re-count that same delta into totalRewards without refreshing lastETHBalance, then claimRewards([ownedNFT])
       so a single token claims almost the whole pool; repay the loan.
+  - uid: defihacklabs:20210628:SafeDollar
+    note: >-
+      SafeDollar's farm used balanceOf as lpSupply for taxed PLX; repeated deposit/withdraw shrank it
+      to dust, accSdoPerShare exploded and the attacker minted SDO to drain the SDO pools (~$0.2M).
+  - uid: defihacklabs:20210603:PancakeHunny
+    note: >-
+      PancakeHunny's minter computed rewards from its whole CAKE balance; the attacker donated CAKE to
+      the minter before a harvest and received inflated HUNNY mints.
 - id: RWD-08
   name: Precision loss in the reward accumulator (increment rounds to zero while the cursor advances)
   severity: medium

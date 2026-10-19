@@ -1134,6 +1134,10 @@ variants:
   - >-
     custom on-chain ring-signature verification (withdrawStart(signature[], x0, Ix, Iy) / withdrawStep
     / withdrawFinal) over elliptic-curve points supplied by the caller
+  - >-
+    bridge receive(fromChainId, to, nonce, volume, Signature[] sigs) where each Signature carries a caller-supplied
+    signatory and only checks ecrecover == sigs[i].signatory, then _decreaseAuthQuota(signatory, volume)
+  - authQuotaOf(signatory) lazily grants a default quota to unknown signatories
   questions:
   - >-
     Is each counted signer distinct (strictly increasing addresses or a seen-set), and is the empty array
@@ -1149,12 +1153,17 @@ variants:
   - >-
     Does the custom ring/aggregate signature verifier check that every caller-supplied point (key image,
     commitments) is on the curve and in the right subgroup, and that the key image is unused?
+  - >-
+    Is each recovered signer checked against a registered validator set, or only against a signer address
+    supplied in the same calldata?
+  - Does any quota or allowance logic give a non-zero default to an address that was never registered?
   invariant: >
     An action executes only if at least threshold distinct, currently authorised signers signed exactly
     this message.
   false_positive_guards:
   - Signatures are required sorted by signer address with strict inequality.
   - Duplicates are impossible because each signer index is a bitmap position checked once.
+  - Signer membership is verified in a stored mapping and unknown signers have zero quota.
   exploit_scenario: >
     A light-client verifier sums the stake of validators in each submitted attestation for a (source,
     target) link. The attacker submits the same attestation several times with different committee bits,
@@ -1182,12 +1191,17 @@ variants:
   - pashov:team/md/HYTOPIAWallet-security-review.md:0:4:M-02
   - x23:x23:271:6:no-restrictions-on-the-message
   - defihacklabs:20250408:Laundromat
+  - defihacklabs:20210710:Chainswap
   incidents:
   - uid: defihacklabs:20250408:Laundromat
     note: >-
       Per the alert, a mixer's hand-rolled ring-signature withdrawal accepted crafted signature data,
       letting the attacker withdraw deposits after four small deposits; custom curve verifiers need point
       validation and audited reference vectors.
+  - uid: defihacklabs:20210710:Chainswap
+    note: >-
+      Chainswap's bridge accepted signatures from any self-declared signatory and auto-granted quota to
+      new ones, so the attacker signed their own mint messages and minted tokens across 20+ projects (~$4.4M).
 - id: SIG-18
   name: Nonce, cancellation or verification state mutable by the wrong party
   severity: medium

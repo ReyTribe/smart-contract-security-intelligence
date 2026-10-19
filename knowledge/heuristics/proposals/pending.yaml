@@ -196,3 +196,56 @@ new:
   - rebasing-token
   - yield-token
   batch: exploits-14
+- family: slippage-swaps
+  uids:
+  - defihacklabs:20211130:MonoX Finance
+  - pashov:team/md/Kekotron-security-review.md:0:8:L-05
+  - x23:x23:1901:9:incorrect-error-type-used-for-identical-tokenin-tokenout
+  name: Same-asset swap (tokenIn == tokenOut) accepted, so per-token price or reserve updates for both legs compound
+    on one asset
+  severity: high
+  root_cause: 'A custom AMM or single-sided pool keeps a price/reserve record per token and, in swap, updates the
+    input token''s record and then the output token''s record from values read before either write. Nothing rejects
+    tokenIn == tokenOut, so both updates hit the same record: the output-leg write overwrites (or stacks on) the
+    input-leg write and the token''s price ratchets in one direction with no real value entering the pool.
+
+    '
+  preconditions:
+  - Pool stores price or virtual reserves per token (single-sided or vCash-style AMM), not per pair.
+  - swap(tokenIn, tokenOut, ...) reads both tokens' state into memory before writing either.
+  - No require(tokenIn != tokenOut).
+  code_signals:
+  - swapIn/swapOut(tokenIn, tokenOut, ...) with no tokenIn != tokenOut check
+  - _updateTokenInfo(tokenIn, newPriceIn) followed by _updateTokenInfo(tokenOut, newPriceOut) using prices computed
+    from a pre-swap snapshot
+  - per-token pools[token].price / tokenPoolStatus mapping shared by both legs
+  invariant: 'A swap whose input and output are the same asset must either revert or leave that asset''s price,
+    reserves and the caller''s balance unchanged (minus fees).
+
+    '
+  questions:
+  - Does swap reject tokenIn == tokenOut, and if not, what happens when both legs read and then write the same per-token
+    record?
+  - Are the input-leg and output-leg updates computed from a memory snapshot that the second write overwrites?
+  - Can repeated self-swaps move a token's internal price that other functions (LP valuation, removeLiquidity, other
+    swaps) use?
+  false_positive_guards:
+  - Swap explicitly reverts on identical tokens, or state is per-pair so a same-token pair cannot exist.
+  - Router-level self-swap that only passes through a constant-product pair (the pair rejects identical tokens).
+  exploit_scenario: 'MonoX''s swap allowed MONO -> MONO; each call lowered MONO''s price as input and then raised
+    it as output, overwriting the first write, so repeated self-swaps pumped MONO''s internal price and the attacker
+    swapped MONO for every other pool asset (~$31M), also abusing an unchecked removeLiquidity for other LPs.
+
+    '
+  poc_recipe:
+  - Fork at a block where the pool holds several assets; record token X's internal price.
+  - Call swap(X, X, amount) N times; assert the internal price of X changed without any net deposit.
+  - Swap X for another asset at the manipulated price and assert extracted value exceeds cost.
+  fix: 'Add require(tokenIn != tokenOut) in every swap entry point, and compute/write the legs sequentially from
+    fresh storage reads rather than a shared pre-swap snapshot.
+
+    '
+  protocol_types:
+  - dex
+  - amm
+  batch: exploits-16

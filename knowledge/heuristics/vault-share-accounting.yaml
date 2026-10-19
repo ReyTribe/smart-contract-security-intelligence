@@ -881,6 +881,9 @@ variants:
   - _burn(owner, uint96(_shares)) / toUint96 without SafeCast
   - >-
     variables named amount used in a function expecting shares (cliffAmount passed to _transferToken(shares))
+  - >-
+    strategy withdraw converts a want (BUSD) amount to Alpaca ibToken amount inconsistently and the bank's
+    emergencyWithdraw forwards whatever the strategy returned
   questions:
   - >-
     For each variable in the conversion path, what unit (shares/assets) and decimals does it carry, and
@@ -890,6 +893,12 @@ variants:
   - >-
     Are share amounts ever downcast, and can a user exceed the cast width to burn fewer shares than assets
     withdrawn?
+  - >-
+    When a strategy withdraws from an interest-bearing vault, is the requested amount in underlying units
+    converted to shares with the current exchange rate, and is the user paid only their pro-rata want?
+  - >-
+    Does a deposit followed immediately by emergencyWithdraw return exactly the deposit (minus fees) in
+    a fork test?
   invariant: >
     Shares minted/burned and assets moved satisfy assets == convertToAssets(shares) (within rounding)
     for every operation, in every token decimal configuration.
@@ -924,6 +933,12 @@ variants:
   - sherlock:2024-06-leveraged-vaults-judging:0:4:H-5
   - code4rena:2023-07-pooltogether-findings:0:1:H-02
   - pashov:team/md/Nexus-security-review_2024-11-29.md:0:1:C-02
+  - defihacklabs:20210516:bEarn
+  incidents:
+  - uid: defihacklabs:20210516:bEarn
+    note: >-
+      bEarn's BUSD-Alpaca strategy mishandled the ibBUSD/BUSD conversion on withdrawal, so each deposit
+      + emergencyWithdraw cycle returned more BUSD than deposited; looped with a flash loan it lost ~$11M.
 - id: VLT-11
   name: Share-price formula uses the wrong snapshot or denominator
   severity: high
@@ -1437,6 +1452,9 @@ variants:
   - >-
     AMM addLiquidity prices from internal reserves (baseTokenReserveQty/quoteTokenReserveQty) but removeLiquidity
     pays out pro rata of token.balanceOf(this), so donated quote tokens are redistributed to whoever exits
+  - >-
+    pool removeLiquidity computes outputs as units * token.balanceOf(pool) / totalSupply (spot balances
+    including unsynced donations) while addLiquidity uses balance minus stored reserves
   questions:
   - >-
     Which tokens held by this contract belong to other users/pools/fees, and does any transfer use the
@@ -1455,6 +1473,9 @@ variants:
     Can a donation to the market contract raise the cToken exchange rate and push collateral value above
     the market's supply cap?
   - Do add and remove liquidity read the same quantities (internal reserves vs live balances)?
+  - >-
+    Do add and remove liquidity use the same notion of pool assets (stored reserves vs live balances),
+    or can a donation be counted on one side and reclaimed on the other?
   invariant: >
     Operations move and check only the amounts attributable to the current action; unsolicited transfers
     or delegations cannot block them.
@@ -1462,6 +1483,7 @@ variants:
   - The contract never holds tokens outside the operation and sweeps excess to a treasury first.
   - The equality check is on a tracked delta (balanceAfter - balanceBefore).
   - Market tracks internal cash rather than balanceOf.
+  - Both paths sync to stored reserves and donations are skimmable only to the protocol.
   exploit_scenario: >
     A hook holds am-AMM bids and rents in pool tokens. The attacker creates a pool whose token is the
     victim pool's LP token and triggers a rebalance; the post-hook forwards the hook's whole balance of
@@ -1491,6 +1513,7 @@ variants:
   - defihacklabs:20261009:BitBay
   - defihacklabs:20250227:Venus_ZKSync
   - defihacklabs:20221213:- ElasticSwap
+  - defihacklabs:20210502:Spartan
   incidents:
   - uid: defihacklabs:20261009:BitBay
     note: >-
@@ -1506,6 +1529,11 @@ variants:
     note: >-
       ElasticSwap's removeLiquidity used live balances while addLiquidity used tracked reserves. Donating
       USDC.e and removing liquidity returned more than was deposited (~$845K).
+  - uid: defihacklabs:20210502:Spartan
+    note: >-
+      Spartan's removeLiquidity paid from live balances while addLiquidity credited only the delta vs
+      reserves; donate-then-remove then re-add recaptured the donation plus a share of others' assets
+      (~$30.5M).
 - id: VLT-19
   name: >-
     Customised ERC4626 leaves an inherited entry point that mints or redeems without the customised payment

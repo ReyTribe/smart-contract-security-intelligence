@@ -710,6 +710,9 @@ variants:
   - >-
     swap(amountIn, amountOutMin, tokenIn, address payer) that pulls tokenIn from `payer` (any address
     that approved the contract) and sends output to a fixed or caller-chosen address
+  - >-
+    BancorNetwork safeTransferFrom(IERC20Token _token, address _from, address _to, uint256 _value) declared
+    public instead of internal
   questions:
   - >-
     For every transferFrom/safeTransferFrom/permit2.transferFrom, where does the `from` address come from,
@@ -749,6 +752,8 @@ variants:
   - >-
     Who pays for a swap executed by this contract: msg.sender, or an address parameter, and can an outsider
     force that payer to buy at a manipulated price?
+  - >-
+    Is any helper that moves tokens with transferFrom(from, ...) externally callable where from is a parameter?
   invariant: >
     Tokens leave address A only in transactions where A is msg.sender or A explicitly authorised msg.sender
     for that amount.
@@ -798,6 +803,7 @@ variants:
   - defihacklabs:20230731:GYMNET
   - defihacklabs:20230630:MyAi
   - defihacklabs:20230618:ARA
+  - defihacklabs:20200618:Bancor Protocol
   incidents:
   - uid: defihacklabs:20260915:BonfireSwap
     note: >-
@@ -833,6 +839,10 @@ variants:
     note: >-
       ARA's swap contract let anyone execute swaps funded by an approved address with amountOutMin = 0;
       the attacker pumped ARA, forced the approved address to buy at the inflated price, then sold (~$125k).
+  - uid: defihacklabs:20200618:Bancor Protocol
+    note: >-
+      A newly deployed BancorNetwork exposed safeTransferFrom publicly, so anyone could transfer tokens
+      from users who had approved the contract; whitehats front-ran attackers to rescue funds.
 - id: ACL-05
   name: Missing owner/approval check on a user-owned object (tokenId, position, loan, request)
   severity: high

@@ -767,6 +767,9 @@ variants:
   - if (holdersFeePercent > 0) feeRedistributor.onBalanceChange(...)
   - feeGrowthInside = global - below - above without unchecked/wrapping
   - increaseLiquidity(tokenId, 0) callable by non-owner to realise fees
+  - >-
+    LP share token (Sorbetto) with fee-per-share tracking updated in deposit/withdraw/collectFees but
+    ERC20 transfer/transferFrom not overridden to checkpoint sender and recipient
   questions:
   - >-
     Is the user's fee checkpoint updated on every path that changes their balance, including ERC20/ERC1155
@@ -775,12 +778,16 @@ variants:
   - Are any addresses exempt from checkpointing, and can someone claim on their behalf?
   - Does fee-growth subtraction rely on intended overflow, and is it in an unchecked block?
   - Who can trigger fee realisation for a position, and where do realised fees go?
+  - >-
+    When the share token is transferred, are both parties' fee checkpoints settled first, or does the
+    recipient inherit fees accrued before it held the shares?
   invariant: >
     A holder's claimable fees equal the sum over time of (their balance * fee per share accrued while
     they held it).
   false_positive_guards:
   - The token's _update/_beforeTokenTransfer hook calls the checkpoint for from and to.
   - Fee-bearing positions are non-transferable.
+  - _beforeTokenTransfer settles fees for from and to.
   exploit_scenario: >
     A fee splitter credits holders via userFeeOffset updated only on buy/sell. An attacker transfers the
     same tokens through fresh addresses, each with offset 0, claiming the full accumulated fee per share
@@ -804,6 +811,12 @@ variants:
   - code4rena:2024-08-superposition-findings:0:5:H-06
   - x23:x23:1351:0:accrued-fees-can-be-stolen
   - code4rena:2021-09-sushitrident-2-findings:0:16:H-17
+  - defihacklabs:20210804:Popsicle
+  incidents:
+  - uid: defihacklabs:20210804:Popsicle
+    note: >-
+      Popsicle's Sorbetto shares could be transferred without updating fee checkpoints; passing the same
+      shares between contracts let each claim the full accrued fees, draining ~$20M.
 - id: FEE-15
   name: Fee redistributed to holders recapturable by the payer or JIT liquidity
   severity: high

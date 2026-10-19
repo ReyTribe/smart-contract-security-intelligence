@@ -371,6 +371,12 @@ variants:
   - >-
     ERC-404 style transfer(to, valueOrId) that reads small values as an NFT id and moves a fixed full
     unit regardless of the number
+  - >-
+    MasterChef deposit records user.amount += _amount after safeTransferFrom, while updatePool uses lpSupply
+    = lpToken.balanceOf(address(this)) for a transfer-taxed pool token (SPORE)
+  - >-
+    BPool swapExactAmountIn updates _records[tokenIn].balance += tokenAmountIn after _pullUnderlying,
+    ignoring STA's 1% burn-on-transfer; gulp() syncs to the real balance
   questions:
   - >-
     Does any accepted token take a fee on transfer, and what does the README say about fee-on-transfer
@@ -383,6 +389,12 @@ variants:
   - >-
     Can the token move a different quantity than the numeric amount argument (e.g. an id/amount overload),
     so a pool that accounts the nominal amount over- or under-pays?
+  - >-
+    For each farm token that burns or taxes on transfer, does the pool's balanceOf fall below the sum
+    of user.amount, and what happens to accRewardPerShare when that balance approaches zero?
+  - >-
+    Can a pool permissionlessly list a fee-on-transfer token, and does the pool record the requested inbound
+    amount rather than the received amount?
   invariant: 'Sum of recorded user claims for a token <= tokens actually held by the contract for that
     purpose.
 
@@ -393,6 +405,8 @@ variants:
     The code credits balanceOf(after) - balanceOf(before) (and is protected against reentrancy during
     the measurement).
   - The protocol reverts if received != amount, explicitly refusing FoT tokens.
+  - Farm credits the measured balance delta and tracks lpSupply internally.
+  - Pool rejects tokens whose received delta differs from the requested amount.
   exploit_scenario: >
     A bridge locks a 2% fee token and emits an event for the requested amount. The destination chain mints
     100 vouchers for 98 locked tokens. Bridging back releases 100 tokens, taking 2 from other depositors
@@ -423,12 +437,24 @@ variants:
   - code4rena:2021-09-defiprotocol-findings:0:4:M-02
   - pashov:team/md/Astrolab-security-review.md:0:14:M-06
   - defihacklabs:20260909:OMNI404
+  - defihacklabs:20210912:ZABU Finance
+  - defihacklabs:20200628:Balancer Protocol
   incidents:
   - uid: defihacklabs:20260909:OMNI404
     note: >-
       OMNI404's transfer(to, valueOrId) treated values <= the NFT supply as ids and moved a full 1e18
       unit, so Uniswap V3 exact-output swaps of a few wei paid out whole units the pool only accounted
       as wei (~3 ETH).
+  - uid: defihacklabs:20210912:ZABU Finance
+    note: >-
+      ZABU's farm credited SPORE deposits at the nominal amount while SPORE's transfer fee shrank the
+      farm's real balance; repeated deposit/withdraw drove lpSupply near zero so accZABUPerShare exploded
+      and the attacker minted huge ZABU rewards.
+  - uid: defihacklabs:20200628:Balancer Protocol
+    note: >-
+      Balancer pools holding STA recorded full swap inputs while STA burned 1% per transfer; repeated
+      swaps plus gulp drove STA's recorded balance to near zero and its price sky-high, draining other
+      pool assets (~$500k).
 - id: TKI-07
   name: Exact-amount forwarding or strict received checks break with fee-on-transfer tokens
   severity: medium
@@ -822,6 +848,12 @@ variants:
   - >-
     Compound fork listing an ERC677 bridged token (xDai) whose transfer invokes onTokenTransfer; doTransferOut
     before accountBorrows update
+  - >-
+    Compound-fork CToken.borrow sends the underlying with doTransferOut before writing accountBorrows/totalBorrows,
+    and the market lists an ERC777/ERC1820-hook token (AMP)
+  - >-
+    Uniswap V1 tokenToEthSwap sends ETH and calls token.transferFrom where an ERC777 token's tokensToSend
+    hook runs before the exchange's token balance increases
   questions:
   - For each transfer of a user-chosen token, which state is written after it?
   - >-
@@ -831,6 +863,12 @@ variants:
   - >-
     Has the integration checked whether each listed token has transfer hooks on this chain, even if the
     same token is plain ERC20 on mainnet?
+  - >-
+    Does any listed market's token call a recipient hook on transfer, and are borrow balances written
+    before doTransferOut so a hook cannot borrow again from another market against the same collateral?
+  - >-
+    Does the AMM price later trades from live balances that are momentarily inconsistent when a token
+    hook fires during transferFrom?
   invariant: 'No function''s effect can be applied twice within a single external call, regardless of
     token hooks.
 
@@ -838,6 +876,7 @@ variants:
   false_positive_guards:
   - Checks-effects-interactions is followed and all shared-state functions are nonReentrant.
   - The token set is fixed and contains no hook tokens.
+  - Comptroller-level reentrancy lock spans all markets, or borrow state is written before the transfer.
   exploit_scenario: >
     A distributor sends an ERC777 token to a claimer before recording the claim. The claimer's tokensReceived
     hook calls claim() again, receiving its share repeatedly until the distributor is drained.
@@ -865,11 +904,21 @@ variants:
   - code4rena:2022-11-size-findings:0:5:M-04
   - code4rena:2023-12-ethereumcreditguild-findings:0:19:M-16
   - defihacklabs:20220313:Hundred Finance
+  - defihacklabs:20210830:Cream Finance
+  - defihacklabs:20200418:UniSwapV1
   incidents:
   - uid: defihacklabs:20220313:Hundred Finance
     note: >-
       Hundred listed ERC677 tokens on Gnosis; borrow transferred them before recording debt, so the transfer
       hook re-entered to borrow again on another market (~$6M across markets).
+  - uid: defihacklabs:20210830:Cream Finance
+    note: >-
+      Cream's AMP market transferred AMP before recording the borrow; AMP's tokensReceived hook re-entered
+      to borrow ETH from another market against the same collateral, netting ~$18M.
+  - uid: defihacklabs:20200418:UniSwapV1
+    note: >-
+      imBTC's ERC777 sender hook let the attacker re-enter the Uniswap V1 exchange before its imBTC balance
+      updated, selling repeatedly at an unchanged better price (~$220k).
 - id: TKI-15
   name: Token decimals assumed to be <= 18 (or exactly 18) in amount normalisation
   severity: medium

@@ -1354,6 +1354,9 @@ variants:
   - >-
     cAPE (auto-compounding ApeCoin) exchange rate = ApeCoinStaking.stakedTotal(cAPE) / totalShares, and
     ApeCoinStaking.depositApeCoin(amount, recipient=cAPE) lets anyone add to that stake
+  - >-
+    lending oracle prices a yVault share (yUSD) as underlyingPrice * vault.pricePerShare(), where pricePerShare
+    = totalAssets / totalSupply and totalAssets includes the vault's raw token balance
   questions:
   - >-
     Which supply and asset figures feed the share price, and are escrowed/pending shares and their assets
@@ -1381,6 +1384,9 @@ variants:
   - >-
     Can a third-party staking contract credit stake to the receipt-token contract on someone's behalf,
     inflating its rate without minting shares?
+  - >-
+    Can anyone raise the collateral token's pricePerShare instantly by donating underlying to the vault
+    or by redeeming supply, and is that share price used directly as the oracle price?
   invariant: >
     The share price used as collateral equals the assets redeemable per share, cannot be raised by donation
     without cost to the donor, and is the same for every entry path.
@@ -1391,6 +1397,9 @@ variants:
     wrapper tracks assets internally (donations ignored) or the oracle caps exchange-rate growth per block
   - Oracle uses a rate-limited / EMA share price with max change per block.
   - Receipt token rate uses internally tracked assets, rate-limited updates, or a capped rate.
+  - >-
+    Share-price oracle is rate-limited, capped against a stored value, or the vault tracks assets internally
+    so donations do not move pricePerShare.
   exploit_scenario: >
     A yield strategy used as Morpho collateral decreases effectiveSupply when shares are escrowed for
     withdrawal but keeps them as collateral. An attacker initiates a withdrawal, donates yield tokens
@@ -1419,6 +1428,7 @@ variants:
   - defihacklabs:20230428:0vix
   - defihacklabs:20221211:- Lodestar
   - defihacklabs:20230317:- ParaSpace NFT
+  - defihacklabs:20211027:CreamFinance
   incidents:
   - uid: defihacklabs:20260701:edel-xstock
     note: >-
@@ -1441,3 +1451,7 @@ variants:
     note: >-
       ParaSpace priced cAPE collateral from its staked APE. depositApeCoin(recipient=cAPE) inflated the
       rate (scaledBalanceOf), allowing massive borrows. Whitehat-frontrun, $5M+ at risk.
+  - uid: defihacklabs:20211027:CreamFinance
+    note: >-
+      Cream valued yUSD collateral from yUSD's pricePerShare; the attacker shrank yUSD supply and donated
+      underlying, doubling pricePerShare, then borrowed ~$130M against the inflated collateral.

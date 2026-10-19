@@ -1037,6 +1037,10 @@ variants:
   - message.to / message.data passed straight to a call from the Bridge
   - lzCompose decoding srcChainSender and then acting for _options.from without owner/approval check
   - recursive _lzCompose / nested compose messages
+  - >-
+    EthCrossChainManager.verifyHeaderAndExecuteTx calls toContract.call(abi.encodePacked(bytes4(keccak256(abi.encodePacked(method,
+    '(bytes,bytes,uint64)'))), args)) where toContract and method come from the cross-chain message
+  - the manager is owner of EthCrossChainData, which stores the keeper public keys
   questions:
   - >-
     Which targets and selectors can a message reach from the executing contract, and what does that contract
@@ -1047,11 +1051,15 @@ variants:
   - >-
     Can the message target system contracts (signal service, token, vault) to create state that later
     passes verification?
+  - >-
+    Can a cross-chain message name any target contract and any method string, and is the manager itself
+    privileged on any contract (data store, token, vault) that a crafted selector collision could hit?
   invariant: >
     A cross-chain message can only spend assets or authority belonging to the authenticated source sender.
   false_positive_guards:
   - Calls are executed from a stateless executor that holds no funds and no approvals.
   - Targets are restricted to an allowlist and the selector to a known receiver hook.
+  - Targets are restricted to an allowlist that excludes the manager's own privileged dependencies.
   exploit_scenario: >
     An attacker sends an L1 deposit whose relayMessage targets the L2 ETH token with approve(attacker,
     max). Value stranded in the messenger from earlier failed relays is then pulled by the attacker.
@@ -1072,6 +1080,13 @@ variants:
   - sherlock:2024-02-tapioca-judging:0:8:H-9
   - sherlock:2024-02-tapioca-judging:0:9:H-10
   - sherlock:2024-02-tapioca-judging:0:10:H-11
+  - defihacklabs:20210811:Poly Network
+  incidents:
+  - uid: defihacklabs:20210811:Poly Network
+    note: >-
+      Poly Network's manager executed user-chosen method names on user-chosen targets; a brute-forced
+      name collided with putCurEpochConPubKeyBytes on the data contract it owned, replacing the keepers
+      and allowing $611M of withdrawals.
 - id: XCH-17
   name: Outbound bridge parameters not validated (destination, receiver, fees, route support)
   severity: medium
@@ -1261,6 +1276,9 @@ variants:
   - >-
     validator threshold (5-of-9) where several validator keys are run by one entity or delegated signing
     permission was never revoked
+  - >-
+    minSignatures threshold counted over distinct caller-supplied signatories without requiring each to
+    be an authorised validator
   questions:
   - Who can change the validator set or threshold, and can it become empty or below a safe minimum?
   - Does verification bind to the currently active set, and can a compromised set be revoked?
@@ -1272,6 +1290,9 @@ variants:
   - >-
     Do the bridge's signer threshold and key distribution assume operational independence that does not
     exist (several keys under one operator, temporary delegations still active)?
+  - >-
+    Does the threshold count only members of an on-chain validator set, so freshly generated keys cannot
+    satisfy it?
   invariant: >
     A message is accepted only with a threshold of distinct, currently authorised validators (or a complete
     valid proof) attesting to it.
@@ -1301,6 +1322,7 @@ variants:
   - code4rena:2021-08-gravitybridge-findings:0:0:H-01
   - defihacklabs:20220624:Harmony's Horizon Bridge
   - defihacklabs:20220329:Ronin Network
+  - defihacklabs:20210702:Chainswap
   incidents:
   - uid: defihacklabs:20220624:Harmony's Horizon Bridge
     note: >-
@@ -1310,3 +1332,7 @@ variants:
     note: >-
       Ronin's bridge needed 5 of 9 validator signatures; four were held by Sky Mavis and a stale allowlisted
       delegation from Axie DAO supplied the fifth, so compromising one operator released ~$624M.
+  - uid: defihacklabs:20210702:Chainswap
+    note: >-
+      The first Chainswap incident exploited the same receive() verification: distinct but unregistered
+      signatories satisfied the minimum-signatures check, letting the attacker mint bridged tokens (~$0.8M).

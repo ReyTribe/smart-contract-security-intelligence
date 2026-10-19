@@ -68,6 +68,12 @@ variants:
   - >-
     withdraw(assets) sends ETH, then burns shares computed or capped from balanceOf(msg.sender) after
     the call
+  - >-
+    token-embedded bonding curve sell(): computes BNB out, sends BNB with call{value}, then burns the
+    seller's tokens and updates supply; purchase price derived from contract BNB balance / totalSupply
+  - >-
+    LedgerChannel createChannel(..., _token, ...) accepts any token address; LCOpenTimeout transfers ETH
+    deposit to partyA and then calls token.transfer before deleting the channel
   questions:
   - >-
     Which storage write makes a second identical call fail, and does it happen before or after the first
@@ -92,6 +98,12 @@ variants:
   - >-
     Can the withdrawer move their shares to another address during the ETH callback so the burn after
     it is tiny?
+  - >-
+    In a token that sells for native ETH/BNB, is the native transfer made before the seller's balance
+    and the supply used by the price formula are reduced?
+  - >-
+    Does a refund/timeout path send ETH and call an attacker-chosen token before deleting the channel
+    record?
   invariant: >
     For each user and record, the total paid out across any nested call sequence is at most the entitlement
     that existed at the start of the outermost call.
@@ -105,6 +117,7 @@ variants:
   - >-
     The entitlement is already zeroed before the call even if other bookkeeping (events, counters with
     no value impact) comes after.
+  - nonReentrant on both buy and sell, or burn happens before the native transfer.
   exploit_scenario: >
     A lock keeper's cancelLock() transfers the locked amount to the recipient and then deletes the lock.
     The attacker's recipient contract calls cancelLock() again from receive(); the lock still exists so
@@ -146,6 +159,8 @@ variants:
   - defihacklabs:20250221:StepHeroNFTs
   - defihacklabs:20241227:Bizness
   - defihacklabs:20230809:EarningFram
+  - defihacklabs:20210817:XSURGE
+  - defihacklabs:20181007:SpankChain
   incidents:
   - uid: defihacklabs:20260527:Joe Agent
     note: >-
@@ -164,6 +179,15 @@ variants:
     note: >-
       ENF_ETHLEV paid ETH before burning shares; in receive() the attacker transferred shares to a second
       contract, so the burn hit only 1 wei and the shares were withdrawn again (~$286K).
+  - uid: defihacklabs:20210817:XSURGE
+    note: >-
+      XSURGE's sell() sent BNB before burning tokens; re-entering via receive() to buy while supply was
+      still unreduced gave a mispriced purchase, and looping this drained ~$5M.
+  - uid: defihacklabs:20181007:SpankChain
+    note: >-
+      SpankChain's payment channel let the creator pick a malicious token; LCOpenTimeout paid the ETH
+      refund and then called the token, which re-entered to claim the refund repeatedly before the channel
+      was deleted (~155 ETH).
 - id: REE-02
   name: Mint receiver hook re-enters before supply or claim counters are updated
   severity: critical
@@ -363,6 +387,9 @@ variants:
     Aave-fork on Gnosis with ERC677 tokens (WETH) whose transfer calls onTokenTransfer on the receiver,
     used in borrow/liquidationCall before health factor is re-evaluated
   - lend() minting an ERC777 receipt (tokensReceived via ERC1820) before the pool's totals are updated
+  - >-
+    MoneyMarket.supply caches the user's balance in a local struct, calls doTransferIn (imBTC ERC777 tokensToSend
+    hook fires), then writes the cached balance + amount back
   questions:
   - >-
     Can the asset in this market/pool be an ERC777 or other hook token (by configuration, permissionless
@@ -389,12 +416,16 @@ variants:
     user-controlled receivers before state and health checks finish?
   - >-
     Does the protocol's own receipt token have ERC777 hooks that fire before lend/deposit accounting completes?
+  - >-
+    Does supply/deposit cache the user's balance before a transfer that can call back into withdraw, then
+    overwrite storage with the stale cached value?
   invariant: >
     Shares/rewards issued in any nested sequence equal those issued if the same operations were executed
     sequentially in separate transactions.
   false_positive_guards:
   - The token set is fixed to known non-hook tokens and cannot be changed permissionlessly.
   - Transfers are pulled in before any accounting and all entry points share a nonReentrant guard.
+  - Global nonReentrant on supply/withdraw and no ERC777 assets listed.
   exploit_scenario: >
     A yield source mints shares and then pulls the ERC777 deposit. In tokensToSend the attacker calls
     supplyTokenTo again; the nested call sees the increased share supply but not the incoming tokens,
@@ -430,6 +461,7 @@ variants:
   - defihacklabs:20260911:GDC
   - defihacklabs:20220315:Agave Finance
   - defihacklabs:20220305:Bacon Protocol
+  - defihacklabs:20200419:LendfMe
   incidents:
   - uid: defihacklabs:20260911:ORB
     note: >-
@@ -450,6 +482,10 @@ variants:
     note: >-
       Bacon's lend() minted ERC777 bUSDC whose tokensReceived hook let the attacker re-enter lend() before
       balances updated, minting extra receipts (~$1M).
+  - uid: defihacklabs:20200419:LendfMe
+    note: >-
+      Lendf.Me listed ERC777 imBTC; its tokensToSend hook re-entered withdraw during supply, after which
+      supply wrote back the stale cached balance, doubling the attacker's collateral (~$25M).
 - id: REE-05
   name: Balance-delta accounting counted twice by a nested call
   severity: high
@@ -869,6 +905,12 @@ variants:
   - >-
     Compound-fork (Fuse) market whose collateral is a Curve LP priced by get_virtual_price inside the
     oracle, with borrowable markets in the same comptroller
+  - >-
+    Rari ETH pool values ibETH via Alpha Homora Bank.totalETH() / totalSupply(), and Bank.work() calls
+    a caller-chosen goblin/strategy while borrowed ETH is temporarily counted
+  - >-
+    vSafe vault prices Alpaca ibBNB using the Alpaca vault's totalToken()/totalSupply while Vault.work()
+    runs attacker-chosen worker/strategy data
   questions:
   - >-
     Which external pool views feed this price, and can that pool make an external call while its storage
@@ -894,6 +936,12 @@ variants:
   - >-
     Can any collateral's price be read while its pool is mid-callback, and does the comptroller check
     that before borrow?
+  - >-
+    Does a vault price an external protocol's share using a view that is inconsistent while that protocol
+    is executing user-supplied strategy code, and can the user's code call back into the vault then?
+  - >-
+    Which external share prices does the vault read, and can they be read mid-execution of the issuing
+    protocol's callback-bearing function?
   invariant: >
     Prices consumed by state-changing functions equal the prices observed outside any callback of the
     source pool.
@@ -941,6 +989,8 @@ variants:
   - defihacklabs:20230405:Sentiment
   - defihacklabs:20230210:- dForce
   - defihacklabs:20230116:- MidasCapital
+  - defihacklabs:20210509:RariCapital
+  - defihacklabs:20210508:Value Defi
   incidents:
   - uid: defihacklabs:20230926:XSDWETHpool
     note: >-
@@ -969,6 +1019,14 @@ variants:
       Midas priced jarvis Curve-LP collateral by get_virtual_price; re-entering during remove_liquidity's
       native-token transfer inflated the collateral value and let the attacker borrow the jFIAT markets
       (~$650K).
+  - uid: defihacklabs:20210509:RariCapital
+    note: >-
+      Rari priced ibETH from Alpha's totalETH, which was inflated during Bank.work(); a custom strategy
+      re-entered Rari to deposit/withdraw at the distorted rate (~$11M).
+  - uid: defihacklabs:20210508:Value Defi
+    note: >-
+      Value DeFi's vSafe vault read Alpaca's ibBNB rate during an attacker-driven Alpaca work() call where
+      the rate was distorted, minting/redeeming vSafe shares at a wrong price.
 - id: REE-11
   name: Reentrancy guard that does not actually protect
   severity: high
@@ -1215,6 +1273,12 @@ variants:
   - >-
     vault depositFor(token, amount, user) with caller-chosen token and shares from want.balanceOf delta,
     no nonReentrant
+  - >-
+    platform router swapExactTokensForTokens(path) accepting arbitrary tokens in path, whose pair swap
+    calls token.transfer on an attacker token before updating reserves
+  - >-
+    custom pair swap that computes output from cached reserves and does not enforce the K invariant after
+    the callback
   questions:
   - Which addresses called in this function come from arguments or permissionless registries?
   - >-
@@ -1235,6 +1299,9 @@ variants:
   - >-
     Can the caller pass any token to the deposit function, giving their contract control flow inside the
     balance-delta measurement?
+  - >-
+    Can a user-supplied token in a swap path gain control flow mid-swap and re-enter another pair before
+    reserves are synced?
   invariant: 'Unvetted contract addresses cannot execute code while protocol state is inconsistent.
 
     '
@@ -1243,6 +1310,7 @@ variants:
     Addresses are checked against an admin-managed whitelist or factory registry of known-good implementations.
   - The call happens after all state updates and under a guard.
   - burn is nonReentrant across all pools (global lock) and updates reserves before calling hooks.
+  - Pair-level lock and post-swap K check as in Uniswap V2.
   exploit_scenario: >
     A bridge factory lets anyone create a root bridge agent with attacker-supplied routers. The attacker's
     router re-enters retrySettlement(), which has no lock, and replays the same settlement repeatedly,
@@ -1271,6 +1339,7 @@ variants:
   - defihacklabs:20241111:DeltaPrime
   - defihacklabs:20221229:- JAY
   - defihacklabs:20211218:Grim Finance
+  - defihacklabs:20210527:BurgerSwap
   incidents:
   - uid: defihacklabs:20241210:CloberDEX
     note: >-
@@ -1289,3 +1358,8 @@ variants:
     note: >-
       Grim's depositFor took an arbitrary token whose transferFrom re-entered depositFor; nested deposits
       each counted the same balance increase, minting excess shares (~$30M).
+  - uid: defihacklabs:20210527:BurgerSwap
+    note: >-
+      BurgerSwap's Demax router let a fake token in the path re-enter the WBNB/BURGER pair mid-swap while
+      reserves were stale; combined with a math flaw in the platform's amount calculation the pair was
+      drained (~$7M).

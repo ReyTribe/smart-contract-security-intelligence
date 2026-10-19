@@ -206,6 +206,9 @@ variants:
   - >-
     swapOnWithdrawal uses a storage _lastWithdrawal amount from a previous call to size the payout instead
     of withdrawalData.amount
+  - >-
+    Blacksmith.deposit: Pool memory pool = pools[_lpToken]; updatePool(_lpToken); ... miner.rewardWriteoff
+    = miner.amount * pool.accRewardsPerToken / CAL_MULTIPLIER (uses the pre-update memory copy)
   questions:
   - >-
     Which stored conversion factors does this function read, and is each one refreshed earlier in the
@@ -220,6 +223,9 @@ variants:
   - >-
     Does each withdrawal compute its payout only from its own validated parameters, never from storage
     left by a previous call?
+  - >-
+    Is a struct cached in memory before updatePool and then used to compute the user's reward debt, so
+    the debt is based on a stale lower accumulator?
   invariant: >
     Every conversion between units uses the factor that is valid at the moment of the transfer, for the
     same scope (batch, position, market) that the transfer belongs to.
@@ -256,11 +262,16 @@ variants:
     x23:x23:1739:25:users-partially-repaying-through-the-morpho-hook-will-have-their-ltv-significantly-increased
   - x23:x23:1571:7:incorrect-finalexchangerate-calculation-leading-to-locked-tokens-in-contract
   - defihacklabs:20230911:0x0DEX
+  - defihacklabs:20201229:Cover Protocol
   incidents:
   - uid: defihacklabs:20230911:0x0DEX
     note: >-
       0x0DEX's swap-on-withdrawal path paid out an amount left in storage by an earlier 10 ETH withdrawal,
       so repeated 0.1 ETH deposits withdrew 10 ETH each (~$61K).
+  - uid: defihacklabs:20201229:Cover Protocol
+    note: >-
+      Cover's Blacksmith cached the pool struct in memory before updating rewards, setting depositors'
+      rewardWriteoff from a stale accumulator; claimRewards then minted an enormous amount of COVER.
 - id: LOG-04
   name: Assignment overwrites an existing record instead of accumulating
   severity: high

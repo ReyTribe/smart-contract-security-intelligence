@@ -941,6 +941,12 @@ variants:
   - >-
     comment like '// not using safe math, because there is no way to overflow' next to _balances[user]
     = _balances[user] - amount in withdraw
+  - >-
+    pre-0.8 token transferProxy(from, to, value, feeSmt, ...): require(balances[from] >= feeSmt + value)
+    where feeSmt + value can wrap to zero
+  - >-
+    batchTransfer(address[] receivers, uint256 value): uint256 amount = uint256(cnt) * value (no SafeMath)
+    then require(balances[msg.sender] >= amount) and credits value to each receiver
   questions:
   - >-
     For each unchecked/assembly operation, what is the maximum input size, and is it constrained before
@@ -977,6 +983,12 @@ variants:
   - >-
     Where a comment justifies skipping SafeMath, does the argument hold for the subtraction path (withdraw
     more than staked), not just the addition path?
+  - >-
+    In pre-0.8 code, is a sum of caller-supplied amounts checked without SafeMath before both terms are
+    credited separately?
+  - >-
+    Is a count-times-amount product computed unchecked before the balance check, while each receiver is
+    credited the unmultiplied value?
   invariant: >
     For all inputs accepted without revert, the wide-math or assembly result equals the mathematically
     exact result (or the code reverts).
@@ -1015,6 +1027,8 @@ variants:
   - defihacklabs:20230315:- Poolz
   - defihacklabs:20220803:Qixi
   - defihacklabs:20220320:Umbrella Network
+  - defihacklabs:20180424:SmartMesh
+  - defihacklabs:20180422:Beauty Chain
   incidents:
   - uid: defihacklabs:20260903:NotionalFinance
     note: >-
@@ -1043,6 +1057,14 @@ variants:
       Umbrella's StakingRewards._withdraw subtracted the amount from _balances[user] without SafeMath
       on 0.7, so withdrawing more than was staked underflowed and paid out the whole pool's LP tokens
       (~$700k).
+  - uid: defihacklabs:20180424:SmartMesh
+    note: >-
+      SmartMesh's proxy-transfer summed value + fee unchecked; choosing values that overflowed to 0 passed
+      the balance check and credited ~2**256 tokens.
+  - uid: defihacklabs:20180422:Beauty Chain
+    note: >-
+      BEC's batchTransfer multiplied receivers by value without overflow checks; value = 2**255 with two
+      receivers made amount wrap to 0, minting enormous balances.
 - id: MTH-14
   name: Library ported to Solidity 0.8 that relies on intentional wraparound
   severity: high
@@ -1254,6 +1276,9 @@ variants:
   - >-
     token sale buyTokens(amount) charges msg.value from a price formula that is off by orders of magnitude
     (decimals/precedence)
+  - >-
+    forked UniswapV2Pair.swap with fee changed to a 10000 basis (balance.mul(10000).sub(amountIn.mul(fee)))
+    but the K check still compares against reserve0*reserve1*1000**2
   questions:
   - >-
     Rewrite the formula from the spec/whitepaper/comments and compare term by term with the code, including
@@ -1262,12 +1287,16 @@ variants:
   - Do the units of the final expression match the documented output (dimensional analysis)?
   - What does the function return for simple hand-computable inputs (1 wei, equal reserves, t = 0)?
   - Does the sale price, unit-tested at realistic amounts, charge the intended BNB per token?
+  - >-
+    In a forked AMM, does every constant in the fee-adjusted K check use the same denominator (balanceAdjusted
+    scale squared equals the reserve multiplier)?
   invariant: 'For reference inputs, the on-chain formula equals the specification''s value computed off-chain.
 
     '
   false_positive_guards:
   - The odd-looking expression is algebraically equivalent to the spec (simplify both).
   - The constant is unused or only used in a non-value path.
+  - Fuzz test asserting new K >= old K after any swap passes for the modified pair.
   exploit_scenario: >
     In removeLiquiditySingle, the developer wrote change = prev = current instead of change = prev - current.
     Removing 1 wei of liquidity computes the change as the entire remaining virtual balance, and the attacker
@@ -1294,11 +1323,17 @@ variants:
   - code4rena:2021-11-vader-findings:0:27:H-28
   - pashov:team/md/Sofamon-security-review.md:0:0:H-01
   - defihacklabs:20230721:SUT
+  - defihacklabs:20210915:NowSwap Platform
   incidents:
   - uid: defihacklabs:20230721:SUT
     note: >-
       SUTTokenSale's price calculation let the attacker buy its entire SUT balance for ~6.9 BNB and sell
       it on a V3 pool for profit (~$8K).
+  - uid: defihacklabs:20210915:NowSwap Platform
+    note: >-
+      NowSwap's pair scaled adjusted balances by 10000 but the K invariant by 1000**2, so the invariant
+      was 100x looser and a swap could take almost the entire reserve for a small input (158 WETH + 535k
+      USDT).
 - id: MTH-18
   name: Checked subtraction underflow reverts because an assumed ordering does not hold
   severity: medium

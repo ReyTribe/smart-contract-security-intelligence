@@ -540,6 +540,12 @@ variants:
   - >-
     convert(lpAmount) removes liquidity from one pair and adds to another with amountMin = 0, sized from
     current reserves
+  - >-
+    public addBNB() payable that pairs msg.value with protocol-held tokens at the pool's current ratio
+    via router.addLiquidityETH(token, amount, 0, 0, ...)
+  - >-
+    strategy withdraw calls Curve 3pool remove_liquidity_imbalance([amt,0,0], max_burn_amount=type max
+    or LP balance) and deposits via add_liquidity(amounts, 0) inside earn() callable by anyone
   questions:
   - >-
     For each liquidity operation, which minimum amounts or minimum shares are enforced, and are they caller-chosen?
@@ -552,6 +558,12 @@ variants:
   - Do accrued fees net against the required deposit so that the min-in check is skipped?
   - >-
     When the protocol migrates liquidity between pairs, are min amounts or a reserve-ratio check enforced?
+  - >-
+    When a permissionless function adds protocol-owned tokens as liquidity at the current pool ratio,
+    can a caller first move that ratio so the protocol deposits far more tokens than fair value?
+  - >-
+    Can a caller imbalance the Curve pool, then trigger the vault's deposit/earn and withdraw so the strategy
+    adds and removes liquidity at manipulated rates without min/max bounds?
   invariant: >
     A liquidity deposit or withdrawal reverts if the shares or token amounts received are below the caller's
     bound fixed before the transaction.
@@ -560,6 +572,7 @@ variants:
   - >-
     Liquidity is only moved by a private-relay keeper in a pool whose price is pinned (stable pair with
     tight bounds) — verify.
+  - earn() is keeper-only and liquidity actions check virtual-price-based min/max amounts.
   exploit_scenario: >
     A strategy's rebalanceAll() withdraws all positions and re-deposits with no mins. An attacker pushes
     the pool tick far away, the withdrawal returns mostly token0, the re-deposit mints at the skewed price,
@@ -586,11 +599,22 @@ variants:
   - shieldify:SteakHut-Security-Review.md:0:0:C-01
   - code4rena:2022-09-quickswap-findings:0:12:M-12
   - defihacklabs:20230801:NeutraFinance
+  - defihacklabs:20210527:JulSwap
+  - defihacklabs:20210204:Yearn YDai
   incidents:
   - uid: defihacklabs:20230801:NeutraFinance
     note: >-
       Neutra's LP converter removed and re-added liquidity at whatever the reserves were; the attacker
       skewed the Camelot pairs before calling convert and unwound after (~23 ETH).
+  - uid: defihacklabs:20210527:JulSwap
+    note: >-
+      JulSwap's JulProtocolV2.addBNB() added liquidity at spot with protocol JULb; after dumping flash-borrowed
+      JULb to depress its price, the attacker made the protocol add large JULb amounts and bought them
+      back cheaply (~$1.5M).
+  - uid: defihacklabs:20210204:Yearn YDai
+    note: >-
+      Yearn's yDAI strategy added and removed 3pool liquidity without bounds; imbalancing 3pool around
+      deposit/earn/withdraw cycles extracted ~$11M of vault value.
 - id: SWP-09
   name: Mint, buy or redeem priced by a moving curve or reserve without a user minimum
   severity: medium
@@ -1462,6 +1486,12 @@ variants:
   - >-
     UniswapV2 fork swap() where balanceAdjusted uses a different scale (e.g. *10000 and fee *10) than
     the right-hand side reserve0*reserve1*(1000**2)
+  - >-
+    pair.swap: uint balanceAdjusted = balance.mul(10000).sub(amountIn.mul(15)); require(b0Adj.mul(b1Adj)
+    >= r0.mul(r1).mul(1000**2))
+  - >-
+    UraniumPair.swap: balance0Adjusted = balance0.mul(10000).sub(amount0In.mul(16)); require(b0Adj.mul(b1Adj)
+    >= r0.mul(r1).mul(1000**2))
   questions:
   - >-
     Does the swap formula match the reference implementation (Uniswap V2 getAmountOut, the forked pool's
@@ -1477,6 +1507,12 @@ variants:
     deltas in both currencies (fuzz: round trip must never be profitable)?
   - >-
     In a forked constant-product swap, do both sides of the K check use the same fee denominator scaling?
+  - >-
+    After editing the fee constant of a Uniswap V2 fork, does a differential test against the original
+    pair show identical maximum outputs for the same inputs?
+  - >-
+    In a V2 fork with a changed fee, is the K check's reserve multiplier the square of the adjusted-balance
+    scale?
   invariant: >
     For any input, the computed output equals the reference invariant's output (within rounding in the
     pool's favour) and is monotonic in input.
@@ -1514,6 +1550,8 @@ variants:
   - sherlock:2024-01-napier-judging:0:12:M-9
   - defihacklabs:20260328:VTSwapHook
   - defihacklabs:20230416:Swapos V2
+  - defihacklabs:20210915:Nimbus Platform
+  - defihacklabs:20210428:Uranium
   incidents:
   - uid: defihacklabs:20260328:VTSwapHook
     note: >-
@@ -1523,3 +1561,11 @@ variants:
     note: >-
       Swapos changed the fee denominator in balanceAdjusted but not in the K comparison, so the K check
       passed for nearly free output; 10 wei of WETH bought ~$468k of reserves.
+  - uid: defihacklabs:20210915:Nimbus Platform
+    note: >-
+      Nimbus shipped the same 10000-vs-1000 mismatch in its fee-adjusted K check as NowSwap, letting a
+      swapper withdraw far more than the invariant allows (1.45 ETH lost).
+  - uid: defihacklabs:20210428:Uranium
+    note: >-
+      Uranium's v2 pair raised the adjusted-balance scale to 10000 but kept 1000**2 on the reserve side,
+      making K 100x looser; any pair could be drained with ~1% input (~$50M).

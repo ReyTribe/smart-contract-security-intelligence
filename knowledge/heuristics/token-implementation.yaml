@@ -325,6 +325,9 @@ variants:
   - >-
     _transfer that reads recipient balance before debiting sender and writes balances[to] = cachedToBalance
     + amount without require(from != to)
+  - >-
+    iToken _internalTransferFrom: caches _balancesFrom and _balancesTo, then writes balances[from] = _balancesFrom
+    - amount; balances[to] = _balancesTo + amount (self-transfer overwrites the debit)
   questions:
   - If from == to, what is the final stored balance after both writes?
   - Do reward/incentive/share side effects for sender and receiver net to zero on a self-transfer?
@@ -351,6 +354,9 @@ variants:
   - >-
     Does the transfer path produce the right balance when sender == recipient (e.g. a pair transferring
     to itself or a user to themself)?
+  - >-
+    With from == to, does the transfer read both balances first and write them back so the credit overwrites
+    the debit?
   invariant: >
     A transfer with from == to leaves every balance, share and reward accumulator of that account unchanged,
     and sum of balances equals totalSupply.
@@ -390,6 +396,7 @@ variants:
   - defihacklabs:20230119:- ThoreumFinance
   - defihacklabs:20221230:- DFS
   - defihacklabs:20220725:LPC
+  - defihacklabs:20200912:bzx
   incidents:
   - uid: defihacklabs:20250307:SBR Token
     note: >-
@@ -428,6 +435,10 @@ variants:
     note: >-
       LPC's _transfer cached the recipient's balance and wrote it back after the sender debit, so a self-transfer
       minted the amount; the attacker doubled borrowed LPC repeatedly and sold it to the pair (178 BNB).
+  - uid: defihacklabs:20200912:bzx
+    note: >-
+      bZx iTokens cached sender and recipient balances before writing; transferring to oneself doubled
+      the balance each time, and the inflated iETH was burned for ETH (~$8M, mostly recovered).
 - id: TKN-06
   name: transferFrom does not consume the spender's allowance correctly
   severity: critical

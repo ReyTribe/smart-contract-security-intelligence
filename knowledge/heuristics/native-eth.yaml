@@ -57,6 +57,12 @@ variants:
   - BoringBatchable / Multicall inherited by a contract with payable functions
   - 'inner call{value: msg.value} or collectFee{value: msg.value} inside a loop'
   - address(0)/NATIVE branch in a multiTransferFrom/createLots loop checking msg.value == amount
+  - >-
+    BoringBatchable batch(bytes[] calls) doing address(this).delegatecall(calls[i]) on a contract whose
+    commitEth() is payable and credits msg.value
+  - >-
+    oToken exercise(oTokens, vaultsToExerciseFrom[]) loops over vaults calling _exercise which checks
+    msg.value == amountUnderlying for each iteration
   questions:
   - >-
     Can any function that reads msg.value be reached more than once in one transaction (loop, batch, multicall,
@@ -68,6 +74,12 @@ variants:
   - >-
     If every iteration forwards msg.value, does the contract hold enough ETH from other users to fund
     the second iteration (drain) or does it revert (DoS)?
+  - >-
+    Does the contract inherit a delegatecall-based batch/multicall alongside any payable function that
+    reads msg.value, so one payment is credited once per batched call?
+  - >-
+    Inside a loop over multiple vaults, is msg.value validated per iteration instead of against the sum
+    of all iterations?
   invariant: >
     Sum of native value credited or forwarded across all sub-operations of a transaction is less than
     or equal to msg.value of that transaction.
@@ -79,6 +91,7 @@ variants:
   - >-
     The loop computes a total first and checks msg.value against the total once, then forwards per-item
     amounts.
+  - batch is non-payable or payable functions track a consumed-value counter in transient storage.
   exploit_scenario: >
     A marketplace exposes payable multicall(bytes[]) that delegatecalls createLots. createLots checks
     msg.value == lot.amount for native lots. The attacker sends 1 ETH with ten createLots payloads; every
@@ -115,6 +128,18 @@ variants:
   - sherlock:2024-04-titles-judging:0:12:M-10
   - pashov:team/md/Sofamon-security-review-August.md:0:1:H-02
   - pashov:team/md/apDAO-security-review_2024-10-03.md:0:4:H-03
+  - defihacklabs:20210916:SushiSwap Miso
+  - defihacklabs:20200804:Opyn Protocol
+  incidents:
+  - uid: defihacklabs:20210916:SushiSwap Miso
+    note: >-
+      MISO's Dutch auction combined BoringBatchable batch() with payable commitEth(); each delegatecalled
+      commit re-used the same msg.value, and over-commit refunds let the auction's ETH (~$350M at risk)
+      be drained; disclosed and fixed by whitehat.
+  - uid: defihacklabs:20200804:Opyn Protocol
+    note: >-
+      Opyn's ETH put exercise() re-used one msg.value across each vault in the loop, so the attacker exercised
+      against two vaults while paying ETH once, taking extra USDC collateral (~$370k).
 - id: ETH-02
   name: Declared native amount credited without matching msg.value
   severity: critical
