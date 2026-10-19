@@ -819,12 +819,18 @@ variants:
   - depositCap checked before transferFrom, cap updated after
   - distribution claims iterating and transferring before marking claimed
   - nonReentrant only on some of the functions sharing state
+  - >-
+    Compound fork listing an ERC677 bridged token (xDai) whose transfer invokes onTokenTransfer; doTransferOut
+    before accountBorrows update
   questions:
   - For each transfer of a user-chosen token, which state is written after it?
   - >-
     Could a tokensToSend hook (fires before balances move) or tokensReceived hook re-enter a function
     reading that state?
   - Can a reverting hook block an auction settlement or a batch that includes other users?
+  - >-
+    Has the integration checked whether each listed token has transfer hooks on this chain, even if the
+    same token is plain ERC20 on mainnet?
   invariant: 'No function''s effect can be applied twice within a single external call, regardless of
     token hooks.
 
@@ -858,6 +864,12 @@ variants:
   - code4rena:2022-04-backd-findings:0:8:M-06
   - code4rena:2022-11-size-findings:0:5:M-04
   - code4rena:2023-12-ethereumcreditguild-findings:0:19:M-16
+  - defihacklabs:20220313:Hundred Finance
+  incidents:
+  - uid: defihacklabs:20220313:Hundred Finance
+    note: >-
+      Hundred listed ERC677 tokens on Gnosis; borrow transferred them before recording debt, so the transfer
+      hook re-entered to borrow again on another market (~$6M across markets).
 - id: TKI-15
   name: Token decimals assumed to be <= 18 (or exactly 18) in amount normalisation
   severity: medium
@@ -919,12 +931,18 @@ variants:
     function rescue(address token) { require(token != asset); IERC20(token).transfer(owner, balanceOf(this));
     }
   - sweepToken(token) with a loop over supported tokens comparing addresses
+  - >-
+    sweepToken(token) guarded only by require(token != underlying) where the underlying (TUSD) has a legacy
+    secondary entry point forwarding to the same balance
   questions:
   - Does the protection compare addresses only, or compare balances before and after?
   - Can any protected token be reached via a second address?
   - >-
     Who can call the rescue function, and could a compromised or malicious caller use it to drain user
     deposits?
+  - >-
+    Does the underlying token have a second address (legacy contract, proxy entry point) that moves the
+    same balance, bypassing a token != underlying check?
   invariant: 'Rescue/sweep never reduces the balance of any protected asset.
 
     '
@@ -949,6 +967,12 @@ variants:
   - pashov:team/md/Lucidly-security-review-June.md:0:4:M-02
   - x23:x23:1361:0:double-entry-point-vulnerability-in-sweeptoken-function
   - x23:x23:1930:2:sta-11-boost-rewards-system-incompatible-with-double-entry-point-tokens
+  - defihacklabs:20220322:CompoundTUSDSweepTokenBypass
+  incidents:
+  - uid: defihacklabs:20220322:CompoundTUSDSweepTokenBypass
+    note: >-
+      cTUSD's sweepToken excluded only the main TUSD address; calling it with TUSD's legacy entry point
+      would have swept all underlying TUSD, collapsing the exchange rate (found before exploitation).
 - id: TKI-17
   name: Flash-mintable token balances or supply used as trustworthy within one transaction
   severity: high
@@ -964,16 +988,26 @@ variants:
   - token.totalSupply() used in a ratio for mint/redeem
   - flashMint / ERC3156 flashLender on the integrated token
   - balanceOf(user) used for eligibility or weight without snapshot
+  - >-
+    airdrop claimTokens() that pays per NFT currently owned (alpha.balanceOf / ownerOf) with a per-tokenId
+    claimed flag but no snapshot
+  - the NFT is redeemable from an NFTX-style vault that offers flashLoan of vault tokens
   questions:
   - Can the token's supply or a user's balance be inflated within a single transaction via flash mint?
   - Which calculation in this protocol uses that value without a snapshot or time delay?
   - Is the flash-minted amount bounded by a cap that makes the manipulation unprofitable?
+  - >-
+    Does the claim depend on current NFT ownership rather than a pre-announced snapshot, and can the NFTs
+    be obtained for one transaction via a vault flash loan or redeem/mint round trip?
   invariant: >
     Values derived from token balances/supply cannot be moved by an amount that is created and destroyed
     in the same transaction.
   false_positive_guards:
   - The value is snapshotted in a previous block or time-weighted.
   - The token has no flash mint capability.
+  - >-
+    Eligibility is a Merkle snapshot taken earlier, or the NFT must be staked/held since before a recorded
+    block.
   exploit_scenario: >
     A pool computes redemption shares as balance / totalSupply of a flash-mintable token. The attacker
     flash-mints a huge amount, distorts the ratio, redeems at the manipulated rate and repays the flash
@@ -994,6 +1028,12 @@ variants:
   - x23:x23:680:0:any-token-with-large-volume-flash-minting-capability-can-be-stolen
   - code4rena:2021-05-fairside-findings:0:18:M-11
   - x23:x23:71:2:flash-minting-can-be-used-to-redeem-fydai
+  - defihacklabs:20220517:ApeCoin (APE)
+  incidents:
+  - uid: defihacklabs:20220517:ApeCoin (APE)
+    note: >-
+      The APE airdrop paid per BAYC/MAYC currently held, so the attacker flash-loaned NFTX vault tokens,
+      redeemed BAYCs, claimed 60k APE for those unclaimed ids, and returned the NFTs.
 - id: TKI-18
   name: Caller-supplied token address not bound to the accounting it settles
   severity: critical

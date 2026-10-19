@@ -187,6 +187,9 @@ variants:
   - >-
     PointFarm.deposit mints ERC1155 points via _mint (onERC1155Received) before user.rewardDebt / amount
     is updated
+  - >-
+    mintAddressLock / depositAdditionalToFNFT that _mint()s ERC1155 (onERC1155Received) before incrementing
+    fnftsCreated / writing the FNFT config
   questions:
   - >-
     Which counters gate this mint (per-user cap, per-gate maxClaimable, remaining value, max supply),
@@ -199,6 +202,9 @@ variants:
     Does an external gatekeeper/registry get updated only after the mint, so its own limits are also stale
     during the callback?
   - Does deposit(0, 0) inside the ERC1155 receiver hook mint the pending points again?
+  - >-
+    Does the ERC1155 mint callback run before the new id's config and counter are written, letting a re-entrant
+    call write or top up the same id?
   invariant: >
     The number of tokens/units minted to any account never exceeds the cap or remaining value that existed
     before the outermost call.
@@ -243,11 +249,17 @@ variants:
   - x23:x23:1258:1:checks-effects-interactions-pattern-not-enforced-exposing-the-system-to-reentrancies
   - x23:x23:1225:35:reentrancy-attack-to-duplicate-nft-tier-to-other-contracts
   - defihacklabs:20230916:uniclyNFT
+  - defihacklabs:20220327:Revest Finance
   incidents:
   - uid: defihacklabs:20230916:uniclyNFT
     note: >-
       Unicly's PointFarm minted ERC1155 points before updating rewardDebt; re-entering deposit(0,0) from
       onERC1155Received multiplied the points, which were redeemed for an NFT in PointShop.
+  - uid: defihacklabs:20220327:Revest Finance
+    note: >-
+      Revest minted ERC1155 FNFTs before advancing the id counter; re-entering from onERC1155Received
+      let the attacker deposit into an id whose config was then overwritten with a large-supply config,
+      redeeming far more than deposited (~$11.2M).
 - id: REE-03
   name: Marketplace or escrow transfer callback re-enters the listing lifecycle
   severity: high
@@ -347,6 +359,10 @@ variants:
   - >-
     swapSellAward pays referral via raw call while swapping==true (taxed branch skipped), and _burnSellAgainstPair
     burns the FULL nominal while only 30% is forwarded, collapsing the reserve
+  - >-
+    Aave-fork on Gnosis with ERC677 tokens (WETH) whose transfer calls onTokenTransfer on the receiver,
+    used in borrow/liquidationCall before health factor is re-evaluated
+  - lend() minting an ERC777 receipt (tokensReceived via ERC1820) before the pool's totals are updated
   questions:
   - >-
     Can the asset in this market/pool be an ERC777 or other hook token (by configuration, permissionless
@@ -368,6 +384,11 @@ variants:
     Does a mid-sell referral/reward callback run inside a window where transfer tax is disabled (swapping==true),
     letting the callee dump tax-free?
   - Is a constructor-time deposit able to bypass an extcodesize-based EOA check?
+  - >-
+    On chains where bridged tokens are ERC677/callback tokens, which lending functions transfer them to
+    user-controlled receivers before state and health checks finish?
+  - >-
+    Does the protocol's own receipt token have ERC777 hooks that fire before lend/deposit accounting completes?
   invariant: >
     Shares/rewards issued in any nested sequence equal those issued if the same operations were executed
     sequentially in separate transactions.
@@ -407,6 +428,8 @@ variants:
   - x23:x23:908:9:possible-reentrancy-attacks
   - defihacklabs:20260911:ORB
   - defihacklabs:20260911:GDC
+  - defihacklabs:20220315:Agave Finance
+  - defihacklabs:20220305:Bacon Protocol
   incidents:
   - uid: defihacklabs:20260911:ORB
     note: >-
@@ -419,6 +442,14 @@ variants:
       hub buys GDC out of the pair to a helper that sells, triggering the mid-sell referral callback (swapping==true)
       in which a second helper buys/dumps tax-free against the burn-collapsed reserve across two windows,
       netting the WBNB backing of the burned GDC.
+  - uid: defihacklabs:20220315:Agave Finance
+    note: >-
+      Agave (Aave v2 fork) handled callback-capable ERC677 WETH; the transfer hook during liquidation/borrow
+      let the attacker re-enter and borrow against collateral before health was rechecked (~$1.5M).
+  - uid: defihacklabs:20220305:Bacon Protocol
+    note: >-
+      Bacon's lend() minted ERC777 bUSDC whose tokensReceived hook let the attacker re-enter lend() before
+      balances updated, minting extra receipts (~$1M).
 - id: REE-05
   name: Balance-delta accounting counted twice by a nested call
   severity: high
@@ -445,6 +476,13 @@ variants:
   - >-
     deposit() measures the vault's balance before/after an aggregator swap built from user calldata and
     mints shares from the delta and the pre-call totalSupply
+  - >-
+    swapThroughOrionPool credits the user's internal balance by balanceAfter - balanceBefore of the exchange
+    contract around a swap whose path contains a caller-supplied token; that token's transfer re-enters
+    depositAsset, which also raises the exchange's balance
+  - >-
+    depositByAddLiquidity(pid, address[2] tokens, amounts) taking caller-chosen token addresses and measuring
+    LP received by balance delta
   questions:
   - >-
     Which external calls happen between the 'before' and 'after' balance reads, and can any of them reach
@@ -464,6 +502,12 @@ variants:
   - >-
     If deposit re-enters through the user-routed swap, is the nested deposit's value counted again in
     the outer delta?
+  - >-
+    Can a caller-supplied token in the swap path re-enter deposit while a balance-delta measurement is
+    open, so the deposit is credited twice?
+  - >-
+    Are the tokens a deposit helper transfers caller-supplied, so a fake token's transferFrom can re-enter
+    deposit and the same LP delta is credited twice?
   invariant: 'Every unit of incoming value is credited to exactly one operation.
 
     '
@@ -500,6 +544,8 @@ variants:
   - x23:x23:72:16:reentrancy-vulnerability-in-metaswap-swap
   - defihacklabs:20231222:PineProtocol
   - defihacklabs:20230711:Libertify
+  - defihacklabs:20230203:- Orion Protocol
+  - defihacklabs:20220313:Paraluni
   incidents:
   - uid: defihacklabs:20231222:PineProtocol
     note: >-
@@ -510,6 +556,15 @@ variants:
     note: >-
       LibertiVault's deposit executed a user-supplied 1inch swap; re-entering deposit mid-swap minted
       shares twice against the same balance increase (~$452K).
+  - uid: defihacklabs:20230203:- Orion Protocol
+    note: >-
+      Orion measured swap output as a balance delta. A fake token in the path re-entered depositAsset,
+      so the same USDT counted as both a deposit and swap output, doubling the attacker's internal balance
+      (~$3M).
+  - uid: defihacklabs:20220313:Paraluni
+    note: >-
+      Paraluni's MasterChef deposit helper accepted user-supplied token contracts; their transferFrom
+      re-entered deposit() and the LP balance delta was counted for both calls (~$1.7M).
 - id: REE-06
   name: Protocol callback to the caller before state is finalised
   severity: high
@@ -606,6 +661,9 @@ variants:
   - refund of excess msg.value inside createCred()/buyShares() before credIdCounter++
   - settlement loop deleting requests but updating lastFinalizedIndex at the end
   - lock modifier present on some bridge functions (retrySettlement lacking it)
+  - >-
+    Compound-fork CEther.doTransferOut using call{value:} inside borrow() before accountBorrows is written;
+    Comptroller.exitMarket not covered by the same nonReentrant lock
   questions:
   - >-
     List every external function that writes or reads the state the current function leaves stale; which
@@ -616,6 +674,9 @@ variants:
   - >-
     Can the sibling trigger a protocol-wide mode change (exodus, pause, challenge) because indices are
     not yet updated?
+  - >-
+    When borrow sends native ETH before recording debt, which sibling functions (exitMarket, redeem on
+    another market) are callable from the receive hook, and do they share the lock?
   invariant: >
     No external function can observe or modify a record while another external call on that record is
     in progress.
@@ -651,6 +712,12 @@ variants:
   - pashov:team/md/Nume-security-review.md:0:1:C-02
   - x23:x23:740:16:re-entrancy-possible-in-certain-settings
   - code4rena:2023-05-maia-findings:0:17:H-18
+  - defihacklabs:20220430:Rari Capital/Fei Protocol
+  incidents:
+  - uid: defihacklabs:20220430:Rari Capital/Fei Protocol
+    note: >-
+      Rari Fuse markets sent ETH in borrow() before updating borrow balances; the attacker re-entered
+      exitMarket from receive() to free collateral while the borrow went unrecorded (~$80M).
 - id: REE-08
   name: Cross-contract reentrancy with cached state written back
   severity: high
@@ -793,6 +860,15 @@ variants:
   - >-
     lending oracle for B-stETH-STABLE / steCRV LP calls pool.getRate() or get_virtual_price() without
     first touching a reentrancy-locked function of the Balancer Vault / Curve pool
+  - >-
+    Balancer BPT oracle computing price from vault.getPoolTokens() balances / totalSupply without calling
+    VaultReentrancyLib.ensureNotInVaultContext()
+  - >-
+    lending oracle for Curve LP (wstETH/ETH) uses get_virtual_price() with no reentrancy lock probe (e.g.
+    remove_liquidity(0,[0,0]) or claim_admin_fees)
+  - >-
+    Compound-fork (Fuse) market whose collateral is a Curve LP priced by get_virtual_price inside the
+    oracle, with borrowable markets in the same comptroller
   questions:
   - >-
     Which external pool views feed this price, and can that pool make an external call while its storage
@@ -811,6 +887,13 @@ variants:
   - >-
     When a Balancer or Curve LP price is read, does the oracle call a vault/pool function that reverts
     if the pool is mid-exit (e.g. ensureNotInVaultContext / remove_liquidity(0) check)?
+  - >-
+    Do Balancer pool oracles call ensureNotInVaultContext (or a zero-amount manageUserBalance) before
+    reading pool balances?
+  - Does the Curve-LP oracle probe the pool's reentrancy lock before calling get_virtual_price?
+  - >-
+    Can any collateral's price be read while its pool is mid-callback, and does the comptroller check
+    that before borrow?
   invariant: >
     Prices consumed by state-changing functions equal the prices observed outside any callback of the
     source pool.
@@ -822,6 +905,9 @@ variants:
   - >-
     Oracle invokes VaultReentrancyLib.ensureNotInVaultContext(vault) or Curve's claim_admin_fees/withdraw_admin_fees
     lock check before pricing.
+  - >-
+    The oracle enforces Balancer's vault reentrancy check, or prices the BPT from external feeds plus
+    the invariant.
   exploit_scenario: >
     A protocol prices Curve ETH/stETH LP as total underlying value / LP supply. The attacker removes liquidity;
     the pool burns LP and sends ETH first, so in receive() the supply is reduced but stETH balance is
@@ -852,6 +938,9 @@ variants:
   - defihacklabs:20230926:XSDWETHpool
   - defihacklabs:20230721:Conic Finance
   - defihacklabs:20230612:Sturdy Finance
+  - defihacklabs:20230405:Sentiment
+  - defihacklabs:20230210:- dForce
+  - defihacklabs:20230116:- MidasCapital
   incidents:
   - uid: defihacklabs:20230926:XSDWETHpool
     note: >-
@@ -866,6 +955,20 @@ variants:
       Sturdy priced Balancer stETH LP collateral from getRate() during the ETH-callback window of exitPool,
       when the BPT supply was already burned but balances not yet updated, inflating collateral and allowing
       ~$800k of excess borrowing.
+  - uid: defihacklabs:20230405:Sentiment
+    note: >-
+      During Balancer exitPool's ETH refund callback the BPT supply was already reduced but balances were
+      not yet updated, so Sentiment's BPT oracle overpriced the attacker's collateral and let them borrow
+      ~$1M.
+  - uid: defihacklabs:20230210:- dForce
+    note: >-
+      In the ETH callback of Curve remove_liquidity the virtual price was momentarily wrong, so dForce's
+      Curve-LP oracle let the attacker liquidate positions at manipulated prices (~$3.65M).
+  - uid: defihacklabs:20230116:- MidasCapital
+    note: >-
+      Midas priced jarvis Curve-LP collateral by get_virtual_price; re-entering during remove_liquidity's
+      native-token transfer inflated the collateral value and let the attacker borrow the jFIAT markets
+      (~$650K).
 - id: REE-11
   name: Reentrancy guard that does not actually protect
   severity: high
@@ -1106,6 +1209,12 @@ variants:
   - >-
     swapDebtParaSwap(..., bytes4 selector, bytes data) forwarding caller-built aggregator calldata from
     the loan account
+  - >-
+    buyJay(address[] erc721TokenAddress, uint256[] ids, ...) calls IERC721(addr).transferFrom on caller-supplied
+    addresses before the ETH-based price (address(this).balance / supply) is finalised
+  - >-
+    vault depositFor(token, amount, user) with caller-chosen token and shares from want.balanceOf delta,
+    no nonReentrant
   questions:
   - Which addresses called in this function come from arguments or permissionless registries?
   - >-
@@ -1120,6 +1229,12 @@ variants:
   - >-
     For every user-facing function on a smart account that takes an address (pair, router, adapter), is
     the address whitelisted, and is the solvency check performed after any call into it?
+  - >-
+    Do buy/sell functions call user-supplied NFT or token contracts while the price inputs (contract balance,
+    supply) are mid-update?
+  - >-
+    Can the caller pass any token to the deposit function, giving their contract control flow inside the
+    balance-delta measurement?
   invariant: 'Unvetted contract addresses cannot execute code while protocol state is inconsistent.
 
     '
@@ -1154,6 +1269,8 @@ variants:
   - code4rena:2021-12-defiprotocol-findings:0:4:M-04
   - defihacklabs:20241210:CloberDEX
   - defihacklabs:20241111:DeltaPrime
+  - defihacklabs:20221229:- JAY
+  - defihacklabs:20211218:Grim Finance
   incidents:
   - uid: defihacklabs:20241210:CloberDEX
     note: >-
@@ -1164,3 +1281,11 @@ variants:
       The loan account called a caller-supplied 'pair' in claimReward, handing the attacker control flow
       inside an account that had flash-borrowed funds; combined with unvalidated paraswap calldata this
       let the attacker leave with borrowed assets (this replay: ~$12.9k).
+  - uid: defihacklabs:20221229:- JAY
+    note: >-
+      JAY's buyJay called transferFrom on attacker-chosen 'NFT' contracts after receiving ETH but before
+      minting. Re-entering sell() at the ETH-inflated price drained ~15 ETH.
+  - uid: defihacklabs:20211218:Grim Finance
+    note: >-
+      Grim's depositFor took an arbitrary token whose transferFrom re-entered depositFor; nested deposits
+      each counted the same balance increase, minting excess shares (~$30M).

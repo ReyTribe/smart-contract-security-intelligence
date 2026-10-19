@@ -98,6 +98,15 @@ variants:
   - >-
     referral reward = (rewardPerToken() - parentPaid) * sum(childrenBalance) where a child's stake is
     added to the parent's children balance without checkpointing the parent
+  - >-
+    LP-dividend claim computes the payout from lpToken.balanceOf(user) at claim time and tracks only a
+    per-address 'claimed' flag or timestamp, with no checkpoint that moves with the LP
+  - >-
+    token rewards LP holders pro rata to pair.balanceOf(holder) at claim, gated only by a per-address
+    minimum hold time that pre-registered helper contracts satisfy
+  - >-
+    staking deposit(amount) adds to an existing stake without settling interest or resetting the stake's
+    start time, and redeem pays interest = currentStake * rate * (now - firstDepositTime)
   questions:
   - >-
     For every function that changes balanceOf/stake/totalSupply (including token transfers, mint to a
@@ -141,6 +150,15 @@ variants:
   - >-
     When a referred child stakes or binds, is the parent's reward settled before its referral-weighted
     balance increases?
+  - >-
+    If the same LP tokens are moved to a fresh address after a claim, can that address claim the same
+    dividend again?
+  - >-
+    Can an attacker register many helper addresses early, then fill each one with flash-loaned LP just
+    before its claim?
+  - >-
+    When a position is topped up, is interest accrued on the old balance first and the clock reset (or
+    weighted) for the new amount?
   invariant: >
     The sum of all users' earned rewards for any interval equals the rewards emitted in that interval,
     and each user's share uses the balance they held during that interval.
@@ -159,6 +177,10 @@ variants:
   - Reward debt is updated in _update/_beforeTokenTransfer for both from and to.
   - The receipt token overrides _update/_transfer to checkpoint both parties, or is non-transferable.
   - Receipt is non-transferable, or the ERC20 _update hook settles both parties.
+  - >-
+    Dividends are paid from a checkpointed accumulator updated in the LP or staking token's transfer hook,
+    or LP must be staked (non-transferable) to accrue.
+  - Top-ups settle accrued interest and create a new tranche or a balance-weighted start time.
   exploit_scenario: >
     A staking vault calls the gauge's userCheckpoint() in every function except transfer(), where it runs
     after balances are updated. Alice stakes once, waits, then transfers her vault tokens to a fresh address
@@ -199,6 +221,9 @@ variants:
   - defihacklabs:20230821:EHIVE
   - defihacklabs:20230523:LFI Token
   - defihacklabs:20230510:SNK
+  - defihacklabs:20230325:- DBW
+  - defihacklabs:20230103:- GDS
+  - defihacklabs:20230222:- DYNA
   incidents:
   - uid: defihacklabs:20260609:NovaBox
     note: >-
@@ -235,6 +260,19 @@ variants:
     note: >-
       SNK paid parents rewardPerToken accrued since their last checkpoint times all current children balances,
       so freshly bound children with flash-loaned stake earned 20 days of rewards instantly (~$197k).
+  - uid: defihacklabs:20230325:- DBW
+    note: >-
+      DBW paid LP dividends from each holder's current LP balance, so the attacker claimed, passed the
+      same flash-borrowed LP through many fresh contracts and claimed again from each (~$24K).
+  - uid: defihacklabs:20230103:- GDS
+    note: >-
+      GDS pre-registered 100 helper contracts, waited out the hold-time gate, then moved flash-minted
+      GDS/USDT LP through each one to collect LP rewards sized by its instantaneous LP balance (~$180K).
+  - uid: defihacklabs:20230222:- DYNA
+    note: >-
+      DYNA's staking let a position opened a week earlier be topped up with a flash-swapped balance that
+      was paid a full week's interest on redeem. Spread across 200 pre-opened positions, this drained
+      the reward pool (~$21K).
 - id: RWD-02
   name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
   severity: medium
@@ -1533,6 +1571,9 @@ variants:
   - recoverUnstaking / cancelUnstake with no cooldown
   - require(block.timestamp >= start + YEAR * (claimed + 1))
   - unstake() requiring cooldownEnd even when cooldownDuration == 0
+  - >-
+    invest(uint256 end_date, uint256 qty) accepts end_date = 0 (not one of the configured plans), and
+    withdrawAndClaim then treats the lock as matured and pays plan rewards
   questions:
   - Is the cooldown start tied to the exact amount being withdrawn, and is it reset when more is staked?
   - >-
@@ -1546,6 +1587,9 @@ variants:
   - >-
     Can the required wait grow with other actions (claims, partial withdrawals) beyond the documented
     period?
+  - >-
+    Is every user-supplied lock duration or plan id validated against the configured set, rejecting 0
+    and past dates?
   invariant: >
     Any amount can leave only after it has been in cooldown for exactly the configured duration, and every
     amount can leave once that duration has elapsed.
@@ -1584,6 +1628,12 @@ variants:
   - sherlock:2023-11-covalent-judging:0:4:M-5
   - code4rena:2023-10-ethena-findings:0:2:M-03
   - x23:x23:1629:15:incorrect-time-validation-in-unstake-leads-to-permanent-lock
+  - defihacklabs:20230117:- OmniEstate
+  incidents:
+  - uid: defihacklabs:20230117:- OmniEstate
+    note: >-
+      OmniEstate's invest() did not validate end_date. invest(0, 1) produced a stake that was immediately
+      withdrawable with a large ORT payout (236 BNB).
 - id: RWD-20
   name: Boost or lock-bonus multiplier not bounded or not bound to the actual commitment
   severity: high

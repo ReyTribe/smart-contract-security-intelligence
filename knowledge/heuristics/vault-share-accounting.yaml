@@ -76,6 +76,12 @@ variants:
   - >-
     attacker holds 2 wei of cTokens in a listed market; transfers LP and reward tokens straight to the
     cToken then accrueInterest() before borrowing
+  - >-
+    Compound-fork market listed with near-zero cToken supply (all supply redeemed or never seeded), exchangeRate
+    = (getCash()+borrows-reserves)/totalSupply and getCash() = underlying.balanceOf(this)
+  - >-
+    redeemUnderlying computes redeemTokens = redeemAmount / exchangeRate rounded DOWN, so with an inflated
+    rate almost all of a 2-wei position's underlying can be withdrawn while burning only 1 wei
   questions:
   - >-
     With totalSupply == 0, what does the first deposit mint, and can the depositor then redeem down to
@@ -110,6 +116,12 @@ variants:
     does redeemUnderlying round the cTokens burned in the redeemer's favour?
   - >-
     Does every listed market have dead shares minted at listing so a dust holder cannot own 100% of supply?
+  - >-
+    Can any listed market's cToken totalSupply reach a handful of wei (seeded shares burnable, or the
+    market empty at listing), letting a donation set the exchange rate?
+  - >-
+    In redeemUnderlying/withdraw-by-assets, are shares to burn rounded UP so a redeem of N underlying
+    always burns at least N/rate shares?
   invariant: >
     For any deposit of A assets into a vault with supply S > 0, convertToAssets(sharesMinted) >= A - epsilon,
     independent of donations made before the deposit; a deposit never mints zero shares.
@@ -129,6 +141,7 @@ variants:
     Dead shares are minted at initialization and can never be redeemed, or residual balance is swept to
     treasury when supply hits 0.
   - Reserve has meaningful locked seed supply, or flash-loan premium to LPs is zero / capped.
+  - Markets are seeded with dead shares that cannot be redeemed, and redeemUnderlying rounds shares up.
   exploit_scenario: >
     Attacker front-runs the first deposit of 100e18 DAI by depositing 1 wei (receives 1 share) and transferring
     100e18 DAI directly to the vault. Victim's deposit mints 100e18 * 1 / (100e18 + 1) = 0 shares. Attacker
@@ -166,6 +179,7 @@ variants:
   - defihacklabs:20250626:ResupplyFi
   - defihacklabs:20231230:ChannelsFinance
   - defihacklabs:20231231:Channels
+  - defihacklabs:20230415:HundredFinance
   incidents:
   - uid: defihacklabs:20260420:ThetanutsVaultShareRounding
     note: >-
@@ -188,6 +202,11 @@ variants:
     note: >-
       A follow-up on the same fork: owning 2 wei of a market's cTokens, the attacker donated LP tokens
       to inflate their value and borrowed out the USDC and BUSD markets.
+  - uid: defihacklabs:20230415:HundredFinance
+    note: >-
+      Hundred's empty hWBTC market let the attacker hold 2 wei of hWBTC, donate WBTC to push the exchange
+      rate up, borrow every other market against the inflated collateral, then redeemUnderlying almost
+      all the WBTC while burning only 1 wei (round-down), leaving bad debt (~$7M).
 - id: VLT-02
   name: Inflation via repeated rounding (no donation needed) or broken bootstrap guard
   severity: high
@@ -535,6 +554,13 @@ variants:
     meta-vault totalAssets() = sum of adapter totalAssets() where an adapter returns IERC4626(v).convertToAssets(IERC20(v).balanceOf(address(this)))
   - >-
     buyUSDP raises the vault's aum used for the PLP price but the minted USDP is not counted as a liability
+  - >-
+    legacy yToken (yUSDT) whose balanceFulcrum()/rebalance() points at the wrong lending-token address
+    (bZx iUSDC instead of iUSDT), so totalAssets counts a token anyone can transfer in and the strategy
+    can never withdraw
+  - >-
+    getPricePerFullShare = (balance()+balanceAave()+balanceFulcrum()+...)/totalSupply over hardcoded external
+    addresses
   questions:
   - >-
     List every component of totalAssets; for each, is it marked to market, and does it include losses
@@ -556,6 +582,12 @@ variants:
     Can tokens donated directly to a strategy adapter, or a third-party vault that values depegged collateral
     at par, raise NAV within the same transaction as a redemption?
   - Does minting the stable (USDP) increase the AUM that prices LP shares without a matching liability?
+  - >-
+    For each hardcoded external position read in totalAssets, does the address actually hold this vault's
+    underlying, and can a third party increase that balance by transferring to the vault?
+  - >-
+    Does any vault, even one deprecated or 'frozen', still accept deposits and withdrawals at a price
+    derived from those balances?
   invariant: >
     totalAssets() equals the amount of asset that would be returned if all positions were unwound for
     this vault alone (within oracle tolerance).
@@ -565,6 +597,9 @@ variants:
     fees or a lock that prevents arbitrage.
   - The omitted component is provably zero for the configured markets.
   - secondary tokens are excluded from redemption payouts or excluded from totalAssets
+  - >-
+    Every adapter address is verified on-chain to match underlying (e.g. iToken.loanTokenAddress() ==
+    token) and totalAssets uses internal accounting.
   exploit_scenario: >
     A perp LP pool computes value without the funding fees owed to it. A large position about to close
     will realise those fees; the attacker mints LP shares just before the close at the understated value
@@ -598,6 +633,7 @@ variants:
   - defihacklabs:20260629:Vault4626
   - defihacklabs:20260706:SummerFi
   - defihacklabs:20230724:Palmswap
+  - defihacklabs:20230413:yearnFinance
   incidents:
   - uid: defihacklabs:20260916:Flamincome
     note: >-
@@ -617,6 +653,11 @@ variants:
     note: >-
       Palmswap's vault priced PLP from an AUM that buyUSDP inflated; the attacker added liquidity at 1:1,
       bought USDP to lift AUM, and removed at ~1:1.9 (~$900K).
+  - uid: defihacklabs:20230413:yearnFinance
+    note: >-
+      yUSDT had been deployed with its Fulcrum address set to iUSDC. The attacker emptied the vault's
+      Aave position, deposited dust, sent iUSDC to the vault to inflate the price per share, withdrew,
+      and then minted huge yUSDT at a near-zero price after rebalance(), draining Curve's y-pool (~$11.6M).
 - id: VLT-07
   name: Discrete share-price jumps can be sandwiched or front-run
   severity: medium
@@ -1039,6 +1080,9 @@ variants:
     override function withdraw(uint256 assets, address receiver, address owner) that burns owner's shares
     without _spendAllowance(owner, msg.sender, shares) when msg.sender != owner
   - custom ERC4626 where _withdraw is re-implemented instead of calling super._withdraw
+  - >-
+    ERC4626 withdraw/redeem(assets, receiver, owner) that burns owner's shares with no _spendAllowance(owner,
+    msg.sender, shares) when msg.sender != owner
   questions:
   - >-
     In withdraw/redeem, if msg.sender != owner, which line spends the owner's share allowance, and can
@@ -1051,6 +1095,9 @@ variants:
   - >-
     In every overridden withdraw/redeem, is there an explicit allowance spend when caller != owner, and
     does a unit test cover a third party redeeming someone else's shares?
+  - >-
+    In redeem/withdraw, when msg.sender != owner, is the caller's share allowance checked and decremented
+    before the owner's shares are burned?
   invariant: >
     Only the owner or an address with sufficient allowance/operator approval from the owner can reduce
     the owner's shares, and account-specific rules apply to the account whose shares move.
@@ -1089,11 +1136,16 @@ variants:
   - x23:x23:1264:23:shares-can-be-transferred-with-open-positions
   - pashov:team/md/Astrolab-security-review.md:0:7:H-06
   - defihacklabs:20260428:RWAVault
+  - defihacklabs:20220801:Reaper Farm
   incidents:
   - uid: defihacklabs:20260428:RWAVault
     note: >-
       An overridden ERC4626 withdraw burned the owner's shares without spending the caller's allowance,
       so any caller could redeem other depositors' shares to an arbitrary receiver (~$399k).
+  - uid: defihacklabs:20220801:Reaper Farm
+    note: >-
+      Reaper's ERC4626 vault withdraw(assets, receiver, owner) never checked the caller's allowance over
+      owner's shares, so anyone could redeem any depositor's shares to themselves (~$1.7M).
 - id: VLT-14
   name: ERC4626 view/limit functions and routers inconsistent with real behaviour
   severity: medium
@@ -1382,6 +1434,9 @@ variants:
   - >-
     Compound-fork getCashPrior() = underlying.balanceOf(address(this)) so direct transfers raise exchangeRateStored
   - supply cap enforced in mint() on totalSupply * exchangeRate, which donations bypass
+  - >-
+    AMM addLiquidity prices from internal reserves (baseTokenReserveQty/quoteTokenReserveQty) but removeLiquidity
+    pays out pro rata of token.balanceOf(this), so donated quote tokens are redistributed to whoever exits
   questions:
   - >-
     Which tokens held by this contract belong to other users/pools/fees, and does any transfer use the
@@ -1399,6 +1454,7 @@ variants:
   - >-
     Can a donation to the market contract raise the cToken exchange rate and push collateral value above
     the market's supply cap?
+  - Do add and remove liquidity read the same quantities (internal reserves vs live balances)?
   invariant: >
     Operations move and check only the amounts attributable to the current action; unsolicited transfers
     or delegations cannot block them.
@@ -1434,6 +1490,7 @@ variants:
   - x23:x23:1573:15:incorrect-predicate-operator-prevents-withdrawals
   - defihacklabs:20261009:BitBay
   - defihacklabs:20250227:Venus_ZKSync
+  - defihacklabs:20221213:- ElasticSwap
   incidents:
   - uid: defihacklabs:20261009:BitBay
     note: >-
@@ -1445,6 +1502,10 @@ variants:
       On Venus zkSync the attacker donated wUSDM directly to the vwUSDM market, inflating its exchange
       rate past the supply cap, then borrowed WETH and self-liquidated positions costing the protocol
       ~86.7 WETH.
+  - uid: defihacklabs:20221213:- ElasticSwap
+    note: >-
+      ElasticSwap's removeLiquidity used live balances while addLiquidity used tracked reserves. Donating
+      USDC.e and removing liquidity returned more than was deposited (~$845K).
 - id: VLT-19
   name: >-
     Customised ERC4626 leaves an inherited entry point that mints or redeems without the customised payment

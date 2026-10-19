@@ -70,3 +70,129 @@ new:
   - reflection-token
   - dex
   batch: exploits-13
+- family: oracle
+  uids:
+  - defihacklabs:20230202:- BonqDAO
+  - code4rena:2023-02-ethos-findings:0:3:M-01
+  - x23:x23:748:133:tellor-caller-may-use-older-values
+  - sherlock:2023-06-tokemak-judging:0:25:M-10
+  - sherlock:2023-06-tokemak-judging:0:16:M-1
+  name: Optimistic or staked-reporter oracle value consumed before its dispute window has passed
+  severity: high
+  root_cause: 'The protocol reads a permissionless-report oracle (Tellor/TellorFlex, UMA-style optimistic feeds,
+    custom staked reporters) with getCurrentValue() or the latest report, so a value submitted moments ago is used
+    immediately. Security depends on disputes, but nothing waits for the dispute window. When the reporter''s stake
+    is smaller than the value the protocol will lend or liquidate on the reported price, anyone can stake, report
+    an arbitrary price and act on it in the next transaction. The opposite misuse also occurs: callers choose old
+    values via getDataBefore without a freshness bound.
+
+    '
+  preconditions:
+  - Oracle accepts reports from anyone who posts a stake (or bond) and relies on later disputes to remove bad values.
+  - Protocol consumes the newest value with no minimum age, or with an age bound shorter than the dispute period.
+  - Value that can be borrowed, minted or liquidated on that price exceeds the reporter stake that would be slashed.
+  code_signals:
+  - ITellor(oracle).getCurrentValue(queryId) / retrieveData(queryId, latestTimestamp) inside price() or fetchPrice()
+  - TellorFlex queryId for a long-tail asset (wALBT) whose reporter stake requirement is a flat few hundred TRB
+  - getDataBefore(queryId, block.timestamp) with no subtraction of a dispute buffer (e.g. 15-20 minutes) and no
+    maxAge check
+  - price cached on read (updatePrice) and used by both borrow and liquidate paths in the same block as the report
+  invariant: 'A price used to value collateral or debt has survived its dispute window, is not older than the allowed
+    staleness, and the cost of corrupting it (slashable stake) exceeds the value it can move.
+
+    '
+  questions:
+  - Does the protocol read the latest report or a value at least one dispute period old (getDataBefore(now - buffer))?
+  - What stake does a reporter need for this queryId, and how does it compare to the borrow capacity a manipulated
+    price unlocks?
+  - Is there a maximum age as well as a minimum age, so callers cannot replay an old favourable value?
+  - Is the permissionless oracle cross-checked against another source (Chainlink, TWAP) with a deviation bound before
+    use?
+  false_positive_guards:
+  - The value is read with getDataBefore(queryId, block.timestamp - disputeBuffer) and checked against a max-age
+    bound.
+  - The oracle is only a fallback, used when the primary feed fails and bounded by the primary's last good price.
+  exploit_scenario: 'An attacker stakes the minimum TRB, submits an extremely high wALBT price and in the next transaction
+    deposits a little wALBT into a Bonq trove to mint ~100M BEUR. A second report with a near-zero price then lets
+    them liquidate other users'' wALBT troves.
+
+    '
+  poc_recipe:
+  - Fork the chain; fund an account with the reporter stake and call the oracle's submitValue for the collateral
+    queryId with an inflated price.
+  - In the same block (or next), open a position using a small amount of the collateral and borrow the maximum.
+  - Assert borrowed value exceeds collateral market value by orders of magnitude and exceeds the slashable stake.
+  - Repeat with a deflated price and assert healthy positions become liquidatable.
+  fix: 'Read values only after the dispute window (getDataBefore(now - buffer)) and reject values older than a max
+    age. Require the reporter stake per feed to exceed what a bad price could extract (or cap borrowing per collateral
+    accordingly), and cross-check against an independent feed with a deviation circuit breaker.
+
+    '
+  protocol_types:
+  - cdp-stablecoin
+  - lending
+  - liquid-stablecoin
+  batch: exploits-14
+- family: token-implementation
+  uids:
+  - defihacklabs:20230203:- Spherax USDs
+  - x23:x23:91:9:ousd-total-supply-can-be-arbitrary-even-smaller-than-user-balances
+  name: Rebasing token's lazy rebasing-state migration (triggered by code detection) misconverts an account's existing
+    balance
+  severity: high
+  root_cause: 'OUSD-derived rebasing tokens (USDs, OUSD forks) store balances as credits and treat EOAs as rebasing
+    and contracts as non-rebasing by default. Instead of an explicit opt-out, the switch happens lazily in _isNonRebasingAccount
+    / _ensureRebasingMigration on the next transfer when address.code.length > 0. An address that held credits as
+    a codeless account (counterfactual Safe, CREATE2 address funded before deployment) and later gains code is migrated
+    without converting its credits at the current creditsPerToken. Its balance is re-read at a non-rebasing rate
+    of 1 (or a stale per-account rate), inflating it, and nonRebasingSupply/rebasingCredits are adjusted inconsistently.
+
+    '
+  preconditions:
+  - Token keeps credits and a global rebasingCreditsPerToken that differs from 1 after rebases.
+  - Non-rebasing status is inferred from code size at transfer time rather than set by an explicit opt-in or opt-out
+    call.
+  - An attacker can fund an address before deploying code to it (CREATE2, counterfactual wallet).
+  code_signals:
+  - _isNonRebasingAccount(account) { if (Address.isContract(account) && rebaseState[account] == NotSet) _ensureRebasingMigration(account);
+    }
+  - nonRebasingCreditsPerToken[account] == 0 treated as 'not migrated', then set to 1 while _creditBalances[account]
+    keeps rebasing credits
+  - balanceOf(account) = creditBalances[account] * 1e18 / _creditsPerToken(account) with a per-account rate written
+    lazily
+  - migration path updates nonRebasingSupply by the new balanceOf instead of converting credits at the current rate
+  invariant: 'Changing an account''s rebasing mode never changes balanceOf(account), and the sum of balances stays
+    equal to totalSupply.
+
+    '
+  questions:
+  - Can an account change rebasing mode without an explicit call, for example because code was deployed at its address?
+  - Does migration convert existing credits at the current rebasingCreditsPerToken before switching the per-account
+    rate?
+  - Is balanceOf(account) the same immediately before and after the migration step, and is that tested for counterfactual
+    addresses?
+  false_positive_guards:
+  - Rebasing mode changes only through explicit rebaseOptIn/rebaseOptOut, which convert credits at the current rate.
+  - Migration asserts balanceOf is unchanged and adjusts nonRebasingSupply and rebasingCredits symmetrically.
+  exploit_scenario: 'An attacker sends 11 USDs to a predicted Gnosis Safe address while it has no code and then
+    deploys the Safe. Its first transfer triggers the non-rebasing migration, which reinterprets the stored credits
+    at rate 1 and inflates the Safe''s balance by roughly the accumulated rebase factor. The attacker then sells
+    the inflated USDs (~309K minted from nothing).
+
+    '
+  poc_recipe:
+  - Fork after several rebases so rebasingCreditsPerToken != 1e18.
+  - Transfer tokens to a CREATE2-predicted address and record balanceOf.
+  - Deploy code at the address (vm.etch in tests) and make it transfer 1 wei; assert balanceOf after equals before
+    minus 1.
+  - Assert totalSupply equals the sum of balances across the migrated and normal accounts.
+  fix: 'Migrate explicitly via rebaseOptOut/rebaseOptIn, or convert credits to the non-rebasing representation at
+    the current rate during lazy migration (credits * 1e18 / rebasingCreditsPerToken), updating supply totals symmetrically.
+    Add a balance-preservation assertion to every mode switch.
+
+    '
+  protocol_types:
+  - stablecoin
+  - rebasing-token
+  - yield-token
+  batch: exploits-14

@@ -797,6 +797,8 @@ variants:
   - lastEvent / lastUpdate used in block.timestamp - lastEvent before being initialised
   - require(tokenId > 0) in some functions while minting allows tokenId 0
   - addr.codehash != bytes32(0) used as 'already deployed'
+  - confirmAt[_committedRoot] = 1 in initialize() where _committedRoot may be bytes32(0)
+  - acceptableRoot(messages[hash]) where messages[hash] defaults to bytes32(0) for never-proven messages
   questions:
   - >-
     For each mapping read, what does the code do if the key was never written, and is that indistinguishable
@@ -804,12 +806,21 @@ variants:
   - Do counters/ids start at 0 while 0 also means 'unset' elsewhere?
   - Can a permissionless function run before an initialising function sets timestamps or indices?
   - Do all functions agree on whether id/index 0 is valid?
+  - >-
+    If an initializer or upgrade marks a root/key as valid, can that key equal the mapping default (bytes32(0))
+    that every unproven message resolves to?
+  - >-
+    Does process() require an explicit 'proven' status for the message rather than looking up a root that
+    is zero for unknown messages?
   invariant: >
     Unset entries are distinguishable from real ones, and no computation uses an uninitialised value as
     if it were real.
   false_positive_guards:
   - An explicit existence flag/check (exists[id], index != 0 with 1-based storage) precedes the read.
   - The uninitialised path reverts (e.g. require(lastEvent != 0)).
+  - >-
+    Initializer rejects a zero committed root, or message status uses a dedicated enum where 0 = None
+    and is never acceptable.
   exploit_scenario: >
     An owner reverts a range of batches; for each batch the code refunds the challenge deposit and sets
     inChallenge = false whenever !challenges[i].finished, which is true for batches that were never challenged.
@@ -830,6 +841,13 @@ variants:
   - code4rena:2022-05-backd-findings:0:0:H-01
   - x23:x23:1188:38:unnecessary-token-id-validation
   - code4rena:2023-10-wildcat-findings:0:1:H-02
+  - defihacklabs:20220802:Nomad Bridge
+  incidents:
+  - uid: defihacklabs:20220802:Nomad Bridge
+    note: >-
+      A Nomad Replica upgrade initialised the trusted root to 0x00, which is also the default root of
+      every unproven message, so any message passed acceptableRoot and anyone could replay a withdrawal
+      with their own recipient (~$190M).
 - id: LOG-13
   name: Status transition missing guard, missing rollback or blocked by unrelated state
   severity: medium

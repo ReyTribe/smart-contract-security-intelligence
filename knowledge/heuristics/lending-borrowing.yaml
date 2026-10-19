@@ -535,6 +535,12 @@ variants:
   - >-
     cook(actions[], values[], datas[]) with status = _additionalCookAction(...) or a default branch that
     replaces the status struct before the final if (status.needsSolvencyCheck) check
+  - >-
+    donateToReserves(subAccountId, amount) burns the caller's eToken balance into reserves without a checkLiquidity(account)
+    call, while every other balance-reducing action has one
+  - >-
+    soft liquidation discount grows with how underwater the violator is, so self-made insolvency yields
+    a discount larger than the collateral given up
   questions:
   - >-
     For every path that increases debt or removes collateral, where is the solvency check and does it
@@ -553,6 +559,11 @@ variants:
   - >-
     In a batch/multicall entry point, can a later action, default branch or extension hook overwrite (not
     just OR into) the flag that triggers the end-of-batch solvency check?
+  - >-
+    Does every function that lowers an account's collateral or raises its debt end with the same liquidity
+    check, including donation, reserve and transfer helpers?
+  - >-
+    Can a user make their own account deeply insolvent and liquidate it from a second account at a profit?
   invariant: >
     After any borrow or collateral removal completes, the account's risk-adjusted collateral value is
     at least its total debt across all markets and chains.
@@ -560,6 +571,7 @@ variants:
   - A later global check (e.g. at the end of a multicall/flash action) validates the final state.
   - The unchecked path can only add collateral or reduce debt.
   - The cross-chain message also carries the current debt and the destination subtracts it.
+  - A per-function liquidity check exists, or donation is restricted to accounts with no debt.
   exploit_scenario: >
     An omnichain lender's borrowCrossChain sends only the user's raw collateral value to the destination
     chain. A user with 100 collateral borrows 70 on chain A, then borrows 70 again on chain B against
@@ -594,6 +606,7 @@ variants:
   - code4rena:2024-06-badger-findings:0:0:M-01
   - defihacklabs:20250112:Unilend
   - defihacklabs:20251004:MIMSpell3
+  - defihacklabs:20230313:- EulerFinance
   incidents:
   - uid: defihacklabs:20250112:Unilend
     note: >-
@@ -604,6 +617,11 @@ variants:
       A cauldron cook() batch deferred its solvency check behind a status flag that a later no-op action
       overwrote with a fresh status, so borrow-then-action-0 skipped the check and MIM was borrowed with
       no collateral (~$1.7M).
+  - uid: defihacklabs:20230313:- EulerFinance
+    note: >-
+      Euler's donateToReserves lacked a health check. With a leveraged eDAI/dDAI position, the attacker
+      donated eDAI to make the account insolvent, then liquidated it from a second account at the max
+      discount and withdrew the surplus (~$197M).
 - id: LND-08
   name: Decimal or unit mismatch in collateral and debt valuation
   severity: high
@@ -767,6 +785,14 @@ variants:
   - >-
     Solana: checking instruction discriminator and pool account but not the position account of the paired
     repay ix
+  - >-
+    MasterPlatypus.emergencyWithdraw(pid) returns staked LP after only isSolvent(user) (which treats the
+    position as solvent if debt <= borrow limit), without requiring the USP debt backed by that LP to
+    be repaid
+  - >-
+    borrow(orderId, ...) that reads pledge order collateral value without checking order.isWithdraw /
+    order status
+  - withdrawNFT(orderId) that returns the NFT but leaves the order record valid as a collateral source
   questions:
   - >-
     List every function that transfers collateral out; for each, what proves the related debt is zero
@@ -778,6 +804,12 @@ variants:
   - >-
     After liquidation seizes collateral, is the borrower's withdrawable deposit reduced by the same amount?
   - Does closing or deleting a position verify it exists and has zero principal?
+  - >-
+    Do emergency or reward-skipping withdraw paths of the staking contract consult the stablecoin's debt
+    before releasing collateral?
+  - >-
+    After the collateral NFT is withdrawn from a pledge order, does every borrow path reject that order
+    id?
   invariant: >
     Collateral backing an open debt can only leave the protocol through repayment or liquidation, and
     each unit of collateral is withdrawable by exactly one party.
@@ -818,6 +850,17 @@ variants:
   - sherlock:2023-01-ajna-judging:0:6:H-7
   - code4rena:2024-04-lavarage-findings:0:0:H-01
   - code4rena:2024-03-dittoeth-findings:0:2:H-03
+  - defihacklabs:20230217:- Platypusdefi
+  - defihacklabs:20220626:XCarnival
+  incidents:
+  - uid: defihacklabs:20230217:- Platypusdefi
+    note: >-
+      Platypus' emergencyWithdraw only checked solvency before the withdrawal. The attacker deposited
+      LP, borrowed the maximum USP against it, emergency-withdrew all the LP and kept the USP (~$8.5M).
+  - uid: defihacklabs:20220626:XCarnival
+    note: >-
+      XCarnival let a user withdraw the pledged NFT while the pledge order stayed usable as collateral
+      in borrow(), so one NFT backed unlimited loans across many orders (3,087 ETH).
 - id: LND-11
   name: Repayment pushes funds or calls into lender-controlled code, so the lender can block it
   severity: high
@@ -1233,6 +1276,12 @@ variants:
   - '`_sendOrEscrowFunds` (with listener callback) before `totalRepaid += ...`'
   - lend()/buyout transferring funds to the previous lender before transferring the lend ticket
   - user-supplied `_collateral` token address used in a leverage function
+  - >-
+    Compound V2 fork (pre-2022 code) whose borrowFresh calls doTransferOut (native ETH .call or ERC777/hook
+    token) BEFORE writing accountBorrows[borrower] and totalBorrows
+  - >-
+    NFT collateral withdraw or liquidation that calls IERC721.safeTransferFrom(this, user, id) before
+    collateral flags/health are finalised and without nonReentrant
   questions:
   - >-
     In each loan function, list external calls in order; is every storage write that depends on them done
@@ -1242,6 +1291,12 @@ variants:
   - >-
     Could the borrower be their own lender (or listener) and use reentrancy to repay/close in the middle
     of a buyout?
+  - >-
+    In the forked Compound version, is accountBorrows/totalBorrows written before doTransferOut, and is
+    nonReentrant shared across all markets via the comptroller?
+  - >-
+    Do NFT-collateral withdraw and liquidation paths finalise collateral and debt state before onERC721Received
+    fires, and are borrow/liquidate guarded against re-entry from that hook?
   invariant: >
     Re-entering any loan function during an external call observes the final state of the outer call or
     reverts.
@@ -1249,6 +1304,9 @@ variants:
   - All lifecycle functions use the same nonReentrant lock (including view-reentrancy-sensitive ones).
   - 'Checks-effects-interactions holds: every state write precedes external calls.'
   - All call targets are trusted fixed contracts with no user hooks.
+  - >-
+    The fork includes Compound's 2022 CEI patch (state written before doTransferOut) and supports no hook-bearing
+    underlying.
   exploit_scenario: >
     In a token-backed lending contract, borrowMore sends native tokens to the caller before updating Loans[msg.sender].
     The attacker's receive() re-enters borrowMore with the same parameters; the price check still passes
@@ -1278,6 +1336,19 @@ variants:
   - code4rena:2024-04-gondi-findings:0:13:H-14
   - sherlock:2024-11-teller-finance-update-judging:0:6:M-4
   - sherlock:2024-12-numa-audit-judging:0:0:H-1
+  - defihacklabs:20230411:Paribus
+  - defihacklabs:20220710:Omni NFT
+  incidents:
+  - uid: defihacklabs:20230411:Paribus
+    note: >-
+      Paribus forked an old Compound V2 that paid out borrowed ETH before recording the debt; on receiving
+      the ETH the attacker re-entered another market and redeemed collateral, which still looked healthy,
+      leaving bad debt (~$100K).
+  - uid: defihacklabs:20220710:Omni NFT
+    note: >-
+      Omni's NFT-collateral paths pushed NFTs with safeTransferFrom before updating the user's collateral
+      state, so the attacker re-entered from onERC721Received to borrow and liquidate against collateral
+      already released (~$1.4M).
 - id: LND-18
   name: Loan management function trusts the wrong caller or caller-supplied counterparties
   severity: high

@@ -59,6 +59,9 @@ variants:
     the same block
   - contribute()/stake() that mints governance power immediately with no lock
   - multiplier based on remaining lock time evaluated at vote time
+  - >-
+    emergencyCommit(bip) allowed when current-stake votes exceed 2/3 after a short delay; vote weight
+    from current Silo deposits that can be made in the same tx
   questions:
   - >-
     At what block/timestamp is each voter's weight read, and could the voter have changed that value in
@@ -72,6 +75,9 @@ variants:
   - >-
     Can a contribution, deposit or lock-extension that grants power be done and undone atomically (flash
     loan)?
+  - >-
+    Can a flash-loaned deposit acquire voting power and execute a proposal (including an emergency path)
+    within one transaction?
   invariant: >
     For any proposal P, the weight of every voter equals their power at a single fixed point in time strictly
     before P could be observed, and cannot be raised by any action taken after P is created.
@@ -108,6 +114,12 @@ variants:
   - code4rena:2022-09-party-findings:0:0:H-01
   - x23:x23:1051:30:exploit-multiplier-with-1s-remaining
   - shieldify:Guanciale-Stake-Security-Review.md:0:5:H-03
+  - defihacklabs:20220416:BeanstalkFarms
+  incidents:
+  - uid: defihacklabs:20220416:BeanstalkFarms
+    note: >-
+      Beanstalk counted votes from current Silo stake and allowed emergencyCommit with a 2/3 supermajority,
+      so a flash-loaned deposit passed a malicious BIP that sent the treasury (~$182M) to the attacker.
 - id: GOV-02
   name: Double voting by moving the same stake to another account after voting
   severity: high

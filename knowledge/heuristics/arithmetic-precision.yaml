@@ -932,6 +932,15 @@ variants:
   - >-
     pool state reachable where the product term or a virtual balance becomes 0 after remove_liquidity
     of the full supply
+  - >-
+    pre-0.8 CreateMassPools(token, startTimes[], amounts[], owners[]) sums amounts[] with plain + (no
+    SafeMath), transfers the overflowed sum in, and credits each pool its listed amount
+  - >-
+    pre-0.8 token _transfer doing _balances[from] = _balances[from] - amount without SafeMath or a require(balance
+    >= amount)
+  - >-
+    comment like '// not using safe math, because there is no way to overflow' next to _balances[user]
+    = _balances[user] - amount in withdraw
   questions:
   - >-
     For each unchecked/assembly operation, what is the maximum input size, and is it constrained before
@@ -959,6 +968,15 @@ variants:
   - >-
     Does add_liquidity into a pool with near-zero supply mint according to the solver output without sanity
     checks (max mint per deposit)?
+  - >-
+    In pre-0.8 code, is every user-supplied array sum checked for overflow before it sets the amount to
+    pull?
+  - >-
+    In a pre-0.8 token, does every balance debit either use SafeMath or check balance >= amount, so a
+    holder cannot send more than it owns into an AMM pair?
+  - >-
+    Where a comment justifies skipping SafeMath, does the argument hold for the subtraction path (withdraw
+    more than staked), not just the addition path?
   invariant: >
     For all inputs accepted without revert, the wide-math or assembly result equals the mathematically
     exact result (or the code reverts).
@@ -994,6 +1012,9 @@ variants:
   - defihacklabs:20260903:NotionalFinance
   - defihacklabs:20260109:Truebit
   - defihacklabs:20251201:yETH
+  - defihacklabs:20230315:- Poolz
+  - defihacklabs:20220803:Qixi
+  - defihacklabs:20220320:Umbrella Network
   incidents:
   - uid: defihacklabs:20260903:NotionalFinance
     note: >-
@@ -1009,6 +1030,19 @@ variants:
     note: >-
       Unsafe arithmetic in the weighted-stableswap supply solver could underflow at extreme or empty pool
       states, so after driving the pool to that state a tiny deposit minted a huge supply (~$9M).
+  - uid: defihacklabs:20230315:- Poolz
+    note: >-
+      Poolz' CreateMassPools summed attacker amounts [MAX - bal + 2, bal] to a tiny total, pulled only
+      that, and credited a pool with the vault's full balance, then WithdrawToken drained 4 tokens (~$390K).
+  - uid: defihacklabs:20220803:Qixi
+    note: >-
+      QIXI's transfer subtracted the sender balance without an underflow check, so a flash-swap borrower
+      could 'repay' the pair with an astronomically large token amount it did not own and keep the WBNB.
+  - uid: defihacklabs:20220320:Umbrella Network
+    note: >-
+      Umbrella's StakingRewards._withdraw subtracted the amount from _balances[user] without SafeMath
+      on 0.7, so withdrawing more than was staked underflowed and paid out the whole pool's LP tokens
+      (~$700k).
 - id: MTH-14
   name: Library ported to Solidity 0.8 that relies on intentional wraparound
   severity: high

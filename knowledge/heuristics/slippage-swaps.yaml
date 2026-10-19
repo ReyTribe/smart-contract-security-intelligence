@@ -930,6 +930,10 @@ variants:
   - >-
     uniswapV3MintCallback(amount0, amount1, data) transfers from a payer decoded from data without verifying
     msg.sender is a factory-derived pool
+  - >-
+    router stores lastCalledPool = pool where pool is decoded from the user-supplied route bytes, and
+    uniswapV3SwapCallback only checks msg.sender == lastCalledPool before transferFrom(payer, ...) with
+    a payer decoded from callback data
   questions:
   - >-
     In each callback, how is msg.sender authenticated as a legitimate pool (factory + init code hash +
@@ -966,6 +970,12 @@ variants:
   - >-
     Does the mint/swap callback check msg.sender against the expected pool, and is the payer always the
     contract itself?
+  - >-
+    Is the pool address in a user-supplied route checked against the canonical factory (CREATE2 derivation)
+    before it is trusted as a callback caller?
+  - >-
+    Can callback data choose the payer, so that any address with a standing approval to the router can
+    be charged?
   invariant: >
     Tokens are only pulled from an address that initiated the current swap, and only by a pool the protocol
     itself called.
@@ -981,6 +991,9 @@ variants:
   - >-
     Callback uses CallbackValidation.verifyCallback(factory, poolKey) or a transient 'expectedPool' set
     only by this contract's own swap call.
+  - >-
+    The callback recomputes the pool from factory/token0/token1/fee and the payer is always the original
+    msg.sender stored in transient storage.
   exploit_scenario: >
     Burve exposes uniswapV3MintCallback with no access control and decodes the source address from data.
     An attacker calls it with a victim who approved the contract and amounts equal to the allowance, transferring
@@ -1013,6 +1026,7 @@ variants:
   - defihacklabs:20240918:Unverified_766a
   - defihacklabs:20241107:CoW
   - defihacklabs:20230708:Civfund
+  - defihacklabs:20230409:SushiSwap
   incidents:
   - uid: defihacklabs:20260907:RouterDrain
     note: >-
@@ -1053,6 +1067,11 @@ variants:
     note: >-
       Civfund's uniswapV3MintCallback trusted any caller and pulled tokens from accounts that had approved
       it; a fake pool's mint() invoked the callback for each victim (~$165K).
+  - uid: defihacklabs:20230409:SushiSwap
+    note: >-
+      RouteProcessor2.processRoute accepted a user-chosen 'UniV3 pool'. The attacker's contract became
+      lastCalledPool and invoked uniswapV3SwapCallback with a victim as payer, draining everyone who had
+      approved the router (>$3.3M).
 - id: SWP-14
   name: Token order or swap direction mixed up (reserves, paths, positional arguments)
   severity: high

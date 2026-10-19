@@ -114,6 +114,13 @@ variants:
   - >-
     closed-source exchange proxy with a public owner-setter (selector 0xb5863c10) and a setPrice(uint256)
     used by buyTokens()
+  - >-
+    per-user deposit/wallet contract exposing a public approve() (no args, no modifier) that calls token.approve(msg.sender,
+    type(uint256).max) on the funds it holds
+  - >-
+    setAdmin(address) on an unverified holder contract with no modifier, followed by remaining(to, token)
+    admin sweep
+  - SimplePriceOracle.setOracleData(rToken, oracle) public with no onlyAdmin
   questions:
   - >-
     For every function that writes an address, role, or boolean flag used elsewhere as a trust anchor,
@@ -178,6 +185,10 @@ variants:
   - >-
     Is the function that changes owner, and the fixed sale price used by buyTokens, gated to the current
     owner?
+  - >-
+    Does any helper/escrow contract grant an allowance over its own balance to msg.sender or a caller-supplied
+    spender without an owner check?
+  - Can anyone replace the price feed address used by the lending comptroller for a market?
   invariant: >
     Only the designated admin role can change trusted configuration; for any non-admin caller every setter
     and admin action reverts.
@@ -191,6 +202,7 @@ variants:
   - >-
     The contract is only reachable through a proxy/router that enforces the check and the implementation
     cannot be called directly with effect.
+  - The approve helper is onlyOwner/onlyFactory, or it approves a fixed immutable spender.
   exploit_scenario: >
     An order-depositor contract exposes setDestinationSettler(chainId, settler) without onlyOwner. Fillers
     must approve the destination settler to fill orders. The attacker sets the settler for a chain to
@@ -237,6 +249,9 @@ variants:
   - defihacklabs:20230924:KubSplit
   - defihacklabs:20230615:DEPUSDT_LEVUSDC
   - defihacklabs:20230524:Local Trade LCT
+  - defihacklabs:20230412:MetaPoint
+  - defihacklabs:20221214:- FPR
+  - defihacklabs:20220415:Rikkei Finance
   incidents:
   - uid: defihacklabs:20260926:DAOstack
     note: >-
@@ -306,6 +321,19 @@ variants:
     note: >-
       LCT's exchange let anyone take ownership and then set the token price to 1 wei; the attacker bought
       the exchange's LCT for dust and sold it for ~384 BNB.
+  - uid: defihacklabs:20230412:MetaPoint
+    note: >-
+      MetaPoint's per-user POT deposit contracts exposed an unprotected approve() that granted msg.sender
+      an unlimited POT allowance; the attacker called it on 11 contracts and pulled all their POT via
+      transferFrom (~2,500 BNB).
+  - uid: defihacklabs:20221214:- FPR
+    note: >-
+      FPR holder contracts let anyone call setAdmin and then the admin-only remaining() sweep, so the
+      attacker took their FPR and LP (~$29K).
+  - uid: defihacklabs:20220415:Rikkei Finance
+    note: >-
+      Rikkei's setOracleData was unprotected, so the attacker pointed a market at their own oracle, valued
+      their collateral hugely and borrowed out the pools (~$1.1M).
 - id: ACL-02
   name: Unrestricted mint, or burn/transfer from an arbitrary holder
   severity: critical
@@ -343,6 +371,13 @@ variants:
     unverified helper/distributor function (selector-only, e.g. 0x008ea502) taking (amount, recipient,
     ...) that transfers tokens from a funded holder to the caller-specified recipient without auth
   - mint(address to, uint256 amount, bytes data) public with no minter role check
+  - >-
+    token upgrade introduced public burn(address from, uint256 amount) (or a bridge-only burn whose modifier
+    was dropped) callable on the LP pair address
+  - >-
+    LAND _burn(address from, address owner, uint256 id) declared public with no msg.sender == owner/operator
+    check
+  - burnFrom(from, amount) that checks or decrements the allowance with swapped owner/spender indices
   questions:
   - >-
     For each mint/burn/debit entry point, what restricts the caller, and is the holder address compared
@@ -372,6 +407,12 @@ variants:
     Which functions move tokens out of a third-party holder or distributor balance, and is the caller
     or recipient restricted?
   - Is every mint entry point (including ERC777-style mint(to, amount, data)) gated by a minter role?
+  - >-
+    After each token upgrade, which functions that move or burn another account's balance became public,
+    and can they target the AMM pair?
+  - Can anyone call a burn function that takes the owner as an argument?
+  - >-
+    Does burnFrom require and spend allowance[from][msg.sender], so nobody can burn the AMM pair's balance?
   invariant: >
     A holder's balance only decreases when the holder or an address they approved (with allowance consumed)
     initiates it, and supply only increases through the authorised minter.
@@ -382,6 +423,7 @@ variants:
   - The function burns only from msg.sender or spends allowance via _spendAllowance before burning.
   - The burn happens on tokens escrowed by the contract for that user's own request.
   - burn(from, amount) calls _spendAllowance(from, msg.sender, amount) or requires from == msg.sender.
+  - burn only acts on msg.sender, or on `from` with a spent allowance.
   exploit_scenario: >
     A redeemer calls principalToken.burn(o, amount) where o is a user argument, then pays the underlying
     to msg.sender. An attacker holding a few principal tokens passes a whale's address as o, burns the
@@ -418,6 +460,9 @@ variants:
   - defihacklabs:20240920:Shezmu
   - defihacklabs:20240911:AIRBTC_exp
   - defihacklabs:20230506:Melo
+  - defihacklabs:20230328:SafeMoon Hack
+  - defihacklabs:20220208:Sandbox LAND
+  - defihacklabs:20220204:TecraSpace
   incidents:
   - uid: defihacklabs:20250713:UPENG
     note: >-
@@ -443,6 +488,18 @@ variants:
     note: >-
       MEL exposed an unrestricted mint; the attacker minted 50x the pair's balance and sold into USDT
       (~$90k).
+  - uid: defihacklabs:20230328:SafeMoon Hack
+    note: >-
+      A SafeMoon upgrade left burn(from, amount) public; the attacker burned almost all SFM in the WBNB
+      pair, called sync() and sold SFM into the collapsed reserve (~$8.9M).
+  - uid: defihacklabs:20220208:Sandbox LAND
+    note: >-
+      Sandbox's LAND contract exposed _burn publicly, letting anyone burn any user's LAND (found during
+      migration; no loss reported).
+  - uid: defihacklabs:20220204:TecraSpace
+    note: >-
+      TCR's burnFrom did not correctly require the holder's allowance, so the attacker burned nearly all
+      TCR in the Uniswap pair, synced and sold TCR for ~$639k USDT.
 - id: ACL-03
   name: Flow-internal function or helper exposed externally
   severity: high
@@ -483,6 +540,12 @@ variants:
   - >-
     function _transfer(address from, address to, uint256 amount) public (underscore-prefixed internal
     helper declared public)
+  - >-
+    depositFromOtherContract(amount, periodId, isUnlocked, user) external with no onlyWhitelisted/onlyContract
+    check, crediting deposits without transferring tokens
+  - >-
+    function _transfer(address sender, address recipient, uint256 amount) public (underscore-prefixed
+    internal helper declared public)
   questions:
   - >-
     Which functions have a comment or naming convention implying a single intended caller, and does each
@@ -513,6 +576,11 @@ variants:
     move tokens held by the real pair or the token contract?
   - >-
     Are any underscore-prefixed balance-moving helpers (_transfer, _mint, _burn) declared public or external?
+  - >-
+    Do functions intended for trusted sibling contracts (depositFromOtherContract, creditFor, notifyDeposit)
+    restrict msg.sender, given that they credit without pulling funds?
+  - >-
+    Are underscore-prefixed balance-mutating helpers (_transfer, _mint, _burn) declared internal/private?
   invariant: >
     State that is only meant to change as part of flow F changes only when F executes; direct calls by
     other addresses revert.
@@ -558,6 +626,8 @@ variants:
   - defihacklabs:20230801:LeetSwap
   - defihacklabs:20230606:VINU
   - defihacklabs:20230529:NOON (NO)
+  - defihacklabs:20220608:GYMNetwork
+  - defihacklabs:20220411:Creat Future
   incidents:
   - uid: defihacklabs:20260716:PerpetualProtocol
     note: >-
@@ -585,6 +655,14 @@ variants:
     note: >-
       NO declared _transfer public; the attacker moved the pair's NO balance to themselves, synced, and
       sold back into the drained reserve.
+  - uid: defihacklabs:20220608:GYMNetwork
+    note: >-
+      GYM's depositFromOtherContract credited a deposit for any user without access control or token pull,
+      so the attacker credited 8e24 tokens and withdrew real GYMNET (~$2.1M).
+  - uid: defihacklabs:20220411:Creat Future
+    note: >-
+      CFToken declared _transfer public, so anyone could move tokens out of the CF/USDT pair to themselves
+      and dump them (~$1.9M).
 - id: ACL-04
   name: Caller-chosen payer address spends other users' allowances
   severity: critical
@@ -1286,6 +1364,31 @@ variants:
     the settler
   - public functionCallWithValue(target, data, value) on a router that holds native balance
   - public update(address,address,address,address) that reconfigures trusted addresses
+  - >-
+    proxy exposes delegateCallSwap(bytes data) with no modifier that delegatecalls a swap library using
+    caller-supplied path/recipient while the proxy holds user funds
+  - >-
+    unverified upgraded swap aggregator (swapX) implementation taking a `victim`/from parameter and calling
+    transferFrom(from, ...) on any token users approved
+  - >-
+    V3Utils.swap decodes (target, data) from user swapData and does target.call(data) while users hold
+    standing approvals to V3Utils; input/output tokens are caller-supplied so balance-delta checks pass
+    with a fake token
+  - >-
+    selfSwap(routes) calls routes[i].router with routes[i].routerData, where router is any address (including
+    an ERC20) and Dexible holds user approvals
+  - >-
+    SwapGuard.envelope(interactions[], ...) executes arbitrary (target, callData) and checks only caller-chosen
+    tokens/balanceChanges/allowedLoss, while GPv2Settlement had approved SwapGuard
+  - >-
+    routerCallNative / crossChain proxy whitelists 'routers' by address and an admin added a token (USDC)
+    to the router whitelist, so router.call(data) can be USDC.transferFrom(user, ...)
+  - >-
+    ACOWriter.write(acoToken, collateralAmount, exchangeAddress, exchangeData) executing exchangeAddress.call(exchangeData)
+    with no target allowlist
+  - >-
+    swapAndStartBridgeTokensVia*(..., SwapData[] swapData) doing swapData[i].callTo.call(swapData[i].callData)
+    with no DEX allowlist
   questions:
   - >-
     Which addresses have approved this contract or granted it a role, and can any user-reachable function
@@ -1379,6 +1482,25 @@ variants:
     Is the router designed to hold zero standing allowances (Permit2/AllowanceHolder only), and is that
     enforced, or do some users approve it directly?
   - Can any caller make the router call an arbitrary target with the router's own ETH as value?
+  - >-
+    Can an unprivileged caller choose the swap path, amounts and recipient on funds held by the contract?
+  - Does any aggregator entry point take the token payer as an argument instead of using msg.sender?
+  - >-
+    When swap calldata is user-supplied, is the target restricted to an allowlisted router and is the
+    contract prevented from holding user approvals?
+  - >-
+    Is the 'router' in each route an allowlisted DEX, or can it be a token whose transferFrom is called
+    with Dexible as msg.sender?
+  - >-
+    Is the balance-change guard computed over tokens and limits the caller chooses, so an empty token
+    list or max allowedLoss disables it?
+  - Can any whitelisted router address also be a token that users approved to this proxy?
+  - >-
+    Can the user choose both the call target and calldata of a call made by a contract that users have
+    approved to spend their tokens?
+  - >-
+    Are the swap targets and selectors in a bridge-and-swap entry point restricted to approved DEXes,
+    given that users hold infinite approvals to the diamond?
   invariant: >
     Calls made by the deputy can only exercise authority belonging to the user who triggered them, never
     the deputy's own approvals or roles.
@@ -1463,6 +1585,14 @@ variants:
   - defihacklabs:20240904:Unverified_16d0
   - defihacklabs:20241120:MainnetSettler
   - defihacklabs:20230929:DEXRouter
+  - defihacklabs:20230307:- Phoenix
+  - defihacklabs:20230227:- LaunchZone
+  - defihacklabs:20230218:- RevertFinance
+  - defihacklabs:20230217:- Dexible
+  - defihacklabs:20230207:- CowSwap
+  - defihacklabs:20221225:- Rubic
+  - defihacklabs:20220326:Auctus
+  - defihacklabs:20220320:Li.Fi
   incidents:
   - uid: defihacklabs:20261006:MakerDAOFlipKeeper
     note: >-
@@ -1549,6 +1679,39 @@ variants:
     note: >-
       DEXRouter exposed an arbitrary call-with-value helper and an unprotected update(); the attacker
       called it with the router's full BNB balance to a payable function on their contract.
+  - uid: defihacklabs:20230307:- Phoenix
+    note: >-
+      PhxProxy.delegateCallSwap had no access control and took arbitrary parameters, so the attacker swapped
+      the contract's USDC/WETH into tokens they controlled (~$100K).
+  - uid: defihacklabs:20230227:- LaunchZone
+    note: >-
+      LaunchZone's swapX implementation was upgraded to unverified code that pulled tokens from any address
+      that had approved it. The attacker swept users' LZ and dumped it (~$320K).
+  - uid: defihacklabs:20230218:- RevertFinance
+    note: >-
+      Revert's V3Utils executed arbitrary swapData. The attacker passed their own token as tokenIn and
+      tokenOut and encoded USDC.transferFrom(victim, attacker) as the 'swap', draining users who had approved
+      V3Utils (~$30K).
+  - uid: defihacklabs:20230217:- Dexible
+    note: >-
+      Dexible's selfSwap accepted any router and any calldata, so the attacker made Dexible call TRU.transferFrom(victim,
+      attacker) using the victim's approval (~$1.5M).
+  - uid: defihacklabs:20230207:- CowSwap
+    note: >-
+      A solver's SwapGuard had a DAI allowance from GPv2Settlement and executed any interaction. The attacker
+      passed DAI.transferFrom(settlement, attacker) with allowedLoss = max (~$120K).
+  - uid: defihacklabs:20221225:- Rubic
+    note: >-
+      Rubic's whitelist accidentally included USDC as a router. The attacker had RubicProxy call USDC.transferFrom
+      on 26 approving users (~$1.5M).
+  - uid: defihacklabs:20220326:Auctus
+    note: >-
+      Auctus' ACOWriter executed caller-supplied exchange calldata against any address, so the attacker
+      called USDC.transferFrom on users who had approved the writer (~$726k).
+  - uid: defihacklabs:20220320:Li.Fi
+    note: >-
+      Li.Fi's swap step called arbitrary callTo/callData, so the attacker made the diamond call transferFrom
+      on tokens users had approved to it (~$570k); the fix added a DEX allowlist.
 - id: ACL-11
   name: Authorization derived from caller-controlled data
   severity: critical
@@ -1589,6 +1752,9 @@ variants:
   - >-
     authorized path approves the contract's balances to a router and executes caller-supplied exactInputSingle
     params (pool, fee, amountOutMin)
+  - >-
+    deposit(..., from) where if from is a contract it checks IVisor(from).owner() == msg.sender and calls
+    IVisor(from).delegatedTransferERC20 to pull funds
   questions:
   - >-
     Does any modifier call back into msg.sender or into a caller-provided address to decide authorisation?
@@ -1619,6 +1785,9 @@ variants:
     used as authorization?
   - >-
     Can an authorized caller pick the pool and minimum output of a swap that spends the contract's funds?
+  - >-
+    Does deposit authorise the payer by asking the payer contract itself (owner(), delegatedTransfer)
+    instead of verifying tokens actually arrived?
   invariant: >
     Authorization decisions depend only on state the attacker cannot write and on msg.sender's identity
     compared to trusted stored addresses.
@@ -1661,6 +1830,7 @@ variants:
   - defihacklabs:20260525:New Market Trading
   - defihacklabs:20260507:TrustedVolumes
   - defihacklabs:20250126:AIXBTForcedSwap
+  - defihacklabs:20211221:Visor Finance
   incidents:
   - uid: defihacklabs:20261001:FlashLoopAdapter
     note: >-
@@ -1682,6 +1852,10 @@ variants:
       The victim gated a swap of its full USDC/WETH balance on a hardcoded key recoverable from decompiled
       bytecode, and let the caller choose the pool; the attacker routed it into narrow one-sided pools
       they owned.
+  - uid: defihacklabs:20211221:Visor Finance
+    note: >-
+      Visor's Hypervisor deposit trusted an attacker contract's owner() and delegatedTransferERC20 (which
+      moved nothing) and still minted shares, issuing ~$8.2M of unbacked vVISR.
 - id: ACL-12
   name: Role check not scoped to the affected resource
   severity: high

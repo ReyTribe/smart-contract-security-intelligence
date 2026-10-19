@@ -1348,6 +1348,12 @@ variants:
   - >-
     VGHSTOracle price = vGHST.convertVGHST(1e18) * GHST price, where convertVGHST uses the vault's live
     GHST balance (donation-sensitive)
+  - >-
+    plvGLP oracle = GlpDepositor/plvGLP totalAssets()/totalSupply() where totalAssets includes balanceOf
+    and anyone can donate via a permissionless deposit/compound
+  - >-
+    cAPE (auto-compounding ApeCoin) exchange rate = ApeCoinStaking.stakedTotal(cAPE) / totalShares, and
+    ApeCoinStaking.depositApeCoin(amount, recipient=cAPE) lets anyone add to that stake
   questions:
   - >-
     Which supply and asset figures feed the share price, and are escrowed/pending shares and their assets
@@ -1369,6 +1375,12 @@ variants:
   - >-
     Does the collateral oracle for a vault/receipt token read an exchange rate computed from balanceOf
     that can be inflated by a direct transfer within the same transaction?
+  - >-
+    Can collateral's exchange rate be pushed up in the same transaction by donation, and is there a supply
+    cap on the collateral market?
+  - >-
+    Can a third-party staking contract credit stake to the receipt-token contract on someone's behalf,
+    inflating its rate without minting shares?
   invariant: >
     The share price used as collateral equals the assets redeemable per share, cannot be raised by donation
     without cost to the donor, and is the same for every entry path.
@@ -1405,6 +1417,8 @@ variants:
   - defihacklabs:20260701:edel-xstock
   - defihacklabs:20260302:Curve LlamaLend
   - defihacklabs:20230428:0vix
+  - defihacklabs:20221211:- Lodestar
+  - defihacklabs:20230317:- ParaSpace NFT
   incidents:
   - uid: defihacklabs:20260701:edel-xstock
     note: >-
@@ -1419,3 +1433,11 @@ variants:
     note: >-
       0vix priced vGHST collateral from a balance-based conversion rate; donating GHST to the vault inflated
       the rate and allowed borrowing ~$2M against it.
+  - uid: defihacklabs:20221211:- Lodestar
+    note: >-
+      Lodestar priced plvGLP from its vault's assets per share. The attacker supplied plvGLP, inflated
+      the rate by donating GLP to the plvGLP vault, and borrowed every market (~$4M+).
+  - uid: defihacklabs:20230317:- ParaSpace NFT
+    note: >-
+      ParaSpace priced cAPE collateral from its staked APE. depositApeCoin(recipient=cAPE) inflated the
+      rate (scaledBalanceOf), allowing massive borrows. Whitehat-frontrun, $5M+ at risk.

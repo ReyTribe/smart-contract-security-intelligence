@@ -382,6 +382,9 @@ variants:
   - token address read from a mapping that may be unset, with no != address(0) check
   - market/vault creatable for any token address permissionlessly
   - balances[token][user] += amount after transferFrom without balanceBefore/After
+  - >-
+    bridge deposit(resourceID, data) where the resourceID maps to tokenAddress == address(0) (native ETH
+    sentinel) and the ERC20 handler calls safeTransferFrom on it
   questions:
   - Which transfer helper is used, and does it revert when the token has no code?
   - >-
@@ -389,6 +392,9 @@ variants:
     L2 bridged token)?
   - Is the credited amount the requested amount or the measured balance delta?
   - Can an uninitialised mapping slot return address(0) as the token for an unpaused market?
+  - >-
+    Does a deposit path with a token address of 0 or a native sentinel still call a low-level safeTransferFrom
+    that succeeds on a codeless address?
   invariant: >
     Internal credit for a token deposit never exceeds the increase in the contract's real balance of a
     deployed token contract.
@@ -426,6 +432,12 @@ variants:
   - x23:x23:404:0:TOB-PTV-1
   - x23:x23:2998:2:failed-transfer-may-be-overlooked-due-to-lack-of-contract-existence-check
   - x23:x23:1077:46:minting-fake-shares-non-existent-erc20
+  - defihacklabs:20220128:Qubit Finance
+  incidents:
+  - uid: defihacklabs:20220128:Qubit Finance
+    note: >-
+      Qubit's QBridge deposit() path for the ETH resourceID ran safeTransferFrom on address(0), which
+      did not revert, so deposit events minted xETH on BSC with nothing locked (~$80M).
 - id: EXT-05
   name: Ignored success flag or status of a low-level/precompile call
   severity: medium
@@ -1026,6 +1038,10 @@ variants:
     exactInputV3Swap(params) where params.pools is a uint256[] of caller-packed pool addresses; the router
     reads pool.token0()/token1()/fee() from the supplied address and then transfers its own held balance
     as 'swap output'
+  - >-
+    anySwapOutUnderlyingWithPermit(from, token, ...) calling AnyswapV1ERC20(token).underlying() on a caller-supplied
+    token, then IERC20Permit(underlying).permit(...) and safeTransferFrom(from, ...)
+  - underlying token (WETH) with a fallback that silently accepts permit() calls
   questions:
   - For every view call used in an authorization or safety check, can the callee be attacker-deployed?
   - Does a codehash/proxy check also verify the implementation/singleton behind it?
@@ -1069,6 +1085,12 @@ variants:
     Is every pool address in a caller-supplied route validated against the DEX factory (getPool / computeAddress),
     or does the router trust token0()/token1() returned by the address itself?
   - Does the router hold residual balances that a fake pool's reported 'amountOut' can make it release?
+  - >-
+    Is the token address in the router call validated against a registry, or does the router trust token.underlying()
+    from any contract?
+  - >-
+    Would permit() on the underlying revert when unsupported, or can a no-op fallback make it 'succeed'
+    while transferFrom uses an existing approval?
   invariant: >
     Every property used for a security decision about an external contract is established by a trusted
     source, not by the contract's own answers.
@@ -1115,6 +1137,7 @@ variants:
   - defihacklabs:20250628:InitcodeFactoryFees
   - defihacklabs:20250608:TokenFactory
   - defihacklabs:20231220:TransitFinance
+  - defihacklabs:20220118:Multichain (Anyswap)
   incidents:
   - uid: defihacklabs:20260921:InternetToken
     note: >-
@@ -1154,6 +1177,11 @@ variants:
     note: >-
       The router accepted caller-supplied pool addresses and trusted their self-reported tokens; a fake
       pool made the router send its residual USDT/BNB holdings (~$110k) as swap output.
+  - uid: defihacklabs:20220118:Multichain (Anyswap)
+    note: >-
+      Multichain's router trusted a caller-supplied 'anyToken' to report its underlying (WETH) and called
+      permit on WETH, which no-ops via fallback, then pulled WETH from victims who had approved the router
+      (~$1.4M).
 - id: EXT-16
   name: >-
     External protocol behaviour assumed wrongly (refunds, fees, returned amounts, availability, required

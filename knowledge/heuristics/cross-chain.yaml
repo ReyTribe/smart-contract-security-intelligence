@@ -230,6 +230,9 @@ variants:
   - 'ownerAddress: msg.sender in a function only callable by the endpoint/deployer'
   - abi.encodeWithSignature("mint(address,...)", msg.sender, ...) instead of the _to parameter
   - fallback/refund path that bridges back to the destination-side owner
+  - >-
+    funds sent on an L2 to a Gnosis Safe address that only exists on L1 (Safe deployed via CREATE from
+    a factory/nonce that anyone can replay on the L2)
   questions:
   - >-
     For each address embedded in an outbound payload, where does it come from and can the user choose
@@ -239,6 +242,9 @@ variants:
     payload) or an address only meaningful on the destination chain?
   - >-
     When the function is reached through a router or endpoint, is msg.sender the user or the intermediary?
+  - >-
+    Before sending funds on a new chain to a contract-wallet address, is that wallet actually deployed
+    there by the owner, or could someone else deploy different code at the same address?
   invariant: >
     Every destination-chain recipient or refund address is an address the initiating user explicitly specified
     (or provably controls) on that chain.
@@ -272,6 +278,13 @@ variants:
   - pashov:team/md/StationX-security-review.md:0:0:C-01
   - pashov:team/md/Hytopia-security-review.md:0:2:M-02
   - code4rena:2024-01-decent-findings:0:2:H-03
+  - defihacklabs:20220608:Optimism
+  incidents:
+  - uid: defihacklabs:20220608:Optimism
+    note: >-
+      Optimism transferred 20M OP to Wintermute's L1 Safe address on Optimism, where it was not deployed;
+      an attacker replayed the pre-EIP-155 factory deployment transactions to deploy a Safe they owned
+      at that address.
 - id: XCH-04
   name: Inbound message not marked consumed or its identifier is not unique (destination replay)
   severity: high
@@ -1244,11 +1257,21 @@ variants:
   - threshold counting loop without per-signer dedup
   - approvedStorageRoots[...] read but never written
   - suspendMessages(bool) restoring receivedAt to a non-zero timestamp
+  - bridge custody controlled by a multisig with a low threshold (2-of-5) holding all locked funds
+  - >-
+    validator threshold (5-of-9) where several validator keys are run by one entity or delegated signing
+    permission was never revoked
   questions:
   - Who can change the validator set or threshold, and can it become empty or below a safe minimum?
   - Does verification bind to the currently active set, and can a compromised set be revoked?
   - Can the same validator's attestation be counted twice?
   - Is every proof branch reachable with real data, and are cache mappings ever populated?
+  - >-
+    What signer threshold controls the bridge's custody, and how many keys (and how many distinct operators/hosts)
+    must be compromised to release all funds?
+  - >-
+    Do the bridge's signer threshold and key distribution assume operational independence that does not
+    exist (several keys under one operator, temporary delegations still active)?
   invariant: >
     A message is accepted only with a threshold of distinct, currently authorised validators (or a complete
     valid proof) attesting to it.
@@ -1276,3 +1299,14 @@ variants:
   - shieldify:Futaba-Security-Review.md:0:0:C-01
   - code4rena:2024-03-taiko-findings:0:9:M-05
   - code4rena:2021-08-gravitybridge-findings:0:0:H-01
+  - defihacklabs:20220624:Harmony's Horizon Bridge
+  - defihacklabs:20220329:Ronin Network
+  incidents:
+  - uid: defihacklabs:20220624:Harmony's Horizon Bridge
+    note: >-
+      Horizon's Ethereum-side bridge was a 2-of-5 multisig; compromise of two hot keys was enough to authorise
+      withdrawal of ~$100M, a threshold too low for the value at risk.
+  - uid: defihacklabs:20220329:Ronin Network
+    note: >-
+      Ronin's bridge needed 5 of 9 validator signatures; four were held by Sky Mavis and a stale allowlisted
+      delegation from Axie DAO supplied the fifth, so compromising one operator released ~$624M.

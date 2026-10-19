@@ -818,12 +818,18 @@ variants:
   - removed variable without leaving a placeholder
   - legacy variables replaced by __gap without zeroing them
   - migrate() that writes a new layout while read()/store() still use the old one
+  - >-
+    upgraded vault implementation inserted a new state variable before existing ones (or changed inheritance
+    order), so maxDeposit/assetsPerShare-related slots read stale values
   questions:
   - >-
     Running forge inspect <Old> storageLayout and <New> storageLayout, do any existing labels change slot/offset/type?
   - Do any new variables or __gap slots overlap slots that hold non-zero values on the live proxy?
   - If a migration converts layout, do all readers and writers use the new layout after migration?
   - Can any nested struct grow in future without shifting later members?
+  - >-
+    Has forge inspect storageLayout been diffed between the live and the new implementation, including
+    inherited contracts?
   invariant: >
     For every variable present in both versions, its slot, offset and type are identical, and newly used
     slots are zero on the live proxy.
@@ -854,6 +860,12 @@ variants:
   - x23:x23:1765:16:potential-storage-collision-in-new-infraredberawithdrawor-contract
   - sherlock:2024-08-perennial-v2-update-3-judging:0:16:M-10
   - sherlock:2024-05-elfi-protocol-judging:0:50:M-18
+  - defihacklabs:20230224:- EFVault
+  incidents:
+  - uid: defihacklabs:20230224:- EFVault
+    note: >-
+      ENF's EFVault upgrade shifted storage, so a variable used in redeem/withdraw read a colliding slot.
+      The attacker redeemed shares for far more assets than they backed (~$5.1M).
 - id: UPG-13
   name: Custom or namespaced storage slot miscomputed or colliding with proxy storage
   severity: high
@@ -878,6 +890,9 @@ variants:
     clone/minimal proxy contract that stores Initializable's _initialized/_initializing in slot 0 and
     delegates to an implementation whose own slot-0 variables overwrite those flags
   - proxy initialize(address _logic, bytes data) that delegatecalls _logic with data
+  - >-
+    custom proxy declaring address proxyAdmin as a normal state variable in slot 0 while the implementation
+    inherits Initializable (bool initialized; bool initializing in slot 0)
   questions:
   - Does each hard-coded slot constant equal the value computed from its documented formula?
   - Do proxy-level variables occupy slots also used by the implementation's layout?
@@ -886,6 +901,9 @@ variants:
   - >-
     After the proxy's initialize and the implementation's initializer both run, what does slot 0 (and
     any packed Initializable flags) contain - can the implementation's writes reset _initialized to 0?
+  - >-
+    Does any proxy-declared variable share slot 0/1 with Initializable's initialized/initializing flags,
+    so a non-zero admin address makes the initializer look not-yet-run or re-runnable?
   invariant: 'Each logical variable owns a unique, correctly derived storage location.
 
     '
@@ -893,6 +911,7 @@ variants:
   - >-
     The proxy is OZ ERC1967/Transparent and the namespace constant matches the formula (verify with chisel).
   - Proxy uses EIP-1967 slots for its own state and has no Initializable storage in sequential slots.
+  - Proxy stores admin/implementation only in EIP-1967 slots.
   exploit_scenario: >
     A price-aggregator storage struct's size was computed assuming bytes32[2] takes 64 bits. Its real
     end overlaps the next namespace used for OTC storage; writing job ids overwrites OTC configuration
@@ -912,12 +931,18 @@ variants:
   - code4rena:2022-03-joyn-findings:0:5:H-06
   - x23:x23:235:1:TOB-ROCKET-002
   - defihacklabs:20231225:Telcoin
+  - defihacklabs:20220723:Audius
   incidents:
   - uid: defihacklabs:20231225:Telcoin
     note: >-
       The cloneable proxy's Initializable flags lived in slot 0, which the implementation's storage overwrote;
       with _initialized cleared, anyone re-ran initialize(attackerLogic, data) and delegatecalled a function
       draining the wallet's TEL (~$1.24M).
+  - uid: defihacklabs:20220723:Audius
+    note: >-
+      Audius' proxy kept proxyAdmin in slot 0, overlapping Initializable's flags, so governance/staking
+      initialize() could be called again; the attacker re-initialised governance with themselves as guardian
+      and minimal voting period, and passed a proposal that transferred 18M AUDIO.
 - id: UPG-14
   name: Missing or mis-sized __gap in stateful upgradeable base contracts
   severity: low

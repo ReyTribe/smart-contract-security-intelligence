@@ -138,6 +138,12 @@ variants:
   - require(msg.sender.balance >= price) instead of require(msg.value == price)
   - >-
     payable(address(this)).call{value: price}('') used to 'fund' a purchase from the contract's own balance
+  - >-
+    mint(_fantasmIn, _minXftmOut) payable computing _xftmOut from both FTM and FSM legs but never requiring
+    msg.value >= required FTM
+  - >-
+    bridge ERC20Handler.deposit for the wrapped-native resourceID that skips transferFrom because 'depositETH
+    already wrapped it', reachable directly through deposit()
   questions:
   - On the native branch, which line proves the contract received exactly `amount` wei in this call?
   - >-
@@ -152,6 +158,11 @@ variants:
   - >-
     Does the purchase require msg.value equal to the price, or does it only check the buyer's ETH balance
     and then pay vendor/referrer cuts from contract funds?
+  - >-
+    Where a mint requires a native collateral leg, is msg.value compared to the computed required amount?
+  - >-
+    If a wrapped-native deposit path skips the token pull because the native path wrapped funds first,
+    is that branch reachable only from the native entry point?
   invariant: >
     For every native deposit, the amount credited, recorded or bridged equals the msg.value received in
     that call.
@@ -190,11 +201,22 @@ variants:
   - sherlock:2022-11-telcoin-judging:0:3:M-4
   - x23:x23:1599:6:incorrect-native-token-handling-in-deposit-function
   - defihacklabs:20250603:PegaBall
+  - defihacklabs:20220309:Fantasm Finance
+  - defihacklabs:20220206:Meter
   incidents:
   - uid: defihacklabs:20250603:PegaBall
     note: >-
       buyGamesFrom checked the buyer's ETH balance and self-funded the purchase, so a self-registered
       vendor/referrer repeatedly bought without msg.value and pocketed the cuts from the contract's balance.
+  - uid: defihacklabs:20220309:Fantasm Finance
+    note: >-
+      Fantasm's mint computed xFTM output assuming the FTM collateral leg was paid but never checked msg.value,
+      so the attacker minted xFTM with FSM alone (~$2.6M).
+  - uid: defihacklabs:20220206:Meter
+    note: >-
+      Meter's ChainBridge fork skipped pulling WETH/WBNB in the handler (expecting depositETH to have
+      wrapped msg.value), but deposit() reached it directly, minting bridged assets with nothing locked
+      (~$4.3M).
 - id: ETH-03
   name: ETH sent on an ERC20 or no-op path is silently kept
   severity: medium
