@@ -51,6 +51,23 @@ def _check(obj: dict, fields: dict, where: str, errors: list[str]) -> None:
             errors.append(f"{where}: {name} must be {kind.__name__}")
 
 
+def _normalize_note(note: dict) -> dict:
+    """Accept the shape slips mappers make: a single string for a list field,
+    a list for a text field, null for an empty one."""
+    note = dict(note)
+    for name, kind in NOTE_FIELDS.items():
+        value = note.get(name)
+        if kind is list and isinstance(value, str):
+            note[name] = [value] if value.strip() else []
+        elif kind is list and value is None and name in note:
+            note[name] = []
+        elif kind is str and isinstance(value, list):
+            note[name] = "; ".join(str(v) for v in value)
+        elif kind is str and value is None and name in note:
+            note[name] = ""
+    return note
+
+
 def load_notes(audit_dir: Path) -> tuple[list[dict], list[str]]:
     notes, errors = [], []
     for path in sorted((audit_dir / "map").glob("*.json")):
@@ -59,6 +76,7 @@ def load_notes(audit_dir: Path) -> tuple[list[dict], list[str]]:
             if not isinstance(note, dict):
                 errors.append(f"{where}: must be an object")
                 continue
+            note = _normalize_note(note)
             _check(note, NOTE_FIELDS, where, errors)
             if ":" not in str(note.get("function", "")):
                 errors.append(f"{where}: function must look like src/Vault.sol:deposit")

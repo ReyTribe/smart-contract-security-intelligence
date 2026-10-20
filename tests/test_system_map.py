@@ -50,3 +50,13 @@ def test_render_and_report_include_invariants(tmp_path):
     assert "## Appendix: invariants" in report
     assert "| INV-01 | sum of balances == totalSupply | holds (256 runs) |" in report
     assert "| INV-02 | only the owner pauses | manual review |" in report
+
+
+def test_note_shape_slips_are_normalised(tmp_path):
+    audit = _audit(tmp_path)
+    slip = {**NOTE, "external_calls": "token.transfer", "value_flow": ["in", "out"], "reads": None}
+    (audit / "map" / "vault.json").write_text(json.dumps([slip]))
+    notes, errors = system_map.load_notes(audit)
+    assert errors == []
+    assert notes[0]["external_calls"] == ["token.transfer"] and notes[0]["value_flow"] == "in; out"
+    assert notes[0]["reads"] == []
