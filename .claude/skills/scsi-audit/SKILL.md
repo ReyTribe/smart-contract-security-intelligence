@@ -31,7 +31,10 @@ prints the totals; report them with the results.
   findings. Tell every subagent this value, and that it must never run
   sqlite3 or open data/knowledge.db directly (use `kb search` / `kb show`).
   Treat the contest README (scope, Q&A, trust assumptions) as the protocol
-  documentation; never open the contest's issues or reports.
+  documentation; never open the contest's issues or reports. Before recon,
+  move any discussion archives out of PROJECT (e.g. `discord-export/`, chat
+  logs) into the evaluation's sealed grading folder: they can contain
+  post-contest results (Merkl's export listed the final H/M counts).
 - `AUDIT` = `PROJECT/.scsi-audit` (created by recon). Tell the user it is
   safe to delete and that it should not be committed.
 
