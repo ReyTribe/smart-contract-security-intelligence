@@ -56,3 +56,18 @@ def test_rpc_errors_keep_the_baseline_and_bad_input_is_rejected(tmp_path):
             continue
         raise AssertionError("expected a ValueError")
     assert mon.remove(watch.key) and mon.watchlist() == []
+
+
+def test_webhook_gets_non_info_alerts_only_when_configured(monkeypatch):
+    alert = monitor.Alert("t", "mainnet:0x1", "Vault", "owner", "high", "a", "b", "owner changed: a -> b")
+    sent = []
+    monkeypatch.delenv("SCSI_MONITOR_WEBHOOK", raising=False)
+    assert monitor.notify([alert], post=lambda url, body: sent.append(body)) is False
+    monkeypatch.setenv("SCSI_MONITOR_WEBHOOK", "https://hooks.example/secret")
+    assert monitor.notify([alert], post=lambda url, body: sent.append((url, body))) is True
+    assert sent[0][0] == "https://hooks.example/secret" and b"[high] Vault: owner changed" in sent[0][1]
+
+    def broken(url, body):
+        raise OSError("down")
+
+    assert monitor.notify([alert], post=broken) is False

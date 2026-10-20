@@ -46,7 +46,7 @@ get a PoC-backed report. Status as of 2026-10-20.
    pipeline; add native static analyzers (cargo-audit/clippy lints, gosec) as
    evidence the way Aderyn/Slither are used for Solidity.
 4. **Monitoring depth**: event-based alerts (large transfers, role grants, oracle
-   deviations) and notifications (email/Slack/webhook) on top of the state checks.
+   deviations) on top of the state checks (webhook notifications are done).
 5. **Economic-impact estimates** per finding (funds at risk from on-chain balances).
 6. **Distill the queued exploits** (`knowledge/heuristics/proposals/queue.json`).
 

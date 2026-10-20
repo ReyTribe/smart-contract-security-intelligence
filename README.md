@@ -109,6 +109,19 @@ re-run recon, then `scsi audit diff .scsi-audit --base <old commit>` writes `dif
 (changed functions, entry points to re-check, changes outside functions); the skill's
 "Re-audit mode" scopes mappers and hunters to it and reviews every earlier finding.
 
+## Monitoring deployed contracts
+
+```bash
+scsi monitor add 0x… --chain mainnet --label "Vault proxy"
+scsi monitor check --every 300      # baseline first, then alerts on changes
+scsi monitor alerts
+```
+
+Checks the runtime code, EIP-1967 / ZeppelinOS proxy slots, `owner()`, `paused()` and
+the native balance over JSON-RPC (SCSI_RPC_<CHAIN> or a public node) and alerts on any
+change. Set SCSI_MONITOR_WEBHOOK to post alerts to Slack, Discord or any JSON webhook.
+The same watchlist is on the Monitor page of the web app.
+
 ## Evaluation
 
 Held-out contests (knowledge/families/holdout.json) are excluded from card

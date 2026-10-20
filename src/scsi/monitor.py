@@ -15,7 +15,9 @@ want to be told about between audits:
 The first check records a baseline; later checks compare with it and append
 an alert to `data/monitor/alerts.jsonl` for every change. RPC endpoints come
 from SCSI_RPC_<CHAIN> or a public default; they are never written to disk or
-to alerts, because private endpoints carry credentials in the URL.
+to alerts, because private endpoints carry credentials in the URL. Set
+SCSI_MONITOR_WEBHOOK to also POST every non-info alert to a webhook (Slack,
+Discord or anything that accepts JSON).
 """
 
 import hashlib
@@ -220,7 +222,27 @@ class Monitor:
             with (self.root / "alerts.jsonl").open("a") as handle:
                 for item in alerts:
                     handle.write(json.dumps(asdict(item)) + "\n")
+            notify([a for a in alerts if a.severity != "info"])
         return alerts
+
+
+def notify(alerts: list[Alert], post=None) -> bool:
+    """POST alerts to SCSI_MONITOR_WEBHOOK (Slack/Discord-compatible `text` plus the raw alerts).
+    The URL is a secret: it is read from the environment only and never logged or stored."""
+    url = os.environ.get("SCSI_MONITOR_WEBHOOK")
+    if not url or not alerts:
+        return False
+    text = "\n".join(f"[{a.severity}] {a.label or a.watch}: {a.message}" for a in alerts)
+    body = json.dumps({"text": text, "content": text[:1900], "alerts": [asdict(a) for a in alerts]}).encode()
+    try:
+        if post:
+            post(url, body)
+        else:
+            request = urllib.request.Request(url, body, {"Content-Type": "application/json"})
+            urllib.request.urlopen(request, timeout=15).close()
+    except Exception:
+        return False  # a broken webhook must not stop monitoring
+    return True
 
 
 def add_commands(sub) -> None:
