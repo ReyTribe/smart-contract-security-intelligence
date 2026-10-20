@@ -385,6 +385,11 @@ corrected severity is medium or higher, and every **contested** one
 
 ## Phase 9: report
 
+For a deployed target (an address on a chain), first record what is at stake:
+`SCSI audit impact "AUDIT" --chain <chain> --address <audited contract> [--address ...]`
+(the proxy address holds the funds, not the implementation). The report then shows
+a "Funds at risk" section and the value on every medium-or-higher finding.
+
 `SCSI audit report "AUDIT"` (the argument is the `.scsi-audit` folder) applies
 verdicts and PoC results and writes `AUDIT/report.md`: tiers Confirmed /
 Likely / Informational / Rejected (appendix) plus the invariant appendix.

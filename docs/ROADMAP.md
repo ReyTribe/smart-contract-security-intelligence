@@ -47,7 +47,8 @@ get a PoC-backed report. Status as of 2026-10-20.
    evidence the way Aderyn/Slither are used for Solidity.
 4. ~~Monitoring depth~~: done 2026-10-21 (state checks, admin events, large ERC-20
    outflows, oracle deviation and staleness, webhook notifications).
-5. **Economic-impact estimates** per finding (funds at risk from on-chain balances).
+5. ~~Funds at risk~~: done 2026-10-21 (`scsi audit impact`: on-chain holdings priced with
+   Chainlink, shown in the report; automatic for audits started from an address).
 6. **Distill the queued exploits** (`knowledge/heuristics/proposals/queue.json`).
 
 ## Principles

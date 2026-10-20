@@ -280,6 +280,13 @@ def run_audit(target_id: str) -> dict:
         raise HTTPException(400, "Claude Code CLI not found; install it and log in to run audits")
 
     def work(job: jobs.Job) -> dict:
+        if target.kind == "chain" and target.chain:  # funds at risk, from the deployed contract's holdings
+            from scsi.audit import impact
+            audit_dir = Path(target.root) / ".scsi-audit"
+            audit_dir.mkdir(exist_ok=True)
+            measured = impact.measure(target.chain, [target.origin])
+            impact.write(audit_dir, measured)
+            job.log(f"funds at risk: {impact.usd(measured.total_usd)} held by {target.origin}")
         command = ["claude", "-p", f"/scsi-audit {target.root}", "--permission-mode", "acceptEdits",
                    "--allowedTools", *AUDIT_TOOLS, "--output-format", "stream-json", "--verbose"]
         job.log("$ " + " ".join(command[:3]))

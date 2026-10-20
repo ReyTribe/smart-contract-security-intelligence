@@ -282,7 +282,9 @@ TIER_TITLES = {
 }
 
 
-def render_report(project: str, hypotheses: list[Hypothesis]) -> str:
+def render_report(project: str, hypotheses: list[Hypothesis], impact: dict | None = None) -> str:
+    from scsi.audit.impact import section, usd
+
     ordered = sorted(hypotheses, key=lambda h: (TIER_ORDER.index(h.tier), SEVERITIES.index(h.final_severity)))
     counts = {tier: sum(h.tier == tier for h in hypotheses) for tier in TIER_ORDER}
     lines = [f"# Security review: {project}", "",
@@ -290,6 +292,8 @@ def render_report(project: str, hypotheses: list[Hypothesis]) -> str:
              "Confirmed tier has an executable proof of concept.", "",
              "| Tier | Count |", "|---|---|"]
     lines += [f"| {TIER_TITLES[t]} | {counts[t]} |" for t in TIER_ORDER]
+    if impact:
+        lines += section(impact).rstrip("\n").split("\n")
     number = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
     current = None
     for h in ordered:
@@ -305,6 +309,9 @@ def render_report(project: str, hypotheses: list[Hypothesis]) -> str:
                      if h.contested and not (h.poc and h.poc.get("status") == "confirmed") else ""),
                   f"- **Family / variant:** {h.family} / {h.variant}",
                   f"- **Locations:** {', '.join(h.locations)}"]
+        if impact and h.final_severity in {"critical", "high", "medium"} and h.tier in {"confirmed", "likely"}:
+            lines.append(f"- **Value held by the audited contracts:** {usd(impact['total_usd'])} "
+                         f"(on-chain, {impact['at'][:10]}; upper bound, see Funds at risk)")
         if h.also_found_by:
             lines.append(f"- **Also raised by:** {', '.join(h.also_found_by)}")
         if h.poc:
@@ -329,7 +336,9 @@ def build_report(audit_dir: Path, project: str) -> tuple[str, list[str], list[Hy
     hypotheses, errors = load_hypotheses(audit_dir)
     merged = merge(hypotheses)
     errors += apply_results(audit_dir, merged)
-    return render_report(project, merged) + _invariant_section(audit_dir), errors, merged
+    from scsi.audit.impact import load as load_impact
+
+    return render_report(project, merged, load_impact(audit_dir)) + _invariant_section(audit_dir), errors, merged
 
 
 def _invariant_section(audit_dir: Path) -> str:

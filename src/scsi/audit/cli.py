@@ -58,6 +58,12 @@ def add_commands(sub) -> None:
     verify_cmd.add_argument("--timeout", type=int, default=1800, help="Seconds per tool run")
     verify_cmd.add_argument("--test-limit", type=int, default=50000, help="Echidna calls per contract")
 
+    impact_cmd = audit_sub.add_parser("impact", help="Funds at risk: on-chain holdings of the audited contracts "
+                                                     "-> impact.json")
+    impact_cmd.add_argument("audit_dir")
+    impact_cmd.add_argument("--chain", default="mainnet")
+    impact_cmd.add_argument("--address", action="append", required=True, help="Audited contract (repeatable)")
+
     usage_cmd = audit_sub.add_parser("usage", help="Record or summarise agent cost for a run (usage.json)")
     usage_cmd.add_argument("audit_dir")
     usage_cmd.add_argument("--add", nargs=4, metavar=("STAGE", "AGENT", "TOKENS", "DURATION_MS"),
@@ -182,6 +188,16 @@ def run(args) -> int:
             print(f"  {result.tool:8} {result.status:15} {result.contract}.{result.property}"
                   + (f"  [{result.invariant}]" if result.invariant else ""))
         return 1 if any(r.status in {"counterexample", "broken"} for r in results) else 0
+
+    if args.audit_cmd == "impact":
+        from scsi.audit import impact
+        result = impact.measure(args.chain, args.address)
+        impact.write(Path(args.audit_dir), result)
+        for error in result.errors:
+            print(f"! {error}")
+        print(f"funds at risk: {impact.usd(result.total_usd)} across {len(result.holdings)} holdings"
+              + (f" (unpriced: {', '.join(result.unpriced)})" if result.unpriced else ""))
+        return 0
 
     if args.audit_cmd == "map":
         from scsi.audit import system_map

@@ -204,7 +204,7 @@ def pipeline(run: Run, job_status: str | None = None) -> list[dict]:
 
 
 ARTIFACTS = ["audit-map.json", "context.md", "invariants.json", "merged.json", "report.md", "triage.json",
-             "usage.json", "diff.json", "map", "hypotheses", "coverage", "fuzz", "formal", "verdicts", "pocs",
+             "usage.json", "diff.json", "impact.json", "map", "hypotheses", "coverage", "fuzz", "formal", "verdicts", "pocs",
              "static"]
 
 
