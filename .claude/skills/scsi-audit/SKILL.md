@@ -88,7 +88,9 @@ CosmWasm, Cosmos SDK, Sui/Aptos Move, Cairo, plain Rust or Go): the map comes fr
 framework conventions, not a compiler AST, so mappers must read every function
 in the listed files and add any entry point recon missed (Anchor instructions,
 CosmWasm `execute` message variants, Cosmos `msgServer` methods and block hooks,
-Move `entry` functions, Cairo external impls). Skip `audit analyze`. Build the
+Move `entry` functions, Cairo external impls). `audit analyze` runs the native
+analyzers instead of Aderyn/Slither (`cargo clippy` with arithmetic and panic lints
+for Rust, `go vet` and `gosec` for Go); Move and Cairo have none yet. Build the
 workspace with the ecosystem's tool instead of forge, and use its test runner
 (`test_command` in the audit map) for invariant tests (proptest / `cargo fuzz`,
 Go native fuzzing, Move unit tests) and for PoCs: `pocs/{ID}.json` records the

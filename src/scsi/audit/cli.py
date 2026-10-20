@@ -43,7 +43,8 @@ def add_commands(sub) -> None:
     analyze_cmd.add_argument("audit_dir")
     analyze_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
     analyze_cmd.add_argument("--src", default=None, help="Source folder for Aderyn (e.g. contracts)")
-    analyze_cmd.add_argument("--tools", nargs="*", default=["aderyn", "slither"])
+    analyze_cmd.add_argument("--tools", nargs="*", default=None,
+                             help="aderyn slither clippy go (default: whichever fit the workspace)")
 
     diff_cmd = audit_sub.add_parser("diff", help="Re-audit scope: functions changed between two commits -> diff.md")
     diff_cmd.add_argument("audit_dir")
@@ -163,7 +164,8 @@ def run(args) -> int:
     if args.audit_cmd == "analyze":
         from scsi.audit import static
         audit_dir = Path(args.audit_dir)
-        signals, notes = static.analyze(audit_dir, tuple(args.scope), args.src, tuple(args.tools))
+        signals, notes = static.analyze(audit_dir, tuple(args.scope), args.src,
+                                        tuple(args.tools) if args.tools else None)
         (audit_dir / "static-signals.md").write_text(static.render(signals, notes), encoding="utf-8")
         for note in notes:
             print(note)

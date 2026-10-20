@@ -43,8 +43,7 @@ get a PoC-backed report. Status as of 2026-10-20.
 2. **Run Halmos and Echidna on a real audit** (installs were blocked by network
    resets on 2026-10-20; the stage is built and tested with simulated output).
 3. **Non-EVM end to end**: run a held-out Solana or Cosmos contest through the
-   pipeline; add native static analyzers (cargo-audit/clippy lints, gosec) as
-   evidence the way Aderyn/Slither are used for Solidity.
+   pipeline (native analyzers are done: clippy lints for Rust, go vet / gosec for Go).
 4. ~~Monitoring depth~~: done 2026-10-21 (state checks, admin events, large ERC-20
    outflows, oracle deviation and staleness, webhook notifications).
 5. ~~Funds at risk~~: done 2026-10-21 (`scsi audit impact`: on-chain holdings priced with

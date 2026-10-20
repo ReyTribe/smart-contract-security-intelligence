@@ -53,3 +53,35 @@ def test_missing_tools_are_skipped(tmp_path, monkeypatch):
     (tmp_path / "workspace").mkdir()
     signals, notes = static.analyze(tmp_path)
     assert signals == [] and notes == ["aderyn not installed: skipped", "slither not installed: skipped"]
+
+
+import shutil as _shutil
+
+import pytest
+
+
+@pytest.mark.skipif(_shutil.which("cargo") is None, reason="cargo not installed")
+def test_clippy_signals_for_rust(tmp_path):
+    ws = tmp_path / "workspace"
+    (ws / "src").mkdir(parents=True)
+    (ws / "Cargo.toml").write_text('[package]\nname = "vault"\nversion = "0.1.0"\nedition = "2021"\n')
+    (ws / "src" / "lib.rs").write_text(
+        "pub fn withdraw(balance: u64, amount: u64, list: &[u64]) -> u64 {\n"
+        "    let fee = list[0];\n    (balance - amount) / fee\n}\n")
+    signals, notes = static.analyze(tmp_path, ("src/",))
+    assert notes[0].startswith("clippy: ")
+    found = {(s.detector, s.family) for s in signals}
+    assert ("arithmetic_side_effects", "arithmetic-precision") in found
+    assert ("indexing_slicing", "dos-griefing") in found
+    assert all(s.location.startswith("src/lib.rs:") for s in signals)
+
+
+@pytest.mark.skipif(_shutil.which("go") is None, reason="go not installed")
+def test_go_vet_signals(tmp_path):
+    ws = tmp_path / "workspace"
+    (ws / "keeper").mkdir(parents=True)
+    (ws / "go.mod").write_text("module example.com/chain\n\ngo 1.21\n")
+    (ws / "keeper" / "k.go").write_text('package keeper\n\nimport "fmt"\n\nfunc Log(n int) {\n\tfmt.Printf("%s", n)\n}\n')
+    signals, notes = static.analyze(tmp_path, ("keeper/",))
+    assert notes[0].startswith("go: ")
+    assert any(s.tool == "go-vet" and s.location == "keeper/k.go:6" for s in signals)

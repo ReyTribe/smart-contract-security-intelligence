@@ -2,7 +2,10 @@
 Deterministic static analysis as evidence for the hunters.
 
 Aderyn and Slither (whichever are installed) run on the audit workspace copy,
-never on the target itself (Slither runs `forge clean`). Their detector hits
+never on the target itself (Slither runs `forge clean`). Non-EVM code gets the
+native equivalents: `cargo clippy` with security-relevant lints for Rust
+(Solana, CosmWasm, Move-adjacent tooling) and `go vet` / `gosec` for Go (Cosmos
+SDK chains). Their detector hits
 are normalised into signals, filtered to in-scope source, mapped to the
 vulnerability family whose hunter should look at them, and rendered into
 `static-signals.md`. Signals are leads, not findings: most detector hits are
@@ -10,6 +13,7 @@ noise or intended behaviour, and nothing is reported without an attack path.
 """
 
 import json
+import re
 import shutil
 import subprocess
 from dataclasses import asdict, dataclass
@@ -122,8 +126,85 @@ def run_slither(workspace: Path, scope: tuple[str, ...], out_dir: Path) -> list[
     return signals
 
 
+# Rust lints worth a hunter's look in on-chain code, and the family that checks them.
+CLIPPY_LINTS = {
+    "arithmetic_side_effects": "arithmetic-precision", "integer_division": "arithmetic-precision",
+    "cast_possible_truncation": "arithmetic-precision", "cast_possible_wrap": "arithmetic-precision",
+    "cast_sign_loss": "arithmetic-precision", "float_arithmetic": "arithmetic-precision",
+    "unwrap_used": "dos-griefing", "expect_used": "dos-griefing", "panic": "dos-griefing",
+    "indexing_slicing": "dos-griefing", "unreachable": "dos-griefing",
+}
+GOSEC_FAMILY = {"G115": "arithmetic-precision", "G109": "arithmetic-precision", "G104": "external-calls",
+                "G404": "gaming-randomness", "G401": "signatures-and-proofs", "G501": "signatures-and-proofs",
+                "G601": "state-logic", "G602": "dos-griefing"}
+GO_VET_RE = re.compile(r"^(?:\./)?(?P<path>[^:\s]+\.go):(?P<line>\d+):\d+: (?P<message>.+)$")
+
+
+def _relative(path: str, workspace: Path) -> str:
+    try:
+        return str(Path(path).resolve().relative_to(workspace.resolve()))
+    except ValueError:
+        return path
+
+
+def run_clippy(workspace: Path, scope: tuple[str, ...], out_dir: Path) -> list[Signal]:
+    command = ["cargo", "clippy", "--message-format=json", "--quiet", "--", "-A", "clippy::all"]
+    for lint in CLIPPY_LINTS:
+        command += ["-W", f"clippy::{lint}"]
+    out = subprocess.run(command, cwd=workspace, capture_output=True, text=True, timeout=3600)
+    (out_dir / "clippy.jsonl").write_text(out.stdout)
+    signals = []
+    for line in out.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        message = event.get("message") or {}
+        code = ((message.get("code") or {}).get("code") or "").removeprefix("clippy::")
+        span = next((s for s in message.get("spans", []) if s.get("is_primary")), None)
+        if event.get("reason") != "compiler-message" or code not in CLIPPY_LINTS or not span:
+            continue
+        path = _relative(span.get("file_name", ""), workspace)
+        if _in_scope(path, scope):
+            signals.append(Signal("clippy", code, message.get("message", "")[:240], "low",
+                                  f"{path}:{span.get('line_start')}", CLIPPY_LINTS[code]))
+    return signals
+
+
+def run_go(workspace: Path, scope: tuple[str, ...], out_dir: Path) -> list[Signal]:
+    signals = []
+    vet = subprocess.run(["go", "vet", "./..."], cwd=workspace, capture_output=True, text=True, timeout=3600)
+    for line in vet.stderr.splitlines():
+        match = GO_VET_RE.match(line.strip())
+        if match and _in_scope(match.group("path"), scope):
+            signals.append(Signal("go-vet", "vet", match.group("message")[:240], "low",
+                                  f"{match.group('path')}:{match.group('line')}", ""))
+    gosec = _tool("gosec")
+    if gosec:
+        report = out_dir / "gosec.json"
+        subprocess.run([gosec, "-fmt=json", f"-out={report}", "-quiet", "./..."], cwd=workspace,
+                       capture_output=True, text=True, timeout=3600)
+        data = json.loads(report.read_text()) if report.exists() else {}
+        for issue in data.get("Issues") or []:
+            path = _relative(issue.get("file", ""), workspace)
+            if _in_scope(path, scope):
+                rule = issue.get("rule_id", "")
+                signals.append(Signal("gosec", rule, issue.get("details", "")[:240], issue.get("severity", "").lower(),
+                                      f"{path}:{issue.get('line')}", GOSEC_FAMILY.get(rule, "")))
+    return signals
+
+
+def default_tools(workspace: Path) -> tuple[str, ...]:
+    """Analyzers that fit the workspace: Solidity tools, clippy for Rust, go tools for Go."""
+    if (workspace / "Cargo.toml").exists() and not any(workspace.rglob("*.sol")):
+        return ("clippy",)
+    if (workspace / "go.mod").exists() and not any(workspace.rglob("*.sol")):
+        return ("go",)
+    return ("aderyn", "slither")
+
+
 def analyze(audit_dir: Path, scope: tuple[str, ...] = (), src: str | None = None,
-            tools: tuple[str, ...] = ("aderyn", "slither")) -> tuple[list[Signal], list[str]]:
+            tools: tuple[str, ...] | None = None) -> tuple[list[Signal], list[str]]:
     """Run the available analyzers on AUDIT/workspace; returns (signals, notes)."""
     audit_dir = audit_dir.resolve()  # the tools run with the workspace as cwd
     workspace = audit_dir / "workspace"
@@ -132,11 +213,19 @@ def analyze(audit_dir: Path, scope: tuple[str, ...] = (), src: str | None = None
     out_dir = audit_dir / "static"
     out_dir.mkdir(exist_ok=True)
     signals, notes = [], []
-    for name in tools:
-        if _tool(name) is None:
+    runners = {"aderyn": lambda: run_aderyn(workspace, scope, src, out_dir),
+               "slither": lambda: run_slither(workspace, scope, out_dir),
+               "clippy": lambda: run_clippy(workspace, scope, out_dir),
+               "go": lambda: run_go(workspace, scope, out_dir)}
+    binaries = {"clippy": "cargo", "go": "go"}
+    for name in tools or default_tools(workspace):
+        if name not in runners:
+            notes.append(f"{name}: unknown analyzer, skipped")
+            continue
+        if _tool(binaries.get(name, name)) is None:
             notes.append(f"{name} not installed: skipped")
             continue
-        found = run_aderyn(workspace, scope, src, out_dir) if name == "aderyn" else run_slither(workspace, scope, out_dir)
+        found = runners[name]()
         notes.append(f"{name}: {len(found)} in-scope signals")
         signals += found
     (out_dir / "signals.json").write_text(json.dumps([asdict(s) for s in signals], indent=1))
