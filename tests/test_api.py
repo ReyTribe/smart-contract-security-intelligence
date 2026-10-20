@@ -192,3 +192,17 @@ def test_run_events_stream_a_state_event_on_every_artifact_change(client, tmp_pa
     state = [json.loads(e.split("data: ", 1)[1]) for e in (first, second)]
     assert first.startswith("event: state") and state[0]["fingerprint"] != state[1]["fingerprint"]
     assert {s["key"]: s["status"] for s in state[1]["stages"]}["report"] == "done"
+
+
+def test_monitor_endpoints(client, tmp_path, monkeypatch):
+    from scsi import monitor
+
+    monkeypatch.setattr(monitor, "MONITOR_ROOT", tmp_path / "monitor")
+    monkeypatch.setattr(monitor.Monitor.__init__, "__defaults__", (tmp_path / "monitor",))
+    assert client.post("/api/monitor", json={"address": "0x123"}).status_code == 400
+    added = client.post("/api/monitor", json={"address": "0x" + "4" * 40, "chain": "base", "label": "Pool"}).json()
+    view = client.get("/api/monitor").json()
+    assert view["watchlist"][0]["key"] == added["key"] and view["watchlist"][0]["state"] is None
+    assert "mainnet" in view["chains"] and view["alerts"] == []
+    assert client.delete(f"/api/monitor/{added['key']}").status_code == 200
+    assert client.delete(f"/api/monitor/{added['key']}").status_code == 404

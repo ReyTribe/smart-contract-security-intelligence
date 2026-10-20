@@ -1,0 +1,272 @@
+"""
+Live monitoring of deployed contracts: alerts on the on-chain changes that
+precede or reveal most incidents.
+
+A watchlist (`data/monitor/watchlist.json`) names contracts by chain and
+address. Each check reads, over plain JSON-RPC, the state an auditor would
+want to be told about between audits:
+
+- the runtime code (a hash: a change means a redeploy or self-destruct),
+- EIP-1967 implementation, admin and beacon slots, and the older ZeppelinOS
+  slots (proxy upgrades),
+- `owner()` and `paused()` when the contract has them,
+- the native balance (a sharp drop is the usual sign of a drain).
+
+The first check records a baseline; later checks compare with it and append
+an alert to `data/monitor/alerts.jsonl` for every change. RPC endpoints come
+from SCSI_RPC_<CHAIN> or a public default; they are never written to disk or
+to alerts, because private endpoints carry credentials in the URL.
+"""
+
+import hashlib
+import json
+import os
+import re
+import urllib.request
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from scsi.config import PROJECT_ROOT
+from scsi.targets.ingest import PUBLIC_RPC
+
+
+MONITOR_ROOT = PROJECT_ROOT / "data" / "monitor"
+ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+SLOTS = {
+    "implementation": "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc",
+    "admin": "0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103",
+    "beacon": "0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50",
+}
+# Pre-EIP-1967 proxies (ZeppelinOS / OpenZeppelin SDK, e.g. USDC) keep the same facts here.
+LEGACY_SLOTS = {
+    "implementation": "0x7050c9e0f4ca769c69bd3a8ef740bc37934f8e2c036e5a723fd8ee048ed3f8c3",
+    "admin": "0x10d6a54a4754c8869d6886b5f5d7fbfa5b4522237ea5c60d11bc4e7a1ff9390b",
+}
+CALLS = {"owner": "0x8da5cb5b", "paused": "0x5c975abb"}
+BALANCE_DROP_ALERT = 0.2  # alert when the native balance falls by more than 20% between checks
+
+
+@dataclass
+class Watch:
+    chain: str
+    address: str
+    label: str = ""
+    added_at: str = ""
+
+    @property
+    def key(self) -> str:
+        return f"{self.chain}:{self.address.lower()}"
+
+
+@dataclass
+class Alert:
+    at: str
+    watch: str
+    label: str
+    kind: str  # code | implementation | admin | beacon | owner | paused | balance | error
+    severity: str  # critical | high | medium | info
+    before: str | None
+    after: str | None
+    message: str
+
+
+@dataclass
+class Snapshot:
+    at: str
+    code_hash: str | None = None
+    values: dict = field(default_factory=dict)
+    balance_wei: int | None = None
+    errors: list[str] = field(default_factory=list)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def rpc_url(chain: str) -> str | None:
+    return os.environ.get(f"SCSI_RPC_{chain.upper().replace('-', '_')}") or PUBLIC_RPC.get(chain)
+
+
+def _rpc(url: str, method: str, params: list) -> object:
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    request = urllib.request.Request(url, body, {"Content-Type": "application/json", "User-Agent": "scsi-monitor"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = json.loads(response.read())
+    if data.get("error"):
+        raise RuntimeError(str(data["error"].get("message", data["error"]))[:200])
+    return data.get("result")
+
+
+def _address_word(word: str | None) -> str | None:
+    if not word or word in {"0x", "0x0"}:
+        return None
+    value = int(word, 16)
+    return None if value == 0 else "0x" + f"{value:040x}"[-40:]
+
+
+def snapshot(watch: Watch, call=_rpc) -> Snapshot:
+    url = rpc_url(watch.chain)
+    snap = Snapshot(at=_now())
+    if url is None:
+        snap.errors.append(f"no RPC for chain {watch.chain}: set SCSI_RPC_{watch.chain.upper()}")
+        return snap
+    try:
+        code = call(url, "eth_getCode", [watch.address, "latest"]) or "0x"
+        snap.code_hash = hashlib.sha256(code.encode()).hexdigest() if code != "0x" else "no-code"
+        snap.balance_wei = int(call(url, "eth_getBalance", [watch.address, "latest"]) or "0x0", 16)
+        for name, slot in SLOTS.items():
+            snap.values[name] = _address_word(call(url, "eth_getStorageAt", [watch.address, slot, "latest"]))
+            if snap.values[name] is None and name in LEGACY_SLOTS:
+                snap.values[name] = _address_word(
+                    call(url, "eth_getStorageAt", [watch.address, LEGACY_SLOTS[name], "latest"]))
+    except Exception as exc:  # network or node errors: record, never raise into the loop
+        snap.errors.append(f"rpc: {type(exc).__name__}: {str(exc)[:160]}")
+        return snap
+    for name, selector in CALLS.items():
+        try:
+            result = call(url, "eth_call", [{"to": watch.address, "data": selector}, "latest"])
+        except Exception:
+            continue  # the contract has no such function
+        if isinstance(result, str) and len(result) == 66:
+            snap.values[name] = _address_word(result) if name == "owner" else str(int(result, 16) != 0).lower()
+    return snap
+
+
+def compare(watch: Watch, before: Snapshot | None, after: Snapshot) -> list[Alert]:
+    def alert(kind, severity, old, new, message):
+        return Alert(after.at, watch.key, watch.label, kind, severity, old, new, message)
+
+    if after.errors:
+        return [alert("error", "info", None, None, "; ".join(after.errors))]
+    if before is None or before.errors:
+        return []
+    alerts = []
+    if before.code_hash != after.code_hash:
+        gone = after.code_hash == "no-code"
+        alerts.append(alert("code", "critical", before.code_hash, after.code_hash,
+                            "contract code removed (self-destruct?)" if gone else "runtime code changed"))
+    for name, severity, what in [("implementation", "high", "proxy implementation upgraded"),
+                                 ("admin", "high", "proxy admin changed"), ("beacon", "high", "beacon changed"),
+                                 ("owner", "high", "owner changed"), ("paused", "medium", "pause state changed")]:
+        old, new = before.values.get(name), after.values.get(name)
+        if old != new and (old is not None or new is not None):
+            alerts.append(alert(name, severity, old, new, f"{what}: {old} -> {new}"))
+    if before.balance_wei and after.balance_wei is not None:
+        drop = (before.balance_wei - after.balance_wei) / before.balance_wei
+        if drop > BALANCE_DROP_ALERT:
+            alerts.append(alert("balance", "critical" if drop > 0.5 else "high", str(before.balance_wei),
+                                str(after.balance_wei), f"native balance fell {drop:.0%} since the last check"))
+    return alerts
+
+
+class Monitor:
+    def __init__(self, root: Path = MONITOR_ROOT):
+        self.root = root
+
+    def _read(self, name: str, default):
+        try:
+            return json.loads((self.root / name).read_text())
+        except (OSError, json.JSONDecodeError):
+            return default
+
+    def _write(self, name: str, data) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / name).write_text(json.dumps(data, indent=1))
+
+    def watchlist(self) -> list[Watch]:
+        return [Watch(**item) for item in self._read("watchlist.json", [])]
+
+    def add(self, chain: str, address: str, label: str = "") -> Watch:
+        if not ADDRESS_RE.match(address):
+            raise ValueError("address must be 0x followed by 40 hex characters")
+        if chain not in PUBLIC_RPC and not os.environ.get(f"SCSI_RPC_{chain.upper().replace('-', '_')}"):
+            raise ValueError(f"unknown chain {chain}: use one of {sorted(PUBLIC_RPC)} or set SCSI_RPC_{chain.upper()}")
+        watch = Watch(chain, address.lower(), label.strip()[:80], _now())
+        items = [w for w in self.watchlist() if w.key != watch.key] + [watch]
+        self._write("watchlist.json", [asdict(w) for w in items])
+        return watch
+
+    def remove(self, key: str) -> bool:
+        items = self.watchlist()
+        kept = [w for w in items if w.key != key]
+        self._write("watchlist.json", [asdict(w) for w in kept])
+        state = self._read("state.json", {})
+        state.pop(key, None)
+        self._write("state.json", state)
+        return len(kept) != len(items)
+
+    def state(self) -> dict[str, Snapshot]:
+        return {key: Snapshot(**value) for key, value in self._read("state.json", {}).items()}
+
+    def alerts(self, limit: int = 200) -> list[dict]:
+        path = self.root / "alerts.jsonl"
+        if not path.exists():
+            return []
+        lines = path.read_text().splitlines()[-limit:]
+        return [json.loads(line) for line in reversed(lines) if line.strip()]
+
+    def check(self, call=_rpc) -> list[Alert]:
+        state = self.state()
+        alerts: list[Alert] = []
+        for watch in self.watchlist():
+            after = snapshot(watch, call)
+            alerts += compare(watch, state.get(watch.key), after)
+            if not after.errors:  # keep the last good baseline when a check fails
+                state[watch.key] = after
+        self._write("state.json", {key: asdict(snap) for key, snap in state.items()})
+        if alerts:
+            self.root.mkdir(parents=True, exist_ok=True)
+            with (self.root / "alerts.jsonl").open("a") as handle:
+                for item in alerts:
+                    handle.write(json.dumps(asdict(item)) + "\n")
+        return alerts
+
+
+def add_commands(sub) -> None:
+    monitor = sub.add_parser("monitor", help="Watch deployed contracts for upgrades, owner/pause changes, drains")
+    monitor_sub = monitor.add_subparsers(dest="monitor_cmd", required=True)
+    add = monitor_sub.add_parser("add", help="Add a contract to the watchlist")
+    add.add_argument("address")
+    add.add_argument("--chain", default="mainnet")
+    add.add_argument("--label", default="")
+    remove = monitor_sub.add_parser("remove", help="Remove a contract (chain:address)")
+    remove.add_argument("key")
+    monitor_sub.add_parser("list", help="Watchlist with the latest state")
+    check = monitor_sub.add_parser("check", help="Check every contract once (or forever with --every)")
+    check.add_argument("--every", type=int, default=0, help="Repeat every N seconds")
+    monitor_sub.add_parser("alerts", help="Most recent alerts")
+
+
+def run(args) -> int:
+    import time
+
+    monitor = Monitor()
+    if args.monitor_cmd == "add":
+        try:
+            watch = monitor.add(args.chain, args.address, args.label)
+        except ValueError as exc:
+            print(f"! {exc}")
+            return 2
+        print(f"watching {watch.key}; run `scsi monitor check` to record the baseline")
+        return 0
+    if args.monitor_cmd == "remove":
+        return 0 if monitor.remove(args.key) else 1
+    if args.monitor_cmd == "list":
+        state = monitor.state()
+        for watch in monitor.watchlist():
+            snap = state.get(watch.key)
+            summary = (f"checked {snap.at}, " + ", ".join(f"{k}={v}" for k, v in snap.values.items() if v)
+                       if snap else "not checked yet")
+            print(f"{watch.key}  {watch.label}  {summary}")
+        return 0
+    if args.monitor_cmd == "alerts":
+        for item in monitor.alerts(50):
+            print(f"{item['at']}  {item['severity']:8} {item['watch']}  {item['message']}")
+        return 0
+    while True:
+        for item in monitor.check():
+            print(f"{item.at}  {item.severity:8} {item.watch}  {item.message}")
+        if not args.every:
+            return 0
+        time.sleep(args.every)

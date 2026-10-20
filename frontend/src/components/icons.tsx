@@ -71,6 +71,11 @@ export const IconSystem = (p: IconProps) => (
     <path d="M4.5 4.5h.01M4.5 11.5h.01" strokeWidth="2" />
   </Icon>
 );
+export const IconPulse = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M1.5 8h3l1.5-4 3 8 1.5-4h4" />
+  </Icon>
+);
 export const IconMenu = (p: IconProps) => (
   <Icon {...p}>
     <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />

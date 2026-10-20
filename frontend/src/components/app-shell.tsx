@@ -14,6 +14,7 @@ import {
   IconMenu,
   IconOverview,
   IconPlus,
+  IconPulse,
   IconReport,
   IconSystem,
 } from "@/components/icons";
@@ -30,6 +31,7 @@ const NAV: { heading: string; items: NavItem[] }[] = [
       { href: "/audit/new", label: "New audit", icon: IconPlus },
       { href: "/findings", label: "Findings", icon: IconFindings },
       { href: "/reports", label: "Reports", icon: IconReport },
+      { href: "/monitor", label: "Monitor", icon: IconPulse },
     ],
   },
   {
@@ -56,6 +58,7 @@ const SECTION_LABEL: Record<string, string> = {
   evaluations: "Evaluations",
   reports: "Reports",
   system: "System",
+  monitor: "Monitor",
 };
 
 function decode(segment: string) {

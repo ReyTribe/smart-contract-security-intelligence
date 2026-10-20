@@ -25,6 +25,7 @@ from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from scsi import monitor
 from scsi.audit import usage
 from scsi.audit.hypotheses import build_report
 from scsi.audit.recon import recon, to_json, to_markdown
@@ -520,6 +521,55 @@ def system() -> dict:
         "privacy": "Audits run through Claude Code: source files the agents read are sent to Anthropic's API "
                    "under your Claude account. The knowledge bank, builds, fuzzing and PoCs run locally.",
     }
+
+
+# Live monitoring of deployed contracts -------------------------------------
+
+class WatchRequest(BaseModel):
+    address: str
+    chain: str = "mainnet"
+    label: str = ""
+
+
+def _monitor_view() -> dict:
+    mon = monitor.Monitor()
+    state = mon.state()
+    return {"chains": sorted(monitor.PUBLIC_RPC),
+            "watchlist": [asdict(w) | {"key": w.key, "state": asdict(state[w.key]) if w.key in state else None}
+                          for w in mon.watchlist()],
+            "alerts": mon.alerts(100)}
+
+
+@app.get("/api/monitor")
+def get_monitor() -> dict:
+    return _monitor_view()
+
+
+@app.post("/api/monitor")
+def add_watch(request: WatchRequest) -> dict:
+    try:
+        watch = monitor.Monitor().add(request.chain, request.address.strip(), request.label)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return asdict(watch) | {"key": watch.key}
+
+
+@app.delete("/api/monitor/{key}")
+def remove_watch(key: str) -> dict:
+    if not monitor.Monitor().remove(key):
+        raise HTTPException(404, "not on the watchlist")
+    return {"removed": key}
+
+
+@app.post("/api/monitor/check")
+def check_monitor() -> dict:
+    """Check every watched contract now (a background job: RPC calls can be slow)."""
+    def work(job: jobs.Job) -> dict:
+        alerts = monitor.Monitor().check()
+        for item in alerts:
+            job.log(f"{item.severity} {item.watch}: {item.message}")
+        return {"alerts": len(alerts)}
+    return {"job_id": jobs.start("monitor", {}, work).id}
 
 
 @app.get("/api/jobs/{job_id}")

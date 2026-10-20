@@ -1,0 +1,58 @@
+from scsi import monitor
+
+IMPL_A = "0x" + "0" * 24 + "a" * 40
+IMPL_B = "0x" + "0" * 24 + "b" * 40
+OWNER = "0x" + "0" * 24 + "c" * 40
+
+
+def fake_chain(state):
+    def call(url, method, params):
+        if method == "eth_getCode":
+            return state["code"]
+        if method == "eth_getBalance":
+            return hex(state["balance"])
+        if method == "eth_getStorageAt":
+            return state["impl"] if params[1] == monitor.SLOTS["implementation"] else "0x" + "0" * 64
+        if method == "eth_call":
+            if params[0]["data"] == monitor.CALLS["owner"]:
+                return OWNER
+            raise RuntimeError("execution reverted")  # no paused()
+    return call
+
+
+def test_baseline_then_alerts_on_upgrade_and_drain(tmp_path, monkeypatch):
+    monkeypatch.delenv("SCSI_RPC_MAINNET", raising=False)
+    mon = monitor.Monitor(tmp_path)
+    mon.add("mainnet", "0x" + "1" * 40, "Vault proxy")
+    chain = {"code": "0x6080", "balance": 100, "impl": IMPL_A}
+    assert mon.check(fake_chain(chain)) == []  # first check records the baseline
+    assert mon.state()["mainnet:0x" + "1" * 40].values == {
+        "implementation": "0x" + "a" * 40, "admin": None, "beacon": None, "owner": "0x" + "c" * 40}
+
+    chain.update(impl=IMPL_B, balance=10)
+    alerts = mon.check(fake_chain(chain))
+    assert {(a.kind, a.severity) for a in alerts} == {("implementation", "high"), ("balance", "critical")}
+    assert mon.alerts()[0]["label"] == "Vault proxy"
+    assert "publicnode" not in (tmp_path / "alerts.jsonl").read_text()  # RPC URLs are never stored
+
+
+def test_rpc_errors_keep_the_baseline_and_bad_input_is_rejected(tmp_path):
+    mon = monitor.Monitor(tmp_path)
+    watch = mon.add("base", "0x" + "2" * 40)
+    chain = {"code": "0x60", "balance": 5, "impl": "0x0"}
+    mon.check(fake_chain(chain))
+
+    def down(url, method, params):
+        raise OSError("connection refused")
+
+    alerts = mon.check(down)
+    assert [a.kind for a in alerts] == ["error"] and mon.state()[watch.key].code_hash
+    chain["code"] = "0x"
+    assert [a.message for a in mon.check(fake_chain(chain))] == ["contract code removed (self-destruct?)"]
+    for chain_name, address in [("mainnet", "0x123"), ("nochain", "0x" + "3" * 40)]:
+        try:
+            mon.add(chain_name, address)
+        except ValueError:
+            continue
+        raise AssertionError("expected a ValueError")
+    assert mon.remove(watch.key) and mon.watchlist() == []

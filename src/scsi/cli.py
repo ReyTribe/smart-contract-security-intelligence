@@ -1,5 +1,6 @@
 import argparse
 
+from scsi import monitor
 from scsi.audit import cli as audit_cli
 from scsi.knowledge import cli as kb_cli
 
@@ -9,10 +10,13 @@ def main() -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     kb_cli.add_commands(sub)
     audit_cli.add_commands(sub)
+    monitor.add_commands(sub)
 
     args = parser.parse_args()
     if args.cmd == "kb":
         return kb_cli.run(args)
+    if args.cmd == "monitor":
+        return monitor.run(args)
     return audit_cli.run(args)
 
 
