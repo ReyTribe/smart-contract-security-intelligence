@@ -91,13 +91,35 @@ def test_repair_empty_submodules_reclones(tmp_path, monkeypatch):
         '[submodule "lib/dep"]\n\tpath = lib/dep\n\turl = https://github.com/a/dep\n'
         '[submodule "lib/full"]\n\tpath = lib/full\n\turl = https://github.com/a/full\n'
         '[submodule "evil"]\n\tpath = ../../outside\n\turl = https://github.com/a/evil\n')
-    cloned = []
+    calls = []
 
     def fake_run(command, cwd=None, timeout=900):
-        cloned.append(command[-1])
         import subprocess
+        calls.append(command)
+        if command[:4] == ["git", "-C", str(repo), "ls-tree"]:
+            return subprocess.CompletedProcess(command, 0, "160000 commit abc123\tlib/dep\n", "")
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(ingest, "_run", fake_run)
     assert ingest.repair_empty_submodules(repo) == ["lib/dep"]
-    assert cloned == [str((repo / "lib" / "dep").resolve())]
+    # the recorded commit is fetched and checked out, not the default branch
+    assert ["git", "fetch", "-q", "--depth", "1", "origin", "abc123"] in calls
+    assert ["git", "checkout", "-q", "FETCH_HEAD"] in calls
+    assert not any(c[:2] == ["git", "clone"] for c in calls)
+
+
+def test_repair_without_recorded_commit_clones_default_branch(tmp_path, monkeypatch):
+    import subprocess
+    repo = tmp_path / "repo"
+    (repo / "lib" / "dep").mkdir(parents=True)
+    (repo / ".gitmodules").write_text('[submodule "lib/dep"]\n\tpath = lib/dep\n\turl = https://github.com/a/dep\n')
+    calls = []
+    monkeypatch.setattr(ingest, "_run", lambda c, cwd=None, timeout=900: calls.append(c) or subprocess.CompletedProcess(c, 0, "", ""))
+    assert ingest.repair_empty_submodules(repo) == ["lib/dep"]
+    assert calls[-1][:4] == ["git", "clone", "--depth", "1"]
+
+
+def test_generic_prefixes_are_never_remapped(tmp_path):
+    (tmp_path / "lib" / "x" / "lib" / "a").mkdir(parents=True)
+    (tmp_path / "lib" / "x" / "lib" / "a" / "B.sol").write_text("")
+    assert ingest.infer_remapping(tmp_path, "lib/a/B.sol") is None

@@ -150,10 +150,37 @@ def repair_empty_submodules(repo: Path) -> list[str]:
             continue
         if folder.exists():
             shutil.rmtree(folder)
-        result = _run(["git", "clone", "--depth", "1", "--", url, str(folder)], timeout=1800)
-        if result.returncode == 0:
+        if _clone_at_pinned_commit(repo, path, url, folder):
             repaired.append(path)
     return repaired
+
+
+def _pinned_commit(repo: Path, path: str) -> str | None:
+    """The commit the superproject records for a submodule (its gitlink)."""
+    result = _run(["git", "-C", str(repo), "ls-tree", "HEAD", "--", path])
+    parts = result.stdout.split()
+    return parts[2] if result.returncode == 0 and len(parts) >= 3 and parts[1] == "commit" else None
+
+
+def _clone_at_pinned_commit(repo: Path, path: str, url: str, folder: Path) -> bool:
+    """
+    Check the submodule out at exactly the recorded commit: the library's
+    default branch can have moved or reorganised files since (Covenant's
+    OpenZeppelin did). Falls back to the default branch only when no commit
+    is recorded.
+    """
+    commit = _pinned_commit(repo, path)
+    if commit is None:
+        return _run(["git", "clone", "--depth", "1", "--", url, str(folder)], timeout=1800).returncode == 0
+    folder.mkdir(parents=True, exist_ok=True)
+    steps = [["git", "init", "-q"], ["git", "remote", "add", "origin", url],
+             ["git", "fetch", "-q", "--depth", "1", "origin", commit], ["git", "checkout", "-q", "FETCH_HEAD"]]
+    if all(_run(step, cwd=folder, timeout=1800).returncode == 0 for step in steps):
+        return True
+    shutil.rmtree(folder, ignore_errors=True)  # server refused a by-commit fetch: full clone + checkout
+    if _run(["git", "clone", "-q", "--", url, str(folder)], timeout=3600).returncode != 0:
+        return False
+    return _run(["git", "checkout", "-q", commit], cwd=folder).returncode == 0
 
 
 # On-chain ---------------------------------------------------------------
@@ -296,6 +323,9 @@ def prepare(target: Target, install: bool = True) -> Target:
 MISSING_SOURCE_RE = re.compile(r'Source "([^"]+)" not found')
 
 
+GENERIC_PREFIXES = {"lib", "src", "contracts", "test", "node_modules", "."}
+
+
 def infer_remapping(root: Path, missing_import: str) -> str | None:
     """
     Verified-source clones (Sourcify especially) keep the original folder
@@ -306,6 +336,8 @@ def infer_remapping(root: Path, missing_import: str) -> str | None:
     parts = missing_import.split("/")
     depth = 2 if parts[0].startswith("@") and len(parts) > 2 else 1
     prefix, rest = "/".join(parts[:depth]), "/".join(parts[depth:])
+    if prefix in GENERIC_PREFIXES:
+        return None  # "lib/" or "src/" would shadow every library folder
     skip = {"out", "cache", ".git"}
     for candidate in sorted(root.rglob(parts[depth - 1]), key=lambda p: len(p.parts)):
         if not candidate.is_dir() or skip & set(candidate.relative_to(root).parts):
@@ -321,9 +353,10 @@ def _build_with_inferred_remappings(root: Path, target: Target, attempts: int = 
         if build.returncode == 0:
             break
         missing = MISSING_SOURCE_RE.findall(build.stdout + build.stderr)
-        added = [m for m in dict.fromkeys(infer_remapping(root, path) for path in missing) if m]
+        existing = set((root / "remappings.txt").read_text().splitlines()) if (root / "remappings.txt").exists() else set()
+        added = [m for m in dict.fromkeys(infer_remapping(root, path) for path in missing) if m and m not in existing]
         if not added:
-            break
+            break  # nothing new to try: stop instead of appending the same lines again
         with (root / "remappings.txt").open("a") as handle:
             handle.write("\n".join(added) + "\n")
         target.notes.append(f"inferred remappings: {', '.join(added)}")
