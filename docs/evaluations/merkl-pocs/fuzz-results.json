@@ -1,0 +1,114 @@
+[
+  {
+    "invariant": "INV-01",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributionCreatorInvariants.t.sol:DistributionCreatorInvariants.invariant_INV01_predepositSolvency",
+    "runs": 500,
+    "notes": "500 runs x depth 500. Exact equality per token: sum(creatorBalance over all actors) + fees retained when feeRecipient==0 + attacker donations == balanceOf(DistributionCreator). Handler: increase (any payer for any user), decrease, wallet/predeposit/allowance campaign creation, fee/rebate/feeRecipient changes, donations."
+  },
+  {
+    "invariant": "INV-02",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributionCreatorInvariants.t.sol:DistributionCreatorInvariants.invariant_INV02_predepositAccess + testFuzz_INV02_allowancePath",
+    "runs": 500,
+    "notes": "Per creation: snapshot of every creatorBalance/creatorAllowance for 4 actors x 2 tokens; only (creator, sender) entries may move, predeposit debit by non-creator requires allowance decrease of exactly gross. Attacker attempts on decreaseTokenBalance/increaseTokenAllowance/toggleCampaignOperator for victims all revert. Allowance path (rare in stateful run) covered by a 500-run stateless fuzz."
+  },
+  {
+    "invariant": "INV-03",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributionCreatorInvariants.t.sol:DistributionCreatorInvariants.invariant_INV03_fundingConservation",
+    "runs": 500,
+    "notes": "gross (predeposit debit + sender wallet debit) == amount, net to distributor == stored campaign.amount, fees delivered to feeRecipient (or retained) == gross - net, for all three payment paths and creator==0 defaulting."
+  },
+  {
+    "invariant": "INV-04",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributionCreatorInvariants.t.sol:DistributionCreatorInvariants.invariant_INV04_feeBounds",
+    "runs": 500,
+    "notes": "net equals independent fee formula (campaignSpecificFees 1=waiver, 0=default, rebate keyed to msg.sender, rebate bounded to [0,BASE_9] since >BASE_9 is a known DoS) and net <= gross."
+  },
+  {
+    "invariant": "INV-05",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributionCreatorInvariants.t.sol:DistributionCreatorInvariants.invariant_INV05_registry",
+    "runs": 500,
+    "notes": "Every created id maps to its index, campaign(id) never changes after overrides; successful overrides never change creator/token/amount, never move start after start, end always in future. (First run failed due to a test memory-aliasing bug, fixed.)"
+  },
+  {
+    "invariant": "INV-06",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributionCreatorInvariants.t.sol:DistributionCreatorInvariants.invariant_INV06_campaignAuthority",
+    "runs": 500,
+    "notes": "Overrides/reallocations succeed only for creator or campaignOperators[creator][sender]==1; reallocations only after end; third parties cannot grant/revoke allowances or operators."
+  },
+  {
+    "invariant": "INV-07",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributionCreatorInvariants.t.sol:DistributionCreatorInvariants.invariant_INV07_creationGate",
+    "runs": 500,
+    "notes": "Successful creations always satisfied signature/whitelist (message changed by guardian mid-run), whitelisted token, duration>=1h, per-hour minimum."
+  },
+  {
+    "invariant": "INV-08",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributorInvariants.t.sol:DistributorInvariants.invariant_INV08_claimAccounting",
+    "runs": 500,
+    "notes": "8-leaf trees built in-test with the contract's sorted abi.encode hashing; monotonic cumulative trees from a trusted updater, disputes, valid/invalid resolution, governor revokes. claimed[user][token].amount == total sent; forged amounts and proofs from non-effective (pending) trees never succeed."
+  },
+  {
+    "invariant": "INV-09",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributorInvariants.t.sol:DistributorInvariants.invariant_INV09_recipient",
+    "runs": 500,
+    "notes": "Every successful claim pays amount-claimed to the expected recipient (call-supplied only when msg.sender==user, else claimRecipient[user][token] -> [user][0] -> user); attacker-supplied recipient never receives funds; includes tx.origin-authorized calls through an attacker contract, operator, main operator, guardian and governor callers."
+  },
+  {
+    "invariant": "INV-10",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributorInvariants.t.sol:DistributorInvariants.invariant_INV10_claimAuth",
+    "runs": 500,
+    "notes": "Unauthorized claims always revert; attacker cannot toggle operators for victims or make itself a main operator."
+  },
+  {
+    "invariant": "INV-11",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributorInvariants.t.sol:DistributorInvariants.invariant_INV11_disputeFinality",
+    "runs": 500,
+    "notes": "Independent ghost model of tree/lastTree/endOfDisputePeriod: effective root is always either the current tree past its (independently computed) window with no dispute, or a root that previously finalized. Trusted updates rejected during window/open dispute and accepted otherwise. Governor mid-window updateTree not exercised (admin, out of scope)."
+  },
+  {
+    "invariant": "INV-12",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributorInvariants.t.sol:DistributorInvariants.invariant_INV12_disputeBond",
+    "runs": 500,
+    "notes": "Dispute token balance of Distributor == open bonds (<= one disputeAmount); valid resolution refunds disputer, invalid pays governor; disputer cleared. disputeToken is a separate token (not a reward token)."
+  },
+  {
+    "invariant": "INV-13",
+    "status": "skipped",
+    "test": "",
+    "runs": 0,
+    "notes": "testable: false (depends on off-chain tree construction vs funding)."
+  },
+  {
+    "invariant": "INV-14",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributorInvariants.t.sol:DistributorInvariants.invariant_INV14_guardianNoTheft (+ creator-side INV-01..04 checks with guardian fee/rebate/message/whitelist/min-amount knobs)",
+    "runs": 500,
+    "notes": "Guardian toggles operators (incl. address(0) = anyone) and per-token main operators and claims for users; guardian never receives reward tokens and funds only reach the user's configured recipient. Observation (not a break): any authorized third-party caller (operator, main operator, guardian, tx.origin contract) can pass non-empty `datas`, which triggers onClaim on the user's configured recipient with caller-chosen data; with an EOA/non-IClaimRecipient recipient it only reverts the caller's own tx. Hunters may want to check whether caller-chosen callback data matters for real recipient contracts."
+  },
+  {
+    "invariant": "INV-15",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributionCreatorInvariants.t.sol:DistributionCreatorInvariants.invariant_INV15_creatorLiveness; test/scsi/invariants/DistributorInvariants.t.sol:DistributorInvariants.invariant_INV15_claimLiveness",
+    "runs": 500,
+    "notes": "Creators can always withdraw unspent predeposit and decrease allowances; creation never reverts when gate holds and funds are available; authorized claims with valid effective proofs (amount >= claimed) never revert. Excluded: caller-supplied callback data to a non-IClaimRecipient recipient (reverts only the caller's own call; first-run failure was this test over-strictness) and known amount<claimed underflow after revokes."
+  },
+  {
+    "invariant": "INV-16",
+    "status": "holds",
+    "test": "test/scsi/invariants/DistributionCreatorInvariants.t.sol:DistributionCreatorInvariants.invariant_INV16_upgrade; test/scsi/invariants/DistributorInvariants.t.sol:DistributorInvariants.invariant_INV16_upgrade",
+    "runs": 500,
+    "notes": "Attacker and guardian upgradeTo always revert on both proxies; governor upgrade reverts after revokeUpgradeability. Initialization checked only in setUp (implementations constructor-locked)."
+  }
+]

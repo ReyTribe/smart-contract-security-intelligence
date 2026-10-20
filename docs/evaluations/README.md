@@ -225,3 +225,7 @@ was written by a separate agent; the orchestrator only saw the H/M counts.
   are now quarantined before every evaluation.
 - Static analysis produced 48 signals; hunters dismissed each with a code
   reason; none of the official findings was a detector hit.
+- Invariant fuzzing (2 handlers, 500 runs x depth 500) held all 15 testable
+  invariants. The official M-03 property ("an override composes with the latest
+  override") was not in the ledger, so the fuzzer could not have caught it:
+  invariants about how state transitions compose are worth asking for explicitly.
