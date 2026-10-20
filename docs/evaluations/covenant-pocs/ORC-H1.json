@@ -1,0 +1,6 @@
+{
+  "id": "ORC-H1",
+  "status": "confirmed",
+  "test": "test/scsi/ORC-H1.t.sol",
+  "notes": "Real Covenant + LatentSwapLEX (swapFee 0, as in script/CreateLEXParams.json) + CovenantCurator + shipped PythOracle with maxStaleness = 5 min (inside the 15-min cap); RealisticPyth mock stores any update newer than the stored one, as real Pyth does. An attacker contract makes one call (one tx) with two swaps: 10 base -> zToken pushing (2020, t-240), then zToken -> base pushing the newer (1980, t-30). Both observations are honest and inside maxStaleness. Result: 10 -> 10.2216 base (+2.22%). Control (same two trades, oracle fixed at 1980 for both legs): 10 -> 9.999999999999999999, so no profit. Victim: the honest LP owns 100% of the remaining aTokens/zTokens. After the attack, a 10% LP redemption at the same final price returns 99.97784 base, against 100.00000 in the control. Scaled x10, the LP loses 0.2216203 base, which equals the attacker's gain to within 100 wei (assertApproxEqAbs). A second test shows market baseSupply falls by exactly the attacker's profit. The LP exit is measured on a 10% slice because a full or 50% redeem hits E_LEX_RedeemCapExceeded. Uses the deprecated vm.snapshot/revertTo (forge 1.7.1 warns but runs). Not shown: the Covenant.multicall path, a non-zero Pyth fee and the DEBT->LEVERAGE->DEBT leveraged variant."
+}

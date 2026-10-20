@@ -73,5 +73,20 @@
   "section": "## 2026-10-17: Sherlock 2025-07 Allbridge",
   "report": "2025-07-allbridge-core-yield-report.md",
   "summary": "Both official Mediums found; the first-depositor theft was found by 9 of 14 hunters and confirmed by PoC (victim loses 5,000 USDT)."
+ },
+ {
+  "slug": "2025-10-covenant",
+  "title": "Covenant: leveraged synths (LatentSwap LEX)",
+  "contest": "2025-10-covenant",
+  "platform": "Code4rena",
+  "date": "2026-10-20",
+  "official_total": 0,
+  "found_any": 0,
+  "found_reported": 0,
+  "reported": 6,
+  "confirmed": 4,
+  "section": "## 2026-10-20: Code4rena 2025-10 Covenant",
+  "report": "2025-10-covenant-report.md",
+  "summary": "False-positive test (0 official H/M): reported 2 High and 3 Medium, 4 PoC-confirmed on unmodified code but none in the official list; they hinge on victims without slippage protection, temporary rate-limiter freezes and oracle selection. Fuzzer held all 17 invariants."
  }
 ]

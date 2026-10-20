@@ -1,0 +1,6 @@
+{
+  "id": "REE-H1",
+  "status": "error",
+  "test": "test/scsi/REE-H1.t.sol",
+  "notes": "Not proven. The PoC writer stopped before writing or running the test, so no test file exists. Nothing was executed. Covers TKI-H1 too. The finding stays at its reviewed verdict and is unverified by a PoC. It needs human follow-up."
+}

@@ -229,3 +229,58 @@ was written by a separate agent; the orchestrator only saw the H/M counts.
   invariants. The official M-03 property ("an override composes with the latest
   override") was not in the ledger, so the fuzzer could not have caught it:
   invariants about how state transitions compose are worth asking for explicitly.
+
+## 2026-10-20: Code4rena 2025-10 Covenant (0 High, 0 Medium) - a false-positive test
+
+Leveraged synthetic-asset protocol (core, LatentSwap LEX, curator + Pyth/Chainlink
+adapters), 26 files / 2,281 LOC in `src/`. The contest had 1,086 wardens, required a
+runnable PoC for every High/Medium, and ended with **no valid High or Medium**, so
+this run measures noise: everything reported at Medium or above is unmatched.
+Known issues in scope of the context: README (K-01..10), Zellic V12 pre-scan
+(V-01..24) and the earlier Pashov report (P-*). The Discord archive was quarantined
+before recon and read only at scoring time (it contains only the award summary).
+
+| Metric | Value |
+|---|---|
+| Hypotheses (after merge) | 14 (20 raw, 21 hunters + fuzzer + chainer) |
+| Reported at Medium or above (confirmed or likely) | 5: 2 High, 3 Medium |
+| Of those, PoC-confirmed on unmodified code | 4 (CHN-H1, VLT-H1, DOS-H1, ORC-H1) |
+| Reported precision vs official list | 0 / 6 reported (incl. one Low in the likely tier) |
+| Invariants fuzzed | 17 testable, all hold (64k calls each) |
+| Cost recorded | 29 agents, 3.62M tokens, about 6 agent-hours (2 agents lost to a network error are not counted) |
+
+Reported findings and what limits them:
+
+- **VLT-H1 / CHN-H1 (High, confirmed).** aToken supply can be cut to 1 wei and its
+  value doubled per round with zero-output DEBT->LEVERAGE swaps (no dead shares, zero
+  outputs accepted, a mint that yields 0 aTokens only reverts if both outputs are 0).
+  A later minter receives 0 aTokens and loses about 65% of the deposit. Alone it needs
+  ~6 days of visible attacker-only activity on a new or emptied market; chained with
+  DOS-H1's stale ETWAP it fits in one block. Both versions require the victim to mint
+  with `minATokenAmountOut = 0` (a pre-attack preview turns it into a revert), and the
+  attacker's value stays locked until other holders exit. Two skeptics each rated
+  both valid (High/Medium).
+- **DOS-H1 (Medium, confirmed).** A full redeem does not reset the ETWAP, so users who
+  enter an emptied market cannot make any partial exit for about 3 hours. No funds lost.
+- **ORC-H1 (Medium, confirmed).** Each action accepts caller-supplied Pyth updates, so
+  one transaction can trade at two honest prices inside the staleness window:
+  10 base -> 10.2216 base, paid by the LP. The README accepts oracle lag (K-06); the
+  skeptic judged picking two prices in one transaction distinct.
+- **REE-H1 / TKI-H1 (Medium, likely).** Market params come from calldata, bound only by
+  a bytes20 hash (~2^80 birthday collision). The PoC writer was stopped by a safety
+  classifier and the run recorded it as not attempted, so it is unproven.
+
+Why these probably did not survive judging (the published judged issues are not
+available, so this is inference): the theft needs a victim without slippage
+protection, which Code4rena commonly treats as user error; the ETWAP freezes are
+temporary and come from a documented rate limiter; Pyth price selection is close to
+the accepted oracle-lag and V12 preview items; the collision is expensive and often
+rated QA. Lessons to test on the next contest, not yet encoded: grade attacks that
+need the victim to skip slippage protection as Low unless a normal min-out does not
+protect them; grade a temporary freeze from a documented rate limiter as Low; treat a
+hash collision costing about 2^80 as Low.
+
+What went right: no finding was raised from a known issue, the skeptics rejected 3 and
+merged 6 duplicates, the fuzzer found no false breaks, and every confirmed finding has
+a control test. Usage: two usage-limit pauses and one network failure were resumed
+without restarting agents.

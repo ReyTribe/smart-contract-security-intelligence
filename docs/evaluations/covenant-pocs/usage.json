@@ -1,0 +1,234 @@
+[
+ {
+  "stage": "map",
+  "agent": "mapper-curators",
+  "tokens": 62798,
+  "duration_ms": 125983,
+  "status": "completed",
+  "at": "2026-10-20T00:41:59.287010+00:00"
+ },
+ {
+  "stage": "map",
+  "agent": "mapper-core",
+  "tokens": 79491,
+  "duration_ms": 174235,
+  "status": "completed",
+  "at": "2026-10-20T00:46:05.823460+00:00"
+ },
+ {
+  "stage": "map",
+  "agent": "mapper-latentswap",
+  "tokens": 139239,
+  "duration_ms": 378686,
+  "status": "completed",
+  "at": "2026-10-20T00:46:21.171146+00:00"
+ },
+ {
+  "stage": "context",
+  "agent": "context",
+  "tokens": 190292,
+  "duration_ms": 324501,
+  "status": "completed",
+  "at": "2026-10-20T05:18:59.950670+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "slippage-swaps",
+  "tokens": 113610,
+  "duration_ms": 349131,
+  "status": "completed",
+  "at": "2026-10-20T05:26:05.405961+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "fees",
+  "tokens": 125379,
+  "duration_ms": 419311,
+  "status": "completed",
+  "at": "2026-10-20T05:27:14.475636+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "price-manipulation-mev",
+  "tokens": 120275,
+  "duration_ms": 424164,
+  "status": "completed",
+  "at": "2026-10-20T05:27:14.728348+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "oracle",
+  "tokens": 132604,
+  "duration_ms": 440723,
+  "status": "completed",
+  "at": "2026-10-20T05:27:19.083806+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "lending-borrowing",
+  "tokens": 165519,
+  "duration_ms": 604565,
+  "status": "completed",
+  "at": "2026-10-20T05:29:15.892741+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "native-eth",
+  "tokens": 81550,
+  "duration_ms": 165268,
+  "status": "completed",
+  "at": "2026-10-20T05:30:39.821285+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "vault-share-accounting",
+  "tokens": 156052,
+  "duration_ms": 704249,
+  "status": "completed",
+  "at": "2026-10-20T05:30:55.614136+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-business-logic",
+  "tokens": 184063,
+  "duration_ms": 899706,
+  "status": "completed",
+  "at": "2026-10-20T05:34:12.207236+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "reentrancy",
+  "tokens": 137747,
+  "duration_ms": 18516,
+  "status": "completed",
+  "at": "2026-10-20T10:26:21.833904+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "arithmetic-precision",
+  "tokens": 215409,
+  "duration_ms": 35157,
+  "status": "completed",
+  "at": "2026-10-20T10:26:25.423166+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "token-integration",
+  "tokens": 149381,
+  "duration_ms": 64665,
+  "status": "completed",
+  "at": "2026-10-20T10:37:47.692789+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-economic",
+  "tokens": 141876,
+  "duration_ms": 718800,
+  "status": "completed",
+  "at": "2026-10-20T10:37:51.888318+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "dos-griefing",
+  "tokens": 163531,
+  "duration_ms": 1237345,
+  "status": "completed",
+  "at": "2026-10-20T10:48:04.375319+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-consistency",
+  "tokens": 167233,
+  "duration_ms": 1337688,
+  "status": "completed",
+  "at": "2026-10-20T10:48:08.026259+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-lifecycle",
+  "tokens": 151813,
+  "duration_ms": 1439725,
+  "status": "completed",
+  "at": "2026-10-20T10:51:42.262873+00:00"
+ },
+ {
+  "stage": "fuzz",
+  "agent": "invariant-fuzz",
+  "tokens": 238390,
+  "duration_ms": 4131604,
+  "status": "completed",
+  "at": "2026-10-20T11:34:44.491659+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-coverage",
+  "tokens": 148241,
+  "duration_ms": 337259,
+  "status": "completed",
+  "at": "2026-10-20T11:40:47.800878+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-3",
+  "tokens": 52248,
+  "duration_ms": 35257,
+  "status": "completed",
+  "at": "2026-10-20T11:44:34.496822+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-1",
+  "tokens": 104448,
+  "duration_ms": 206482,
+  "status": "completed",
+  "at": "2026-10-20T11:44:37.774958+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-2",
+  "tokens": 98958,
+  "duration_ms": 225560,
+  "status": "completed",
+  "at": "2026-10-20T11:44:56.975668+00:00"
+ },
+ {
+  "stage": "prove",
+  "agent": "poc-ORC-H1",
+  "tokens": 56438,
+  "duration_ms": 52154,
+  "status": "completed",
+  "at": "2026-10-20T15:45:23.670748+00:00"
+ },
+ {
+  "stage": "converge",
+  "agent": "chainer",
+  "tokens": 77512,
+  "duration_ms": 996856,
+  "status": "completed",
+  "at": "2026-10-20T16:01:39.747415+00:00"
+ },
+ {
+  "stage": "prove",
+  "agent": "poc-DOS-H1",
+  "tokens": 62255,
+  "duration_ms": 1021339,
+  "status": "completed",
+  "at": "2026-10-20T16:01:40.081270+00:00"
+ },
+ {
+  "stage": "prove",
+  "agent": "poc-REE-H1",
+  "tokens": 56289,
+  "duration_ms": 1028649,
+  "status": "completed",
+  "at": "2026-10-20T16:01:40.365163+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-5",
+  "tokens": 49646,
+  "duration_ms": 3881153,
+  "status": "completed",
+  "at": "2026-10-20T19:37:40.034846+00:00"
+ }
+]

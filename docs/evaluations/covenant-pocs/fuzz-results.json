@@ -1,0 +1,135 @@
+[
+  {
+    "invariant": "INV-01",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV01_solvency",
+    "runs": 256,
+    "notes": "Covenant base balance == sum(baseSupply+protocolFeeGrowth) over 3 markets + donations, exactly, after every call. 256 runs x depth 250 (64,000 handler calls per invariant). Setup: real Covenant + 2 LatentSwapLEX (fee 0 and 30bps), MockOracle curator, 3 markets sharing one 18-dec base (m0 18-dec quote no caps; m1 6-dec quote default caps + fee; m2 attacker-only sandbox), 3 users + attacker, oracle moves +-20%/step, time warps up to 400 days, owner fee changes/collection, pause toggles, donations."
+  },
+  {
+    "invariant": "INV-02",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV02_silo",
+    "runs": 256,
+    "notes": "After every mint/redeem/swap/update/setFee on market M, the other two markets' baseSupply, protocolFeeGrowth, lexState hash and synth supplies are unchanged; attacker-only sandbox market never paid out more than the attacker put in."
+  },
+  {
+    "invariant": "INV-03",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV03_feeConservation",
+    "runs": 256,
+    "notes": "Per market baseSupply+protocolFeeGrowth == net user base in - out - collected fees, exactly (fee moves only between the two buckets)."
+  },
+  {
+    "invariant": "INV-04",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV05_noCircularArb",
+    "runs": 256,
+    "notes": "Checked indirectly: no mint->ops->unwind cycle ever returned more than deposited (max profit 0), full pooled redeem always pays exactly baseSupply (INV-11 check), sandbox market out<=in. The algebraic (L/sqrtPa - X)(L*sqrtPb - Y)=L^2 identity is not asserted directly."
+  },
+  {
+    "invariant": "INV-05",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV05_noCircularArb",
+    "runs": 256,
+    "notes": "Simulated atomic cycles (fresh address, same block/price): mint X, 4 random ops (tiny exact-in synth->synth incl. zero outputs, % swaps, exact-out synth->synth, BASE->synth, partial redeems), piecewise unwind. no profit above tolerance (1 + in/1e20) in the full campaign; sampled 5000-call runs show maxCycleProfit = 0. One initial failure was a test artifact: in a market whose synths were all burned via documented zero-output donations (base>0, aSupply=0) the next minter captures the orphaned donation (K-10); such states are now skipped and counted."
+  },
+  {
+    "invariant": "INV-06",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV06_splitVsWhole",
+    "runs": 256,
+    "notes": "Redeem (a,z) and exact-in z->a swap: k=2..6 pieces never beat one call on fee-0 markets (strict tol 2k + out/1e12; observed 0 ppm). On the 30bps market pieces can beat the whole by up to ~0.18% only because a redeemer who stays a holder recovers part of his own earlier swap fee (fee stays in pool); verified k-convergence (k=1..400) and allowed up to the fee there. No cap bypass by splitting."
+  },
+  {
+    "invariant": "INV-07",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV07_routeEquivalence",
+    "runs": 256,
+    "notes": "swap(z|a -> BASE exact-in) == redeem(0,z | a,0) in output and revert status (except documented zero-output donation); when mint reverts on MintCap/UnderCollateralized, swap(BASE->synth) also reverts."
+  },
+  {
+    "invariant": "INV-08",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV08_fullRedeemOnlyDust",
+    "runs": 256,
+    "notes": "Whenever a redeem leaves baseSupply==0 while other holders still hold synths, their pre-action redeem quote must be <= bs/1e12 + 1000 wei. Never violated; the near-full path with other holders was rarely reached (holders incl. dust-sized secondary transfers)."
+  },
+  {
+    "invariant": "INV-09",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV09_undercollatProRata",
+    "runs": 256,
+    "notes": "Undercollateralized state reached (price == edgeB) in most long runs; every z-only redeem that stays undercollateralized paid exactly floor((bs - fee) * zIn / zSupply)."
+  },
+  {
+    "invariant": "INV-10",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV10_priceBounds",
+    "runs": 256,
+    "notes": "Stored lastSqrtPriceX96 always within [edgeA, edgeB] for all markets after every call."
+  },
+  {
+    "invariant": "INV-11",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV11_liveness",
+    "runs": 256,
+    "notes": "After every call (simulated): warp 365 days, updateState on every unpaused market, then all holders pool their synths and do one full redeem: never reverted and always paid exactly baseSupply. Step-wise accrual never reverted."
+  },
+  {
+    "invariant": "INV-12",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV12_accrualPath",
+    "runs": 256,
+    "notes": "Second update in same block is an exact no-op. One update over T vs k updates (T<=30d, after syncing): in normal LTV states with T<=1 day notional differs <=1 ppm (<=0.1% of the accrued growth). Larger gaps (up to ~25%) only in high-LTV/workout states or long gaps: discrete-time approximation with elapsed capped at debtDuration (documented). Frequent updates accrue more protocol fee than one long update (single long update under-accrues, known K-03 direction)."
+  },
+  {
+    "invariant": "INV-13",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV13_caps",
+    "runs": 256,
+    "notes": "ETWAP never moves within a block (flash mint+redeem in same block leaves it unchanged); no redeem-cap bypass by splitting; route checks in INV-07 cover swap-vs-mint/redeem caps."
+  },
+  {
+    "invariant": "INV-14",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV14_synthSupply",
+    "runs": 256,
+    "notes": "Sum of all holder balances == totalSupply for all 6 synths; every mint/redeem/swap burned exactly from msg.sender and minted exactly the returned amount to `to`; no third-party balance changed."
+  },
+  {
+    "invariant": "INV-15",
+    "status": "skipped",
+    "test": "",
+    "runs": 256,
+    "notes": "testable: false (needs malicious token/oracle reentrancy harness)."
+  },
+  {
+    "invariant": "INV-16",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV16_eth",
+    "runs": 256,
+    "notes": "Multicall of two updateState calls with msgValues v1,v2: succeeds only with msg.value == v1+v2 (over-pay and msg.value reuse attempts revert); oracle receives exactly v1+v2; Covenant and LEXes never hold ETH."
+  },
+  {
+    "invariant": "INV-17",
+    "status": "skipped",
+    "test": "",
+    "runs": 256,
+    "notes": "testable: false (oracle/Pyth consistency; mock oracle used)."
+  },
+  {
+    "invariant": "INV-18",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV18_feeNotRetroactive",
+    "runs": 256,
+    "notes": "setMarketProtocolFee accrues exactly what a plain updateState at the same moment would (old rate) before switching; fee changes within limits never retroactive."
+  },
+  {
+    "invariant": "INV-19",
+    "status": "holds",
+    "test": "test/scsi/invariants/CovenantInvariants.t.sol:invariant_INV19_lifecycle",
+    "runs": 256,
+    "notes": "Paused markets: no value-moving call ever succeeded. Attacker (sole holder) full redeems that empty markets, then re-enters immediately: emptied market resets to Q96 when no synths remain, full redeem leaves 0 base, immediate re-entry round trip never profits. Emptied ~25-57 times per 5000-call run, re-entries 3-10."
+  }
+]
