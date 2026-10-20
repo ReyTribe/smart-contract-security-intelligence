@@ -108,7 +108,11 @@ And `AUDIT/invariants.json`: a JSON list of at least 10 protocol properties,
 merged from the docs, the mappers' per-function invariants and your reading:
 `{"id": "INV-01", "statement", "kind" (accounting|solvency|access|liveness|pricing|state-machine|other),
 "functions": ["path:name", ...] (every function that could break it), "testable": true|false}`
-(testable = checkable by a Foundry invariant test with a handler). Add the ids
+(testable = checkable by a Foundry invariant test with a handler). Include
+properties about how operations compose, not only about single calls: the
+second override/update/migration builds on the first (not on the original), a
+sequence of partial actions equals one whole action, repeating an operation is
+idempotent where it should be. Add the ids
 to the notes' `invariants` where they apply and rerun `SCSI audit map` (it
 checks the references).
 
