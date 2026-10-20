@@ -45,6 +45,12 @@ def add_commands(sub) -> None:
     analyze_cmd.add_argument("--src", default=None, help="Source folder for Aderyn (e.g. contracts)")
     analyze_cmd.add_argument("--tools", nargs="*", default=["aderyn", "slither"])
 
+    diff_cmd = audit_sub.add_parser("diff", help="Re-audit scope: functions changed between two commits -> diff.md")
+    diff_cmd.add_argument("audit_dir")
+    diff_cmd.add_argument("--base", required=True, help="Commit the previous audit covered")
+    diff_cmd.add_argument("--head", default="HEAD")
+    diff_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
+
     usage_cmd = audit_sub.add_parser("usage", help="Record or summarise agent cost for a run (usage.json)")
     usage_cmd.add_argument("audit_dir")
     usage_cmd.add_argument("--add", nargs=4, metavar=("STAGE", "AGENT", "TOKENS", "DURATION_MS"),
@@ -149,6 +155,15 @@ def run(args) -> int:
         for note in notes:
             print(note)
         print(f"wrote {audit_dir / 'static-signals.md'} ({len(signals)} signals)")
+        return 0
+
+    if args.audit_cmd == "diff":
+        from scsi.audit import diff
+        audit_dir = Path(args.audit_dir)
+        scope = diff.compute(audit_dir.resolve().parent, audit_dir, args.base, args.head, tuple(args.scope))
+        diff.write(audit_dir, scope)
+        print(f"{len(scope.changed_functions)} changed functions, {len(scope.affected_entry_points)} entry points "
+              f"to re-check, {len(scope.unmapped_changes)} changes outside functions; wrote {audit_dir / 'diff.md'}")
         return 0
 
     if args.audit_cmd == "map":

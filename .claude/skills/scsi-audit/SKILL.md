@@ -38,6 +38,31 @@ prints the totals; report them with the results.
 - `AUDIT` = `PROJECT/.scsi-audit` (created by recon). Tell the user it is
   safe to delete and that it should not be committed.
 
+## Re-audit mode (a new commit of a codebase audited before)
+
+When `PROJECT` already has an `AUDIT` from an earlier commit and the user asks
+to re-audit a change (a fix review, a new release), do not start over:
+
+1. Note the commit the previous audit covered (`git -C PROJECT log`, or ask).
+   Keep the previous `AUDIT` folder; copy it to `AUDIT-<old-commit>` first.
+2. Re-run Phase 1 recon on the new commit (the map gets new line numbers), then
+   `SCSI audit diff "AUDIT" --base <old-commit> --scope <prefixes>`. It writes
+   `diff.md`: changed or new functions, entry points of every contract that
+   changed, and changes outside functions (state variables, modifiers, constants).
+3. Phase 2: re-map only the changed functions (overwrite their notes in `map/`).
+   Phase 3: update `context.md` and `invariants.json` for what the change does;
+   keep the invariant ids.
+4. Phase 4: hunters get the same prompt plus "Scope: the functions in
+   `AUDIT/diff.md` and everything that calls them or reads what they write". Pick
+   the families the change touches (plus business-logic, consistency and
+   lifecycle gap hunters, which catch most regressions). Rerun the fuzzer on
+   invariants whose functions changed.
+5. Fix review: for every previous finding, send one agent to decide whether the
+   change fixes it completely, partially (say what is left) or not at all, and
+   whether the fix introduced anything new. Record it as a verdict with reason
+   "fix review: ...".
+6. Phases 5-9 as usual.
+
 ## Phase 0: preflight
 
 1. `SCSI kb stats` must show findings > 0. `SCSI kb heuristics validate` lists

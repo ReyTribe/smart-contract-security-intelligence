@@ -89,6 +89,7 @@ class FunctionInfo:
     modifiers: list[str]
     location: str | None
     external_calls: list[str] = field(default_factory=list)
+    end_line: int | None = None
 
 
 @dataclass
@@ -197,6 +198,7 @@ def map_contract(contract: ContractInfo) -> ContractMap:
                     modifiers=modifier_names(node),
                     location=f"{location.source_path}:{location.line}" if location else None,
                     external_calls=_external_calls(node),
+                    end_line=location.end_line if location else None,
                 ))
     return ContractMap(contract.name, contract.source_path, contract.kind, contract.abstract,
                        contract.base_names()[1:], state, functions)

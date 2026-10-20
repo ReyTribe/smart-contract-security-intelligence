@@ -11,9 +11,10 @@ Node = dict[str, Any]
 class SourceLocation:
     source_path: str
     line: int
+    end_line: int = 0
 
     def as_dict(self) -> dict[str, Any]:
-        return {"source_path": self.source_path, "line": self.line}
+        return {"source_path": self.source_path, "line": self.line, "end_line": self.end_line}
 
 
 @dataclass
@@ -42,7 +43,7 @@ class CompilationUnit:
             return None
 
         try:
-            start, _length, file_id = (int(part) for part in src.split(":"))
+            start, length, file_id = (int(part) for part in src.split(":"))
         except ValueError:
             return None
 
@@ -53,7 +54,8 @@ class CompilationUnit:
 
         content = self.contents.get(path)
         line = content[:start].count(b"\n") + 1 if content is not None else 0
-        return SourceLocation(path, line)
+        end_line = line + content[start:start + length].count(b"\n") if content is not None else 0
+        return SourceLocation(path, line, end_line)
 
 
 @dataclass
