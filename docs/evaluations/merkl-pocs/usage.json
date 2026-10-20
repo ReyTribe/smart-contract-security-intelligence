@@ -1,0 +1,202 @@
+[
+ {
+  "stage": "other",
+  "agent": "ground-truth",
+  "tokens": 35574,
+  "duration_ms": 56091,
+  "status": "completed",
+  "at": "2026-10-19T23:06:33.094506+00:00"
+ },
+ {
+  "stage": "map",
+  "agent": "mapper",
+  "tokens": 84540,
+  "duration_ms": 186379,
+  "status": "completed",
+  "at": "2026-10-19T23:10:01.089247+00:00"
+ },
+ {
+  "stage": "context",
+  "agent": "context",
+  "tokens": 100271,
+  "duration_ms": 212426,
+  "status": "completed",
+  "at": "2026-10-19T23:14:45.379472+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "reentrancy",
+  "tokens": 71158,
+  "duration_ms": 203252,
+  "status": "completed",
+  "at": "2026-10-19T23:56:35.428948+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "external-calls",
+  "tokens": 90734,
+  "duration_ms": 206089,
+  "status": "completed",
+  "at": "2026-10-19T23:56:35.598354+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "arithmetic-precision",
+  "tokens": 81117,
+  "duration_ms": 212320,
+  "status": "completed",
+  "at": "2026-10-19T23:56:35.761871+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-consistency",
+  "tokens": 80137,
+  "duration_ms": 224143,
+  "status": "completed",
+  "at": "2026-10-19T23:56:48.123657+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "withdrawals",
+  "tokens": 80317,
+  "duration_ms": 245711,
+  "status": "completed",
+  "at": "2026-10-19T23:57:22.272573+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "dos-griefing",
+  "tokens": 79082,
+  "duration_ms": 246827,
+  "status": "completed",
+  "at": "2026-10-19T23:57:22.442819+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "token-integration",
+  "tokens": 80404,
+  "duration_ms": 248498,
+  "status": "completed",
+  "at": "2026-10-19T23:57:22.614366+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "fees",
+  "tokens": 94097,
+  "duration_ms": 273173,
+  "status": "completed",
+  "at": "2026-10-19T23:57:26.989342+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "signatures",
+  "tokens": 89668,
+  "duration_ms": 291150,
+  "status": "completed",
+  "at": "2026-10-19T23:58:39.486959+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-business-logic",
+  "tokens": 85225,
+  "duration_ms": 290458,
+  "status": "completed",
+  "at": "2026-10-19T23:58:39.645769+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "state-logic",
+  "tokens": 84577,
+  "duration_ms": 290871,
+  "status": "completed",
+  "at": "2026-10-19T23:58:39.825931+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-economic",
+  "tokens": 90906,
+  "duration_ms": 298108,
+  "status": "completed",
+  "at": "2026-10-19T23:58:40.046564+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "access-control",
+  "tokens": 94893,
+  "duration_ms": 313251,
+  "status": "completed",
+  "at": "2026-10-19T23:58:40.209633+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "rewards-staking",
+  "tokens": 106506,
+  "duration_ms": 350110,
+  "status": "completed",
+  "at": "2026-10-19T23:59:02.401460+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-lifecycle",
+  "tokens": 93169,
+  "duration_ms": 391014,
+  "status": "completed",
+  "at": "2026-10-20T00:00:14.545826+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-A",
+  "tokens": 63561,
+  "duration_ms": 174439,
+  "status": "completed",
+  "at": "2026-10-20T00:04:31.351317+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-B",
+  "tokens": 75429,
+  "duration_ms": 186034,
+  "status": "completed",
+  "at": "2026-10-20T00:04:31.602216+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-C",
+  "tokens": 45831,
+  "duration_ms": 64165,
+  "status": "completed",
+  "at": "2026-10-20T00:06:46.594733+00:00"
+ },
+ {
+  "stage": "converge",
+  "agent": "chainer",
+  "tokens": 46681,
+  "duration_ms": 73297,
+  "status": "completed",
+  "at": "2026-10-20T00:06:51.275164+00:00"
+ },
+ {
+  "stage": "prove",
+  "agent": "poc-FEE-H1",
+  "tokens": 50650,
+  "duration_ms": 147132,
+  "status": "completed",
+  "at": "2026-10-20T00:09:43.903721+00:00"
+ },
+ {
+  "stage": "prove",
+  "agent": "poc-ACL-H1",
+  "tokens": 66109,
+  "duration_ms": 275511,
+  "status": "completed",
+  "at": "2026-10-20T00:09:53.249540+00:00"
+ },
+ {
+  "stage": "judge",
+  "agent": "judge",
+  "tokens": 52225,
+  "duration_ms": 88553,
+  "status": "completed",
+  "at": "2026-10-20T00:12:22.145915+00:00"
+ }
+]

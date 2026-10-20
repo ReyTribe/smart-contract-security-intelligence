@@ -117,6 +117,10 @@ def score(gt: list[dict], hypotheses: list[Hypothesis], judgments: dict[str, str
                 "found_reported": sum(g in found_reported for g in pool),
             }
     unmatched_reported = [h for h in reported if h.id not in matched_ids]
+    # Findings the contest itself published as known before it started (e.g. an
+    # automated pre-scan like V12) were out of scope for the auditor; report
+    # recall on the eligible ones separately.
+    eligible = [g for g in gt if not g.get("known_issue")]
     return {
         "ground_truth": len(gt),
         "hypotheses": len(hypotheses),
@@ -124,6 +128,9 @@ def score(gt: list[dict], hypotheses: list[Hypothesis], judgments: dict[str, str
         "recall_any_tier": recall(found, gt),
         "recall_reported": recall(found_reported, gt),
         "precision_reported": round((len(reported) - len(unmatched_reported)) / len(reported), 3) if reported else None,
+        "eligible_ground_truth": len(eligible),
+        "recall_any_tier_eligible": recall([g for g in found if g in eligible], eligible),
+        "recall_reported_eligible": recall([g for g in found_reported if g in eligible], eligible),
         "per_severity": per_severity,
         "missed": [f"{g['id']} {g['title']}" for g in gt if g not in found],
         "unmatched_reported": [f"{h.id} [{h.final_severity}] {h.title}" for h in unmatched_reported],

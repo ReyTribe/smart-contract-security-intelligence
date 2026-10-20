@@ -184,3 +184,44 @@ Caveats: the orchestrator saw the official titles once while checking that the
 report existed (all audit agents worked without them); the report was published
 2026-01, before the model's training cutoff, so model-level familiarity cannot be
 ruled out; 11 findings in one contest is still a small sample.
+
+## 2026-10-20: Code4rena 2025-11 Merkl (3 Medium) - a calibration failure
+
+Two contracts, 604 nSLOC (campaign creator + Merkle reward distributor). First
+evaluation with deterministic static analysis (Aderyn + Slither, 48 signals)
+and cost accounting: 25 agents, 1.92M tokens, 1.5 agent-hours. The ground truth
+was written by a separate agent; the orchestrator only saw the H/M counts.
+
+| Metric (denominator) | All official | Excluding V12 pre-scan items |
+|---|---|---|
+| Discovery recall (found in any tier) | 2 / 3 | 1 / 1 |
+| Reported recall (confirmed or likely) | 0 / 3 | 0 / 1 |
+| Reported precision vs official list | 0 / 3 | - |
+
+- The contest README declared every issue found by Zellic's V12 pre-scan out of
+  scope; the published report still lists two of them (M-01, M-02, verbatim V12
+  titles). The pipeline excluded them as known issues, as instructed, so scoring
+  now reports recall on eligible findings separately (`known_issue` in the
+  ground truth).
+- The one eligible finding, M-03 (later overrides validated against the
+  original campaign), was found by the consistency gap hunter (GCP-H4) but the
+  skeptic graded it low: "only the creator is affected" and "part of it overlaps
+  a V12 item". Code4rena rates a core feature that stops working for its users as
+  Medium.
+- Both PoC-confirmed mediums were judged invalid: FEE-H1 (override changes the
+  campaign type after a cheaper fee) contradicts the code's own note that the
+  off-chain engine validates overrides and may take fees; ACL-H1 (third parties
+  choose onClaim data) overlaps a V12 note about callback misdirection through
+  intermediary contracts. A passing PoC proves on-chain behaviour, not that it is
+  a bug.
+- Changes made after this run (post hoc, to be validated on the next contest):
+  skeptics grade a broken core feature for its own users as Medium, grade the
+  non-overlapping part of a partly-known issue on its own, treat behaviour
+  explicitly delegated to a trusted off-chain component as by design unless the
+  docs show a gap, and treat impacts already described by a pre-scan as known.
+- Evaluation hygiene: the contest repo's `discord-export/` contained post-contest
+  results (the final H/M counts); one skeptic opened it. Transcript search showed
+  no other agent read it (Megapot's agents only listed it). Discussion archives
+  are now quarantined before every evaluation.
+- Static analysis produced 48 signals; hunters dismissed each with a code
+  reason; none of the official findings was a detector hit.

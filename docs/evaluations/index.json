@@ -1,5 +1,20 @@
 [
  {
+  "slug": "2025-11-merkl",
+  "title": "Merkl: campaign creator and Merkle distributor",
+  "contest": "2025-11-merkl",
+  "platform": "Code4rena",
+  "date": "2026-10-20",
+  "official_total": 3,
+  "found_any": 2,
+  "found_reported": 0,
+  "reported": 3,
+  "confirmed": 2,
+  "section": "## 2026-10-20: Code4rena 2025-11 Merkl",
+  "report": "2025-11-merkl-report.md",
+  "summary": "A miss in the reported tiers: 2 of 3 official Mediums found but graded low; the only one not pre-listed by V12 was under-graded, and both PoC-confirmed mediums were judged invalid. Led to new severity-calibration rules."
+ },
+ {
   "slug": "2025-11-megapot",
   "title": "Megapot: jackpot, LP pool, Pyth entropy and cross-chain bridge",
   "contest": "2025-11-megapot",

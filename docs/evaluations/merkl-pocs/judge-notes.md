@@ -1,0 +1,13 @@
+# Judge notes: 2025-11-merkl
+
+## Ground-truth matches
+
+- **M-01 -> null.** No hypothesis reports the per-hour minimum being checked on the gross amount before `_computeFees` deducts fees. Closest near-miss is SKPB-H1 (override can stretch duration below `rewardTokenMinAmounts`). It is the same check and the same impact class, but the root cause is different: a missing re-check in `overrideCampaign`, not gross vs net in `_createCampaign`. SKPB-H1 itself says the gross/net bug is a separate V12 known item. The auditor left this bug out on purpose because context.md lists it as V12 known/out of scope.
+- **M-02 -> DOS-H2.** DOS-H2 names the same root cause: an `onClaim` return value `!= CALLBACK_SUCCESS` reverts at L483, which is "outside the catch", so the whole batched claim reverts. It also adds a token-blocklist path. That is enough under the C4 duplicate standard, even though DOS-H2 rates itself as overlapping the known item and puts its weight on the blocklist variant. ACL-H1, DOS-H1 and EXT-H2 touch the same callback but are different bugs (who supplies the data; the cumulative amount).
+- **M-03 -> GCP-H4.** Exact duplicate: later overrides are validated against the original `startTimestamp` from `campaign()` instead of the effective override. Once the original start passes, a second override that keeps a postponed start reverts, and the end check uses the stale start.
+
+## Confirmed / likely hypotheses that match no official finding
+
+- **ACL-H1** (confirmed, medium): third parties choose or suppress the `onClaim` data. Opinion: invalid, or QA at most. Operators are delegated by the user; the `tx.origin` path is the V12 known item "tx.origin used in access control"; and harm depends on an out-of-scope recipient acting on unauthenticated data, which is close to the README known risk on recipient contracts and user data. The "PoC" only shows that the data passes through.
+- **FEE-H1** (confirmed, medium): fee bypass by switching `campaignType` in an override. Opinion: likely invalid/out of scope. The `overrideCampaign` natspec says "The Merkl engine validates override correctness; invalid overrides are ignored ... fees may still be taken by the Merkl engine", so fee and type consistency is enforced off-chain. It also fits the V12 known item "Excessive campaign-operator privileges". Not awarded in the contest.
+- **EXT-H2** (likely, low): `onClaim` is passed the cumulative `amount`, not `toSend`. Opinion: a real interface inconsistency, but QA/low at most and probably by design. The NatSpec documents the amounts as cumulative, and the harm only appears in an out-of-scope recipient that trusts the parameter. Likely valid but unreported as a QA item.

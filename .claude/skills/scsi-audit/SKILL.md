@@ -248,8 +248,16 @@ For each batch launch a skeptic with:
 > provider/calculator swap, a pause or emergency switch used as intended) that
 > strands user funds or bricks an in-flight round/drawing/position is also
 > Medium: the README trusting the admin covers malice, not the protocol's own
-> missing safeguards. Grade on reachability, attacker control, likelihood
-> and impact, and state each.
+> missing safeguards. A core feature that stops working for its own legitimate
+> users (they can no longer override, claim, withdraw, settle) is Medium even if
+> nobody profits and only that user is affected. When part of a hypothesis is
+> already a known issue, grade the remaining distinct part on its own; do not
+> downgrade the whole thing for the overlap. Conversely, behaviour the code or
+> docs explicitly delegate to a trusted off-chain component ("the engine
+> validates overrides", "the keeper checks X") is by design unless the docs show
+> that component does not cover the case; and an impact a pre-contest scan or
+> known-issue list already describes is known even if the wording differs.
+> Grade on reachability, attacker control, likelihood and impact, and state each.
 > If a hypothesis you reject (or grade down) contains a SECONDARY claim with a
 > different root cause that you could not refute, add it to
 > `{AUDIT}/hypotheses/skeptic-{N}.json` as a new hypothesis (id "SKP{N}-H1", ...,
