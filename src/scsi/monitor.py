@@ -13,7 +13,9 @@ want to be told about between audits:
 - the native balance (a sharp drop is the usual sign of a drain),
 - admin events since the last check (Upgraded, AdminChanged, OwnershipTransferred,
   RoleGranted/RoleRevoked, Paused/Unpaused), so a change that was reverted
-  before the next check is still reported.
+  before the next check is still reported,
+- large ERC-20 outflows (one token leaving at >= 25% of what the contract held),
+- for Chainlink-style feeds, price moves over 10% and staleness over 24 hours.
 
 The first check records a baseline; later checks compare with it and append
 an alert to `data/monitor/alerts.jsonl` for every change. RPC endpoints come
@@ -62,6 +64,11 @@ EVENTS = {
     "0x5db9ee0a495bf2e6ff9c91a7834c1ba4fdd244a5e8aa4e537bd38aeae4b073aa": ("Unpaused", "medium"),
 }
 MAX_LOG_BLOCKS = 5000  # many public nodes cap eth_getLogs ranges
+TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+LARGE_OUTFLOW = 0.25  # alert when one token leaves the contract at >= 25% of what it held
+LATEST_ROUND_DATA = "0xfeaf968c"
+ORACLE_DEVIATION = 0.10  # alert when a price feed moves more than 10% between checks
+ORACLE_STALE_SECONDS = 24 * 3600
 
 
 @dataclass
@@ -149,7 +156,21 @@ def snapshot(watch: Watch, call=_rpc) -> Snapshot:
             continue  # the contract has no such function
         if isinstance(result, str) and len(result) == 66:
             snap.values[name] = _address_word(result) if name == "owner" else str(int(result, 16) != 0).lower()
+    try:  # Chainlink-style feeds: (roundId, answer, startedAt, updatedAt, answeredInRound)
+        result = call(url, "eth_call", [{"to": watch.address, "data": LATEST_ROUND_DATA}, "latest"])
+    except Exception:
+        result = None
+    if isinstance(result, str) and len(result) == 2 + 64 * 5:
+        words = [result[2 + 64 * i: 2 + 64 * (i + 1)] for i in range(5)]
+        answer = int(words[1], 16)
+        snap.values["oracle_answer"] = str(answer - (1 << 256) if answer >= 1 << 255 else answer)
+        snap.values["oracle_updated_at"] = str(int(words[3], 16))
     return snap
+
+
+def _stale(snap: Snapshot) -> bool:
+    updated = snap.values.get("oracle_updated_at")
+    return bool(updated) and datetime.fromisoformat(snap.at).timestamp() - int(updated) > ORACLE_STALE_SECONDS
 
 
 def compare(watch: Watch, before: Snapshot | None, after: Snapshot) -> list[Alert]:
@@ -171,6 +192,15 @@ def compare(watch: Watch, before: Snapshot | None, after: Snapshot) -> list[Aler
         old, new = before.values.get(name), after.values.get(name)
         if old != new and (old is not None or new is not None):
             alerts.append(alert(name, severity, old, new, f"{what}: {old} -> {new}"))
+    old_answer, new_answer = before.values.get("oracle_answer"), after.values.get("oracle_answer")
+    if old_answer and new_answer and int(old_answer) != 0:
+        move = abs(int(new_answer) - int(old_answer)) / abs(int(old_answer))
+        if move > ORACLE_DEVIATION:
+            alerts.append(alert("oracle", "high", old_answer, new_answer,
+                                f"price feed moved {move:.0%} since the last check ({old_answer} -> {new_answer})"))
+    if _stale(after) and not _stale(before):  # alert once, when the feed goes stale
+        alerts.append(alert("oracle", "medium", before.values.get("oracle_updated_at"),
+                            after.values.get("oracle_updated_at"), "price feed has not updated for more than 24 hours"))
     if before.balance_wei and after.balance_wei is not None:
         drop = (before.balance_wei - after.balance_wei) / before.balance_wei
         if drop > BALANCE_DROP_ALERT:
@@ -191,13 +221,41 @@ def events(watch: Watch, before: Snapshot | None, after: Snapshot, call=_rpc) ->
     except Exception as exc:
         return [Alert(after.at, watch.key, watch.label, "error", "info", None, None,
                       f"event scan {start}-{after.block} failed: {type(exc).__name__}")]
-    alerts = []
+    alerts = outflows(watch, start, after, url, call)
     for log in logs:
         name, severity = EVENTS.get((log.get("topics") or [""])[0], ("?", "info"))
         args = [_address_word(t) or t for t in (log.get("topics") or [])[1:]]
         block = int(log.get("blockNumber", "0x0"), 16)
         alerts.append(Alert(after.at, watch.key, watch.label, "event", severity, None, ", ".join(map(str, args)),
                             f"{name}({', '.join(map(str, args))}) in block {block}, tx {log.get('transactionHash')}"))
+    return alerts
+
+
+def outflows(watch: Watch, start: int, after: Snapshot, url: str, call=_rpc) -> list[Alert]:
+    """Large ERC-20 outflows from the watched contract since the last check: per token, the
+    amount sent out against what the contract held before (current balance + amount sent)."""
+    sender = "0x" + "0" * 24 + watch.address[2:].lower()
+    try:
+        logs = call(url, "eth_getLogs", [{"fromBlock": hex(start), "toBlock": hex(after.block),
+                                          "topics": [TRANSFER_TOPIC, sender]}]) or []
+    except Exception:
+        return []  # many nodes refuse address-less log queries; state checks still run
+    sent: dict[str, int] = {}
+    for log in logs:
+        if len(log.get("topics") or []) == 3 and len(log.get("data") or "") == 66:  # ERC-20, not ERC-721
+            sent[log["address"].lower()] = sent.get(log["address"].lower(), 0) + int(log["data"], 16)
+    alerts = []
+    for token, amount in sent.items():
+        try:
+            balance = int(call(url, "eth_call", [{"to": token, "data": "0x70a08231" + sender[2:]}, "latest"]) or "0x0", 16)
+        except Exception:
+            continue
+        share = amount / (balance + amount) if balance + amount else 0
+        if share >= LARGE_OUTFLOW:
+            alerts.append(Alert(after.at, watch.key, watch.label, "outflow", "critical" if share >= 0.5 else "high",
+                                str(balance + amount), str(balance),
+                                f"{share:.0%} of its {token} balance left the contract since the last check "
+                                f"({amount} units)"))
     return alerts
 
 

@@ -120,7 +120,7 @@ scsi monitor alerts
 Checks the runtime code, EIP-1967 / ZeppelinOS proxy slots, `owner()`, `paused()` and
 the native balance over JSON-RPC (SCSI_RPC_<CHAIN> or a public node) and alerts on any
 change, plus admin events emitted since the last check (upgrades, ownership and role
-changes, pauses). Set SCSI_MONITOR_WEBHOOK to post alerts to Slack, Discord or any JSON webhook.
+changes, pauses), large ERC-20 outflows, and price-feed jumps or staleness. Set SCSI_MONITOR_WEBHOOK to post alerts to Slack, Discord or any JSON webhook.
 The same watchlist is on the Monitor page of the web app.
 
 ## Evaluation

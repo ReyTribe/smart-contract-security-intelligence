@@ -10,6 +10,8 @@ def fake_chain(state):
         if method == "eth_blockNumber":
             return hex(state.get("block", 100))
         if method == "eth_getLogs":
+            if params[0]["topics"][0] == monitor.TRANSFER_TOPIC:
+                return state.get("transfers", [])
             state["log_query"] = params[0]
             return state.get("logs", [])
         if method == "eth_getCode":
@@ -21,6 +23,11 @@ def fake_chain(state):
         if method == "eth_call":
             if params[0]["data"] == monitor.CALLS["owner"]:
                 return OWNER
+            if params[0]["data"].startswith("0x70a08231"):
+                return hex(state.get("token_balance", 0))
+            if params[0]["data"] == monitor.LATEST_ROUND_DATA and "answer" in state:
+                words = [1, state["answer"], 0, state["updated_at"], 1]
+                return "0x" + "".join(f"{w:064x}" for w in words)
             raise RuntimeError("execution reverted")  # no paused()
     return call
 
@@ -91,3 +98,24 @@ def test_admin_events_between_checks_are_reported(tmp_path):
     assert chain["log_query"]["fromBlock"] == hex(101) and chain["log_query"]["toBlock"] == hex(120)
     assert [(a.kind, a.severity) for a in alerts] == [("event", "high")]
     assert alerts[0].message.startswith("RoleGranted(") and "0x" + "e" * 40 in alerts[0].message
+
+
+def test_large_outflows_and_oracle_moves(tmp_path, monkeypatch):
+    mon = monitor.Monitor(tmp_path)
+    mon.add("mainnet", "0x" + "6" * 40, "Feed and treasury")
+    now = int(__import__("time").time())
+    chain = {"code": "0x60", "balance": 1, "impl": "0x0", "block": 10, "answer": 2000_00000000, "updated_at": now}
+    mon.check(fake_chain(chain))
+    token = "0x" + "7" * 40
+    chain.update(block=20, answer=1500_00000000, token_balance=40, transfers=[
+        {"address": token, "topics": [monitor.TRANSFER_TOPIC, "0x" + "0" * 24 + "6" * 40, "0x" + "0" * 64],
+         "data": "0x" + f"{60:064x}"}])
+    alerts = mon.check(fake_chain(chain))
+    kinds = {(a.kind, a.severity) for a in alerts}
+    assert ("outflow", "critical") in kinds and ("oracle", "high") in kinds
+    assert any("60% of its" in a.message for a in alerts)
+
+    chain.update(block=30, transfers=[], updated_at=now - 2 * 86400)
+    assert [(a.kind, a.severity) for a in mon.check(fake_chain(chain))] == [("oracle", "medium")]
+    chain.update(block=40)
+    assert mon.check(fake_chain(chain)) == []  # stale alert fires once
