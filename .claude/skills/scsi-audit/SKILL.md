@@ -83,6 +83,22 @@ Then make the fuzz/PoC workspace once:
 detector hits grouped by the family that should check them. They are evidence
 for the hunters, never findings by themselves.
 
+Non-EVM codebases (recon reports `ecosystem` other than `evm`: Solana/Anchor,
+CosmWasm, Cosmos SDK, Sui/Aptos Move, Cairo, plain Rust or Go): the map comes from
+framework conventions, not a compiler AST, so mappers must read every function
+in the listed files and add any entry point recon missed (Anchor instructions,
+CosmWasm `execute` message variants, Cosmos `msgServer` methods and block hooks,
+Move `entry` functions, Cairo external impls). Skip `audit analyze`. Build the
+workspace with the ecosystem's tool instead of forge, and use its test runner
+(`test_command` in the audit map) for invariant tests (proptest / `cargo fuzz`,
+Go native fuzzing, Move unit tests) and for PoCs: `pocs/{ID}.json` records the
+command that ran. Tell hunters the ecosystem: account/signer validation, PDA and
+owner checks (Solana), message-variant authorization (CosmWasm), non-determinism,
+unbounded loops in block hooks and panics that halt the chain (Cosmos), object
+ownership and capabilities (Move), and felt arithmetic and storage-address
+collisions (Cairo) are the usual first questions; the `node-client-offchain` card
+covers chain-level Go/Rust code.
+
 ## Phase 2: system map (parallel mappers)
 
 Split the in-scope source files (skip interfaces, mocks, tests, `lib/`) into

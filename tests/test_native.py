@@ -1,0 +1,65 @@
+from scsi.audit.recon import recon
+
+
+def _project(tmp_path, files):
+    for name, text in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return tmp_path
+
+
+def _entries(audit_map):
+    return {c.path: sorted(f.name for f in c.entry_points) for c in audit_map.contracts}
+
+
+ANCHOR = """use anchor_lang::prelude::*;
+
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn deposit(ctx: Context<Deposit>, amount: u64) -> Result<()> {
+        helper(amount)
+    }
+    pub fn withdraw<'info>(ctx: Context<'_, '_, '_, 'info, Withdraw<'info>>, amount: u64) -> Result<()> { Ok(()) }
+}
+
+fn helper(amount: u64) -> Result<()> { Ok(()) }
+"""
+
+
+def test_anchor_program_instructions_are_entry_points(tmp_path):
+    project = _project(tmp_path, {"Anchor.toml": "[programs.localnet]\n", "programs/vault/src/lib.rs": ANCHOR,
+                                  "programs/vault/tests/t.rs": "pub fn not_scanned() {}"})
+    m = recon(project, compile_project=False)
+    assert m.ecosystem == "solana-anchor" and m.test_command == "anchor test" and not m.compiled
+    assert _entries(m) == {"programs/vault/src/lib.rs": ["deposit", "withdraw"]}
+    assert any(p.family == "access-control" and "relevant to solana-anchor code" in p.reasons for p in m.plan)
+
+
+def test_cosmwasm_cosmos_move_and_cairo_entry_points(tmp_path):
+    cases = {
+        "cosmwasm": ({"Cargo.toml": '[dependencies]\ncosmwasm-std = "2"\n', "src/contract.rs":
+                      "#[cfg_attr(not(feature = \"library\"), entry_point)]\npub fn execute(deps: DepsMut) {}\n"
+                      "#[entry_point]\npub fn query(deps: Deps) {}\npub fn util() {}\n"},
+                     {"src/contract.rs": ["execute", "query"]}),
+        "cosmos-sdk": ({"go.mod": "require github.com/cosmos/cosmos-sdk v0.50.0\n", "x/bank/keeper/msg_server.go":
+                        "package keeper\nfunc (k msgServer) Send(ctx context.Context) error { return nil }\n"
+                        "func (k Keeper) internalThing() {}\nfunc EndBlocker(ctx sdk.Context) {}\n",
+                        "x/bank/keeper/msg_server_test.go": "func TestX() {}"},
+                       {"x/bank/keeper/msg_server.go": ["EndBlocker", "Send"]}),
+        "sui-move": ({"Move.toml": "[dependencies]\nSui = { git = \"x\" }\n", "sources/pool.move":
+                      "module p::pool {\n    public entry fun swap(x: u64) {}\n    public fun price(): u64 { 1 }\n"
+                      "    fun inner() {}\n}\n"},
+                     {"sources/pool.move": ["swap"]}),
+        "cairo": ({"Scarb.toml": "[package]\n", "src/token.cairo":
+                   "#[abi(embed_v0)]\nimpl TokenImpl of IToken<ContractState> {\n    fn transfer(ref self: ContractState) {}\n"
+                   "    fn approve(ref self: ContractState) {}\n}\n#[external(v0)]\nfn mint(ref self: ContractState) {}\n"
+                   "fn internal_helper() {}\n"},
+                  {"src/token.cairo": ["approve", "mint", "transfer"]}),
+    }
+    for ecosystem, (files, expected) in cases.items():
+        project = _project(tmp_path / ecosystem, files)
+        m = recon(project, compile_project=False)
+        assert m.ecosystem == ecosystem, ecosystem
+        assert _entries(m) == expected, ecosystem

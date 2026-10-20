@@ -47,6 +47,7 @@ export const STAGE_TITLE: Record<string, string> = {
 export const VERIFICATION_LABEL: Record<string, string> = {
   "foundry-poc": "Foundry PoC",
   "invariant-fuzz": "Invariant fuzzing",
+  "native-test-poc": "Native test PoC (cargo, go, move, scarb)",
 };
 
 /** Save a fetched file with a proper filename (cross-origin `download` attributes are ignored). */

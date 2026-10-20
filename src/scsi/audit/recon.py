@@ -134,6 +134,8 @@ class AuditMap:
     categories: list[str]
     contracts: list[ContractMap]
     plan: list[FamilyPlan]
+    ecosystem: str = "evm"
+    test_command: str | None = "forge test"
 
 
 def application_sources(project: Path) -> list[Path]:
@@ -227,7 +229,9 @@ def _trigger_hits(family: str, sources: dict[str, str]) -> list[TriggerHit]:
     return hits
 
 
-def plan_families(categories: list[str], sources: dict[str, str]) -> list[FamilyPlan]:
+def plan_families(categories: list[str], sources: dict[str, str], ecosystem: str = "evm") -> list[FamilyPlan]:
+    from scsi.audit.native import FAMILIES as ECOSYSTEM_FAMILIES
+
     families = _families()
     plans = []
     for family, meta in families.items():
@@ -241,6 +245,9 @@ def plan_families(categories: list[str], sources: dict[str, str]) -> list[Family
             if family in BY_CATEGORY.get(category, []):
                 score += 2.0 / (rank + 1)
                 reasons.append(f"protocol looks like {category}")
+        if family in ECOSYSTEM_FAMILIES.get(ecosystem, []):
+            score += 1.5
+            reasons.append(f"relevant to {ecosystem} code")
         structural = STRUCTURAL.get(family)
         if structural:
             count = sum(len(re.findall(structural, text)) for text in sources.values())
@@ -261,6 +268,8 @@ def plan_families(categories: list[str], sources: dict[str, str]) -> list[Family
 def recon(project_path: str | Path, compile_project: bool = True) -> AuditMap:
     project = Path(project_path).resolve()
     files = application_sources(project)
+    if not files:
+        return recon_native(project)
     sources = {str(path.relative_to(project)): path.read_text(encoding="utf-8", errors="replace") for path in files}
 
     readme = next((p for p in (project / "README.md", project / "readme.md") if p.exists()), None)
@@ -291,6 +300,24 @@ def recon(project_path: str | Path, compile_project: bool = True) -> AuditMap:
     )
 
 
+def recon_native(project: Path) -> AuditMap:
+    """Non-EVM codebases: framework-convention map, no compilation (see audit/native.py)."""
+    from scsi.audit import native
+
+    ecosystem, test_command = native.detect(project)
+    files = native.sources(project, ecosystem)
+    sources = {str(path.relative_to(project)): path.read_text(encoding="utf-8", errors="replace") for path in files}
+    readme = next((p for p in (project / "README.md", project / "readme.md") if p.exists()), None)
+    categories = infer_categories((readme.read_text(errors="replace")[:20000] if readme else "") + "\n"
+                                  + "\n".join(sources.values()))
+    return AuditMap(
+        project=str(project), compiled=False,
+        build_error=None if files else f"no Solidity, Vyper or known non-EVM sources found (ecosystem: {ecosystem})",
+        sources=list(sources), lines_of_code=sum(_code_lines(text) for text in sources.values()),
+        categories=categories, contracts=native.map_sources(project, ecosystem, files),
+        plan=plan_families(categories, sources, ecosystem), ecosystem=ecosystem, test_command=test_command)
+
+
 def to_json(audit_map: AuditMap) -> str:
     data = asdict(audit_map)
     for contract, original in zip(data["contracts"], audit_map.contracts):
@@ -303,7 +330,10 @@ def to_markdown(audit_map: AuditMap) -> str:
         f"# Audit map: {Path(audit_map.project).name}",
         "",
         f"- sources: {len(audit_map.sources)} files, {audit_map.lines_of_code} lines of code",
-        f"- compiled: {'yes' if audit_map.compiled else 'NO: ' + (audit_map.build_error or '')[:300]}",
+        f"- ecosystem: {audit_map.ecosystem}; tests and PoCs run with `{audit_map.test_command}`",
+        f"- compiled: {'yes' if audit_map.compiled else 'NO: ' + (audit_map.build_error or '')[:300]}"
+        if audit_map.ecosystem == "evm" else
+        "- map: from framework conventions (no compiler AST); mappers must still read every function",
         f"- protocol categories (keyword guess): {', '.join(audit_map.categories) or 'unknown'}",
         "",
         "## Specialists to run",

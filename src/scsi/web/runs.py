@@ -64,6 +64,8 @@ def _verification(ecosystem: str, build_ok: bool | None) -> list[str]:
     """Verification methods that can actually run for this target."""
     if ecosystem.startswith("EVM") and build_ok:
         return ["foundry-poc", "invariant-fuzz"]
+    if ecosystem in {"Rust", "Go", "Move", "Cairo / Starknet"}:
+        return ["native-test-poc"]
     return []
 
 

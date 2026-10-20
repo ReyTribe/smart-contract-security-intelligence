@@ -306,6 +306,15 @@ def write_foundry_config(root: Path) -> None:
 
 def prepare(target: Target, install: bool = True) -> Target:
     root = Path(target.root)
+    if not any(p for p in root.rglob("*.sol") if "node_modules" not in p.parts) and not any(root.rglob("*.vy")):
+        from scsi.audit.native import detect
+
+        ecosystem, test_command = detect(root)
+        target.framework = ecosystem
+        target.notes.append(f"non-EVM project ({ecosystem}): not built with forge; the audit builds and tests "
+                            f"it with `{test_command}`" if test_command else "no smart-contract sources recognised")
+        target.save()
+        return target
     target.framework = detect_framework(root)
     if target.framework != "foundry":
         write_foundry_config(root)
