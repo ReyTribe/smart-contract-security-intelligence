@@ -10,7 +10,10 @@ want to be told about between audits:
 - EIP-1967 implementation, admin and beacon slots, and the older ZeppelinOS
   slots (proxy upgrades),
 - `owner()` and `paused()` when the contract has them,
-- the native balance (a sharp drop is the usual sign of a drain).
+- the native balance (a sharp drop is the usual sign of a drain),
+- admin events since the last check (Upgraded, AdminChanged, OwnershipTransferred,
+  RoleGranted/RoleRevoked, Paused/Unpaused), so a change that was reverted
+  before the next check is still reported.
 
 The first check records a baseline; later checks compare with it and append
 an alert to `data/monitor/alerts.jsonl` for every change. RPC endpoints come
@@ -47,6 +50,18 @@ LEGACY_SLOTS = {
 }
 CALLS = {"owner": "0x8da5cb5b", "paused": "0x5c975abb"}
 BALANCE_DROP_ALERT = 0.2  # alert when the native balance falls by more than 20% between checks
+# Admin events worth an alert whenever they happen, even if state is back by the next check.
+EVENTS = {
+    "0xbc7cd75a20ee27fd9adebab32041f755214dbc6bffa90cc0225b39da2e5c2d3b": ("Upgraded", "high"),
+    "0x7e644d79422f17c01e4894b5f4f588d331ebfa28653d42ae832dc59e38c9798f": ("AdminChanged", "high"),
+    "0x1cf3b03a6cf19fa2baba4df148e9dcabedea7f8a5c07840e207e5c089be95d3e": ("BeaconUpgraded", "high"),
+    "0x8be0079c531659141344cd1fd0a4f28419497f9722a3daafe3b4186f6b6457e0": ("OwnershipTransferred", "high"),
+    "0x2f8788117e7eff1d82e926ec794901d17c78024a50270940304540a733656f0d": ("RoleGranted", "high"),
+    "0xf6391f5c32d9c69d2a47ea670b442974b53935d1edc7fd64eb21e047a839171b": ("RoleRevoked", "medium"),
+    "0x62e78cea01bee320cd4e420270b5ea74000d11b0c9f74754ebdbfc544b05a258": ("Paused", "medium"),
+    "0x5db9ee0a495bf2e6ff9c91a7834c1ba4fdd244a5e8aa4e537bd38aeae4b073aa": ("Unpaused", "medium"),
+}
+MAX_LOG_BLOCKS = 5000  # many public nodes cap eth_getLogs ranges
 
 
 @dataclass
@@ -80,6 +95,7 @@ class Snapshot:
     values: dict = field(default_factory=dict)
     balance_wei: int | None = None
     errors: list[str] = field(default_factory=list)
+    block: int | None = None
 
 
 def _now() -> str:
@@ -114,6 +130,7 @@ def snapshot(watch: Watch, call=_rpc) -> Snapshot:
         snap.errors.append(f"no RPC for chain {watch.chain}: set SCSI_RPC_{watch.chain.upper()}")
         return snap
     try:
+        snap.block = int(call(url, "eth_blockNumber", []) or "0x0", 16)
         code = call(url, "eth_getCode", [watch.address, "latest"]) or "0x"
         snap.code_hash = hashlib.sha256(code.encode()).hexdigest() if code != "0x" else "no-code"
         snap.balance_wei = int(call(url, "eth_getBalance", [watch.address, "latest"]) or "0x0", 16)
@@ -159,6 +176,28 @@ def compare(watch: Watch, before: Snapshot | None, after: Snapshot) -> list[Aler
         if drop > BALANCE_DROP_ALERT:
             alerts.append(alert("balance", "critical" if drop > 0.5 else "high", str(before.balance_wei),
                                 str(after.balance_wei), f"native balance fell {drop:.0%} since the last check"))
+    return alerts
+
+
+def events(watch: Watch, before: Snapshot | None, after: Snapshot, call=_rpc) -> list[Alert]:
+    """Alerts for admin events emitted since the previous check (at most MAX_LOG_BLOCKS back)."""
+    if not before or before.block is None or after.block is None or after.block <= before.block:
+        return []
+    url = rpc_url(watch.chain)
+    start = max(before.block + 1, after.block - MAX_LOG_BLOCKS + 1)
+    try:
+        logs = call(url, "eth_getLogs", [{"address": watch.address, "fromBlock": hex(start),
+                                          "toBlock": hex(after.block), "topics": [list(EVENTS)]}]) or []
+    except Exception as exc:
+        return [Alert(after.at, watch.key, watch.label, "error", "info", None, None,
+                      f"event scan {start}-{after.block} failed: {type(exc).__name__}")]
+    alerts = []
+    for log in logs:
+        name, severity = EVENTS.get((log.get("topics") or [""])[0], ("?", "info"))
+        args = [_address_word(t) or t for t in (log.get("topics") or [])[1:]]
+        block = int(log.get("blockNumber", "0x0"), 16)
+        alerts.append(Alert(after.at, watch.key, watch.label, "event", severity, None, ", ".join(map(str, args)),
+                            f"{name}({', '.join(map(str, args))}) in block {block}, tx {log.get('transactionHash')}"))
     return alerts
 
 
@@ -214,6 +253,8 @@ class Monitor:
         for watch in self.watchlist():
             after = snapshot(watch, call)
             alerts += compare(watch, state.get(watch.key), after)
+            if not after.errors:
+                alerts += events(watch, state.get(watch.key), after, call)
             if not after.errors:  # keep the last good baseline when a check fails
                 state[watch.key] = after
         self._write("state.json", {key: asdict(snap) for key, snap in state.items()})

@@ -7,6 +7,11 @@ OWNER = "0x" + "0" * 24 + "c" * 40
 
 def fake_chain(state):
     def call(url, method, params):
+        if method == "eth_blockNumber":
+            return hex(state.get("block", 100))
+        if method == "eth_getLogs":
+            state["log_query"] = params[0]
+            return state.get("logs", [])
         if method == "eth_getCode":
             return state["code"]
         if method == "eth_getBalance":
@@ -71,3 +76,18 @@ def test_webhook_gets_non_info_alerts_only_when_configured(monkeypatch):
         raise OSError("down")
 
     assert monitor.notify([alert], post=broken) is False
+
+
+def test_admin_events_between_checks_are_reported(tmp_path):
+    mon = monitor.Monitor(tmp_path)
+    mon.add("mainnet", "0x" + "5" * 40, "Token")
+    chain = {"code": "0x60", "balance": 1, "impl": "0x0", "block": 100}
+    mon.check(fake_chain(chain))
+    granted = "0x2f8788117e7eff1d82e926ec794901d17c78024a50270940304540a733656f0d"
+    chain.update(block=120, logs=[{"topics": [granted, "0x" + "0" * 64, "0x" + "0" * 24 + "e" * 40,
+                                              "0x" + "0" * 24 + "f" * 40],
+                                   "blockNumber": hex(110), "transactionHash": "0xabc"}])
+    alerts = mon.check(fake_chain(chain))
+    assert chain["log_query"]["fromBlock"] == hex(101) and chain["log_query"]["toBlock"] == hex(120)
+    assert [(a.kind, a.severity) for a in alerts] == [("event", "high")]
+    assert alerts[0].message.startswith("RoleGranted(") and "0x" + "e" * 40 in alerts[0].message
