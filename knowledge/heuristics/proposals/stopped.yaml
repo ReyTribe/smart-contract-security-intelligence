@@ -1,0 +1,57 @@
+reason: 'Batch 11: the distiller''s output was stopped by a safety check; per policy these incidents are not retried in another
+  form. Listed here so kb refresh never queues them again.'
+uids:
+- defihacklabs:20231217:Bob
+- defihacklabs:20231216:NFTTrader
+- defihacklabs:20231216:KEST
+- defihacklabs:20231216:GoodDollar
+- defihacklabs:20231214:PHIL
+- defihacklabs:20231213:HYPR
+- defihacklabs:20231211:GoodCompound
+- defihacklabs:20231209:BCT
+- defihacklabs:20231207:HNet
+- defihacklabs:20231206:TIME
+- defihacklabs:20231206:ElephantStatus
+- defihacklabs:20231205:MAMO
+- defihacklabs:20231205:BEARNDAO
+- defihacklabs:20231202:bZxProtocol
+- defihacklabs:20231201:UnverifiedContr_0x431abb
+- defihacklabs:20231130:EEE
+- defihacklabs:20231130:CAROLProtocol
+- defihacklabs:20231129:Burntbubba
+- defihacklabs:20231129:AIS
+- defihacklabs:20231128:FiberRouter
+- defihacklabs:20231125:TheNFTV2
+- defihacklabs:20231125:MetaLend
+- defihacklabs:20231122:KyberSwap
+- defihacklabs:20231117:Token8633_9419
+- defihacklabs:20231117:ShibaToken
+- defihacklabs:20231116:WECO
+- defihacklabs:20231115:XAI
+- defihacklabs:20231115:LinkDAO
+- defihacklabs:20231115:EHX
+- defihacklabs:20231114:OKC Project
+- defihacklabs:20231112:MEVBot_0xa247
+- defihacklabs:20231112:MEVBot_0x8c2d
+- defihacklabs:20231111:MahaLend
+- defihacklabs:20231110:grok
+- defihacklabs:20231110:Raft_fi
+- defihacklabs:20231107:RBalancer
+- defihacklabs:20231107:MEVbot
+- defihacklabs:20231106:TrustPad
+- defihacklabs:20231106:TheStandard_io
+- defihacklabs:20231106:KR
+- defihacklabs:20231102:BRAND
+- defihacklabs:20231102:3913Token
+- defihacklabs:20231101:SwampFinance
+- defihacklabs:20231101:OnyxProtocol
+- defihacklabs:20231031:UniBotRouter
+- defihacklabs:20231030:LaEeb
+- defihacklabs:20231028:AstridProtocol
+- defihacklabs:20231024:MaestroRouter2
+- defihacklabs:20231022:OpenLeverage
+- defihacklabs:20231019:kTAF
+- defihacklabs:20231018:MicDao
+- defihacklabs:20231018:Hopelend
+- defihacklabs:20231013:WiseLending
+- defihacklabs:20231013:BelugaDex
