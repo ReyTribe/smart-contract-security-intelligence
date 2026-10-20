@@ -31,7 +31,7 @@ def test_halmos_and_echidna_results_are_normalised(tmp_path, monkeypatch):
     monkeypatch.setattr(verify, "_tool", lambda name: f"/bin/{name}")
     calls = []
 
-    def run(command, cwd=None, **kwargs):
+    def run(command, cwd=None, env=None, **kwargs):
         calls.append(command)
         if command[0].endswith("halmos"):
             open(command[command.index("--json-output") + 1], "w").write(json.dumps(HALMOS))
@@ -66,3 +66,40 @@ def test_missing_tools_and_tests_are_skipped(tmp_path, monkeypatch):
     monkeypatch.setattr(verify, "_tool", lambda name: f"/bin/{name}")
     _, notes = verify.analyze(tmp_path)
     assert notes == ["halmos: no tests in test/scsi/symbolic", "echidna: no property contracts in test/scsi/echidna"]
+
+
+import pytest
+
+COUNTER = """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Counter {
+    uint256 public total;
+    function add(uint256 x) external { if (x < 1000) total += x; }
+    function drain() external { if (total > 5000) total = 0; }
+}
+"""
+PROPS = """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+import {Counter} from "../../../src/Counter.sol";
+contract CounterProps {
+    Counter c = new Counter();
+    uint256 added;
+    function add(uint256 x) external { x = x % 2000; uint256 before = c.total(); c.add(x); added += c.total() - before; }
+    function drain() external { c.drain(); }
+    function echidna_inv01_total_matches_added() public view returns (bool) { return c.total() == added; }
+    function echidna_inv02_total_bounded() public view returns (bool) { return c.total() <= type(uint128).max; }
+}
+"""
+
+
+@pytest.mark.forge
+@pytest.mark.skipif(verify._tool("echidna") is None, reason="echidna not installed")
+def test_real_echidna_finds_the_broken_property(tmp_path):
+    ws = tmp_path / "workspace"
+    (ws / "src").mkdir(parents=True)
+    (ws / "test/scsi/echidna").mkdir(parents=True)
+    (ws / "foundry.toml").write_text('[profile.default]\nsrc = "src"\nout = "out"\n')
+    (ws / "src/Counter.sol").write_text(COUNTER)
+    (ws / "test/scsi/echidna/CounterProps.sol").write_text(PROPS)
+    results, _ = verify.analyze(tmp_path, ("echidna",), test_limit=20000)
+    assert {(r.invariant, r.status) for r in results} == {("INV-01", "broken"), ("INV-02", "holds")}

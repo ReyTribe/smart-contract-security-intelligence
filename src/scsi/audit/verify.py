@@ -15,6 +15,7 @@ side. A counterexample is a lead for a PoC, not a finding by itself.
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -47,6 +48,13 @@ class Result:
 def _tool(name: str) -> str | None:
     venv = PROJECT_ROOT / ".venv" / "bin" / name
     return str(venv) if venv.exists() else shutil.which(name)
+
+
+def _env() -> dict:
+    """Echidna shells out to crytic-compile, which lives in the project venv next to Slither."""
+    env = dict(os.environ)
+    env["PATH"] = f"{PROJECT_ROOT / '.venv' / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    return env
 
 
 def _invariant(name: str) -> str | None:
@@ -96,11 +104,13 @@ def run_echidna(workspace: Path, timeout: int, test_limit: int) -> tuple[list[Re
     for path in files:
         for contract in CONTRACT_RE.findall(path.read_text()):
             command = [binary, ".", "--contract", contract, "--format", "text", "--test-limit", str(test_limit),
-                       "--test-mode", "property" if "echidna_" in path.read_text() else "assertion"]
+                       "--test-mode", "property" if "echidna_" in path.read_text() else "assertion",
+                       "--crytic-args", "--foundry-compile-all"]  # crytic-compile skips test/ otherwise
             if config.exists():
                 command += ["--config", str(config)]
             try:
-                out = subprocess.run(command, cwd=workspace, capture_output=True, text=True, timeout=timeout)
+                out = subprocess.run(command, cwd=workspace, capture_output=True, text=True, timeout=timeout,
+                                     env=_env())
             except subprocess.TimeoutExpired:
                 notes.append(f"{contract}: timed out")
                 continue
