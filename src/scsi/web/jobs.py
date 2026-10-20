@@ -40,8 +40,11 @@ class Job:
         return JOBS_ROOT / f"{self.id}.log"
 
     def save(self) -> None:
+        # Write then rename, so a reader polling the job never sees a half-written file.
         JOBS_ROOT.mkdir(parents=True, exist_ok=True)
-        (JOBS_ROOT / f"{self.id}.json").write_text(json.dumps(asdict(self), indent=1))
+        temporary = JOBS_ROOT / f".{self.id}.{threading.get_ident()}.tmp"
+        temporary.write_text(json.dumps(asdict(self), indent=1))
+        temporary.replace(JOBS_ROOT / f"{self.id}.json")
 
     def log(self, line: str) -> None:
         with self.log_path.open("a") as handle:
