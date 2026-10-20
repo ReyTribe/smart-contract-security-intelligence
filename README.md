@@ -73,7 +73,16 @@ prints both). Distiller agents turn batches of incidents into defensive proposal
 propose a new one), `kb heuristics apply-proposals` merges the sharpen entries (the
 incident becomes an example plus an `incidents` note), and a curator turns new
 candidates into variants (`proposals/curation-log.md`). Current state: 31 families,
-569 variants; 302 incidents from 2025-26 distilled.
+572 variants; 727 incidents distilled (302 from 2025-26, 425 older ones with PoC code).
+
+Keeping it current: `scsi kb refresh` syncs every source, downloads new exploit PoC
+code and writes `knowledge/heuristics/proposals/queue.json`, the exploits with PoC
+code that no distiller has read yet (the next batch takes them from the top). Run it
+on a schedule, e.g. weekly with cron (`crontab -e`):
+
+```
+0 3 * * 1  cd /path/to/repo && .venv/bin/scsi kb refresh >> data/refresh.log 2>&1
+```
 
 ## Web app
 
@@ -92,8 +101,13 @@ CLI equivalent: `scsi audit fetch <url|0x…|file.zip> [--chain …]`.
 ## Auditing
 
 In Claude Code: `/scsi-audit <path to project>`. The deterministic steps are also
-CLI commands: `audit recon`, `audit map`, `audit merge`, `audit coverage`, `audit report`,
-`audit groundtruth`, `audit score`.
+CLI commands: `audit recon`, `audit analyze`, `audit map`, `audit merge`, `audit coverage`,
+`audit verify`, `audit report`, `audit usage`, `audit groundtruth`, `audit score`.
+
+Re-auditing a new commit (fix review, new release): keep the previous `.scsi-audit`,
+re-run recon, then `scsi audit diff .scsi-audit --base <old commit>` writes `diff.md`
+(changed functions, entry points to re-check, changes outside functions); the skill's
+"Re-audit mode" scopes mappers and hunters to it and reviews every earlier finding.
 
 ## Evaluation
 

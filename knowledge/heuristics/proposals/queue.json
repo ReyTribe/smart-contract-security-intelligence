@@ -1,0 +1,456 @@
+{
+ "updated_at": "2026-10-20T20:30:44+00:00",
+ "pending": 75,
+ "exploits": [
+  {
+   "uid": "defihacklabs:20251004:Abracadabra",
+   "date": "2025-10-04",
+   "name": "Abracadabra",
+   "loss": "1.8M USD"
+  },
+  {
+   "uid": "defihacklabs:20250620:Gangsterfinance",
+   "date": "2025-06-20",
+   "name": "Gangsterfinance",
+   "loss": "16.5k USD"
+  },
+  {
+   "uid": "defihacklabs:20250518:KRC",
+   "date": "2025-05-18",
+   "name": "KRC",
+   "loss": "7k USD"
+  },
+  {
+   "uid": "defihacklabs:20250305:1inch FusionV1 Settlement",
+   "date": "2025-03-05",
+   "name": "1inch FusionV1 Settlement",
+   "loss": "4.5M"
+  },
+  {
+   "uid": "defihacklabs:20250108:LPMine",
+   "date": "2025-01-08",
+   "name": "LPMine",
+   "loss": "~24k USDT"
+  },
+  {
+   "uid": "defihacklabs:20240911:INUMI_db27",
+   "date": "2024-09-11",
+   "name": "INUMI_db27",
+   "loss": "~4.7k USD"
+  },
+  {
+   "uid": "defihacklabs:20231217:Bob",
+   "date": "2023-12-17",
+   "name": "Bob",
+   "loss": "~3BNB"
+  },
+  {
+   "uid": "defihacklabs:20231216:GoodDollar",
+   "date": "2023-12-16",
+   "name": "GoodDollar",
+   "loss": "~$2M"
+  },
+  {
+   "uid": "defihacklabs:20231216:KEST",
+   "date": "2023-12-16",
+   "name": "KEST",
+   "loss": "~$2.3K"
+  },
+  {
+   "uid": "defihacklabs:20231216:NFTTrader",
+   "date": "2023-12-16",
+   "name": "NFTTrader",
+   "loss": "~$3M"
+  },
+  {
+   "uid": "defihacklabs:20231214:PHIL",
+   "date": "2023-12-14",
+   "name": "PHIL",
+   "loss": "~$2 $BNB"
+  },
+  {
+   "uid": "defihacklabs:20231213:HYPR",
+   "date": "2023-12-13",
+   "name": "HYPR",
+   "loss": "~$200k"
+  },
+  {
+   "uid": "defihacklabs:20231211:GoodCompound",
+   "date": "2023-12-11",
+   "name": "GoodCompound",
+   "loss": "~$13K (~250 COMP Token)"
+  },
+  {
+   "uid": "defihacklabs:20231209:BCT",
+   "date": "2023-12-09",
+   "name": "BCT",
+   "loss": "~10.2BNB"
+  },
+  {
+   "uid": "defihacklabs:20231207:HNet",
+   "date": "2023-12-07",
+   "name": "HNet",
+   "loss": "~2.4 $WBNB"
+  },
+  {
+   "uid": "defihacklabs:20231206:ElephantStatus",
+   "date": "2023-12-06",
+   "name": "ElephantStatus",
+   "loss": "~$165k"
+  },
+  {
+   "uid": "defihacklabs:20231206:TIME",
+   "date": "2023-12-06",
+   "name": "TIME",
+   "loss": "~84.59 ETH"
+  },
+  {
+   "uid": "defihacklabs:20231205:BEARNDAO",
+   "date": "2023-12-05",
+   "name": "BEARNDAO",
+   "loss": "~$769k"
+  },
+  {
+   "uid": "defihacklabs:20231205:MAMO",
+   "date": "2023-12-05",
+   "name": "MAMO",
+   "loss": "~$3.3K"
+  },
+  {
+   "uid": "defihacklabs:20231202:bZxProtocol",
+   "date": "2023-12-02",
+   "name": "bZxProtocol",
+   "loss": "~$208k"
+  },
+  {
+   "uid": "defihacklabs:20231201:UnverifiedContr_0x431abb",
+   "date": "2023-12-01",
+   "name": "UnverifiedContr_0x431abb",
+   "loss": "~$500k"
+  },
+  {
+   "uid": "defihacklabs:20231130:CAROLProtocol",
+   "date": "2023-11-30",
+   "name": "CAROLProtocol",
+   "loss": "~$53k"
+  },
+  {
+   "uid": "defihacklabs:20231130:EEE",
+   "date": "2023-11-30",
+   "name": "EEE",
+   "loss": "~$22.8K"
+  },
+  {
+   "uid": "defihacklabs:20231129:AIS",
+   "date": "2023-11-29",
+   "name": "AIS",
+   "loss": "~$61k"
+  },
+  {
+   "uid": "defihacklabs:20231129:Burntbubba",
+   "date": "2023-11-29",
+   "name": "Burntbubba",
+   "loss": "~$3K"
+  },
+  {
+   "uid": "defihacklabs:20231128:FiberRouter",
+   "date": "2023-11-28",
+   "name": "FiberRouter",
+   "loss": "18 eth"
+  },
+  {
+   "uid": "defihacklabs:20231125:MetaLend",
+   "date": "2023-11-25",
+   "name": "MetaLend",
+   "loss": "~$4K"
+  },
+  {
+   "uid": "defihacklabs:20231125:TheNFTV2",
+   "date": "2023-11-25",
+   "name": "TheNFTV2",
+   "loss": "~$19K"
+  },
+  {
+   "uid": "defihacklabs:20231122:KyberSwap",
+   "date": "2023-11-22",
+   "name": "KyberSwap",
+   "loss": "~$48M"
+  },
+  {
+   "uid": "defihacklabs:20231117:ShibaToken",
+   "date": "2023-11-17",
+   "name": "ShibaToken",
+   "loss": "~$31K"
+  },
+  {
+   "uid": "defihacklabs:20231117:Token8633_9419",
+   "date": "2023-11-17",
+   "name": "Token8633_9419",
+   "loss": "~$52K"
+  },
+  {
+   "uid": "defihacklabs:20231116:WECO",
+   "date": "2023-11-16",
+   "name": "WECO",
+   "loss": "~$18K"
+  },
+  {
+   "uid": "defihacklabs:20231115:EHX",
+   "date": "2023-11-15",
+   "name": "EHX",
+   "loss": "Unclear"
+  },
+  {
+   "uid": "defihacklabs:20231115:LinkDAO",
+   "date": "2023-11-15",
+   "name": "LinkDAO",
+   "loss": "~$30K"
+  },
+  {
+   "uid": "defihacklabs:20231115:XAI",
+   "date": "2023-11-15",
+   "name": "XAI",
+   "loss": "Unclear"
+  },
+  {
+   "uid": "defihacklabs:20231114:OKC Project",
+   "date": "2023-11-14",
+   "name": "OKC Project",
+   "loss": "~$6268"
+  },
+  {
+   "uid": "defihacklabs:20231112:MEVBot_0x8c2d",
+   "date": "2023-11-12",
+   "name": "MEVBot_0x8c2d",
+   "loss": "~$365K"
+  },
+  {
+   "uid": "defihacklabs:20231112:MEVBot_0xa247",
+   "date": "2023-11-12",
+   "name": "MEVBot_0xa247",
+   "loss": "~$150K"
+  },
+  {
+   "uid": "defihacklabs:20231111:MahaLend",
+   "date": "2023-11-11",
+   "name": "MahaLend",
+   "loss": "~$20 K"
+  },
+  {
+   "uid": "defihacklabs:20231110:Raft_fi",
+   "date": "2023-11-10",
+   "name": "Raft_fi",
+   "loss": "~$3.2 M"
+  },
+  {
+   "uid": "defihacklabs:20231110:grok",
+   "date": "2023-11-10",
+   "name": "grok",
+   "loss": "~26 ETH"
+  },
+  {
+   "uid": "defihacklabs:20231107:MEVbot",
+   "date": "2023-11-07",
+   "name": "MEVbot",
+   "loss": "~$2M"
+  },
+  {
+   "uid": "defihacklabs:20231107:RBalancer",
+   "date": "2023-11-07",
+   "name": "RBalancer",
+   "loss": "~17 ETH"
+  },
+  {
+   "uid": "defihacklabs:20231106:KR",
+   "date": "2023-11-06",
+   "name": "KR",
+   "loss": "~$15K"
+  },
+  {
+   "uid": "defihacklabs:20231106:TheStandard_io",
+   "date": "2023-11-06",
+   "name": "TheStandard_io",
+   "loss": "~$290K"
+  },
+  {
+   "uid": "defihacklabs:20231106:TrustPad",
+   "date": "2023-11-06",
+   "name": "TrustPad",
+   "loss": "~$155K"
+  },
+  {
+   "uid": "defihacklabs:20231102:3913Token",
+   "date": "2023-11-02",
+   "name": "3913Token",
+   "loss": "~$31354 USD$"
+  },
+  {
+   "uid": "defihacklabs:20231102:BRAND",
+   "date": "2023-11-02",
+   "name": "BRAND",
+   "loss": "~23 WBNB"
+  },
+  {
+   "uid": "defihacklabs:20231101:OnyxProtocol",
+   "date": "2023-11-01",
+   "name": "OnyxProtocol",
+   "loss": "~$2M"
+  },
+  {
+   "uid": "defihacklabs:20231101:SwampFinance",
+   "date": "2023-11-01",
+   "name": "SwampFinance",
+   "loss": "Unclear"
+  },
+  {
+   "uid": "defihacklabs:20231031:UniBotRouter",
+   "date": "2023-10-31",
+   "name": "UniBotRouter",
+   "loss": "~$83,944 USD$"
+  },
+  {
+   "uid": "defihacklabs:20231030:LaEeb",
+   "date": "2023-10-30",
+   "name": "LaEeb",
+   "loss": "~1.8 WBNB"
+  },
+  {
+   "uid": "defihacklabs:20231028:AstridProtocol",
+   "date": "2023-10-28",
+   "name": "AstridProtocol",
+   "loss": "~$127ETH"
+  },
+  {
+   "uid": "defihacklabs:20231024:MaestroRouter2",
+   "date": "2023-10-24",
+   "name": "MaestroRouter2",
+   "loss": "~$280ETH"
+  },
+  {
+   "uid": "defihacklabs:20231022:OpenLeverage",
+   "date": "2023-10-22",
+   "name": "OpenLeverage",
+   "loss": "~$8K"
+  },
+  {
+   "uid": "defihacklabs:20231019:kTAF",
+   "date": "2023-10-19",
+   "name": "kTAF",
+   "loss": "~$8K"
+  },
+  {
+   "uid": "defihacklabs:20231018:Hopelend",
+   "date": "2023-10-18",
+   "name": "Hopelend",
+   "loss": "~$825K"
+  },
+  {
+   "uid": "defihacklabs:20231018:MicDao",
+   "date": "2023-10-18",
+   "name": "MicDao",
+   "loss": "~$13K"
+  },
+  {
+   "uid": "defihacklabs:20231013:BelugaDex",
+   "date": "2023-10-13",
+   "name": "BelugaDex",
+   "loss": "~$175K"
+  },
+  {
+   "uid": "defihacklabs:20231013:WiseLending",
+   "date": "2023-10-13",
+   "name": "WiseLending",
+   "loss": "~$260K"
+  },
+  {
+   "uid": "defihacklabs:20230704:BaoCommunity",
+   "date": "2023-07-04",
+   "name": "BaoCommunity",
+   "loss": "~$46k"
+  },
+  {
+   "uid": "defihacklabs:20230227:- swapX",
+   "date": "2023-02-27",
+   "name": "- swapX",
+   "loss": "~$1M"
+  },
+  {
+   "uid": "defihacklabs:20221108:MEV_0ad8",
+   "date": "2022-11-08",
+   "name": "MEV_0ad8",
+   "loss": "$282k"
+  },
+  {
+   "uid": "defihacklabs:20221026:N00d Token",
+   "date": "2022-10-26",
+   "name": "N00d Token",
+   "loss": null
+  },
+  {
+   "uid": "defihacklabs:20221011:Rabby Wallet SwapRouter",
+   "date": "2022-10-11",
+   "name": "Rabby Wallet SwapRouter",
+   "loss": "~200,000 US$"
+  },
+  {
+   "uid": "defihacklabs:20221011:Templedao",
+   "date": "2022-10-11",
+   "name": "Templedao",
+   "loss": "$2.3 million"
+  },
+  {
+   "uid": "defihacklabs:20221010:Carrot",
+   "date": "2022-10-10",
+   "name": "Carrot",
+   "loss": "31,318 BUSDT"
+  },
+  {
+   "uid": "defihacklabs:20221009:Xave Finance",
+   "date": "2022-10-09",
+   "name": "Xave Finance",
+   "loss": "100,000,000,000,000 RNBW"
+  },
+  {
+   "uid": "defihacklabs:20221006:RES-Token",
+   "date": "2022-10-06",
+   "name": "RES-Token",
+   "loss": null
+  },
+  {
+   "uid": "defihacklabs:20221002:Transit Swap",
+   "date": "2022-10-02",
+   "name": "Transit Swap",
+   "loss": "over $21 Million"
+  },
+  {
+   "uid": "defihacklabs:20221001:RL Token",
+   "date": "2022-10-01",
+   "name": "RL Token",
+   "loss": null
+  },
+  {
+   "uid": "defihacklabs:20221001:Thunder Brawl",
+   "date": "2022-10-01",
+   "name": "Thunder Brawl",
+   "loss": null
+  },
+  {
+   "uid": "defihacklabs:20220928:BXH",
+   "date": "2022-09-28",
+   "name": "BXH",
+   "loss": "$40,305"
+  },
+  {
+   "uid": "defihacklabs:20220706:FlippazOne NFT",
+   "date": "2022-07-06",
+   "name": "FlippazOne NFT",
+   "loss": null
+  },
+  {
+   "uid": "defihacklabs:20220508:Fortress Loans",
+   "date": "2022-05-08",
+   "name": "Fortress Loans",
+   "loss": "1,048.1 ETH + 400,000 DAI (~$3.00M)"
+  }
+ ]
+}

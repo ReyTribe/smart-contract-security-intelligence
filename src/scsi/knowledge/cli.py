@@ -52,6 +52,9 @@ def add_commands(sub) -> None:
                             help="Also return findings from evaluation hold-out contests")
 
     kb_sub.add_parser("exploits", help="Download runnable PoC code for exploits that lack it")
+    refresh_cmd = kb_sub.add_parser("refresh", help="Scheduled update: sync all sources, download exploit "
+                                                    "code, queue undistilled exploits")
+    refresh_cmd.add_argument("--offline", action="store_true", help="Re-parse the raw cache only; no network")
 
     show_cmd = kb_sub.add_parser("show", help="Print one finding or exploit (with PoC code) by uid")
     show_cmd.add_argument("uid")
@@ -79,6 +82,12 @@ def run(args) -> int:
                 if len(r.failed) > 10:
                     print(f"    ! ... {len(r.failed) - 10} more failures")
             return 1 if any(r.failed for r in results) else 0
+
+        if args.kb_cmd == "refresh":
+            from scsi.knowledge.refresh import refresh
+            for line in refresh(conn, offline=args.offline):
+                print(line)
+            return 0
 
         if args.kb_cmd == "exploits":
             from scsi.knowledge.http import Http
