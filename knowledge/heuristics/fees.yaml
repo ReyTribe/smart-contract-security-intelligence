@@ -844,6 +844,10 @@ variants:
     already includes the buyer
   - >-
     donatePool(amount) followed by buy() lets the donor be the dominant holder when the donation is distributed
+  - >-
+    P3D/Hourglass-style TokenVault with donate(amount) feeding a dividend drip pool, depositTo(user, amount)
+    whose fresh shares join profitPerShare before the deposit fee and pending drip are allocated, and
+    resolve()/harvest() callable in the same transaction
   questions:
   - Can the fee payer hold a share of the recipient set at distribution time, and is it excluded?
   - Can a flash-loaned deposit be added and removed around the fee-distributing call?
@@ -864,6 +868,9 @@ variants:
   - >-
     Is a donation distributed to holders at the moment of the next buy, so that the donor can donate,
     buy as the dominant holder and recapture its own donation plus others' fees?
+  - >-
+    Can a share minted in this transaction receive part of its own deposit fee or a pending donation/drip,
+    and then be resolved and harvested before any time passes?
   invariant: 'A fee payer cannot recover more than their pre-existing pro-rata share of the fee they pay.
 
     '
@@ -873,6 +880,9 @@ variants:
   - >-
     payoutsTo[buyer] is credited with profitPerShare * newShares after the fee is distributed, and drip/donations
     are streamed over time.
+  - >-
+    Dividends are distributed before the new shares are added, and payoutsTo is set so fresh shares start
+    with zero claim on existing pools.
   exploit_scenario: >
     Borrow fees are distributed to LPs when a position closes. A trader flash-loans a large deposit into
     the LP pool, closes their position, receives most of their own borrow fees as an LP, withdraws and
@@ -898,6 +908,7 @@ variants:
   - defihacklabs:20250619:SinstakeZombie
   - defihacklabs:20250619:BankrollStack
   - defihacklabs:20250619:BankrollNetwork
+  - defihacklabs:20250620:Gangsterfinance
   incidents:
   - uid: defihacklabs:20250620:TokenVault
     note: >-
@@ -915,6 +926,10 @@ variants:
     note: >-
       Same Bankroll dividend flaw across forks: the attacker donated, bought as the dominant holder, sold
       and withdrew, extracting other holders' accumulated dividends.
+  - uid: defihacklabs:20250620:Gangsterfinance
+    note: >-
+      A second Gangster Finance vault (sister of TokenVault) let a flash-loaned deposit donate, deposit,
+      resolve and harvest in one transaction, recapturing its own fee plus the drip pool (~$16.5k).
 - id: FEE-16
   name: Fee split components do not sum to the collected fee
   severity: high

@@ -1113,6 +1113,10 @@ variants:
   - >-
     migration creates/initialises the V3 pool at a caller-supplied sqrtPriceX96 and refunds the unused
     remainder to the caller
+  - >-
+    migrateStake(address oldStaking, uint256 amount) calling IOldStaking(oldStaking).migrateWithdraw(msg.sender,
+    amount) on a caller-supplied contract, then _applyStake(msg.sender, amount) with no whitelist and
+    no balance-delta check
   questions:
   - For each token address argument, which stored record should it match, and is that equality checked?
   - >-
@@ -1129,6 +1133,9 @@ variants:
     a pair named in calldata?
   - >-
     Who receives the refund when only a percentage is migrated, and who set the new pool's initial price?
+  - >-
+    Is the migration source contract validated against a stored legacy address, and is the credited stake
+    measured from tokens actually received?
   invariant: >
     Tokens moved for a record are always the token stored in that record or an explicitly whitelisted
     token.
@@ -1136,6 +1143,8 @@ variants:
   - The token is derived from storage, not from input.
   - The argument is validated against a whitelist or the record's stored token.
   - tokenIn is fixed/allowlisted and received amount is measured via balance delta.
+  - >-
+    oldStaking is an immutable or admin-set address and the stake credited is balanceAfter - balanceBefore.
   exploit_scenario: >
     A recurring incentive pool lets users claim with a list of pool keys and a single incentiveToken argument.
     The attacker accrues rewards in a pool paying a cheap token, then claims them with incentiveToken
@@ -1162,6 +1171,7 @@ variants:
   - defihacklabs:20230723:MintoFinance
   - defihacklabs:20230627:STRAC
   - defihacklabs:20221027:Team Finance
+  - defihacklabs:20221011:Templedao
   incidents:
   - uid: defihacklabs:20230723:MintoFinance
     note: >-
@@ -1176,3 +1186,8 @@ variants:
       Team Finance's migrate() authorised the caller for their own (worthless) lock but migrated whatever
       V2 pair params named; the attacker migrated other projects' locked LP into V3 pools initialised
       at a bad price and kept the refunds (~$15.8M).
+  - uid: defihacklabs:20221011:Templedao
+    note: >-
+      TempleDAO's StaxLPStaking.migrateStake trusted any oldStaking address; an attacker contract with
+      a no-op migrateWithdraw was credited the pool's entire LP balance as stake and then withdrew it
+      (~$2.3M).

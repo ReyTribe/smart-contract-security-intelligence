@@ -11,7 +11,7 @@ get a PoC-backed report. Status as of 2026-10-20.
 - [x] Sources: Code4rena, Sherlock, Pashov, Shieldify (markdown + PDF), x23, Cyfrin checklist, DeFiHackLabs (+ exploit PoCs); incremental sync with provenance
 - [x] Dedup (non-destructive), embeddings + clustering into ~500 issue types, 31 vulnerability families
 - [x] Heuristic cards for all 31 families (572 variants), each citing real findings/exploits; strict validator (uids exist, no held-out contests)
-- [x] Exploit distillation: 727 incidents read (302 from 2025-26, 425 older with PoC code); batch 11 stopped by a safety classifier and logged
+- [x] Exploit distillation: 748 incidents read (302 from 2025-26, 425 older with PoC code, 21 from the refresh queue); batch 11 (54) stopped by a safety classifier and excluded
 - [x] Scheduled refresh: `scsi kb refresh` (sync + exploit code + distillation queue of undistilled exploits), cron line in README (2026-10-20)
 
 **Auditor**
@@ -48,7 +48,8 @@ get a PoC-backed report. Status as of 2026-10-20.
    outflows, oracle deviation and staleness, webhook notifications).
 5. ~~Funds at risk~~: done 2026-10-21 (`scsi audit impact`: on-chain holdings priced with
    Chainlink, shown in the report; automatic for audits started from an address).
-6. **Distill the queued exploits** (`knowledge/heuristics/proposals/queue.json`).
+6. ~~Distill the queued exploits~~: done 2026-10-21 (batch 18: 21 sharpen entries; the
+   queue is empty apart from the safety-stopped batch 11, which stays excluded).
 
 ## Principles
 

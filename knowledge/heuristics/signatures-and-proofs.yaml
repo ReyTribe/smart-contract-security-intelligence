@@ -1152,6 +1152,9 @@ variants:
   - >-
     mint(amount, txHash, receiver, bytes32[] r, bytes32[] s, uint8[] v) that loops over the signature
     arrays and passes when they are empty
+  - >-
+    Umbrella-style oracle Chain.submit(blockId, root, keys, values, v[], r[], s[]) that recovers signers
+    but never enforces that the recovered validators' combined power meets the required threshold
   questions:
   - >-
     Is each counted signer distinct (strictly increasing addresses or a seen-set), and is the empty array
@@ -1172,6 +1175,9 @@ variants:
     supplied in the same calldata?
   - Does any quota or allowance logic give a non-zero default to an address that was never registered?
   - Does the multi-signer check require signatures.length >= threshold (> 0) before minting?
+  - >-
+    Does the price submission path require a minimum signer count or stake power, and reject submissions
+    where the recovered signers are not active validators?
   invariant: >
     An action executes only if at least threshold distinct, currently authorised signers signed exactly
     this message.
@@ -1208,6 +1214,7 @@ variants:
   - defihacklabs:20250408:Laundromat
   - defihacklabs:20210710:Chainswap
   - defihacklabs:20221020:BEGO
+  - defihacklabs:20220508:Fortress Loans
   incidents:
   - uid: defihacklabs:20250408:Laundromat
     note: >-
@@ -1222,6 +1229,10 @@ variants:
     note: >-
       BEGO's bridge-style mint verified signers in a loop over caller-supplied arrays; with empty arrays
       no check ran and anyone could mint unlimited BEGO (~12 BNB).
+  - uid: defihacklabs:20220508:Fortress Loans
+    note: >-
+      The oracle Fortress used accepted price submissions without checking signer power, so the attacker
+      posted an inflated price for the newly listed collateral and borrowed against it.
 - id: SIG-18
   name: Nonce, cancellation or verification state mutable by the wrong party
   severity: medium

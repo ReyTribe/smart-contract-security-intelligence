@@ -110,6 +110,9 @@ variants:
   - >-
     holding reward = balanceOf(user) * (now - lastUpdate[user]) * rate, with updateUserBalance(user) callable
     by anyone and transfers not settling the receiver
+  - >-
+    LP incentive distributeAirdrop(user) paying elapsed_time_since_last_update(user) * lpToken.balanceOf(user),
+    with the timestamp registered on any (even zero-amount) token transfer
   questions:
   - >-
     For every function that changes balanceOf/stake/totalSupply (including token transfers, mint to a
@@ -165,6 +168,9 @@ variants:
   - >-
     When tokens arrive at an address whose clock started earlier, does the address earn holding rewards
     for time it did not hold them?
+  - >-
+    Is the reward accrued against the balance held over the period, or against the balance at claim time,
+    so the same LP can be passed through many pre-registered addresses?
   invariant: >
     The sum of all users' earned rewards for any interval equals the rewards emitted in that interval,
     and each user's share uses the balance they held during that interval.
@@ -187,6 +193,7 @@ variants:
     Dividends are paid from a checkpointed accumulator updated in the LP or staking token's transfer hook,
     or LP must be staked (non-transferable) to accrue.
   - Top-ups settle accrued interest and create a new tranche or a balance-weighted start time.
+  - Balances are checkpointed on every LP transfer, or the reward uses a time-weighted accumulator.
   exploit_scenario: >
     A staking vault calls the gauge's userCheckpoint() in every function except transfer(), where it runs
     after balances are updated. Alice stakes once, waits, then transfers her vault tokens to a fresh address
@@ -231,6 +238,7 @@ variants:
   - defihacklabs:20230103:- GDS
   - defihacklabs:20230222:- DYNA
   - defihacklabs:20221027:VTF Token
+  - defihacklabs:20221001:RL Token
   incidents:
   - uid: defihacklabs:20260609:NovaBox
     note: >-
@@ -284,6 +292,11 @@ variants:
     note: >-
       VTF paid time-weighted holding rewards on current balance; 400 contracts started their clocks early,
       then the same flash-loaned VTF was passed through each, every one claiming two days of rewards.
+  - uid: defihacklabs:20221001:RL Token
+    note: >-
+      RL's airdrop multiplied time since an address's last update by its current LP balance; the attacker
+      pre-registered 100 contracts with zero transfers, waited a day, then passed the same flash-loaned
+      LP through each to claim repeatedly.
 - id: RWD-02
   name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
   severity: medium

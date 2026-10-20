@@ -130,6 +130,9 @@ variants:
   - >-
     reflection token whose transferOwnership(address) lacks onlyOwner, guarding setTaxFeePercent / excludeFromReward
     / includeInReward
+  - >-
+    ownerWithdrawAllTo(address to) named as owner-only but without the onlyOwner modifier, sending the
+    contract's entire ETH (auction proceeds) to the argument
   questions:
   - >-
     For every function that writes an address, role, or boolean flag used elsewhere as a trust anchor,
@@ -207,6 +210,9 @@ variants:
   - >-
     Is transferOwnership itself protected, and what can a new owner do with fee, exclusion and reflection-ledger
     setters in a single transaction?
+  - >-
+    Has the same token template (public setMarketingWallet + rescueEth paying that wallet) been deployed
+    at other addresses that need the same fix?
   invariant: >
     Only the designated admin role can change trusted configuration; for any non-admin caller every setter
     and admin action reverts.
@@ -273,6 +279,8 @@ variants:
   - defihacklabs:20221122:- AUR
   - defihacklabs:20221018:HPAY
   - defihacklabs:20220908:Ragnarok Online Invasion
+  - defihacklabs:20240911:INUMI_db27
+  - defihacklabs:20220706:FlippazOne NFT
   incidents:
   - uid: defihacklabs:20260926:DAOstack
     note: >-
@@ -368,6 +376,15 @@ variants:
       ROI's transferOwnership was callable by anyone; the attacker took ownership, zeroed and reset fees
       and toggled reward exclusion to desynchronise the reflection ledger, then sold an unbacked balance
       (~158 BNB).
+  - uid: defihacklabs:20240911:INUMI_db27
+    note: >-
+      A sibling deployment of the INUMI template at 0xdb27 had the same public setMarketingWallet() and
+      rescueEth() pair; setting the wallet to self and rescuing drained its ETH (~$4.7k). Copy-pasted
+      token templates should be swept as a class.
+  - uid: defihacklabs:20220706:FlippazOne NFT
+    note: >-
+      FlippazOne's ownerWithdrawAllTo had no onlyOwner, so anyone could withdraw the auction ETH to themselves
+      (rescued by a whitehat). A function named owner* without the modifier is the classic grep target.
 - id: ACL-02
   name: Unrestricted mint, or burn/transfer from an arbitrary holder
   severity: critical
@@ -789,6 +806,10 @@ variants:
   - >-
     buyMiner(address user, uint256 usdt) public that pulls USDT from `user` (via allowances users granted
     the token) and buys the token at the current pool price
+  - >-
+    swap router forwards caller-built calldata to a helper (claimTokens(token, from, to, amount)) that
+    executes transferFrom(from, to, amount) with from taken from calldata, using approvals users gave
+    the router/helper
   questions:
   - >-
     For every transferFrom/safeTransferFrom/permit2.transferFrom, where does the `from` address come from,
@@ -833,6 +854,8 @@ variants:
   - >-
     Can a third party force a victim's standing approval to be spent on a market buy whose price the third
     party controls?
+  - >-
+    Can any path into the helper that spends user approvals be reached with a from that is not msg.sender?
   invariant: >
     Tokens leave address A only in transactions where A is msg.sender or A explicitly authorised msg.sender
     for that amount.
@@ -884,6 +907,7 @@ variants:
   - defihacklabs:20230618:ARA
   - defihacklabs:20200618:Bancor Protocol
   - defihacklabs:20221025:ULME
+  - defihacklabs:20221002:Transit Swap
   incidents:
   - uid: defihacklabs:20260915:BonfireSwap
     note: >-
@@ -927,6 +951,10 @@ variants:
     note: >-
       ULME's buyMiner(user, amount) spent any approver's USDT without checking msg.sender == user; the
       attacker pumped ULME, forced ~100 approvers to buy at the inflated price, then sold (~$50k profit).
+  - uid: defihacklabs:20221002:Transit Swap
+    note: >-
+      Transit Swap's router let a caller route into the claimTokens helper with an arbitrary from address,
+      spending users' standing approvals (>$21M).
 - id: ACL-05
   name: Missing owner/approval check on a user-owned object (tokenId, position, loan, request)
   severity: high
@@ -1197,6 +1225,9 @@ variants:
   - >-
     dYdX callFunction(sender, Account.Info accountInfo, data) that checks msg.sender == SoloMargin but
     not sender/accountInfo.owner == address(this)
+  - >-
+    market-maker resolver implementing resolveOrders/fillOrderInteraction that only requires msg.sender
+    == settlementContract and then transfers or approves its own inventory
   questions:
   - >-
     For each callback, what proves msg.sender is the expected pool/vault/lender (CallbackValidation.verifyCallback,
@@ -1237,6 +1268,9 @@ variants:
   - >-
     When the lending pool forwards a Call action, does the callback verify the account owner that initiated
     the operate() is this contract?
+  - >-
+    Can a third party trigger the trusted caller to invoke this callback for an order the resolver never
+    initiated?
   invariant: >
     Callbacks only execute when this contract initiated the corresponding operation with the genuine counterparty,
     and pay exactly the amount owed for that operation.
@@ -1288,6 +1322,7 @@ variants:
   - defihacklabs:20230708:CIVNFT
   - defihacklabs:20221119:- AnnexFinance
   - defihacklabs:20220928:MEVBOT
+  - defihacklabs:20250305:1inch FusionV1 Settlement
   incidents:
   - uid: defihacklabs:20260505:Ekubo
     note: >-
@@ -1316,6 +1351,11 @@ variants:
     note: >-
       A MEV bot trusted any callFunction relayed by dYdX Solo; anyone could submit an operate() Call action
       targeting the bot with crafted data that made it approve and lose its WETH.
+  - uid: defihacklabs:20250305:1inch FusionV1 Settlement
+    note: >-
+      The victim resolver (holding approvals and inventory) authenticated settlement callbacks by sender
+      only; once settlement data could be forged, anyone could make Settlement call the resolver and drain
+      it.
 - id: ACL-09
   name: Delegatecall or callcode to a caller-supplied target
   severity: critical
@@ -1514,6 +1554,18 @@ variants:
   - >-
     multicallWithoutCheck(Call[] calls) public on a contract that holds tokens, executing target.call{value}(callData)
     for each entry
+  - >-
+    MEV/arbitrage bot with an unguarded external function (selector 0x090f88ca) taking (tokenA, tokenB,
+    ..., bytes data) and executing token.call(data), while the bot's owner wallet had approved the bot
+  - >-
+    swap(srcToken, amount, dstToken, minReturn, dexRouter, dexSpender, data, deadline) doing dexRouter.call(data)
+    with dexRouter not whitelisted, from a router that end users approved
+  - >-
+    token function transReward(bytes data) doing pool.call(data) with no access control, where the token
+    is privileged on that pool (can change its owner)
+  - >-
+    transferFrom that skips the allowance deduction when _isExcludedFromFee[msg.sender], with exclusion
+    granted automatically to whoever owns the pool
   questions:
   - >-
     Which addresses have approved this contract or granted it a role, and can any user-reachable function
@@ -1632,6 +1684,15 @@ variants:
   - >-
     Does a contract that custodies funds expose an unauthenticated multicall whose targets include the
     tokens it holds?
+  - >-
+    Can an outsider make the bot call an arbitrary token with transferFrom(owner, attacker, ...) calldata,
+    using allowances the owner granted to the bot?
+  - >-
+    Can dexRouter be set to any ERC20 and data to transferFrom(user, attacker, amount), so the router
+    spends users' standing approvals?
+  - >-
+    Can a public relay on the token make a privileged partner contract execute an ownership change, and
+    does that ownership translate into an allowance bypass on the token?
   invariant: >
     Calls made by the deputy can only exercise authority belonging to the user who triggered them, never
     the deputy's own approvals or roles.
@@ -1670,6 +1731,7 @@ variants:
   - >-
     Multicall that only delegatecalls into address(this) and preserves msg.sender checks in each inner
     function.
+  - dexRouter is whitelisted and the router holds no user approvals (Permit2 / exact pull per swap).
   exploit_scenario: >
     A swap helper holds max approvals from users and executes `zrxTo.call(zrxData)` for the 0x quote.
     The attacker sets zrxTo to USDC and zrxData to transferFrom(victim, attacker, balance); the helper
@@ -1730,6 +1792,9 @@ variants:
   - defihacklabs:20221118:- Polynomial
   - defihacklabs:20221109:BrahTOPG
   - defihacklabs:20221024:MulticallWithoutCheck
+  - defihacklabs:20221108:MEV_0ad8
+  - defihacklabs:20221011:Rabby Wallet SwapRouter
+  - defihacklabs:20221010:Carrot
   incidents:
   - uid: defihacklabs:20261006:MakerDAOFlipKeeper
     note: >-
@@ -1861,6 +1926,19 @@ variants:
     note: >-
       A Polygon contract exposed a public multicall executing arbitrary calls; one call to USDT.transfer(attacker,
       balance) emptied it.
+  - uid: defihacklabs:20221108:MEV_0ad8
+    note: >-
+      MEV bot 0x0ad8 executed caller-supplied calldata against caller-chosen tokens with no sender check;
+      the attacker encoded transferFrom(victimOwner, attacker, balance) and took ~$282k of USDC.
+  - uid: defihacklabs:20221011:Rabby Wallet SwapRouter
+    note: >-
+      Rabby's SwapRouter forwarded arbitrary calldata to a caller-chosen dexRouter; pointing it at tokens
+      with transferFrom calldata drained users who had approved the router (~$200k).
+  - uid: defihacklabs:20221010:Carrot
+    note: >-
+      Carrot's public transReward(bytes) let anyone make the token call the Pool contract to transfer
+      its ownership; the pool owner became fee-excluded, and fee-excluded callers skip the allowance check
+      in transferFrom, so the attacker pulled a holder's CARROT (~$31k).
 - id: ACL-11
   name: Authorization derived from caller-controlled data
   severity: critical

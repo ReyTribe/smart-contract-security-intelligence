@@ -1122,6 +1122,13 @@ variants:
   - >-
     proposal actions calling setPendingAdmin / setDelay(0) / add_strategy / mint on governed contracts
     with no guardian veto
+  - >-
+    Zodiac/SafeSnap DaoModule (Reality.eth) where anyone can addProposal and submitAnswer with a zero
+    or negligible minimumBond, executeProposalWithIndex after questionCooldown, and no arbitrator or guardian
+    veto
+  - >-
+    Compound GovernorAlpha fork with quorum and proposal threshold met by buying a small amount of FTS,
+    and a proposal that lists a new collateral market and sets its collateral factor
   questions:
   - >-
     Are quorum and pass thresholds measured against total eligible supply, or only against the small set
@@ -1135,6 +1142,13 @@ variants:
   - >-
     Does any threshold fall automatically as participation falls (e.g. derived from totalLocked), making
     capture cheaper over time?
+  - >-
+    In an optimistic governance module, what bond does it take to answer 'yes' to your own proposal, and
+    who is actually watching and able to dispute it before the cooldown ends?
+  - Can a single executed proposal mint tokens or transfer ownership of protocol contracts with no veto?
+  - >-
+    Can a single holder of cheaply acquired governance tokens list a new collateral and set its collateral
+    factor without a guardian veto?
   invariant: >
     No single independently acquired stake that is small relative to total supply can both propose and
     pass an action transferring admin or treasury control; critical actions require a turnout floor or
@@ -1146,6 +1160,9 @@ variants:
   - >-
     Admin- or treasury-transferring actions require a supermajority, a long timelock and a guardian/security-council
     veto.
+  - >-
+    minimumBond is large relative to controlled value, an arbitrator/guardian can veto, and proposal monitoring
+    is in place.
   exploit_scenario: >
     The attacker buys a few percent of supply (or wraps about one share into a governance token whose
     wrapped supply is a fraction of a token), self-delegates, proposes a single setPendingAdmin / add-strategy
@@ -1173,6 +1190,8 @@ variants:
   - defihacklabs:20220214:BuildFinance
   - x23:x23:82:2:low-quorum-requirement
   - x23:x23:1137:7:dxd-08-low-totallocked-may-result-in-guild-takeover
+  - defihacklabs:20221009:Xave Finance
+  - defihacklabs:20220508:Fortress Loans
   incidents:
   - uid: defihacklabs:20260912:YamFinance
     note: >-
@@ -1186,3 +1205,11 @@ variants:
     note: >-
       Build Finance's low-participation DAO was captured by an actor who acquired enough BUILD to pass
       a proposal granting itself control of the token and treasury (~$470K).
+  - uid: defihacklabs:20221009:Xave Finance
+    note: >-
+      Xave's DAO module accepted a self-answered Reality.eth proposal with a trivial bond; after the 24h
+      cooldown passed unchallenged, the attacker minted 100T RNBW and took ownership of LPOP and the bridge.
+  - uid: defihacklabs:20220508:Fortress Loans
+    note: >-
+      The attacker bought enough FTS to pass a proposal alone, then listed a collateral with a high collateral
+      factor; paired with an oracle that accepted forged prices, this borrowed out ~$3M.

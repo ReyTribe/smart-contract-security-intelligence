@@ -71,3 +71,10 @@ Every cited uid was checked with `kb show`. Validation: `kb heuristics validate`
 | 2 | 14 | oracle | Optimistic / staked-reporter oracle value consumed before its dispute window | **New ORC-21**. No oracle variant covers dispute windows or reporter-stake economics (ORC-04/05 are freshness only, ORC-15 is a caller-chosen oracle). Examples: BonqDAO, Ethos M-01, Threshold (x23) TellorCaller, Tokemak M-10 and M-1 |
 | 3 | 14 | token-implementation | Rebasing token's lazy mode migration misconverts a balance | **New TKN-18**, name broadened to rebasing/non-rebasing mode switches (lazy migration, opt-out, supply change) so the OUSD opted-out-balance finding fits as the second example; +1 question on opted-out balances during a rebase. LOG-18 (migrations between contracts) and TKI-08 (integrators of rebasing tokens) are different root causes |
 | 4 | 16 | slippage-swaps | Same-asset swap (tokenIn == tokenOut) accepted | **New SWP-21**. TKN-05 is a token-level self-transfer and LOG-02/LOG-09 are generic. Examples: MonoX, Aqualis M-03 (fee-charging no-op stable swap), Kekotron L-05. Hacken Dirol info finding (wrong error type) not cited |
+
+## Queued exploits (kb refresh), batch 18 (2026-10-21)
+
+- Batch 18 (21 incidents not read by any earlier batch): 21 sharpen entries covering 19
+  incidents, 2 skips (duplicates of incidents already cited: Abracadabra = MIMSpell3,
+  swapX = LaunchZone), 0 new variants; applied. The 54 incidents of the safety-stopped
+  batch 11 are listed in `stopped.yaml` and excluded from the queue.

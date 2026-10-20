@@ -82,6 +82,9 @@ variants:
   - >-
     redeemUnderlying computes redeemTokens = redeemAmount / exchangeRate rounded DOWN, so with an inflated
     rate almost all of a 2-wei position's underlying can be withdrawn while burning only 1 wei
+  - >-
+    Compound-fork cToken market (bdToken) listed with zero or dust totalSupply, exchangeRate = (cash +
+    borrows - reserves) / totalSupply where cash = underlying.balanceOf(this)
   questions:
   - >-
     With totalSupply == 0, what does the first deposit mint, and can the depositor then redeem down to
@@ -122,6 +125,9 @@ variants:
   - >-
     In redeemUnderlying/withdraw-by-assets, are shares to burn rounded UP so a redeem of N underlying
     always burns at least N/rate shares?
+  - >-
+    Is any listed market empty or near-empty, so a donation sets the exchange rate and redeemUnderlying
+    rounding burns zero or too few cTokens?
   invariant: >
     For any deposit of A assets into a vault with supply S > 0, convertToAssets(sharesMinted) >= A - epsilon,
     independent of donations made before the deposit; a deposit never mints zero shares.
@@ -142,6 +148,9 @@ variants:
     treasury when supply hits 0.
   - Reserve has meaningful locked seed supply, or flash-loan premium to LPs is zero / capped.
   - Markets are seeded with dead shares that cannot be redeemed, and redeemUnderlying rounds shares up.
+  - >-
+    Markets are seeded with burned cTokens at listing and collateral factor stays zero until supply is
+    material.
   exploit_scenario: >
     Attacker front-runs the first deposit of 100e18 DAI by depositing 1 wei (receives 1 share) and transferring
     100e18 DAI directly to the vault. Victim's deposit mints 100e18 * 1 / (100e18 + 1) = 0 shares. Attacker
@@ -180,6 +189,7 @@ variants:
   - defihacklabs:20231230:ChannelsFinance
   - defihacklabs:20231231:Channels
   - defihacklabs:20230415:HundredFinance
+  - defihacklabs:20230704:BaoCommunity
   incidents:
   - uid: defihacklabs:20260420:ThetanutsVaultShareRounding
     note: >-
@@ -207,6 +217,11 @@ variants:
       Hundred's empty hWBTC market let the attacker hold 2 wei of hWBTC, donate WBTC to push the exchange
       rate up, borrow every other market against the inflated collateral, then redeemUnderlying almost
       all the WBTC while burning only 1 wei (round-down), leaving bad debt (~$7M).
+  - uid: defihacklabs:20230704:BaoCommunity
+    note: >-
+      Bao's Compound fork had a near-empty market; donating underlying inflated the exchange rate, and
+      rounding in redeem/borrow let the attacker borrow against inflated collateral and withdraw more
+      than deposited (~$46k).
 - id: VLT-02
   name: Inflation via repeated rounding (no donation needed) or broken bootstrap guard
   severity: high

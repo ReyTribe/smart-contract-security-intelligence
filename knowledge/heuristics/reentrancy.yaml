@@ -214,6 +214,9 @@ variants:
   - >-
     mintAddressLock / depositAdditionalToFNFT that _mint()s ERC1155 (onERC1155Received) before incrementing
     fnftsCreated / writing the FNFT config
+  - >-
+    HouseWallet.claimReward(id, player, amount, ...) that mints an NFT with _safeMint (onERC721Received)
+    and pays winners[id][player] before zeroing the winner entry
   questions:
   - >-
     Which counters gate this mint (per-user cap, per-gate maxClaimable, remaining value, max supply),
@@ -229,6 +232,8 @@ variants:
   - >-
     Does the ERC1155 mint callback run before the new id's config and counter are written, letting a re-entrant
     call write or top up the same id?
+  - >-
+    Does a game's claim path mint or safe-transfer an NFT to the winner before deleting the winnings record?
   invariant: >
     The number of tokens/units minted to any account never exceeds the cap or remaining value that existed
     before the outermost call.
@@ -274,6 +279,7 @@ variants:
   - x23:x23:1225:35:reentrancy-attack-to-duplicate-nft-tier-to-other-contracts
   - defihacklabs:20230916:uniclyNFT
   - defihacklabs:20220327:Revest Finance
+  - defihacklabs:20221001:Thunder Brawl
   incidents:
   - uid: defihacklabs:20230916:uniclyNFT
     note: >-
@@ -284,6 +290,10 @@ variants:
       Revest minted ERC1155 FNFTs before advancing the id counter; re-entering from onERC1155Received
       let the attacker deposit into an id whose config was then overwritten with a large-supply config,
       redeeming far more than deposited (~$11.2M).
+  - uid: defihacklabs:20221001:Thunder Brawl
+    note: >-
+      Thunder Brawl's claimReward safe-minted an NFT before clearing winners[gameId][player]; re-entering
+      from onERC721Received claimed the same winnings repeatedly until the house wallet ran out.
 - id: REE-03
   name: Marketplace or escrow transfer callback re-enters the listing lifecycle
   severity: high
@@ -390,6 +400,9 @@ variants:
   - >-
     MoneyMarket.supply caches the user's balance in a local struct, calls doTransferIn (imBTC ERC777 tokensToSend
     hook fires), then writes the cached balance + amount back
+  - >-
+    SushiBar fork enter(amount): shares = amount * totalShares / token.balanceOf(this) computed before
+    token.transferFrom, where the staked token is ERC777 (tokensToSend hook fires before balances move)
   questions:
   - >-
     Can the asset in this market/pool be an ERC777 or other hook token (by configuration, permissionless
@@ -419,6 +432,9 @@ variants:
   - >-
     Does supply/deposit cache the user's balance before a transfer that can call back into withdraw, then
     overwrite storage with the stale cached value?
+  - >-
+    If the staked token is ERC777, can the sender's tokensToSend hook re-enter enter() while the bar's
+    balance does not yet include the pending transfer?
   invariant: >
     Shares/rewards issued in any nested sequence equal those issued if the same operations were executed
     sequentially in separate transactions.
@@ -426,6 +442,7 @@ variants:
   - The token set is fixed to known non-hook tokens and cannot be changed permissionlessly.
   - Transfers are pulled in before any accounting and all entry points share a nonReentrant guard.
   - Global nonReentrant on supply/withdraw and no ERC777 assets listed.
+  - enter/leave are nonReentrant or the token has no ERC1820 hooks.
   exploit_scenario: >
     A yield source mints shares and then pulls the ERC777 deposit. In tokensToSend the attacker calls
     supplyTokenTo again; the nested call sees the increased share supply but not the incoming tokens,
@@ -462,6 +479,7 @@ variants:
   - defihacklabs:20220315:Agave Finance
   - defihacklabs:20220305:Bacon Protocol
   - defihacklabs:20200419:LendfMe
+  - defihacklabs:20221026:N00d Token
   incidents:
   - uid: defihacklabs:20260911:ORB
     note: >-
@@ -486,6 +504,10 @@ variants:
     note: >-
       Lendf.Me listed ERC777 imBTC; its tokensToSend hook re-entered withdraw during supply, after which
       supply wrote back the stale cached balance, doubling the attacker's collateral (~$25M).
+  - uid: defihacklabs:20221026:N00d Token
+    note: >-
+      N00d was ERC777; re-entering the xN00d bar's enter() from tokensToSend minted shares against a stale
+      balance, and leave() redeemed them for more N00d (~$29k).
 - id: REE-05
   name: Balance-delta accounting counted twice by a nested call
   severity: high

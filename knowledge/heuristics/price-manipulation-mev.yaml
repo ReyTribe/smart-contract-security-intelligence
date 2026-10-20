@@ -172,6 +172,15 @@ variants:
   - >-
     staking claimAllReward() converting a USDT-denominated reward into EGD using the EGD/USDT pair's balance
     ratio
+  - >-
+    extractReward(tokenId) pricing the reward from the pair's token balances (USDT.balanceOf(pair)) rather
+    than reserves, so a raw transfer to the pair moves the price and skim() returns it
+  - >-
+    reward claim that can be called thousands of times in one transaction because the per-claim cursor/limit
+    is not advanced or capped
+  - >-
+    TokenStakingPoolDelegate deposit(pid, 0) harvest converting the accrued reward into USDT using the
+    BXH/USDT pair's spot reserves
   questions:
   - >-
     For each price used in borrow, mint, redeem, liquidate or rebalance, which contract and function does
@@ -286,6 +295,14 @@ variants:
     it?
   - >-
     Is the quote asset of the pricing pair itself mintable or transferable by an unprivileged batch function?
+  - >-
+    Is a reward or payout valued from balanceOf(pair) (donation-movable, refundable via skim) or getReserves()
+    at claim time?
+  - >-
+    Is there a per-period cap or cursor that stops the same position claiming repeatedly within one block?
+  - >-
+    Can a zero-amount deposit trigger a harvest whose payout size is derived from spot pair reserves in
+    the same transaction?
   invariant: >
     No value the protocol releases or credits can be changed by trades the caller makes earlier in the
     same transaction.
@@ -306,6 +323,7 @@ variants:
   - Price comes from a TWAP with an adequate window or a fixed admin price.
   - Collateral is valued by Chainlink or a TWAP and minting has a delay or per-block cap.
   - Thin collateral has a hard borrow cap or a TWAP/Chainlink feed with deviation bounds.
+  - Reward is denominated and paid in a fixed token amount independent of any pool price.
   exploit_scenario: >
     A stablecoin rebalancer reads the DAI-USSD price from slot0. The attacker flash-borrows DAI, buys
     USSD to push its price above peg, calls rebalance(), which sells protocol collateral into the skewed
@@ -378,6 +396,8 @@ variants:
   - defihacklabs:20220908:YYDS
   - defihacklabs:20220905:ZoomproFinance
   - defihacklabs:20220807:EGD Finance
+  - defihacklabs:20250108:LPMine
+  - defihacklabs:20220928:BXH
   incidents:
   - uid: defihacklabs:20261015:KolanHook
     note: >-
@@ -533,6 +553,15 @@ variants:
     note: >-
       EGD Finance computed reward token amounts from the EGD/USDT pair spot price; flash-borrowing USDT
       out of the pair made EGD look cheap and claimAllReward paid out ~36k USDT worth.
+  - uid: defihacklabs:20250108:LPMine
+    note: >-
+      LPMine valued ZF/WTO rewards from the ZF/USDT pair's balances; the attacker transferred flash-loaned
+      USDT into the pair, called extractReward ~2000 times at the inflated price, then skimmed the USDT
+      back (~$24k).
+  - uid: defihacklabs:20220928:BXH
+    note: >-
+      BXH's staking pool paid USDT rewards sized from the BXH/USDT spot price; flash-loan pumping BXH
+      then calling deposit(0,0) to harvest overpaid the reward (~$40k).
 - id: MEV-02
   name: LP token or liquidity position valued from manipulable reserves or composition
   severity: high

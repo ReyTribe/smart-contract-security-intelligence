@@ -784,6 +784,13 @@ variants:
   - mask = ~0 << (8 * (32 - length)) with length possibly 0
   - mstore(0x00, a); mstore(0x14, b); keccak256(0x0c, 0x28)
   - reading signature/pubkey/message at fixed offsets of another instruction's data
+  - >-
+    settlement assembly that copies a caller-supplied interaction blob into memory and appends a suffix
+    (resolver address, token, amounts) at an offset computed from a caller-controlled interactionLength
+    without bounds or overflow checks
+  - >-
+    resolver contract whose fill callback only checks msg.sender == settlement and then trusts the order/resolver
+    fields decoded from the suffix
   questions:
   - >-
     For each offset/length computation, what happens for a full-width argument, a zero length, or extra
@@ -793,12 +800,19 @@ variants:
     use offsets)?
   - Are bounds checked so out-of-range reads fail instead of returning zeroes/false?
   - In assembly packing, do successive mstores overwrite earlier data?
+  - >-
+    In hand-written calldata assembly, can an attacker-chosen length make the offset arithmetic wrap so
+    the trusted suffix (resolver, recipient) is overwritten by attacker bytes?
+  - >-
+    Does any contract with standing approvals authenticate callbacks only by msg.sender == trusted router,
+    when that router can be made to forward attacker-shaped data?
   invariant: >
     The bytes inspected by the validator are exactly the bytes that determine the callee's behaviour,
     for every well-formed and malformed input.
   false_positive_guards:
   - The calldata is decoded with abi.decode into typed parameters and compared field by field.
   - Inputs come only from trusted admins and malformed data has no security effect.
+  - Lengths are bounds-checked against calldatasize before use, or the payload is built with abi.encode.
   exploit_scenario: >
     A governor classifies proposals as high-risk by checking calldata length equals the expected ABI size.
     The attacker appends 32 zero bytes to a high-risk call; the callee ignores the padding and executes,
@@ -822,6 +836,13 @@ variants:
   - pashov:team/md/Biconomy-security-review_2025-11-26.md:0:0:H-01
   - pashov:team/md/Enclave-security-review_2025-10-25.md:0:1:C-02
   - x23:x23:2973:21:swap1inchhook-incorrectly-encodes-selector-when-useprevhookamount-true
+  - defihacklabs:20250305:1inch FusionV1 Settlement
+  incidents:
+  - uid: defihacklabs:20250305:1inch FusionV1 Settlement
+    note: >-
+      1inch Fusion V1's Settlement built a call suffix in Yul using an attacker-controlled interaction
+      length; an underflow let the attacker forge the resolver field, and a resolver that trusted any
+      call from Settlement had its approved funds pulled (~$4.5M).
 - id: EXT-12
   name: msg.value reused across multicall or delegatecall batch iterations
   severity: high

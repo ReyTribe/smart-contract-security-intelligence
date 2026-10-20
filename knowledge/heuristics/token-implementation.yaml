@@ -1359,6 +1359,12 @@ variants:
   - >-
     _reflectFee(rFee, tFee) charged on self-transfers (from == to) or excluded-account transfers, so looping
     transfer(self, balance) keeps lowering currentRate and growing balanceOf(pair) above its reserve
+  - >-
+    deflationary token whose transfer out of the pair (pair.skim) burns or taxes more than the excess,
+    so a transfer(pair, x) + skim() loop shrinks balanceOf(pair) below the stored reserve without a sync
+  - >-
+    public, unrestricted thisAToB() (or similar burn/rebalance helper) on the token that burns the token
+    held by its own AMM pair and calls pair.sync()
   questions:
   - >-
     Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
@@ -1457,6 +1463,12 @@ variants:
   - >-
     Do excludeFromReward/includeInReward or transfers touching excluded accounts shift rSupply/tSupply
     so that non-excluded balances, including the pair's, jump without a transfer to them?
+  - >-
+    After N rounds of transfer-to-pair followed by skim(), is the pair's token balance still equal to
+    its reserve, or has the token's burn logic debited the LP-backed balance?
+  - >-
+    Can anyone call a token function that burns or moves the pair's balance and syncs, and what happens
+    to the price of the other side immediately afterwards?
   invariant: >
     Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
     its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
@@ -1488,6 +1500,9 @@ variants:
   - >-
     Fees are credited to a separate fee wallet or the token contract, never to the pair, or sync() follows
     atomically.
+  - >-
+    The pair-burn helper is owner-only and rate-limited, and cannot be called within the same transaction
+    as a large swap.
   exploit_scenario: >
     An attacker flash-borrows the quote asset and buys most of the token reserve. It then triggers the
     pair-debit path: a small sell whose hook burns the pair's remaining tokens and syncs (CrowdRingCircle,
@@ -1584,6 +1599,8 @@ variants:
   - defihacklabs:20230419:OLIFE
   - x23:x23:511:5:critical-4-significant-impact-on-market-price
   - x23:x23:511:3:critical-2-excluding-from-rewards-logic-is-corrupted
+  - defihacklabs:20250518:KRC
+  - defihacklabs:20221006:RES-Token
   incidents:
   - uid: defihacklabs:20260930:SKYDAO
     note: >-
@@ -1838,6 +1855,15 @@ variants:
       OLIFE charged the reflection fee on repeated self-transfers and exposed deliver(), and its pair
       was not excluded, so the rate drop inflated balanceOf(pair) beyond reserve and the surplus was swapped
       out (~32 WBNB).
+  - uid: defihacklabs:20250518:KRC
+    note: >-
+      KRC's deflationary transfer logic let 17 transfer-to-pair/skim rounds drain the pair's KRC balance;
+      the next swap re-read balances and paid out the USDT side (~$7k).
+  - uid: defihacklabs:20221006:RES-Token
+    note: >-
+      RES exposed a public thisAToB() that burned RES from the RES/USDT pair and synced; after accumulating
+      RES and ALL through a helper address, the attacker called it to collapse the pair's RES reserve
+      and sold into the inflated price.
 - id: TKN-18
   name: >-
     Rebasing token's rebasing/non-rebasing mode switch (lazy code-detected migration, opt-out, supply
