@@ -319,6 +319,11 @@ For each batch launch a skeptic with:
 > validates overrides", "the keeper checks X") is by design unless the docs show
 > that component does not cover the case; and an impact a pre-contest scan or
 > known-issue list already describes is known even if the wording differs.
+> Downgrade to Low when the loss only happens if the victim skips a protection
+> the protocol offers (a min-out or deadline left at zero) and setting it from a
+> normal preview prevents the loss; when the only impact is a temporary freeze
+> caused by a documented rate limiter or cooldown working as designed; or when the
+> attack needs a hash collision or brute force costing around 2^80 work or more.
 > Grade on reachability, attacker control, likelihood and impact, and state each.
 > If a hypothesis you reject (or grade down) contains a SECONDARY claim with a
 > different root cause that you could not refute, add it to

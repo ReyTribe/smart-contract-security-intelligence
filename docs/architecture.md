@@ -119,14 +119,16 @@ kept separate) maps onto SCSI like this:
 | Skill router | recon's specialist plan (card triggers + structural signals + protocol category) adjusted by the orchestrator from context |
 | Skills (how to investigate) | `knowledge/heuristics/<family>.yaml`: specialist brief, variants with code signals, questions, false-positive guards, PoC recipe (31 families, 572 variants); orchestration in `.claude/skills/scsi-audit/SKILL.md` |
 | Knowledge (what is known) | `scsi kb`: SQLite bank of ~42k audit findings, ~900 exploits with PoC code, checklists; cards cite it by uid |
-| Tools (what can be measured) | forge (build, AST, invariant fuzzing, PoCs), Aderyn, Slither |
+| Tools (what can be measured) | forge (build, AST, invariant fuzzing, PoCs), Aderyn, Slither, Halmos, Echidna (`scsi audit verify`) |
 | Specialist agents | one hunter per family + gap hunters (business logic, economic, consistency, lifecycle, coverage) |
 | Finding correlator | `scsi audit merge` (dedup, consensus) + chainer agent |
 | Red team / attack | economic gap hunter, chainer, PoC writers |
-| Verification | skeptics (two, on different models, for high/critical), invariant fuzzer, Foundry PoCs; tiers in `scsi audit report` |
+| Verification | skeptics (two, on different models, for high/critical), invariant fuzzer, Halmos symbolic checks, Echidna, Foundry PoCs; tiers in `scsi audit report` |
 | Report engine | `scsi audit report` (Markdown, JSON, PDF) |
 | Benchmarks | held-out contests in `docs/evaluations` with discovery / reported recall and precision |
-| Dashboard | Next.js workbench (`frontend/`), API in `src/scsi/web` |
+| Dashboard | Next.js workbench (`frontend/`, live updates over server-sent events), API in `src/scsi/web` |
+| Monitoring | `scsi monitor` + Monitor page: code, proxy, owner, pause and balance changes on deployed contracts |
+| Re-audit | `scsi audit diff`: changed functions between commits, fix review of earlier findings |
 
 Deliberate differences: the repository uses one Python package (`src/scsi`)
 plus `frontend/` instead of an `apps/` + `engine/` split (same separation of
@@ -134,6 +136,6 @@ concerns, less churn); SQLite and files instead of Postgres/Redis because the
 system is local-first; no fine-tuning, matching the advice to prove the
 architecture with skills + retrieval + evaluation first.
 
-Not yet built: symbolic execution (Halmos) for arithmetic and invariant
-properties; per-run cost/time/token accounting in the benchmarks; Echidna as a
-second fuzzer; non-EVM verification; live (on-chain) monitoring.
+Not yet built: event-based monitoring and notifications; native static analyzers
+for non-EVM code; economic-impact estimates. Non-EVM recon exists (Solana, CosmWasm,
+Cosmos SDK, Move, Cairo) but no held-out non-EVM contest has been run yet.

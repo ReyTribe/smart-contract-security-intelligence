@@ -3,57 +3,52 @@
 Goal: an automated auditing system for smart contracts and blockchain code
 that reasons like a senior auditor, driven by a knowledge bank of past audits
 and real exploits, that anyone can point at a repo, an address or a zip and
-get a PoC-backed report. Status as of 2026-10-19.
+get a PoC-backed report. Status as of 2026-10-20.
 
 ## Done
 
 **Knowledge bank**
-- [x] Sources: Code4rena, Sherlock, Pashov, Shieldify (markdown + PDF), x23, Cyfrin checklist, DeFiHackLabs (+ 727 exploit PoCs); incremental sync with provenance
+- [x] Sources: Code4rena, Sherlock, Pashov, Shieldify (markdown + PDF), x23, Cyfrin checklist, DeFiHackLabs (+ exploit PoCs); incremental sync with provenance
 - [x] Dedup (non-destructive), embeddings + clustering into ~500 issue types, 31 vulnerability families
-- [x] Heuristic cards for all 31 families (569 variants), each citing real findings/exploits; strict validator (uids exist, no held-out contests)
-- [x] Exploit distillation: 302 incidents (2025-26) sharpened 225 variants and added 9 new ones
+- [x] Heuristic cards for all 31 families (572 variants), each citing real findings/exploits; strict validator (uids exist, no held-out contests)
+- [x] Exploit distillation: 727 incidents read (302 from 2025-26, 425 older with PoC code); batch 11 stopped by a safety classifier and logged
+- [x] Scheduled refresh: `scsi kb refresh` (sync + exploit code + distillation queue of undistilled exploits), cron line in README (2026-10-20)
 
 **Auditor**
-- [x] Deterministic static analysis (Aderyn + Slither) as per-family evidence (2026-10-20)
-- [x] Recon (forge build + AST, entry points, structural signals, specialist plan)
-- [x] Family hunters + gap hunters (business logic, economic, consistency, lifecycle) + coverage ledger
-- [x] Merge, skeptics (worst-case grading, disputed/contested rules, secondary-claim split), PoCs, tiered report
-- [x] System map (per-function mapper notes), invariant ledger, invariant fuzzing, chaining, double review for high/critical (2026-10-19; not yet exercised on a held-out contest)
+- [x] Recon (forge build + AST, entry points with line spans, structural signals, specialist plan)
+- [x] Deterministic static analysis (Aderyn + Slither) as per-family evidence
+- [x] System map, invariant ledger (incl. composition invariants), family hunters + gap hunters + coverage ledger
+- [x] Merge, skeptics (worst-case grading, second reviewer on another model for high/critical, calibration rules from Merkl and Covenant), chaining, PoCs, tiered report
+- [x] Verification depth: Foundry invariant fuzzing, Halmos symbolic checks and Echidna properties via `scsi audit verify`, linked to invariants in the report (2026-10-20)
+- [x] Re-audit mode: `scsi audit diff` scopes a new commit to changed functions; fix review of earlier findings (2026-10-20)
+- [x] Beyond Solidity (first step): recon for Solana/Anchor, CosmWasm, Cosmos SDK, Sui/Aptos Move, Cairo, Rust and Go with framework entry points and native test runners (2026-10-20)
+- [x] Cost accounting per run (`scsi audit usage`), reported with every evaluation
 
 **Product**
-- [x] Target ingestion: GitHub (submodule repair), on-chain (Sourcify/Etherscan, proxy following, remapping inference), zip; Hardhat projects made forge-buildable
+- [x] Target ingestion: GitHub (submodule repair at the pinned commit), on-chain (Sourcify/Etherscan, proxy following, remapping inference), zip; Hardhat projects made forge-buildable; non-EVM targets detected
 - [x] FastAPI backend with background jobs; headless `claude -p /scsi-audit`
-- [x] Next.js frontend (landing, how it works, new audit, audits, knowledge, evaluations)
-- [x] Standard layout: `src/scsi` package with a `scsi` command
+- [x] Next.js workbench: overview, audits (live updates over server-sent events), findings with triage (open / acknowledged / fixed / accepted risk / false positive), reports (Markdown, JSON, PDF), knowledge bank, evaluations, system, monitor
+- [x] Live monitoring: `scsi monitor` + Monitor page (code, proxy, owner, pause and balance changes on deployed contracts)
+- [x] Private GitHub repository, pushed as work lands
 
-**Evaluation** (held-out Sherlock 2025-07 contests)
-- [x] Allbridge 2/2 found, Oku 1/1, Cap 8/10 found (7/10 reported, 10 PoCs confirmed)
+**Evaluation** (held-out contests, scored by a separate judge)
+- [x] Sherlock 2025-07: Allbridge 2/2, Oku 1/1, Cap 8/10 found (7/10 reported)
+- [x] Code4rena 2025-11 Megapot 10/11 found (8/11 reported); Merkl 2/3 found, 0/3 reported (led to calibration rules)
+- [x] Code4rena 2025-10 Covenant (0 official H/M): false-positive test, 5 reported at Medium+, 4 PoC-confirmed (led to calibration rules)
 
 ## Next
 
-1. **More held-out evaluations**: Megapot (Code4rena 2025-11, newer than the
-   knowledge bank) ran the full pipeline: 10/11 found, 8/11 reported. Next:
-   2-3 more post-2024-11 Code4rena contests (results on code4rena.com/reports),
-   registered in `holdout.json` before any card work, to check the new
-   admin-action severity rule and fuzzing on a fresh target.
-2. **Exploit distillation, older incidents**: the 425 pre-2025 DeFiHackLabs
-   incidents with PoC code, in 8 batches, defensive format, then curation (running).
-3. **Report quality**: per-finding remediation (`recommendation` field, done) and
-   economic-impact estimates; PDF export (done, headless Chrome); status tracking (open / acknowledged /
-   fixed) in the web app, like a managed audit.
-4. **Diff / re-audit mode**: audit only what changed between two commits,
-   reusing the previous system map and invariants.
-5. **Live progress in the web app**: stream phase changes (map, hunters,
-   skeptics, PoCs) from the job log into the audit page.
-6. **Beyond Solidity**: the node-client-offchain card covers Go/Rust chain
-   code; recon and PoC phases need non-Foundry equivalents (go test, cargo
-   test, simapp/ABCI harnesses) before such targets can be audited end to end.
-7. **Verification depth**: Halmos symbolic checks for arithmetic and invariant
-   properties next to the Foundry fuzzer; Echidna as a second fuzzer.
-8. **Benchmark accounting**: record time, agent count and token usage per run
-   next to recall/precision, so changes can be judged on cost as well as quality.
-9. **Knowledge refresh**: scheduled `scsi kb sync` + exploit download, with
-   new incidents queued for distillation automatically.
+1. **Validate the calibration rules** on 2-3 more post-2025-10 Code4rena/Sherlock
+   contests, including at least one with no valid H/M, before tuning further.
+2. **Run Halmos and Echidna on a real audit** (installs were blocked by network
+   resets on 2026-10-20; the stage is built and tested with simulated output).
+3. **Non-EVM end to end**: run a held-out Solana or Cosmos contest through the
+   pipeline; add native static analyzers (cargo-audit/clippy lints, gosec) as
+   evidence the way Aderyn/Slither are used for Solidity.
+4. **Monitoring depth**: event-based alerts (large transfers, role grants, oracle
+   deviations) and notifications (email/Slack/webhook) on top of the state checks.
+5. **Economic-impact estimates** per finding (funds at risk from on-chain balances).
+6. **Distill the queued exploits** (`knowledge/heuristics/proposals/queue.json`).
 
 ## Principles
 

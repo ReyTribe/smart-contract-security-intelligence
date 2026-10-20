@@ -275,7 +275,8 @@ available, so this is inference): the theft needs a victim without slippage
 protection, which Code4rena commonly treats as user error; the ETWAP freezes are
 temporary and come from a documented rate limiter; Pyth price selection is close to
 the accepted oracle-lag and V12 preview items; the collision is expensive and often
-rated QA. Lessons to test on the next contest, not yet encoded: grade attacks that
+rated QA. Rules added to the skeptic prompt afterwards (post hoc, to be validated on
+the next contest): grade attacks that
 need the victim to skip slippage protection as Low unless a normal min-out does not
 protect them; grade a temporary freeze from a documented rate limiter as Low; treat a
 hash collision costing about 2^80 as Low.
