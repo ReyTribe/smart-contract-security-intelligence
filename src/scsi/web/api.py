@@ -507,7 +507,10 @@ def system() -> dict:
     cards = [heuristics.validate(family) for family in heuristics.available()]
     all_jobs = jobs.list_jobs()
     return {
-        "tools": {"forge": version(["forge", "--version"]), "claude": version(["claude", "--version"])},
+        "tools": {"forge": version(["forge", "--version"]), "claude": version(["claude", "--version"]),
+                  "halmos": version([str(PROJECT_ROOT / ".venv" / "bin" / "halmos"), "--version"])
+                  if (PROJECT_ROOT / ".venv" / "bin" / "halmos").exists() else version(["halmos", "--version"]),
+                  "echidna": version(["echidna", "--version"])},
         "knowledge_bank": {k: stats[k] for k in ("findings", "duplicates", "exploits", "exploits_with_poc",
                                                  "checklist", "documents")},
         "cards": {"families": len(cards), "variants": sum(c.variants for c in cards),

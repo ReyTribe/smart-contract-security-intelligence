@@ -51,6 +51,13 @@ def add_commands(sub) -> None:
     diff_cmd.add_argument("--head", default="HEAD")
     diff_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
 
+    verify_cmd = audit_sub.add_parser("verify", help="Run Halmos/Echidna properties in AUDIT/workspace -> "
+                                                     "formal/results.json")
+    verify_cmd.add_argument("audit_dir")
+    verify_cmd.add_argument("--tools", nargs="*", default=["halmos", "echidna"])
+    verify_cmd.add_argument("--timeout", type=int, default=1800, help="Seconds per tool run")
+    verify_cmd.add_argument("--test-limit", type=int, default=50000, help="Echidna calls per contract")
+
     usage_cmd = audit_sub.add_parser("usage", help="Record or summarise agent cost for a run (usage.json)")
     usage_cmd.add_argument("audit_dir")
     usage_cmd.add_argument("--add", nargs=4, metavar=("STAGE", "AGENT", "TOKENS", "DURATION_MS"),
@@ -165,6 +172,16 @@ def run(args) -> int:
         print(f"{len(scope.changed_functions)} changed functions, {len(scope.affected_entry_points)} entry points "
               f"to re-check, {len(scope.unmapped_changes)} changes outside functions; wrote {audit_dir / 'diff.md'}")
         return 0
+
+    if args.audit_cmd == "verify":
+        from scsi.audit import verify
+        results, notes = verify.analyze(Path(args.audit_dir), tuple(args.tools), args.timeout, args.test_limit)
+        for note in notes:
+            print(note)
+        for result in results:
+            print(f"  {result.tool:8} {result.status:15} {result.contract}.{result.property}"
+                  + (f"  [{result.invariant}]" if result.invariant else ""))
+        return 1 if any(r.status in {"counterexample", "broken"} for r in results) else 0
 
     if args.audit_cmd == "map":
         from scsi.audit import system_map

@@ -123,7 +123,7 @@ export type FindingRow = Hypothesis & {
 
 /** GET /api/system */
 export type SystemInfo = {
-  tools: { forge: string | null; claude: string | null };
+  tools: { forge: string | null; claude: string | null; halmos?: string | null; echidna?: string | null };
   knowledge_bank: Record<string, number>;
   cards: { families: number; variants: number; with_errors: string[] };
   jobs: Record<string, number>;

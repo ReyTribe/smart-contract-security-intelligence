@@ -237,7 +237,24 @@ Invariant fuzzer prompt:
 > asserts the impact, add a hypothesis (schema as the hunters, id "FZ-H{n}",
 > family "invariant-fuzz", variant "novel") to `{AUDIT}/hypotheses/invariant-fuzz.json`,
 > and write `{AUDIT}/pocs/FZ-H{n}.json` `{"id","status":"confirmed","test","notes"}`
-> only if that deterministic test passes. Reply with one line per invariant.
+> only if that deterministic test passes.
+> Then go deeper where it pays off (skip either step if `SCSI audit verify` reports the
+> tool is not installed):
+> - Symbolic (Halmos): for arithmetic and pricing properties (rounding direction,
+>   no overflow, conversions that must round-trip, a formula that must stay monotone),
+>   write `test/scsi/symbolic/<Name>.t.sol` with `check_INV_NN_<what>` functions that
+>   take symbolic inputs (`svm.createUint256` or plain arguments), bound them with
+>   `vm.assume` to realistic ranges, call the real library/contract code and `assert`
+>   the property. Keep each check small: one function, few loops.
+> - Second fuzzer (Echidna): for the most important stateful invariants, write
+>   `test/scsi/echidna/<Name>.sol`, a contract that deploys the system in its
+>   constructor, exposes bounded actions as public functions and states the invariant
+>   as `echidna_inv_NN_<what>() returns (bool)`.
+> Run `SCSI audit verify "AUDIT"` (from the SCSI root). A Halmos counterexample or an
+> Echidna failure is handled like a fuzz break: reproduce it as `test/scsi/FZ-H{n}.t.sol`
+> on the real code, and only then add the hypothesis; a counterexample that needs
+> unrealistic inputs is a bound to tighten, not a bug.
+> Reply with one line per invariant (Foundry, and Halmos/Echidna where run).
 
 After the hunters finish run
 `SCSI audit coverage "AUDIT" --scope <in-scope prefixes> --min 2` and send

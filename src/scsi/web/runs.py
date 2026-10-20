@@ -154,6 +154,11 @@ def pipeline(run: Run, job_status: str | None = None) -> list[dict]:
         if isinstance(item, dict):
             fuzz_status[item.get("status", "?")] = fuzz_status.get(item.get("status", "?"), 0) + 1
 
+    formal_status: dict[str, int] = {}
+    for item in _json_list(audit / "formal" / "results.json"):
+        if isinstance(item, dict):
+            key = f"{item.get('tool', '?')} {item.get('status', '?')}"
+            formal_status[key] = formal_status.get(key, 0) + 1
     stages = {
         "ingest": (run.build_ok is not None or (audit / "audit-map.json").exists(),
                    [audit / "audit-map.json"],
@@ -167,7 +172,8 @@ def pipeline(run: Run, job_status: str | None = None) -> list[dict]:
         "investigate": (bool(hunter_files), hunter_files,
                         {"agents": len(hunter_files), "hypotheses": count(hunter_files),
                          "coverage_files": len(list((audit / "coverage").glob("*.json")))}),
-        "fuzz": (bool(fuzz), [audit / "fuzz" / "results.json"], {"invariants": fuzz_status}),
+        "fuzz": (bool(fuzz), [audit / "fuzz" / "results.json", audit / "formal" / "results.json"],
+                 {"invariants": fuzz_status, "symbolic_and_echidna": formal_status}),
         "converge": ((audit / "merged.json").exists(), [audit / "merged.json", audit / "hypotheses" / "chain.json"],
                      {"merged": len(merged), "chains": len(_json_list(audit / "hypotheses" / "chain.json"))}),
         "falsify": (bool(verdict_files), verdict_files, {"verdicts": count(verdict_files)}),
@@ -196,7 +202,8 @@ def pipeline(run: Run, job_status: str | None = None) -> list[dict]:
 
 
 ARTIFACTS = ["audit-map.json", "context.md", "invariants.json", "merged.json", "report.md", "triage.json",
-             "usage.json", "map", "hypotheses", "coverage", "fuzz", "verdicts", "pocs", "static"]
+             "usage.json", "diff.json", "map", "hypotheses", "coverage", "fuzz", "formal", "verdicts", "pocs",
+             "static"]
 
 
 def fingerprint(run: Run) -> str:

@@ -339,16 +339,22 @@ def _invariant_section(audit_dir: Path) -> str:
     invariants, _ = load_invariants(audit_dir)
     if not invariants:
         return ""
+    from scsi.audit.verify import by_invariant
+
     fuzz, _ = load_fuzz(audit_dir)
+    formal = by_invariant(audit_dir)
     lines = ["", "## Appendix: invariants", "",
              "Properties the protocol must keep, from the docs and the code. `holds` means a Foundry "
-             "invariant campaign did not break it (evidence, not proof).", "",
-             "| Id | Invariant | Fuzzing |", "|---|---|---|"]
+             "invariant campaign did not break it (evidence, not proof)."
+             + (" `halmos proved` means a symbolic check held for all inputs within its bounds." if formal else ""),
+             "", "| Id | Invariant | Fuzzing |" + (" Symbolic / Echidna |" if formal else ""),
+             "|---|---|---|" + ("---|" if formal else "")]
     for item in invariants:
         result = fuzz.get(item.get("id"), {})
         status = result.get("status", "not run" if item.get("testable") else "manual review")
         if result.get("runs"):
             status += f" ({result['runs']} runs)"
         statement = str(item.get("statement", "")).replace("|", "\\|")
-        lines.append(f"| {item.get('id')} | {statement} | {status} |")
+        extra = f" {', '.join(formal.get(item.get('id'), [])) or '-'} |" if formal else ""
+        lines.append(f"| {item.get('id')} | {statement} | {status} |{extra}")
     return "\n".join(lines) + "\n"

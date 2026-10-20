@@ -54,14 +54,16 @@ export default function SystemPage() {
                     </thead>
                     <tbody>
                       {[
-                        ["Foundry (forge)", "builds, invariant fuzzing, proofs of concept", s.tools.forge],
-                        ["Claude Code", "running the /scsi-audit agents", s.tools.claude],
-                      ].map(([name, use, version]) => (
-                        <tr key={name} className={TABLE.tr}>
-                          <td className={`${TABLE.td} font-medium`}>{name}</td>
-                          <td className={`${TABLE.td} text-muted`}>{use}</td>
+                        ["Foundry (forge)", "builds, invariant fuzzing, proofs of concept", s.tools.forge, false],
+                        ["Claude Code", "running the /scsi-audit agents", s.tools.claude, false],
+                        ["Halmos", "symbolic checks of arithmetic and invariant properties", s.tools.halmos ?? null, true],
+                        ["Echidna", "second, coverage-guided invariant fuzzer", s.tools.echidna ?? null, true],
+                      ].map(([name, use, version, optional]) => (
+                        <tr key={name as string} className={TABLE.tr}>
+                          <td className={`${TABLE.td} font-medium`}>{name as string}</td>
+                          <td className={`${TABLE.td} text-muted`}>{use as string}</td>
                           <td className={TABLE.td}>
-                            {version ? <span className="font-mono text-xs">{version}</span> : <Badge tone="critical">not found</Badge>}
+                            {version ? <span className="font-mono text-xs">{version as string}</span> : <Badge tone={optional ? "muted" : "critical"}>{optional ? "optional, not installed" : "not found"}</Badge>}
                           </td>
                         </tr>
                       ))}

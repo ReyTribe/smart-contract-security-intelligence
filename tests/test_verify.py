@@ -1,0 +1,68 @@
+import json
+import subprocess
+
+from scsi.audit import verify
+from scsi.audit.hypotheses import build_report
+
+
+HALMOS = {"test_results": {"test/scsi/symbolic/Math.t.sol:MathCheck": [
+    {"name": "check_INV_05_mulDivRoundsDown(uint256,uint256)", "exitcode": 0},
+    {"name": "check_liquidityNeverNegative(uint256)", "exitcode": 1, "models": [{"x": "0x01"}]}]}}
+ECHIDNA_OUT = """Analyzing contract: CovenantEchidna
+echidna_inv01_solvency: passing
+echidna_inv09_proRata: failed!💥
+  Call sequence:
+    redeem(1)
+Unique instructions: 1234
+"""
+
+
+def _workspace(tmp_path):
+    ws = tmp_path / "workspace"
+    (ws / "test/scsi/symbolic").mkdir(parents=True)
+    (ws / "test/scsi/echidna").mkdir(parents=True)
+    (ws / "test/scsi/symbolic/Math.t.sol").write_text("contract MathCheck {}")
+    (ws / "test/scsi/echidna/Props.sol").write_text("contract CovenantEchidna { function echidna_x() public {} }")
+    return tmp_path
+
+
+def test_halmos_and_echidna_results_are_normalised(tmp_path, monkeypatch):
+    audit = _workspace(tmp_path)
+    monkeypatch.setattr(verify, "_tool", lambda name: f"/bin/{name}")
+    calls = []
+
+    def run(command, cwd=None, **kwargs):
+        calls.append(command)
+        if command[0].endswith("halmos"):
+            open(command[command.index("--json-output") + 1], "w").write(json.dumps(HALMOS))
+            return subprocess.CompletedProcess(command, 1, "", "")
+        return subprocess.CompletedProcess(command, 1, ECHIDNA_OUT, "")
+
+    monkeypatch.setattr(verify.subprocess, "run", run)
+    results, notes = verify.analyze(audit)
+    assert notes == ["halmos: 2 properties", "echidna: 2 properties"]
+    assert "^(MathCheck)$" in calls[0] and "property" in calls[1]
+    status = {(r.tool, r.status, r.invariant) for r in results}
+    assert status == {("halmos", "proved", "INV-05"), ("halmos", "counterexample", None),
+                      ("echidna", "holds", "INV-01"), ("echidna", "broken", "INV-09")}
+    assert verify.by_invariant(audit) == {"INV-05": ["halmos proved"], "INV-01": ["echidna holds"],
+                                          "INV-09": ["echidna broken"]}
+
+    (audit / "invariants.json").write_text(json.dumps([
+        {"id": "INV-01", "statement": "solvent", "kind": "solvency", "functions": [], "testable": True},
+        {"id": "INV-02", "statement": "other", "kind": "other", "functions": [], "testable": True}]))
+    (audit / "hypotheses").mkdir()
+    (audit / "hypotheses" / "x.json").write_text("[]")
+    report, _, _ = build_report(audit, "demo")
+    assert "| INV-01 | solvent | not run | echidna holds |" in report
+    assert "| INV-02 | other | not run | - |" in report
+
+
+def test_missing_tools_and_tests_are_skipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(verify, "_tool", lambda name: None)
+    (tmp_path / "workspace").mkdir()
+    _, notes = verify.analyze(tmp_path)
+    assert notes == ["halmos not installed: skipped", "echidna not installed: skipped"]
+    monkeypatch.setattr(verify, "_tool", lambda name: f"/bin/{name}")
+    _, notes = verify.analyze(tmp_path)
+    assert notes == ["halmos: no tests in test/scsi/symbolic", "echidna: no property contracts in test/scsi/echidna"]
