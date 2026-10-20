@@ -9,6 +9,7 @@ recon, and audit runs. Audits are executed by headless Claude Code
 everything else is local Python.
 """
 
+import asyncio
 import json
 import os
 from contextlib import asynccontextmanager
@@ -20,7 +21,7 @@ from pathlib import Path
 
 import yaml
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -382,6 +383,42 @@ def get_run(run_id: str) -> dict:
             _, _, unexplained = system_map.check(run.audit_dir)
             data["unexplained_entry_points"] = unexplained
     return data
+
+
+EVENT_POLL_SECONDS = 1.5
+EVENT_HEARTBEAT_SECONDS = 15
+
+
+def _run_state(run: runs.Run) -> dict:
+    job = _latest_audit_job(run)
+    log_size = job.log_path.stat().st_size if job and job.log_path.exists() else 0
+    return {"fingerprint": runs.fingerprint(run), "job_id": job.id if job else None,
+            "job_status": job.status if job else None, "log_size": log_size,
+            "stages": [{"key": s["key"], "status": s["status"]}
+                       for s in runs.pipeline(run, job.status if job else None)]}
+
+
+@app.get("/api/runs/{run_id}/events")
+async def run_events(run_id: str) -> StreamingResponse:
+    """Server-sent events: one `state` event now and one whenever the run's artifacts,
+    stage statuses or audit job change. Clients refetch run data on each event."""
+    run = _run_or_404(run_id)
+
+    async def stream():
+        last, idle = None, 0.0
+        while True:
+            state = await asyncio.to_thread(_run_state, run)
+            if state != last:
+                last, idle = state, 0.0
+                yield f"event: state\ndata: {json.dumps(state)}\n\n"
+            elif idle >= EVENT_HEARTBEAT_SECONDS:
+                idle = 0.0
+                yield ": keep-alive\n\n"
+            await asyncio.sleep(EVENT_POLL_SECONDS)
+            idle += EVENT_POLL_SECONDS
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.get("/api/runs/{run_id}/findings")

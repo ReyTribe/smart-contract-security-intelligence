@@ -170,3 +170,25 @@ def test_cors_allows_any_local_origin(client):
         response = client.get("/api/health", headers={"Origin": origin})
         assert response.headers.get("access-control-allow-origin") == origin
     assert "access-control-allow-origin" not in client.get("/api/health", headers={"Origin": "https://evil.example"}).headers
+
+
+def test_run_events_stream_a_state_event_on_every_artifact_change(client, tmp_path, monkeypatch):
+    import asyncio
+    import json
+
+    run_id = _eval_run(tmp_path, monkeypatch)
+    monkeypatch.setattr(api, "EVENT_POLL_SECONDS", 0.01)
+
+    async def two_events():
+        stream = (await api.run_events(run_id)).body_iterator
+        first = await anext(stream)
+        audit = tmp_path / "eval" / "2099-01-demo" / "repo" / ".scsi-audit"
+        (audit / "report.md").write_text("# report")
+        second = await anext(stream)
+        await stream.aclose()
+        return first, second
+
+    first, second = asyncio.run(two_events())
+    state = [json.loads(e.split("data: ", 1)[1]) for e in (first, second)]
+    assert first.startswith("event: state") and state[0]["fingerprint"] != state[1]["fingerprint"]
+    assert {s["key"]: s["status"] for s in state[1]["stages"]}["report"] == "done"

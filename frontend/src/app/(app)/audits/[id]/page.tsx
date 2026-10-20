@@ -17,6 +17,7 @@ import { FilterChips, TabPanel, Tabs } from "@/components/tabs";
 import { API_BASE, api, evaluationSlug, type FindingRow, type Job, type RunDetail, type Target, type Tier } from "@/lib/api";
 import { VERIFICATION_LABEL, formatDateTime } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
+import { useRunEvents } from "@/lib/use-run-events";
 
 type Plan = { family: string; name: string; score: number; reasons: string[]; has_heuristics: boolean };
 type Fn = { name: string; visibility: string; mutability: string; modifiers: string[]; location: string | null; external_calls: string[] };
@@ -58,18 +59,19 @@ function Workspace() {
     firstTarget.data?.jobs.find((j) => ACTIVE.includes(j.status))?.id ?? firstTarget.data?.jobs[0]?.id ?? null;
   const jobId = startedJobId ?? defaultJob;
   const [lastJob, setLastJob] = useState<Job | undefined>(undefined);
-  // Poll every 2.5 s until the job is known to be finished, then stop.
-  const jobPolling = !!jobId && (!lastJob || lastJob.id !== jobId || ACTIVE.includes(lastJob.status));
-  const job = useApi<Job>(jobId ? `/api/jobs/${jobId}` : null, jobPolling ? 2500 : undefined);
+  // Live updates over server-sent events; polling is only the fallback when the stream is down.
+  const events = useRunEvents(id);
+  const jobPolling = !events.live && !!jobId && (!lastJob || lastJob.id !== jobId || ACTIVE.includes(lastJob.status));
+  const job = useApi<Job>(jobId ? `/api/jobs/${jobId}?e=${events.version}` : null, jobPolling ? 2500 : undefined);
   if (job.data && job.data !== lastJob) setLastJob(job.data);
   const jobActive = !!job.data && ACTIVE.includes(job.data.status);
 
-  // Version token: changes whenever the job's status changes, so run data refetches at the transition.
-  const v = `${jobId ?? "none"}-${job.data?.status ?? "x"}`;
-  const poll = jobActive ? 2500 : undefined;
+  // Version token: changes on every server event and whenever the job's status changes.
+  const v = `${jobId ?? "none"}-${job.data?.status ?? "x"}-${events.version}`;
+  const poll = jobActive && !events.live ? 2500 : undefined;
   const run = useApi<RunDetail>(`/api/runs/${enc}?v=${v}`, poll);
   const target = useApi<TargetDetail>(isTarget ? `/api/targets/${enc}?v=${v}` : null);
-  const findings = useApi<FindingRow[]>(`/api/runs/${enc}/findings?v=${v}`, jobActive ? 5000 : undefined);
+  const findings = useApi<FindingRow[]>(`/api/runs/${enc}/findings?v=${v}`, jobActive && !events.live ? 5000 : undefined);
 
   async function start(kind: "recon" | "audit") {
     setActionError(null);
@@ -136,6 +138,9 @@ function Workspace() {
             {r.kind === "evaluation" ? <HeldOutBadge /> : <Badge tone="muted">Target</Badge>}
             <StatusBadge status={r.status === "done" ? "complete" : r.status} />
             {r.build_ok === false && <Badge tone="critical">build failed</Badge>}
+            <Badge tone={events.live ? "ok" : "muted"} title={events.live ? "Receiving live updates from the server" : "Live updates unavailable; refreshing by polling"}>
+              {events.live ? "live" : "polling"}
+            </Badge>
           </>
         }
         title={<span className="break-all">{r.label}</span>}

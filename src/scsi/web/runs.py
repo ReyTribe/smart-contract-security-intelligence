@@ -195,6 +195,24 @@ def pipeline(run: Run, job_status: str | None = None) -> list[dict]:
     return result
 
 
+ARTIFACTS = ["audit-map.json", "context.md", "invariants.json", "merged.json", "report.md", "triage.json",
+             "usage.json", "map", "hypotheses", "coverage", "fuzz", "verdicts", "pocs", "static"]
+
+
+def fingerprint(run: Run) -> str:
+    """Cheap change token for live updates: names, sizes and mtimes of the stage artifacts."""
+    parts = []
+    for name in ARTIFACTS:
+        path = run.audit_dir / name
+        for item in ([path] if path.is_file() else sorted(path.glob("*")) if path.is_dir() else []):
+            try:
+                stat = item.stat()
+            except OSError:
+                continue
+            parts.append(f"{item.name}:{stat.st_size}:{stat.st_mtime_ns}")
+    return str(hash("|".join(parts)))
+
+
 def _verification_state(h: Hypothesis) -> str:
     if h.poc and h.poc.get("status") == "confirmed":
         return "poc-confirmed"
