@@ -88,6 +88,8 @@ class Hypothesis:
             return "rejected"
         if self.poc and self.poc.get("status") == "confirmed":
             return "confirmed"
+        if self.poc and self.poc.get("status") == "failed":
+            return "rejected"  # execution beats opinion: the attack was run and did not work
         if self.final_severity in {"low", "info"}:
             # A hunter's medium+ that the skeptic accepts as real but grades
             # lower stays reportable: verifiers mostly lose real mediums by

@@ -95,6 +95,18 @@ def run_halmos(workspace: Path, out_dir: Path, timeout: int, solver_timeout_ms: 
     return results, f"halmos: {len(results)} properties"
 
 
+def _property_contracts(text: str) -> list[str]:
+    """Contracts in a file that define echidna_ properties or assertions; helper contracts
+    (actors, mocks) in the same file are skipped instead of reported as empty runs."""
+    matches = list(CONTRACT_RE.finditer(text))
+    found = []
+    for index, match in enumerate(matches):
+        body = text[match.end():matches[index + 1].start() if index + 1 < len(matches) else len(text)]
+        if "echidna_" in body or "assert(" in body:
+            found.append(match.group(1))
+    return found
+
+
 def run_echidna(workspace: Path, timeout: int, test_limit: int) -> tuple[list[Result], str]:
     binary = _tool("echidna")
     if binary is None:
@@ -105,7 +117,7 @@ def run_echidna(workspace: Path, timeout: int, test_limit: int) -> tuple[list[Re
     config = workspace / ECHIDNA_DIR / "echidna.yaml"
     results, notes = [], []
     for path in files:
-        for contract in CONTRACT_RE.findall(path.read_text()):
+        for contract in _property_contracts(path.read_text()):
             command = [binary, ".", "--contract", contract, "--format", "text", "--test-limit", str(test_limit),
                        "--test-mode", "property" if "echidna_" in path.read_text() else "assertion",
                        "--crytic-args", "--foundry-compile-all"]  # crytic-compile skips test/ otherwise
@@ -135,6 +147,7 @@ def run_echidna(workspace: Path, timeout: int, test_limit: int) -> tuple[list[Re
 
 def analyze(audit_dir: Path, tools: tuple[str, ...] = ("halmos", "echidna"), timeout: int = 1800,
             test_limit: int = 50000) -> tuple[list[Result], list[str]]:
+    audit_dir = audit_dir.resolve()  # the tools run with the workspace as cwd: relative paths would break
     workspace = audit_dir / "workspace"
     out_dir = audit_dir / "formal"
     out_dir.mkdir(exist_ok=True)
@@ -147,7 +160,9 @@ def analyze(audit_dir: Path, tools: tuple[str, ...] = ("halmos", "echidna"), tim
         found, note = run_echidna(workspace, timeout, test_limit)
         results += found
         notes.append(note)
-    (out_dir / "results.json").write_text(json.dumps([asdict(r) for r in results], indent=1))
+    # Running one tool keeps the other tool's earlier results.
+    kept = [item for item in load(audit_dir) if item.get("tool") not in tools]
+    (out_dir / "results.json").write_text(json.dumps(kept + [asdict(r) for r in results], indent=1))
     return results, notes
 
 

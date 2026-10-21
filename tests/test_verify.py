@@ -1,5 +1,6 @@
 import json
 import subprocess
+from pathlib import Path
 
 from scsi.audit import verify
 from scsi.audit.hypotheses import build_report
@@ -131,3 +132,29 @@ def test_real_halmos_proves_and_finds_counterexamples(tmp_path):
     (ws / "test/scsi/symbolic/MathCheck.t.sol").write_text(SYMBOLIC)
     results, _ = verify.analyze(tmp_path, ("halmos",), timeout=600)
     assert {(r.invariant, r.status) for r in results} == {("INV-01", "proved"), ("INV-02", "counterexample")}
+
+
+def test_relative_audit_dir_is_resolved(tmp_path, monkeypatch):
+    audit = _workspace(tmp_path)
+    monkeypatch.setattr(verify, "_tool", lambda name: f"/bin/{name}")
+    seen = []
+
+    def run(command, cwd=None, env=None, **kwargs):
+        seen.append(command[command.index("--root") + 1])
+        open(command[command.index("--json-output") + 1], "w").write(json.dumps(HALMOS))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(verify.subprocess, "run", run)
+    monkeypatch.chdir(tmp_path.parent)
+    results, _ = verify.analyze(Path(tmp_path.name), ("halmos",))
+    assert Path(seen[0]).is_absolute() and len(results) == 2
+    (tmp_path / "formal" / "results.json").write_text(json.dumps(
+        [{"tool": "echidna", "property": "p", "status": "holds", "invariant": "INV-03"}]
+        + json.loads((tmp_path / "formal" / "results.json").read_text())))
+    verify.analyze(Path(tmp_path.name), ("halmos",))
+    assert {i["tool"] for i in verify.load(tmp_path)} == {"echidna", "halmos"}  # a halmos-only run keeps echidna
+
+
+def test_helper_contracts_without_properties_are_skipped():
+    text = "contract EUser { function act() public {} }\ncontract Props { function echidna_x() public returns (bool) {} }\n"
+    assert verify._property_contracts(text) == ["Props"]

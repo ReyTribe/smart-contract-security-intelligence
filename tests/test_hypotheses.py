@@ -180,3 +180,11 @@ def test_second_skeptic_keeps_a_finding_alive_unless_both_refute():
     assert "second review: invalid" in _combine(invalid, valid)["reason"]
     assert _combine(None, invalid) is invalid
     assert _combine(invalid, dict(invalid))["verdict"] == "invalid"
+
+
+def test_failed_poc_rejects_a_needs_poc_finding(tmp_path):
+    audit = _audit_dir(tmp_path, [("o", [_h("P1", "oracle", "Collateral counted twice", "src/A.sol:5", severity="medium")])],
+                       verdicts=[("k", [{"id": "P1", "verdict": "needs-poc", "severity": "medium"}])],
+                       pocs=[("p1", [{"id": "P1", "status": "failed", "notes": "live data refutes it"}])])
+    _, _, merged = build_report(audit, "p")
+    assert merged[0].tier == "rejected"
