@@ -1,0 +1,92 @@
+[
+ {
+  "tool": "halmos",
+  "file": "test/scsi/symbolic/TokenMathSymbolic.t.sol",
+  "contract": "TokenMathSymbolic",
+  "property": "check_INV_09_generic_no_overcredit(uint64)",
+  "status": "proved",
+  "invariant": "INV-09",
+  "detail": ""
+ },
+ {
+  "tool": "halmos",
+  "file": "test/scsi/symbolic/TokenMathSymbolic.t.sol",
+  "contract": "TokenMathSymbolic",
+  "property": "check_INV_09_l1ToEvm_floors(uint64)",
+  "status": "proved",
+  "invariant": "INV-09",
+  "detail": ""
+ },
+ {
+  "tool": "halmos",
+  "file": "test/scsi/symbolic/TokenMathSymbolic.t.sol",
+  "contract": "TokenMathSymbolic",
+  "property": "check_INV_09_spot_notional_monotone(uint16,uint16,uint16)",
+  "status": "timeout",
+  "invariant": "INV-09",
+  "detail": ""
+ },
+ {
+  "tool": "halmos",
+  "file": "test/scsi/symbolic/TokenMathSymbolic.t.sol",
+  "contract": "TokenMathSymbolic",
+  "property": "check_INV_09_usdc_no_silent_truncation(uint128)",
+  "status": "proved",
+  "invariant": "INV-09",
+  "detail": ""
+ },
+ {
+  "tool": "halmos",
+  "file": "test/scsi/symbolic/TokenMathSymbolic.t.sol",
+  "contract": "TokenMathSymbolic",
+  "property": "check_INV_09_usdc_roundtrip(uint64)",
+  "status": "proved",
+  "invariant": "INV-09",
+  "detail": ""
+ },
+ {
+  "tool": "echidna",
+  "file": "test/scsi/echidna/MonetrixEchidna.sol",
+  "contract": "MonetrixEchidna",
+  "property": "echidna_inv03_owed_matches_pending",
+  "status": "holds",
+  "invariant": "INV-03",
+  "detail": ""
+ },
+ {
+  "tool": "echidna",
+  "file": "test/scsi/echidna/MonetrixEchidna.sol",
+  "contract": "MonetrixEchidna",
+  "property": "echidna_inv02_rate_monotone",
+  "status": "holds",
+  "invariant": "INV-02",
+  "detail": ""
+ },
+ {
+  "tool": "echidna",
+  "file": "test/scsi/echidna/MonetrixEchidna.sol",
+  "contract": "MonetrixEchidna",
+  "property": "echidna_inv04_inv05_payouts_exact",
+  "status": "holds",
+  "invariant": "INV-04",
+  "detail": ""
+ },
+ {
+  "tool": "echidna",
+  "file": "test/scsi/echidna/MonetrixEchidna.sol",
+  "contract": "MonetrixEchidna",
+  "property": "echidna_inv05_unstake_escrow_matches",
+  "status": "holds",
+  "invariant": "INV-05",
+  "detail": ""
+ },
+ {
+  "tool": "echidna",
+  "file": "test/scsi/echidna/MonetrixEchidna.sol",
+  "contract": "MonetrixEchidna",
+  "property": "echidna_inv01_evm_reserves_cover_supply",
+  "status": "holds",
+  "invariant": "INV-01",
+  "detail": ""
+ }
+]

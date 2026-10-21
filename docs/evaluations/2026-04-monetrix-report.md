@@ -842,11 +842,11 @@ Properties the protocol must keep, from the docs and the code. `holds` means a F
 
 | Id | Invariant | Fuzzing | Symbolic / Echidna |
 |---|---|---|---|
-| INV-01 | Under normal operation totalBackingSigned() >= USDM.totalSupply(); no user action can reduce backing by more than it reduces USDM supply | holds (256 runs) | - |
-| INV-02 | sUSDM exchange rate (totalAssets/totalSupply) never decreases: cooldownShares, cooldownAssets, claimUnstake, deposit, mint and transfers leave it unchanged (up to rounding in the vault's favour) and only injectYield raises it | holds (256 runs) | - |
-| INV-03 | RedeemEscrow.totalOwed equals the sum of usdmAmount over pending redeemRequests, and equals the USDM held by the Vault for pending redemptions | holds (256 runs) | - |
-| INV-04 | A redeemer always receives exactly the USDC owed (6dp 1:1 with USDM) once the escrow is funded; reclaimTo never leaves the escrow below totalOwed | holds (256 runs) | - |
-| INV-05 | USDM.balanceOf(sUSDMEscrow) == sUSDM.totalPendingClaims and every unstake request is claimable for exactly its recorded assets after its cooldown | holds (256 runs) | - |
+| INV-01 | Under normal operation totalBackingSigned() >= USDM.totalSupply(); no user action can reduce backing by more than it reduces USDM supply | holds (256 runs) | echidna holds |
+| INV-02 | sUSDM exchange rate (totalAssets/totalSupply) never decreases: cooldownShares, cooldownAssets, claimUnstake, deposit, mint and transfers leave it unchanged (up to rounding in the vault's favour) and only injectYield raises it | holds (256 runs) | echidna holds |
+| INV-03 | RedeemEscrow.totalOwed equals the sum of usdmAmount over pending redeemRequests, and equals the USDM held by the Vault for pending redemptions | holds (256 runs) | echidna holds |
+| INV-04 | A redeemer always receives exactly the USDC owed (6dp 1:1 with USDM) once the escrow is funded; reclaimTo never leaves the escrow below totalOwed | holds (256 runs) | echidna holds |
+| INV-05 | USDM.balanceOf(sUSDMEscrow) == sUSDM.totalPendingClaims and every unstake request is claimable for exactly its recorded assets after its cooldown | holds (256 runs) | echidna holds |
 | INV-06 | settleDailyPnL accepts proposedYield only after initialization, after minSettlementInterval, and when proposedYield <= distributableSurplus() and <= supply*maxAnnualYieldBps*elapsed/(1e4*365d), with distributableSurplus measured on true backing (no double counting, no stale or phantom components) | holds (256 runs) | - |
 | INV-07 | Cumulative declared yield (totalSettledYield) never exceeds cumulative realized surplus: declaring yield and then distributing it cannot make surplus negative or let the same surplus be declared twice across settles | holds (256 runs) | - |
 | INV-08 | Each L1 asset is counted once in backing: a token's 0x801 spot balance and its 0x811 supplied balance are disjoint, and multisigVault and Vault registries never cover the same balance | skipped | - |
