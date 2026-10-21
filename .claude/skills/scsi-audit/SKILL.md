@@ -263,7 +263,10 @@ Invariant fuzzer prompt:
 >   write `test/scsi/symbolic/<Name>.t.sol` with `check_INV_NN_<what>` functions that
 >   take symbolic inputs (`svm.createUint256` or plain arguments), bound them with
 >   `vm.assume` to realistic ranges, call the real library/contract code and `assert`
->   the property. Keep each check small: one function, few loops.
+>   the property. Keep each check small: one function, few loops. The solver (z3) proves
+>   comparisons, additions, caps and casts quickly but usually times out on 256-bit
+>   multiplication/division: use narrow input types (uint64/uint128) and bound them, and
+>   treat `timeout` as inconclusive, never as a pass.
 > - Second fuzzer (Echidna): for the most important stateful invariants, write
 >   `test/scsi/echidna/<Name>.sol`, a contract that deploys the system in its
 >   constructor, exposes bounded actions as public functions and states the invariant

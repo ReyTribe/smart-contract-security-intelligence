@@ -40,8 +40,8 @@ get a PoC-backed report. Status as of 2026-10-20.
 
 1. **Validate the calibration rules** on 2-3 more post-2025-10 Code4rena/Sherlock
    contests, including at least one with no valid H/M, before tuning further.
-2. **Run Halmos and Echidna on a real audit** (installs were blocked by network
-   resets on 2026-10-20; the stage is built and tested with simulated output).
+2. **Run Halmos and Echidna on a real audit**: both are installed and pass real-tool
+   tests (2026-10-21; Halmos 0.1.13 with z3 is weak on nonlinear 256-bit math).
 3. **Non-EVM end to end**: run a held-out Solana or Cosmos contest through the
    pipeline (native analyzers are done: clippy lints for Rust, go vet / gosec for Go).
 4. ~~Monitoring depth~~: done 2026-10-21 (state checks, admin events, large ERC-20

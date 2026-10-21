@@ -62,7 +62,7 @@ def _invariant(name: str) -> str | None:
     return f"INV-{int(match.group(1)):02d}" if match else None
 
 
-def run_halmos(workspace: Path, out_dir: Path, timeout: int) -> tuple[list[Result], str]:
+def run_halmos(workspace: Path, out_dir: Path, timeout: int, solver_timeout_ms: int = 60000) -> tuple[list[Result], str]:
     binary = _tool("halmos")
     if binary is None:
         return [], "halmos not installed: skipped"
@@ -72,7 +72,10 @@ def run_halmos(workspace: Path, out_dir: Path, timeout: int) -> tuple[list[Resul
     contracts = [name for path in files for name in CONTRACT_RE.findall(path.read_text())]
     report = out_dir / "halmos.json"
     command = [binary, "--root", str(workspace), "--function", "check",
-               "--match-contract", f"^({'|'.join(contracts)})$", "--json-output", str(report)]
+               "--match-contract", f"^({'|'.join(contracts)})$", "--json-output", str(report),
+               # z3's default 1 s budget times out on almost any multiplication; a timeout
+               # is reported as inconclusive, never as a pass.
+               "--solver-timeout-assertion", str(solver_timeout_ms)]
     try:
         subprocess.run(command, cwd=workspace, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:

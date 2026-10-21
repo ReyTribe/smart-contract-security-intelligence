@@ -103,3 +103,31 @@ def test_real_echidna_finds_the_broken_property(tmp_path):
     (ws / "test/scsi/echidna/CounterProps.sol").write_text(PROPS)
     results, _ = verify.analyze(tmp_path, ("echidna",), test_limit=20000)
     assert {(r.invariant, r.status) for r in results} == {("INV-01", "broken"), ("INV-02", "holds")}
+
+
+SYMBOLIC = """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract MathCheck {
+    function check_INV_01_sumNeverWraps(uint128 a, uint128 b) public pure {
+        uint256 s = uint256(a) + b;
+        assert(s >= a && s >= b);
+    }
+    function check_INV_02_capHolds(uint256 x) public pure {
+        uint256 capped = x > 1000 ? 1000 : x + 1;
+        assert(capped <= 1000);
+    }
+}
+"""
+
+
+@pytest.mark.forge
+@pytest.mark.skipif(verify._tool("halmos") is None, reason="halmos not installed")
+def test_real_halmos_proves_and_finds_counterexamples(tmp_path):
+    ws = tmp_path / "workspace"
+    (ws / "src").mkdir(parents=True)
+    (ws / "test/scsi/symbolic").mkdir(parents=True)
+    (ws / "foundry.toml").write_text('[profile.default]\nsrc = "src"\nout = "out"\n')
+    (ws / "src/Empty.sol").write_text("// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\ncontract Empty {}\n")
+    (ws / "test/scsi/symbolic/MathCheck.t.sol").write_text(SYMBOLIC)
+    results, _ = verify.analyze(tmp_path, ("halmos",), timeout=600)
+    assert {(r.invariant, r.status) for r in results} == {("INV-01", "proved"), ("INV-02", "counterexample")}
