@@ -1,0 +1,258 @@
+[
+ {
+  "stage": "map",
+  "agent": "mapper-accountant",
+  "tokens": 89940,
+  "duration_ms": 198673,
+  "status": "completed",
+  "at": "2026-10-21T08:52:45.265986+00:00"
+ },
+ {
+  "stage": "map",
+  "agent": "mapper-vault",
+  "tokens": 118009,
+  "duration_ms": 275775,
+  "status": "completed",
+  "at": "2026-10-21T08:53:00.036347+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "access-control",
+  "tokens": 140558,
+  "duration_ms": 227018,
+  "status": "completed",
+  "at": "2026-10-21T08:58:59.039180+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "rewards-staking",
+  "tokens": 109260,
+  "duration_ms": 229200,
+  "status": "completed",
+  "at": "2026-10-21T08:58:59.297004+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "withdrawals-fund-flows",
+  "tokens": 101966,
+  "duration_ms": 231988,
+  "status": "completed",
+  "at": "2026-10-21T08:58:59.567089+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "vault-share-accounting",
+  "tokens": 102085,
+  "duration_ms": 248431,
+  "status": "completed",
+  "at": "2026-10-21T08:59:12.979486+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "arithmetic-precision",
+  "tokens": 136593,
+  "duration_ms": 289647,
+  "status": "completed",
+  "at": "2026-10-21T09:00:08.128189+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "cross-chain",
+  "tokens": 130509,
+  "duration_ms": 296333,
+  "status": "completed",
+  "at": "2026-10-21T09:00:08.479946+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "oracle",
+  "tokens": 128053,
+  "duration_ms": 299994,
+  "status": "completed",
+  "at": "2026-10-21T09:00:18.650712+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "state-logic",
+  "tokens": 144735,
+  "duration_ms": 345336,
+  "status": "completed",
+  "at": "2026-10-21T09:00:58.740378+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "token-implementation",
+  "tokens": 95818,
+  "duration_ms": 169163,
+  "status": "completed",
+  "at": "2026-10-21T09:02:19.641567+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "fees",
+  "tokens": 92785,
+  "duration_ms": 203019,
+  "status": "completed",
+  "at": "2026-10-21T09:02:23.713224+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-economic",
+  "tokens": 96814,
+  "duration_ms": 177041,
+  "status": "completed",
+  "at": "2026-10-21T13:31:27.298446+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "dos-griefing",
+  "tokens": 139323,
+  "duration_ms": 15379,
+  "status": "completed",
+  "at": "2026-10-21T13:31:50.492220+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "initialization-upgradeability",
+  "tokens": 128341,
+  "duration_ms": 17585,
+  "status": "completed",
+  "at": "2026-10-21T13:31:50.907046+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-business-logic",
+  "tokens": 131488,
+  "duration_ms": 64422,
+  "status": "completed",
+  "at": "2026-10-21T13:32:54.345515+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-lifecycle",
+  "tokens": 123464,
+  "duration_ms": 82120,
+  "status": "completed",
+  "at": "2026-10-21T13:32:58.101821+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-consistency",
+  "tokens": 169528,
+  "duration_ms": 120774,
+  "status": "completed",
+  "at": "2026-10-21T13:33:43.208793+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-coverage",
+  "tokens": 94035,
+  "duration_ms": 165005,
+  "status": "completed",
+  "at": "2026-10-21T13:37:00.441381+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-4",
+  "tokens": 80191,
+  "duration_ms": 125136,
+  "status": "completed",
+  "at": "2026-10-21T13:39:19.038393+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-2",
+  "tokens": 83865,
+  "duration_ms": 147883,
+  "status": "completed",
+  "at": "2026-10-21T13:39:27.578331+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-3",
+  "tokens": 82695,
+  "duration_ms": 158152,
+  "status": "completed",
+  "at": "2026-10-21T13:39:44.734308+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-5",
+  "tokens": 44022,
+  "duration_ms": 26983,
+  "status": "completed",
+  "at": "2026-10-21T13:39:45.335549+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-1",
+  "tokens": 82256,
+  "duration_ms": 262088,
+  "status": "completed",
+  "at": "2026-10-21T13:41:55.994674+00:00"
+ },
+ {
+  "stage": "converge",
+  "agent": "chainer",
+  "tokens": 100179,
+  "duration_ms": 91256,
+  "status": "completed",
+  "at": "2026-10-21T13:46:10.882494+00:00"
+ },
+ {
+  "stage": "prove",
+  "agent": "poc-MTH-H1",
+  "tokens": 87401,
+  "duration_ms": 246982,
+  "status": "completed",
+  "at": "2026-10-21T13:46:17.405675+00:00"
+ },
+ {
+  "stage": "prove",
+  "agent": "poc-GLC-H1",
+  "tokens": 82028,
+  "duration_ms": 375011,
+  "status": "completed",
+  "at": "2026-10-21T13:48:57.940094+00:00"
+ },
+ {
+  "stage": "prove",
+  "agent": "poc-LOG-H1-H2",
+  "tokens": 65419,
+  "duration_ms": 505682,
+  "status": "completed",
+  "at": "2026-10-21T13:51:49.480936+00:00"
+ },
+ {
+  "stage": "prove",
+  "agent": "poc-XCH-WDR",
+  "tokens": 94539,
+  "duration_ms": 589221,
+  "status": "completed",
+  "at": "2026-10-21T13:51:54.771596+00:00"
+ },
+ {
+  "stage": "prove",
+  "agent": "poc-ORC-GCP-fork",
+  "tokens": 130947,
+  "duration_ms": 2420157,
+  "status": "completed",
+  "at": "2026-10-21T18:32:19.722221+00:00"
+ },
+ {
+  "stage": "fuzz",
+  "agent": "invariant-fuzz",
+  "tokens": 155769,
+  "duration_ms": 437391,
+  "status": "completed",
+  "at": "2026-10-21T18:40:19.339536+00:00"
+ },
+ {
+  "stage": "judge",
+  "agent": "judge",
+  "tokens": 68329,
+  "duration_ms": 109926,
+  "status": "completed",
+  "at": "2026-10-21T18:48:31.373918+00:00"
+ }
+]

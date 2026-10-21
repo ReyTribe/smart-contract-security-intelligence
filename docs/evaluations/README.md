@@ -285,3 +285,45 @@ What went right: no finding was raised from a known issue, the skeptics rejected
 merged 6 duplicates, the fuzzer found no false breaks, and every confirmed finding has
 a control test. Usage: two usage-limit pauses and one network failure were resumed
 without restarting agents.
+
+## 2026-10-21: Code4rena 2026-04 Monetrix (1 Medium)
+
+USDC-backed synthetic dollar on HyperEVM (Hyperliquid): Vault, Accountant with a 4-gate yield
+settlement reading HyperCore precompiles, redemption/yield escrows, ERC-4626 sUSDM; 20 files,
+1,726 nSLOC. First contest after the October 2025 calibration rules and the first with Halmos and
+Echidna installed. The V12 pre-scan list (out of scope per the README) was no longer public.
+
+| Metric | Value |
+|---|---|
+| Discovery recall | 1 / 1 |
+| Reported recall | 1 / 1 (M-01 confirmed by PoC) |
+| Reported precision vs official list | 1 / 10 |
+| Hypotheses | 46 raw -> 34 after merge; 10 reported (7 confirmed, 3 likely), 15 informational, 9 rejected |
+| Invariants | 18 in the ledger; Foundry 13 hold / 1 broken (escrow swap) / 4 not testable; Echidna agreed; Halmos proved 4 unit-conversion checks, 1 timeout (inconclusive) |
+| Cost recorded | 32 agents, 3.43M tokens |
+
+- **The official finding** (backing counts Portfolio Margin supplied balances but not borrows) was
+  raised by the oracle hunter (ORC-H1). The skeptic could not settle it from the code and asked for a
+  PoC; the PoC writer used the README's public HyperCore testnet RPC to read the raw precompile
+  responses of real Portfolio Margin accounts and replayed them through the unmodified Accountant:
+  with true surplus 0, a 680 USDC borrow became declarable yield and unbacked USDM was minted; a
+  no-borrow control was rejected. The same method refuted a second hypothesis (GCP-H2, double
+  counting of collateral) with live data, which the report now files as rejected.
+- **The 9 unmatched reported findings** are real code paths (6 have passing PoCs), but per the judge
+  none is a clear Medium the contest missed: two need the trusted Operator to misbehave (MTH-H1,
+  aliasing token ids past a 32-bit truncation; XCH-H1, two bridges in one block), three are
+  reversible Governor migrations (escrow swaps, removing an asset with an open hedge), one is
+  documented pricing (perp oracle), one is a documented cooldown mitigation (JIT staking), one is QA
+  (dust stake) and one is borderline (WDR-H1, principal ledger short after settling from deposit USDC).
+  Notes per finding: `monetrix-pocs/judge-notes.md`.
+- **What over-graded**: the orchestrator's context told hunters that "a way for the Operator to exceed a
+  bound the docs promise is in scope"; with a README that also lists Operator compromise as a known
+  issue, that framing let deliberate-Operator attacks reach Medium. The Merkl rule "a routine admin
+  action that strands users is Medium" was applied to rare, timelocked, reversible Governor migrations,
+  which contests grade as QA. Proposed refinements (to test on the next contest): an attack that needs
+  a trusted role to act deliberately is out of scope even when it breaks a documented bound, unless the
+  docs say the bound exists to contain that role; the routine-admin rule applies to operations performed
+  in normal running (parameter updates, provider swaps), not to one-off migrations that can be undone.
+- **Tooling found and fixed during the run**: `scsi audit verify` now resolves relative audit paths
+  (Halmos produced no JSON), keeps the other tool's results when one tool is rerun, and skips Echidna
+  helper contracts; a failed PoC now moves a finding to the rejected appendix.

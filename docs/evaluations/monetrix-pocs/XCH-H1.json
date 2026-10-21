@@ -1,0 +1,6 @@
+{
+ "id": "XCH-H1",
+ "status": "confirmed",
+ "test": "test/scsi/XCH-H1.t.sol",
+ "notes": "HyperCore simulator (SimulatorBase/CoreSimulatorLib), revertOnFailure=false to model HyperCore silently dropping a failed L1 action. 100k bridged (60k L1 spot, 40k in hedge), two 50k redemptions. Operator calls bridgePrincipalFromL1(50k) twice in one EVM block: both pass the stale 0x801 check (60k), outstandingL1Principal -> 0; on nextBlock the simulator executes the first SEND_ASSET and drops the second (insufficient balance): EVM gets 50k, L1 spot 10k. After hedge unwind (L1 spot 50k), bridgePrincipalFromL1(1) and emergencyBridgePrincipalFromL1(1) revert 'invalid bridge amount', bridgeYieldFromL1(1) reverts 'yield shortfall' (surplus 0), keeperBridge reverts 'nothing to bridge'; after cooldown alice is paid and bob's matured claimRedeem reverts 'RedeemEscrow: insufficient liquidity' while 50k sits on L1. Control (bridges in separate blocks): second bridge is blocked by _sendL1Bridge until unwind, ledger intact, both claims paid. Caveats: requires a trusted Operator to issue two bridges in one block (keeper retry/batching); only recovery is Governor emergencyRawAction (24h timelock). CoreDepositWallet L1 credit is modelled with forceSpotBalance (simulator does not model it), and the hedge unwind is modelled by forceSpotBalance. Hold/PM variants (b),(c) not tested."
+}

@@ -1,0 +1,6 @@
+{
+ "id": "FZ-H2",
+ "status": "confirmed",
+ "test": "test/scsi/FZ-H2.t.sol",
+ "notes": "forge test --match-path test/scsi/FZ-H2.t.sol passes: distributeYield reverts 'no yield' after setYieldEscrow; 50e6 settled yield stranded in old escrow"
+}

@@ -1,0 +1,6 @@
+{
+ "id": "LOG-H1",
+ "status": "confirmed",
+ "test": "test/scsi/LOG-H1.t.sol",
+ "notes": "Reuses MonetrixV2Test (test/Monetrix.t.sol) setup, no RPC. Run: forge test --match-path test/scsi/LOG-H1.t.sol --match-test LOGH (the match-test filter skips the inherited base tests). Alice requests 100 and E1 is funded; Governor calls setRedeemEscrow(E2), a fresh proxy. totalBackingSigned drops by exactly 100e6 at the swap (E1 USDC is excluded). Bob requests 200 and E2 is funded with 200. Alice's claim is paid from E2, which leaves balance 100, totalOwed 100 and shortfall 0, so fundRedemptions is a no-op. Bob's matured claim reverts with 'insufficient liquidity'. After 1000 USDC is minted into E2 it reverts with an arithmetic underflow on totalOwed, and his 200 USDM stays locked in the Vault request. E1 keeps 100 USDC and totalOwed 100, and only the Vault can call it. reclaimFromRedeemEscrow(1000e6) on E2 succeeds and leaves 100 against Bob's 200 obligation, which breaks the INV-3b floor. Control without the swap: both claims are paid in full. Caveat: the escrows are UUPS proxies, so the Governor/Upgrader could recover by upgrading or re-pointing, but no user or operator path fixes it."
+}

@@ -1,0 +1,6 @@
+{
+ "id": "WDR-H1",
+ "status": "confirmed",
+ "test": "test/scsi/WDR-H1.t.sol",
+ "notes": "HyperCore simulator. Alice deposits 1M, keeperBridge (ledger 1M). 1,000 USDC profit realized on L1 spot. Bob deposits 500k; after 30 days operator settle(1000) is funded from Bob's EVM deposit USDC and distributeYield sends it out (no sUSDM stakers, so all to insurance/foundation; the gap is the same with stakers). keeperBridge moves 499k: L1 spot = 1.5M = USDM supply, but outstandingL1Principal = 1.499M. Both users requestRedeem all; bridgePrincipalFromL1(1.499M) + fundRedemptions leaves shortfall 1,000 with 1,000 USDC on L1. bridgePrincipalFromL1(1) and emergencyBridgePrincipalFromL1(1) revert 'invalid bridge amount'; yieldShortfall()==0 and bridgeYieldFromL1(1) reverts 'yield shortfall'. After cooldown alice is paid, bob's matured claimRedeem reverts 'RedeemEscrow: insufficient liquidity'. Control: same economics but yield bridged first via bridgeYieldFromL1 and settled from it: ledger = 1.5M, everyone paid. Only recovery is Governor emergencyRawAction (24h timelock); amount stranded = cumulative yield settled from EVM principal. Test note: via_ir caches block.timestamp, so nextBlock is called through an external wrapper and warps use vm.getBlockTimestamp(); CoreDepositWallet credit modelled with forceSpotBalance."
+}

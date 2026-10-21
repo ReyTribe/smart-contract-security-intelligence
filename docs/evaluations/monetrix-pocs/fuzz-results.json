@@ -1,0 +1,128 @@
+[
+ {
+  "invariant": "INV-01",
+  "status": "holds",
+  "test": "test/scsi/invariants/MonetrixProtocolInvariants.t.sol:invariant_INV01_backingCoversSupply",
+  "runs": 256,
+  "notes": "256 runs x 500 depth on the HyperCore simulator (3 users + attacker, donations, operator settle/distribute/fund/reclaim/keeperBridge/bridgePrincipal/bridgeYield, L1 PnL, pause toggles); per-call check that no user action lowers surplus. Echidna echidna_inv01 (EVM-only) holds."
+ },
+ {
+  "invariant": "INV-02",
+  "status": "holds",
+  "test": "test/scsi/invariants/MonetrixProtocolInvariants.t.sol:invariant_INV02_rateMonotone",
+  "runs": 256,
+  "notes": "Exact cross-multiplied OZ virtual rate (assets+1)/(supply+1e6) checked after every sUSDM-touching call incl. deposit/mint/cooldownShares/cooldownAssets/claim/donations/injectYield. Echidna holds."
+ },
+ {
+  "invariant": "INV-03",
+  "status": "holds",
+  "test": "test/scsi/invariants/MonetrixProtocolInvariants.t.sol:invariant_INV03_redeemAccounting",
+  "runs": 256,
+  "notes": "totalOwed == ghost sum of pending; Vault USDM == totalOwed + attacker USDM donations. Echidna holds. Breaks only across a setRedeemEscrow swap (see INV-14)."
+ },
+ {
+  "invariant": "INV-04",
+  "status": "holds",
+  "test": "test/scsi/invariants/MonetrixProtocolInvariants.t.sol:invariant_INV04_redeemPayout",
+  "runs": 256,
+  "notes": "Each claimRedeem pays exactly usdmAmount USDC; reclaimFromRedeemEscrow (incl. over-reclaim probes) never leaves balance < totalOwed. Echidna holds."
+ },
+ {
+  "invariant": "INV-05",
+  "status": "holds",
+  "test": "test/scsi/invariants/MonetrixProtocolInvariants.t.sol:invariant_INV05_unstakeEscrow",
+  "runs": 256,
+  "notes": "USDM.balanceOf(sUSDMEscrow) == totalPendingClaims + donations; each claimUnstake pays exactly recorded usdmAmount. Echidna holds."
+ },
+ {
+  "invariant": "INV-06",
+  "status": "holds",
+  "test": "test/scsi/invariants/MonetrixProtocolInvariants.t.sol:invariant_INV06_settleGates",
+  "runs": 256,
+  "notes": "operator_settleOverGate proposes min(distributable, APR cap)+1..1000e6 when EVM liquidity allows; never accepted."
+ },
+ {
+  "invariant": "INV-07",
+  "status": "holds",
+  "test": "test/scsi/invariants/MonetrixProtocolInvariants.t.sol:invariant_INV07_declaredYieldBounded",
+  "runs": 256,
+  "notes": "totalSettledYield monotone, equals ghost, <= realized surplus (L1 PnL + USDC donated to Vault/RedeemEscrow); settle and distribute never turn surplus negative."
+ },
+ {
+  "invariant": "INV-08",
+  "status": "skipped",
+  "test": "",
+  "runs": 0,
+  "notes": "testable=false (needs real 0x801/0x811 semantics; CoreSimulator does not model 0x811)."
+ },
+ {
+  "invariant": "INV-09",
+  "status": "holds",
+  "test": "test/scsi/symbolic/TokenMathSymbolic.t.sol",
+  "runs": 0,
+  "notes": "Halmos (run by hand; `scsi audit verify` reported 'no JSON output' twice although the same halmos command produces JSON by hand): usdc_roundtrip PASS, usdc_no_silent_truncation PASS, l1ToEvm_floors PASS, generic_no_overcredit PASS; spot_notional_monotone TIMEOUT (inconclusive, even with uint16 inputs)."
+ },
+ {
+  "invariant": "INV-10",
+  "status": "holds",
+  "test": "test/scsi/invariants/MonetrixProtocolInvariants.t.sol:invariant_INV10_access",
+  "runs": 256,
+  "notes": "Attacker calls USDM.mint/burn, sUSDM.injectYield, RedeemEscrow.payOut, YieldEscrow.pullForDistribution, sUSDMEscrow.release, Accountant.settleDailyPnL/notifyVaultSupply: all revert."
+ },
+ {
+  "invariant": "INV-11",
+  "status": "skipped",
+  "test": "",
+  "runs": 0,
+  "notes": "testable=false (Operator route bounds over L1 actions; not modelled)."
+ },
+ {
+  "invariant": "INV-12",
+  "status": "skipped",
+  "test": "",
+  "runs": 0,
+  "notes": "testable=false (precompile response-length fail-closed; needs custom precompile stubs)."
+ },
+ {
+  "invariant": "INV-13",
+  "status": "holds",
+  "test": "test/scsi/invariants/MonetrixProtocolInvariants.t.sol:invariant_INV13_composition",
+  "runs": 256,
+  "notes": "attacker_splitCooldown: two cooldownShares never return more than previewRedeem of the whole."
+ },
+ {
+  "invariant": "INV-14",
+  "status": "broken",
+  "test": "test/scsi/invariants/MonetrixComponentSwap.t.sol:invariant_INV14_redeemObligationsSurviveSwap / invariant_INV14_yieldNotStranded",
+  "runs": 32,
+  "notes": "Shrunk to 2 calls: (donate/fund USDC to RedeemEscrow) -> governor setRedeemEscrow(new): old escrow USDC leaves backing, totalOwed not carried, pending claims revert -> FZ-H1. Settled yield -> setYieldEscrow(new): yield stranded -> FZ-H2. Both reproduced deterministically (test/scsi/FZ-H1.t.sol, FZ-H2.t.sol pass). Governor action without migration: severity hinges on README 'routine admin actions stranding users are Medium'."
+ },
+ {
+  "invariant": "INV-15",
+  "status": "holds",
+  "test": "test/scsi/invariants/MonetrixProtocolInvariants.t.sol:invariant_INV15_liveness",
+  "runs": 256,
+  "notes": "Matured funded claimRedeem and matured claimUnstake never revert when unpaused (without component swaps)."
+ },
+ {
+  "invariant": "INV-16",
+  "status": "skipped",
+  "test": "",
+  "runs": 0,
+  "notes": "testable=false; handler does exercise keeperBridge/bridgePrincipalFromL1/bridgeYieldFromL1 (L1 credit modelled with forceSpotBalance) under INV-01/07 with no violation."
+ },
+ {
+  "invariant": "INV-17",
+  "status": "holds",
+  "test": "test/scsi/invariants/MonetrixProtocolInvariants.t.sol:invariant_INV17_yieldSplit",
+  "runs": 256,
+  "notes": "distributeYield: insurance + foundation + injected USDM == pulled total; minted USDM == USDC kept in Vault; surplus not reduced. YieldEscrow USDC donations exercised."
+ },
+ {
+  "invariant": "INV-18",
+  "status": "holds",
+  "test": "test/scsi/invariants/MonetrixProtocolInvariants.t.sol:invariant_INV18_pause",
+  "runs": 256,
+  "notes": "Guardian pauses Vault+USDM+sUSDM together; no user deposit/redeem/claim/stake/cooldown/transfer succeeds while paused; claims succeed after unpause."
+ }
+]

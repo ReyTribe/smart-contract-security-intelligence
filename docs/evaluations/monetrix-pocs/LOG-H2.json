@@ -1,0 +1,6 @@
+{
+ "id": "LOG-H2",
+ "status": "confirmed",
+ "test": "test/scsi/LOG-H2.t.sol",
+ "notes": "Reuses MonetrixV2Test setup. Run: forge test --match-path test/scsi/LOG-H2.t.sol --match-test LOGH. Deposit 10k, stake 5k, prime 50 surplus, max APR cap, warp 30 days, then settle(10e6), which puts 10 USDC in E1 and sets totalSettledYield to 10. Governor calls setYieldEscrow(E2). distributeYield reverts 'no yield', and stakers, insurance and foundation receive nothing. E1 keeps 10 USDC, and pullForDistribution is onlyVault (admin and operator calls revert). totalBackingSigned does not change at the swap, so the stranded yield is neither backing nor distributable. Control without the swap: distributeYield delivers all 10e6 (sUSDM totalAssets rises). Recovery requires the Governor to re-point to E1 or an upgrade of E1."
+}

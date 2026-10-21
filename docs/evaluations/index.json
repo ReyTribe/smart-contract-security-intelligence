@@ -88,5 +88,20 @@
   "section": "## 2026-10-20: Code4rena 2025-10 Covenant",
   "report": "2025-10-covenant-report.md",
   "summary": "False-positive test (0 official H/M): reported 2 High and 3 Medium, 4 PoC-confirmed on unmodified code but none in the official list; they hinge on victims without slippage protection, temporary rate-limiter freezes and oracle selection. Fuzzer held all 17 invariants."
+ },
+ {
+  "slug": "2026-04-monetrix",
+  "title": "Monetrix: HyperEVM synthetic dollar",
+  "contest": "2026-04-monetrix",
+  "platform": "Code4rena",
+  "date": "2026-10-21",
+  "official_total": 1,
+  "found_any": 1,
+  "found_reported": 1,
+  "reported": 10,
+  "confirmed": 7,
+  "section": "## 2026-10-21: Code4rena 2026-04 Monetrix",
+  "report": "2026-04-monetrix-report.md",
+  "summary": "The only official Medium (Portfolio Margin borrows ignored in backing) was found and confirmed with live HyperCore testnet data; 9 other reported findings were real code paths but graded too high (trusted-role and reversible-migration cases)."
  }
 ]

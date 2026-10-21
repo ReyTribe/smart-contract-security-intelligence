@@ -1,0 +1,6 @@
+{
+ "id": "FZ-H1",
+ "status": "confirmed",
+ "test": "test/scsi/FZ-H1.t.sol",
+ "notes": "forge test --match-path test/scsi/FZ-H1.t.sol passes in .scsi-audit/workspace: claimRedeem reverts after setRedeemEscrow, backing -1000e6, new escrow totalOwed 0"
+}
