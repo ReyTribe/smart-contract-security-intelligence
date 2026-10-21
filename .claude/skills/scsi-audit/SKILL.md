@@ -138,7 +138,11 @@ then the hot code yourself. Write `AUDIT/context.md` with:
 
 - **Purpose**: what the protocol does, in 3-6 sentences.
 - **Actors and trust**: every role and whether it is trusted (default: admin
-  roles are trusted unless docs say otherwise; note documented limits).
+  roles are trusted unless docs say otherwise; note documented limits). If the
+  README lists a role's compromise or misbehaviour as a known issue, say so
+  plainly and do NOT invite hunters to look for ways that role can exceed its
+  bounds: an attack that needs a trusted role to act deliberately stays out of
+  scope unless the docs state the bound exists to contain that role.
 - **Assets and flows**: where tokens/ETH enter, sit and leave; which
   functions move them; accounting variables that must stay consistent.
 - **External integrations**: oracles, DEXes, bridges, tokens (expected token
@@ -311,11 +315,16 @@ For each batch launch a skeptic with:
 > specific code, say `needs-poc`, not `invalid`. Severity calibration
 > (Sherlock/Code4rena norms): loss of user funds through a missing protection
 > (e.g. no min-out/slippage bound) is Medium even when an integrated protocol
-> behaves the same way. A routine, documented admin action (a setter, a
-> provider/calculator swap, a pause or emergency switch used as intended) that
-> strands user funds or bricks an in-flight round/drawing/position is also
-> Medium: the README trusting the admin covers malice, not the protocol's own
-> missing safeguards. A core feature that stops working for its own legitimate
+> behaves the same way. A routine, documented admin action performed in normal
+> running (a parameter setter, a provider/calculator swap, a pause or emergency
+> switch used as intended) that strands user funds or bricks an in-flight
+> round/drawing/position is also Medium: the README trusting the admin covers
+> malice, not the protocol's own missing safeguards. A one-off migration (swapping
+> an escrow, accountant or registry contract, delisting an asset) behind a
+> timelock that the same admin can undo is Low. An attack that needs a trusted
+> role to act deliberately (an Operator registering bogus entries, retrying in
+> the same block on purpose) is out of scope when the README lists that role's
+> compromise as known, even if it breaks a documented code bound. A core feature that stops working for its own legitimate
 > users (they can no longer override, claim, withdraw, settle) is Medium even if
 > nobody profits and only that user is affected. When part of a hypothesis is
 > already a known issue, grade the remaining distinct part on its own; do not
