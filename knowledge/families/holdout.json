@@ -36,6 +36,24 @@
    "external_id": "2025-10-covenant",
    "repo": "code-423n4/2025-10-covenant",
    "before": "2025-10-01"
+  },
+  {
+   "source": "code4rena",
+   "external_id": "2026-03-intuition",
+   "repo": "code-423n4/2026-03-intuition",
+   "before": "2026-03-04"
+  },
+  {
+   "source": "code4rena",
+   "external_id": "2026-04-monetrix",
+   "repo": "code-423n4/2026-04-monetrix",
+   "before": "2026-04-24"
+  },
+  {
+   "source": "code4rena",
+   "external_id": "2025-11-sukukfi",
+   "repo": "code-423n4/2025-11-sukukfi",
+   "before": "2025-11-26"
   }
  ]
 }
