@@ -3,7 +3,7 @@
 Goal: an automated auditing system for smart contracts and blockchain code
 that reasons like a senior auditor, driven by a knowledge bank of past audits
 and real exploits, that anyone can point at a repo, an address or a zip and
-get a PoC-backed report. Status as of 2026-10-20.
+get a PoC-backed report. Status as of 2026-10-22.
 
 ## Done
 
@@ -35,13 +35,15 @@ get a PoC-backed report. Status as of 2026-10-20.
 - [x] Sherlock 2025-07: Allbridge 2/2, Oku 1/1, Cap 8/10 found (7/10 reported)
 - [x] Code4rena 2025-11 Megapot 10/11 found (8/11 reported); Merkl 2/3 found, 0/3 reported (led to calibration rules)
 - [x] Code4rena 2025-10 Covenant (0 official H/M): false-positive test, 5 reported at Medium+, 4 PoC-confirmed (led to calibration rules)
+- [x] Code4rena 2026-04 Monetrix: 1/1 found and reported, confirmed against live HyperCore testnet data; precision 1/10 (led to trusted-role and migration calibration)
 
 ## Next
 
-1. **Validate the calibration rules** on 2-3 more post-2025-10 Code4rena/Sherlock
-   contests, including at least one with no valid H/M, before tuning further.
-2. **Run Halmos and Echidna on a real audit**: both are installed and pass real-tool
-   tests (2026-10-21; Halmos 0.1.13 with z3 is weak on nonlinear 256-bit math).
+1. **Validate the calibration rules** on more post-2025-10 contests before tuning
+   further: Monetrix done (2026-10-21); next Intuition (2026-03, 2 M) and SukukFi
+   (2025-11, 1 H 3 M), both cloned with sealed ground truth in data/eval/.
+2. ~~Run Halmos and Echidna on a real audit~~: done 2026-10-21 on Monetrix (results in
+   the report's invariant appendix; Halmos 0.1.13 with z3 is weak on nonlinear 256-bit math).
 3. **Non-EVM end to end**: run a held-out Solana or Cosmos contest through the
    pipeline (native analyzers are done: clippy lints for Rust, go vet / gosec for Go).
 4. ~~Monitoring depth~~: done 2026-10-21 (state checks, admin events, large ERC-20
