@@ -98,8 +98,71 @@ export type PipelineStage = {
   detail: Record<string, unknown>;
 };
 
+/** Agent cost of a run (usage.json summary). */
+export type UsageSummary = {
+  agents: number;
+  tokens: number;
+  agent_hours: number;
+  failed_or_stopped: number;
+  by_stage: Record<string, { agents: number; tokens: number; duration_ms: number }>;
+};
+export type UsageRecord = { stage: string; agent: string; tokens: number; duration_ms: number; status: string; at?: string };
+
 /** GET /api/runs/{id} */
-export type RunDetail = Run & { pipeline: PipelineStage[]; unexplained_entry_points?: string[] };
+export type RunDetail = Run & { pipeline: PipelineStage[]; unexplained_entry_points?: string[]; usage?: UsageSummary | null };
+
+/** A Halmos or Echidna result (formal/results.json). */
+export type FormalResult = {
+  tool: string;
+  file?: string;
+  contract?: string;
+  property: string;
+  status: string;
+  invariant: string | null;
+  detail?: string;
+};
+
+/** One invariant of the ledger with what was run against it. */
+export type Invariant = {
+  id: string;
+  statement: string;
+  kind?: string;
+  functions?: string[];
+  testable?: boolean;
+  fuzz: { status: string; test?: string; runs?: number; notes?: string } | null;
+  formal: FormalResult[];
+};
+
+export type Impact = {
+  chain: string;
+  addresses: string[];
+  at: string;
+  holdings: { address: string; asset: string; amount: number; usd: number | null }[];
+  total_usd: number;
+  unpriced: string[];
+  errors: string[];
+};
+
+export type DiffScope = {
+  base: string;
+  head: string;
+  changed_files: string[];
+  removed_files: string[];
+  changed_functions: string[];
+  affected_entry_points: string[];
+  unmapped_changes: string[];
+};
+
+/** GET /api/runs/{id}/assurance */
+export type Assurance = {
+  invariants: Invariant[];
+  unlinked_results: FormalResult[];
+  coverage: { entry_points: number; covered: number; rows: { entry_point: string; hunters: string[] }[] };
+  impact: Impact | null;
+  diff: DiffScope | null;
+  usage: { summary: UsageSummary; records: UsageRecord[] } | null;
+  workspace: boolean;
+};
 
 /** Human triage of a finding (POST /api/runs/{id}/findings/{fid}/triage). */
 export type Triage = {

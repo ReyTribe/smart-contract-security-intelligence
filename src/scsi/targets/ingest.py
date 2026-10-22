@@ -129,6 +129,28 @@ def from_github(url: str, ref: str | None = None, target_id: str | None = None) 
     return target
 
 
+def git_head(repo: Path) -> str:
+    return _run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip()
+
+
+def move_checkout(repo: Path, ref: str = "") -> str:
+    """Fetch and check out `ref` (default: the remote's default branch) in an existing
+    clone, with its submodules. Returns the new HEAD commit."""
+    fetch = _run(["git", "fetch", "--quiet", "--tags", "origin"], cwd=repo, timeout=1800)
+    if fetch.returncode != 0:
+        raise TargetError(f"git fetch failed: {fetch.stderr[-500:]}")
+    if not ref:
+        _run(["git", "remote", "set-head", "origin", "--auto"], cwd=repo)
+        ref = "origin/HEAD"
+    elif _run(["git", "rev-parse", "--verify", "--quiet", f"origin/{ref}"], cwd=repo).returncode == 0:
+        ref = f"origin/{ref}"   # a branch name: use the fetched remote branch, not a stale local one
+    checkout = _run(["git", "checkout", "--quiet", "--detach", ref], cwd=repo)
+    if checkout.returncode != 0:
+        raise TargetError(f"git checkout {ref} failed: {checkout.stderr[-500:]}")
+    _run(["git", "submodule", "update", "--init", "--recursive"], cwd=repo, timeout=1800)
+    return git_head(repo)
+
+
 SUBMODULE_RE = re.compile(r'\[submodule "[^"]*"\]\s*path\s*=\s*(\S+)\s*url\s*=\s*(\S+)', re.MULTILINE)
 
 

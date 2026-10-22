@@ -206,3 +206,70 @@ def test_monitor_endpoints(client, tmp_path, monkeypatch):
     assert "mainnet" in view["chains"] and view["alerts"] == []
     assert client.delete(f"/api/monitor/{added['key']}").status_code == 200
     assert client.delete(f"/api/monitor/{added['key']}").status_code == 404
+
+
+def test_assurance_links_fuzz_and_formal_results_to_invariants(client, tmp_path, monkeypatch):
+    import json
+
+    run_id = _eval_run(tmp_path, monkeypatch)
+    audit = tmp_path / "eval" / "2099-01-demo" / "repo" / ".scsi-audit"
+    (audit / "invariants.json").write_text(json.dumps([{"id": "INV-01", "statement": "solvent", "kind": "solvency"}]))
+    (audit / "fuzz").mkdir()
+    (audit / "fuzz" / "results.json").write_text(json.dumps([{"invariant": "INV-01", "status": "holds", "runs": 256}]))
+    (audit / "formal").mkdir()
+    (audit / "formal" / "results.json").write_text(json.dumps([
+        {"tool": "halmos", "property": "check_INV_01", "status": "proved", "invariant": "INV-01"},
+        {"tool": "echidna", "property": "echidna_x", "status": "passed", "invariant": None}]))
+    (audit / "usage.json").write_text(json.dumps([{"stage": "investigate", "agent": "oracle", "tokens": 10,
+                                                   "duration_ms": 5, "status": "completed"}]))
+    data = client.get(f"/api/runs/{run_id}/assurance").json()
+    [inv] = data["invariants"]
+    assert inv["fuzz"]["status"] == "holds" and [f["tool"] for f in inv["formal"]] == ["halmos"]
+    assert [r["property"] for r in data["unlinked_results"]] == ["echidna_x"]
+    assert data["usage"]["summary"]["tokens"] == 10 and data["impact"] is None and data["workspace"] is False
+    assert data["coverage"]["entry_points"] == 0
+
+
+def test_verify_impact_and_reaudit_validate_their_inputs(client, tmp_path, monkeypatch):
+    run_id = _eval_run(tmp_path, monkeypatch)
+    assert client.post(f"/api/runs/{run_id}/verify", json={"tools": ["slither"]}).status_code == 400
+    assert "workspace" in client.post(f"/api/runs/{run_id}/verify", json={}).json()["detail"]
+    assert client.post(f"/api/runs/{run_id}/impact", json={"addresses": ["nope"]}).status_code == 400
+    assert client.post(f"/api/runs/{run_id}/impact", json={"chain": "celo", "addresses": ["0x" + "1" * 40]}).status_code == 400
+    assert client.post("/api/targets/missing/reaudit", json={}).status_code == 404
+
+
+def test_kb_refresh_status_reports_the_queue(client, tmp_path, monkeypatch):
+    import json
+
+    from scsi.knowledge import refresh
+
+    queue = tmp_path / "queue.json"
+    queue.write_text(json.dumps({"updated_at": "2026-10-21", "pending": 0, "exploits": [{"uid": "a"}, {"uid": "b"}]}))
+    monkeypatch.setattr(refresh, "QUEUE_PATH", queue)
+    status = client.get("/api/kb/refresh").json()
+    assert status == {"last_job": None, "queue": 2, "queue_updated_at": "2026-10-21"}
+
+
+def test_move_checkout_follows_the_remote(tmp_path):
+    import subprocess
+
+    def git(cwd, *args):
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=cwd, check=True,
+                       capture_output=True)
+
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git(origin, "init", "-q", "-b", "main")
+    (origin / "a.txt").write_text("1")
+    git(origin, "add", ".")
+    git(origin, "commit", "-qm", "one")
+    git(tmp_path, "clone", "-q", str(origin), "clone")
+    clone = tmp_path / "clone"
+    first = ingest.git_head(clone)
+    (origin / "a.txt").write_text("2")
+    git(origin, "commit", "-qam", "two")
+    head = ingest.move_checkout(clone)
+    assert head != first and head == ingest.git_head(origin)
+    assert ingest.move_checkout(clone, first) == first
+    assert ingest.move_checkout(clone, "main") == head

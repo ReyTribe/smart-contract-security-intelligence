@@ -149,6 +149,36 @@ def _section(markdown: str, heading: str) -> str:
     return markdown[start:end if end >= 0 else None].strip()
 
 
+@app.post("/api/kb/refresh")
+def kb_refresh(offline: bool = False) -> dict:
+    """Sync the knowledge-bank sources, fetch new exploit code and rebuild the distillation queue."""
+    if any(job.kind == "kb-refresh" and job.status in {"queued", "running"} for job in jobs.list_jobs()):
+        raise HTTPException(409, "a knowledge-bank refresh is already running")
+    from scsi.knowledge.refresh import refresh
+
+    def work(job: jobs.Job) -> dict:
+        conn = connect()
+        try:
+            lines = refresh(conn, offline=offline)
+        finally:
+            conn.close()
+        for line in lines:
+            job.log(line)
+        return {"steps": len(lines)}
+
+    return {"job_id": jobs.start("kb-refresh", {"offline": offline}, work).id}
+
+
+@app.get("/api/kb/refresh")
+def kb_refresh_status() -> dict:
+    from scsi.knowledge.refresh import QUEUE_PATH
+
+    refreshes = [job for job in jobs.list_jobs() if job.kind == "kb-refresh"]
+    queue = _json_or(QUEUE_PATH, {})
+    return {"last_job": asdict(refreshes[0]) | {"log": refreshes[0].tail()} if refreshes else None,
+            "queue": len(queue.get("exploits", [])), "queue_updated_at": queue.get("updated_at")}
+
+
 @app.get("/api/evaluations")
 def list_evaluations() -> list[dict]:
     return [{k: v for k, v in item.items() if k not in {"section", "report"}} for item in _evaluations()]
@@ -287,20 +317,67 @@ def run_audit(target_id: str) -> dict:
             measured = impact.measure(target.chain, [target.origin])
             impact.write(audit_dir, measured)
             job.log(f"funds at risk: {impact.usd(measured.total_usd)} held by {target.origin}")
-        command = ["claude", "-p", f"/scsi-audit {target.root}", "--permission-mode", "acceptEdits",
-                   "--allowedTools", *AUDIT_TOOLS, "--output-format", "stream-json", "--verbose"]
-        job.log("$ " + " ".join(command[:3]))
-        process = subprocess.Popen(command, cwd=PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   text=True)
-        jobs.register_process(job.id, process)
-        assert process.stdout is not None
-        for line in process.stdout:
-            job.log(_summarize_stream_line(line))
-        if process.wait() != 0:
-            raise RuntimeError(f"claude exited with {process.returncode}")
+        _headless_audit(job, f"/scsi-audit {target.root}")
         return _audit_summary(target)
 
     job = jobs.start("audit", {}, work, target_id=target_id)
+    return {"job_id": job.id}
+
+
+def _headless_audit(job: jobs.Job, prompt: str) -> None:
+    """Run the /scsi-audit skill in headless Claude Code, streaming a summary into the job log."""
+    command = ["claude", "-p", prompt, "--permission-mode", "acceptEdits",
+               "--allowedTools", *AUDIT_TOOLS, "--output-format", "stream-json", "--verbose"]
+    job.log("$ claude -p " + prompt.splitlines()[0])
+    process = subprocess.Popen(command, cwd=PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True)
+    jobs.register_process(job.id, process)
+    assert process.stdout is not None
+    for line in process.stdout:
+        job.log(_summarize_stream_line(line))
+    if process.wait() != 0:
+        raise RuntimeError(f"claude exited with {process.returncode}")
+
+
+class ReauditRequest(BaseModel):
+    ref: str = ""   # branch, tag or commit to move to; empty = latest commit of the default branch
+
+
+@app.post("/api/targets/{target_id}/reaudit")
+def reaudit(target_id: str, request: ReauditRequest) -> dict:
+    """Re-audit a GitHub target at a newer commit: keep the previous audit (copied to
+    `.scsi-audit-<old commit>`), move the checkout, rebuild, and run the skill's re-audit
+    mode, which scopes hunters to the changed functions and reviews earlier fixes."""
+    target = _target_or_404(target_id)
+    if target.kind != "github":
+        raise HTTPException(400, "re-audit needs a GitHub target (fetch the new version as a new target otherwise)")
+    if not (_audit_dir(target) / "audit-map.json").exists():
+        raise HTTPException(400, "no earlier audit to compare with: run recon and an audit first")
+    ref = request.ref.strip()
+    if ref and not ingest.REF_RE.match(ref):
+        raise HTTPException(400, "invalid ref")
+    if not shutil.which("claude"):
+        raise HTTPException(400, "Claude Code CLI not found; install it and log in to run audits")
+
+    def work(job: jobs.Job) -> dict:
+        root = Path(target.root)
+        old = target.commit or ingest.git_head(root)
+        new = ingest.move_checkout(root, ref)
+        if new == old:
+            raise RuntimeError(f"already at {old[:12]}: nothing changed to re-audit")
+        keep = root / f".scsi-audit-{old[:12]}"
+        if not keep.exists():
+            shutil.copytree(_audit_dir(target), keep, ignore=shutil.ignore_patterns("workspace"))
+        job.log(f"previous audit kept in {keep.name}; {old[:12]} -> {new[:12]}")
+        target.commit, target.ref = new, ref or target.ref
+        ingest.prepare(target)
+        job.log(f"build {'ok' if target.build_ok else 'FAILED'}")
+        _headless_audit(job, f"/scsi-audit {target.root}\n\nRe-audit mode: the previous audit covered commit {old}; "
+                             f"the project is now at {new}. The previous audit folder is kept at {keep}. "
+                             "Follow the skill's re-audit mode, including the fix review of every earlier finding.")
+        return {"base": old, "head": new} | _audit_summary(target)
+
+    job = jobs.start("audit", {"reaudit": True, "ref": ref}, work, target_id=target_id)
     return {"job_id": job.id}
 
 
@@ -448,6 +525,104 @@ def triage_finding(run_id: str, finding_id: str, request: TriageRequest) -> dict
         return runs.set_triage(run, finding_id, request.status, request.note.strip()[:2000])
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+
+
+@app.get("/api/runs/{run_id}/assurance")
+def run_assurance(run_id: str) -> dict:
+    """What backs the findings: the invariant ledger with fuzzing and symbolic/property
+    results, the hunters' coverage of entry points, funds at risk, the re-audit diff and
+    the run's agent cost."""
+    from scsi.audit import coverage, impact, verify
+
+    run = _run_or_404(run_id)
+    audit = run.audit_dir
+    fuzz = {item.get("invariant"): item for item in _json_or(audit / "fuzz" / "results.json", [])
+            if isinstance(item, dict)}
+    formal = verify.load(audit)
+    invariants = [inv | {"fuzz": fuzz.get(inv.get("id")),
+                         "formal": [item for item in formal if item.get("invariant") == inv.get("id")]}
+                  for inv in _json_or(audit / "invariants.json", []) if isinstance(inv, dict)]
+    known = {inv.get("id") for inv in invariants}
+    table: dict[str, list[str]] = {}
+    if (audit / "audit-map.json").exists() and (audit / "coverage").exists():
+        try:
+            table = coverage.ledger(audit)
+        except (OSError, ValueError, KeyError):
+            table = {}
+    records = usage.load(audit)
+    return {
+        "invariants": invariants,
+        "unlinked_results": [item for item in formal if item.get("invariant") not in known],
+        "coverage": {"entry_points": len(table), "covered": sum(bool(h) for h in table.values()),
+                     "rows": [{"entry_point": point, "hunters": hunters} for point, hunters in sorted(table.items())]},
+        "impact": impact.load(audit),
+        "diff": _json_or(audit / "diff.json", None),
+        "usage": {"summary": usage.summary(records), "records": records} if records else None,
+        "workspace": (audit / "workspace").is_dir(),
+    }
+
+
+def _json_or(path: Path, default):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return default
+
+
+class VerifyRequest(BaseModel):
+    tools: list[str] = ["halmos", "echidna"]
+    timeout: int = 1800
+
+
+@app.post("/api/runs/{run_id}/verify")
+def run_verify(run_id: str, request: VerifyRequest) -> dict:
+    """Run Halmos and/or Echidna on the run's workspace (the PoC/fuzz copy of the project)."""
+    from scsi.audit import verify
+
+    run = _run_or_404(run_id)
+    tools = tuple(t for t in request.tools if t in {"halmos", "echidna"})
+    if not tools:
+        raise HTTPException(400, "choose halmos and/or echidna")
+    if not (run.audit_dir / "workspace").is_dir():
+        raise HTTPException(400, "this run has no workspace yet (the audit creates it after recon)")
+
+    def work(job: jobs.Job) -> dict:
+        results, notes = verify.analyze(run.audit_dir, tools, timeout=max(60, min(request.timeout, 7200)))
+        for note in notes:
+            job.log(note)
+        counts: dict[str, int] = {}
+        for result in results:
+            counts[result.status] = counts.get(result.status, 0) + 1
+        return {"results": len(results), "by_status": counts}
+
+    return {"job_id": jobs.start("verify", {"tools": list(tools)}, work, target_id=run.id).id}
+
+
+class ImpactRequest(BaseModel):
+    chain: str = "mainnet"
+    addresses: list[str]
+
+
+@app.post("/api/runs/{run_id}/impact")
+def run_impact(run_id: str, request: ImpactRequest) -> dict:
+    """Price what the given deployed contracts hold (funds at risk) into the run's report."""
+    from scsi.audit import impact
+
+    run = _run_or_404(run_id)
+    addresses = [a.strip() for a in request.addresses if a.strip()]
+    if not addresses or not all(ingest.ADDRESS_RE.match(a) for a in addresses):
+        raise HTTPException(400, "give one or more 0x addresses")
+    if request.chain not in impact.ASSETS:
+        raise HTTPException(400, f"funds at risk is priced on {', '.join(sorted(impact.ASSETS))}")
+
+    def work(job: jobs.Job) -> dict:
+        run.audit_dir.mkdir(parents=True, exist_ok=True)
+        measured = impact.measure(request.chain, addresses)
+        impact.write(run.audit_dir, measured)
+        job.log(f"funds at risk: {impact.usd(measured.total_usd)} across {len(addresses)} contract(s)")
+        return {"total_usd": measured.total_usd}
+
+    return {"job_id": jobs.start("impact", request.model_dump(), work, target_id=run.id).id}
 
 
 @app.get("/api/findings")

@@ -48,7 +48,7 @@ function Marker({ status, index }: { status: PipelineStage["status"]; index: num
   return <span className={`${base} border-line-strong bg-surface text-faint`}>{index + 1}</span>;
 }
 
-export function PipelineStepper({ stages }: { stages: PipelineStage[] }) {
+export function PipelineStepper({ stages, onSelect }: { stages: PipelineStage[]; onSelect?: (key: string) => void }) {
   const lastDone = stages.map((s) => s.status).lastIndexOf("done");
   return (
     <ol className="relative">
@@ -61,7 +61,13 @@ export function PipelineStepper({ stages }: { stages: PipelineStage[] }) {
             <Marker status={stage.status} index={i} />
             <div className="min-w-0 flex-1 pt-0.5">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="text-sm font-medium">{stage.title}</span>
+                {onSelect ? (
+                  <button type="button" onClick={() => onSelect(stage.key)} className="text-sm font-medium hover:text-accent-text hover:underline" title="Show this stage's output">
+                    {stage.title}
+                  </button>
+                ) : (
+                  <span className="text-sm font-medium">{stage.title}</span>
+                )}
                 <StatusBadge status={stage.status} />
                 <span className="ml-auto text-xs text-faint num" title="Time of the newest artifact for this stage">
                   {stage.updated_at ? formatDateTime(stage.updated_at) : "no artifact"}

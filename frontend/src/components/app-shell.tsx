@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { buttonClass } from "@/components/button";
+import { CommandPalette, PaletteButton } from "@/components/command-palette";
 import {
   IconAudits,
   IconBook,
@@ -207,6 +208,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               ))}
             </ol>
           </nav>
+          <PaletteButton />
           {!["/app", "/audits", "/audit/new"].includes(pathname) && (
             <Link href="/audit/new" className={buttonClass("secondary", "sm", "hidden sm:inline-flex")}>
               <IconPlus size={14} /> Start audit
@@ -216,6 +218,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <main id="main" className="min-w-0 flex-1">
           {children}
         </main>
+        <CommandPalette />
       </div>
     </div>
   );

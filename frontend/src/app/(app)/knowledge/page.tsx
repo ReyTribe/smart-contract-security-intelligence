@@ -7,6 +7,7 @@ import { AppBody, AppHeader, Metric, SectionTitle } from "@/components/app-page"
 import { Badge, SeverityBadge } from "@/components/badge";
 import { Button } from "@/components/button";
 import { IconExternal } from "@/components/icons";
+import { KbRefresh } from "@/components/kb-refresh";
 import { EmptyState, Loadable, SkeletonRows, SkeletonTiles } from "@/components/states";
 import { kbItemHref, type FamilySummary, type KbStats, type SearchHit } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
@@ -91,7 +92,7 @@ function Knowledge() {
       />
       <AppBody className="space-y-8">
         <section>
-          <SectionTitle title="Contents" hint="Counts from /api/kb/stats; the bank is static between rebuilds." />
+          <SectionTitle title="Contents" hint="Counts from /api/kb/stats; they change when the sources are refreshed." />
           <Loadable state={stats} skeleton={<SkeletonTiles count={4} />} errorTitle="Could not load knowledge-bank counts">
             {(s) => (
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -102,6 +103,9 @@ function Knowledge() {
               </div>
             )}
           </Loadable>
+          <div className="mt-3">
+            <KbRefresh onDone={stats.reload} />
+          </div>
         </section>
 
         <section>

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { AppBody, AppHeader, Field, SectionTitle } from "@/components/app-page";
+import { CostTab, CoverageTab, DiffPanel, ImpactPanel, InvariantsTab, ReauditForm, VerifyPanel } from "@/components/assurance";
 import { Badge, HeldOutBadge, StatusBadge } from "@/components/badge";
 import { Button } from "@/components/button";
 import { LogBlock } from "@/components/card";
@@ -14,7 +15,7 @@ import { PipelineStepper } from "@/components/pipeline-stepper";
 import { ReportDownloads } from "@/components/report-downloads";
 import { EmptyState, ErrorState, Loadable, Skeleton, SkeletonRows } from "@/components/states";
 import { FilterChips, TabPanel, Tabs } from "@/components/tabs";
-import { API_BASE, api, evaluationSlug, type FindingRow, type Job, type RunDetail, type Target, type Tier } from "@/lib/api";
+import { API_BASE, api, evaluationSlug, type Assurance, type FindingRow, type Job, type RunDetail, type Target, type Tier } from "@/lib/api";
 import { VERIFICATION_LABEL, formatDateTime } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
 import { useRunEvents } from "@/lib/use-run-events";
@@ -25,8 +26,13 @@ type ContractMap = { name: string; path: string; kind: string; abstract: boolean
 type AuditMap = { lines_of_code: number; compiled: boolean; categories: string[]; sources: string[]; plan: Plan[]; contracts: ContractMap[] };
 type TargetDetail = Target & { audit_map?: AuditMap; jobs: Job[] };
 
-type View = "findings" | "map" | "report";
-const VIEWS: View[] = ["findings", "map", "report"];
+type View = "findings" | "invariants" | "coverage" | "map" | "cost" | "report";
+const VIEWS: View[] = ["findings", "invariants", "coverage", "map", "cost", "report"];
+// Which results tab shows a pipeline stage's output.
+const STAGE_VIEW: Record<string, View> = {
+  ingest: "map", recon: "map", context: "invariants", fuzz: "invariants", investigate: "coverage",
+  converge: "findings", falsify: "findings", prove: "findings", report: "report",
+};
 const ACTIVE = ["queued", "running"];
 
 export default function Page() {
@@ -72,6 +78,7 @@ function Workspace() {
   const run = useApi<RunDetail>(`/api/runs/${enc}?v=${v}`, poll);
   const target = useApi<TargetDetail>(isTarget ? `/api/targets/${enc}?v=${v}` : null);
   const findings = useApi<FindingRow[]>(`/api/runs/${enc}/findings?v=${v}`, jobActive && !events.live ? 5000 : undefined);
+  const assurance = useApi<Assurance>(`/api/runs/${enc}/assurance?v=${v}`);
 
   async function start(kind: "recon" | "audit") {
     setActionError(null);
@@ -207,7 +214,7 @@ function Workspace() {
           <section>
             <SectionTitle title="Pipeline" hint={`${r.stages_done}/${r.stage_count} stages have output artifacts`} />
             <div className="rounded-lg border border-line bg-surface p-4">
-              <PipelineStepper stages={r.pipeline} />
+              <PipelineStepper stages={r.pipeline} onSelect={(key) => STAGE_VIEW[key] && setView(STAGE_VIEW[key])} />
             </div>
           </section>
 
@@ -229,6 +236,32 @@ function Workspace() {
               )}
             </div>
           </section>
+
+          <section>
+            <SectionTitle title="Verification engines" hint="Halmos and Echidna on the audit workspace" />
+            <div className="rounded-lg border border-line bg-surface p-4">
+              <VerifyPanel runId={r.id} workspace={!!assurance.data?.workspace} onDone={assurance.reload} />
+            </div>
+          </section>
+
+          <section>
+            <SectionTitle title="Funds at risk" hint="What the deployed contracts hold today" />
+            <div className="rounded-lg border border-line bg-surface p-4">
+              <ImpactPanel key={assurance.data?.impact?.at ?? "none"} runId={r.id} impact={assurance.data?.impact ?? null} onDone={assurance.reload} />
+            </div>
+          </section>
+
+          {(assurance.data?.diff || (isTarget && t?.kind === "github" && t.audit.recon)) && (
+            <section>
+              <SectionTitle title="Re-audit" hint="Audit a newer commit against this one" />
+              <div className="space-y-3 rounded-lg border border-line bg-surface p-4">
+                <DiffPanel diff={assurance.data?.diff ?? null} />
+                {isTarget && t?.kind === "github" && t.audit.recon && (
+                  <ReauditForm targetId={t.id} onStarted={setStartedJobId} />
+                )}
+              </div>
+            </section>
+          )}
 
           {isTarget && t && (t.notes.length > 0 || t.build_ok === false) && (
             <section>
@@ -282,12 +315,20 @@ function Workspace() {
               onChange={setView}
               items={[
                 { value: "findings", label: "Findings", count: findings.data?.length },
+                { value: "invariants", label: "Invariants", count: assurance.data?.invariants.length || undefined },
+                { value: "coverage", label: "Coverage" },
                 { value: "map", label: "System map" },
+                { value: "cost", label: "Cost" },
                 { value: "report", label: "Report" },
               ]}
             />
             <TabPanel idPrefix="run" value={view}>
               {view === "findings" && <FindingsTab state={findings} tiers={r.tiers} />}
+              {(view === "invariants" || view === "coverage" || view === "cost") && (
+                <Loadable state={assurance} errorTitle="Could not load verification data">
+                  {(data) => (view === "invariants" ? <InvariantsTab data={data} /> : view === "coverage" ? <CoverageTab data={data} /> : <CostTab data={data} />)}
+                </Loadable>
+              )}
               {view === "map" && <MapTab map={t?.audit_map} isTarget={isTarget} unexplained={r.unexplained_entry_points} />}
               {view === "report" && <ReportTab runId={r.id} ready={reportDone} version={v} />}
             </TabPanel>

@@ -10,6 +10,7 @@ unfinished stage, "failed" when the job failed there, otherwise "pending".
 """
 
 import json
+import os
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,12 +52,22 @@ class Run:
         return Path(self.root) / ".scsi-audit"
 
 
+SKIP_DIRS = {"node_modules", "lib", "test", "tests", "mocks", ".git", "out", "cache", "target"}
+
+
+def _walk(root: Path, skip: set[str]):
+    """Files under root, pruning skipped and dot directories (dependency trees are large)."""
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in skip and not d.startswith(".")]
+        for name in files:
+            yield Path(folder) / name
+
+
 def _ecosystem(root: Path) -> str:
+    names = [path.name for path in _walk(root, SKIP_DIRS)]
     for suffix, name in ECOSYSTEM_SUFFIXES:
-        for path in root.rglob(f"*{suffix}"):
-            parts = set(path.relative_to(root).parts)
-            if not parts & {"node_modules", "lib", ".scsi-audit", "test", "tests", "mocks"}:
-                return name
+        if any(n.endswith(suffix) for n in names):
+            return name
     return "unknown"
 
 
@@ -93,7 +104,7 @@ def _evaluation_runs() -> list[Run]:
         build_ok = _compiled(audit_dir)
         ecosystem = _ecosystem(root)
         # Earliest artifact, not the folder's ctime (which moves when files are added).
-        artifacts = [p.stat().st_mtime for p in audit_dir.rglob("*.json") if "workspace" not in p.parts]
+        artifacts = [p.stat().st_mtime for p in _walk(audit_dir, {"workspace"}) if p.suffix == ".json"]
         created = datetime.fromtimestamp(min(artifacts) if artifacts else audit_dir.stat().st_mtime,
                                          timezone.utc).isoformat()
         runs.append(Run(id=f"eval-{contest}", kind="evaluation", label=contest, origin=contest, root=str(root),
