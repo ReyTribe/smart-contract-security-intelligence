@@ -235,11 +235,12 @@ export type EvaluationDetail = EvaluationSummary & {
   report_markdown: string | null;
 };
 
-export type EvaluationResult = "full" | "partial" | "none";
+export type EvaluationResult = "full" | "partial" | "none" | "clean";
 
 /** Classify an evaluation by how many official findings the report contained. */
 export function evaluationResult(e: Pick<EvaluationSummary, "official_total" | "found_reported">): EvaluationResult {
-  if (e.official_total > 0 && e.found_reported >= e.official_total) return "full";
+  if (e.official_total === 0) return "clean"; // false-positive test: no official issue to find
+  if (e.found_reported >= e.official_total) return "full";
   if (e.found_reported > 0) return "partial";
   return "none";
 }

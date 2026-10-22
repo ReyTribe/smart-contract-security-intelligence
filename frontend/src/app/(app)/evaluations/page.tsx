@@ -52,7 +52,7 @@ export default function EvaluationsPage() {
                   onChange={setFilter}
                   items={[
                     { value: "all", label: "All", count: items.length },
-                    ...(["full", "partial", "none"] as EvaluationResult[]).map((r) => ({ value: r, label: RESULT_LABEL[r], count: count(r) })),
+                    ...(["full", "partial", "none", "clean"] as EvaluationResult[]).map((r) => ({ value: r, label: RESULT_LABEL[r], count: count(r) })),
                   ]}
                 />
                 {shown.length === 0 ? (

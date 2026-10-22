@@ -50,6 +50,25 @@ const FAQ = [
   },
 ];
 
+const CAPABILITIES = [
+  {
+    title: "Three verification engines",
+    body: "Protocol invariants are fuzzed with Foundry and Echidna and checked symbolically with Halmos; findings are only Confirmed when a proof of concept passes on unmodified code.",
+  },
+  {
+    title: "Re-audits of a new commit",
+    body: "For a fix review or a release, only the functions that changed and their callers are re-mapped and re-hunted, and every earlier finding is checked against the fix.",
+  },
+  {
+    title: "Live monitoring",
+    body: "Watch deployed contracts for upgrades, owner and role changes, pauses, large outflows and oracle jumps, with alerts on a webhook.",
+  },
+  {
+    title: "Funds at risk",
+    body: "For on-chain targets the report shows what the audited contracts hold, priced with Chainlink. Solidity and Vyper are first-class; Rust, Go, Move and Cairo projects are mapped and analysed.",
+  },
+];
+
 export default function Home() {
   return (
     <>
@@ -62,7 +81,8 @@ export default function Home() {
             </h1>
             <p className="mt-6 max-w-2xl text-lg leading-relaxed text-muted">
               SCSI maps your system, hunts each vulnerability family with specialists briefed from a knowledge bank of ~42k
-              past audit findings and 900 real exploits, and tests what it finds with Foundry proofs of concept.
+              past audit findings and 900 real exploits, and tests what it finds with Foundry proofs of concept, invariant
+              fuzzing and symbolic checks.
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
               <ButtonLink href="/audit/new">
@@ -107,6 +127,21 @@ export default function Home() {
             <div key={p.title} className="rounded-lg border border-line bg-surface p-5">
               <h3 className="font-medium">{p.title}</h3>
               <p className="mt-2 text-sm leading-relaxed text-muted">{p.body}</p>
+            </div>
+          ))}
+        </div>
+      </Section>
+
+      <Section
+        eyebrow="After the audit"
+        title="Proof, re-audits and monitoring"
+        description="An audit is a snapshot. SCSI also checks properties with more than one engine, re-audits only what changed, and watches the deployed contracts."
+      >
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          {CAPABILITIES.map((c) => (
+            <div key={c.title} className="rounded-lg border border-line bg-surface p-5">
+              <h3 className="font-medium">{c.title}</h3>
+              <p className="mt-2 text-sm leading-relaxed text-muted">{c.body}</p>
             </div>
           ))}
         </div>

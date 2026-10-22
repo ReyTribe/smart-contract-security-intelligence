@@ -150,11 +150,12 @@ export function StageStatusBadge({ status }: { status: StageStatus }) {
 export const RESULT_LABEL: Record<EvaluationResult, string> = {
   full: "All official issues reported",
   partial: "Some official issues reported",
+  clean: "False-positive test (no official issues)",
   none: "No official issue reported",
 };
 
 export function ResultBadge({ result }: { result: EvaluationResult }) {
-  const tone: Tone = result === "full" ? "ok" : result === "partial" ? "warn" : "info";
+  const tone: Tone = result === "full" ? "ok" : result === "partial" ? "warn" : result === "clean" ? "muted" : "info";
   return <Badge tone={tone}>{RESULT_LABEL[result]}</Badge>;
 }
 
