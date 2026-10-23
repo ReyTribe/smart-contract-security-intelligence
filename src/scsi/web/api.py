@@ -29,7 +29,7 @@ from scsi import monitor
 from scsi.audit import usage
 from scsi.audit.hypotheses import build_report
 from scsi.audit.recon import recon, to_json, to_markdown
-from scsi.config import PROJECT_ROOT
+from scsi.config import PROJECT_ROOT, kb_path
 from scsi.knowledge import heuristics, query
 from scsi.knowledge.store import connect
 from scsi.targets import ingest
@@ -65,13 +65,34 @@ def health() -> dict:
     return {"ok": True, "forge": bool(shutil.which("forge")), "claude": bool(shutil.which("claude"))}
 
 
+_CACHE: dict[str, tuple[tuple, object]] = {}
+
+
+def _cached(key: str, sources: list[Path], compute):
+    """Memoize a slow read until any of its source files changes (mtime and size)."""
+    stamp = tuple((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in sources if p.exists())
+    hit = _CACHE.get(key)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    value = compute()
+    _CACHE[key] = (stamp, value)
+    return value
+
+
+def _kb_files() -> list[Path]:
+    db = kb_path()
+    return [db, db.with_name(db.name + "-wal")]
+
+
 @app.get("/api/kb/stats")
 def kb_stats() -> dict:
-    conn = connect()
-    try:
-        return query.stats(conn)
-    finally:
-        conn.close()
+    def compute() -> dict:
+        conn = connect()
+        try:
+            return query.stats(conn)
+        finally:
+            conn.close()
+    return _cached("kb-stats", _kb_files(), compute)
 
 
 @app.get("/api/kb/search")
@@ -113,6 +134,11 @@ def kb_exploit(uid: str) -> dict:
 
 @app.get("/api/kb/families")
 def kb_families() -> list[dict]:
+    sources = [FAMILIES_FILE, *sorted(heuristics.HEURISTICS_DIR.glob("*.yaml"))]
+    return _cached("kb-families", sources, _families)
+
+
+def _families() -> list[dict]:
     families = yaml.safe_load(FAMILIES_FILE.read_text())["families"]
     available = set(heuristics.available())
     result = []
@@ -671,33 +697,51 @@ def cancel_job(job_id: str) -> dict:
     return {"cancelled": True}
 
 
+TOOL_VERSIONS_TTL = 600  # seconds; installed tool versions rarely change
+
+
+def _version(command: list[str]) -> str | None:
+    if not shutil.which(command[0]):
+        return None
+    try:
+        out = subprocess.run(command, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    text = (out.stdout or out.stderr).strip()
+    return text.splitlines()[0] if text else None
+
+
+def _tool_versions() -> dict:
+    import time
+
+    hit = _CACHE.get("tools")
+    if hit and time.time() - hit[0][0] < TOOL_VERSIONS_TTL:
+        return hit[1]  # type: ignore[return-value]
+    halmos = PROJECT_ROOT / ".venv" / "bin" / "halmos"
+    tools = {"forge": _version(["forge", "--version"]), "claude": _version(["claude", "--version"]),
+             "halmos": _version([str(halmos), "--version"]) if halmos.exists() else _version(["halmos", "--version"]),
+             "echidna": _version(["echidna", "--version"])}
+    _CACHE["tools"] = ((time.time(),), tools)
+    return tools
+
+
+def _card_summary() -> dict:
+    def compute() -> dict:
+        cards = [heuristics.validate(family) for family in heuristics.available()]
+        return {"families": len(cards), "variants": sum(c.variants for c in cards),
+                "with_errors": [c.family for c in cards if c.errors]}
+    return _cached("cards", sorted(heuristics.HEURISTICS_DIR.glob("*.yaml")), compute)
+
+
 @app.get("/api/system")
 def system() -> dict:
-    def version(command: list[str]) -> str | None:
-        if not shutil.which(command[0]):
-            return None
-        try:
-            out = subprocess.run(command, capture_output=True, text=True, timeout=10)
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        return (out.stdout or out.stderr).strip().splitlines()[0] if (out.stdout or out.stderr).strip() else None
-
-    conn = connect()
-    try:
-        stats = query.stats(conn)
-    finally:
-        conn.close()
-    cards = [heuristics.validate(family) for family in heuristics.available()]
+    stats = kb_stats()
     all_jobs = jobs.list_jobs()
     return {
-        "tools": {"forge": version(["forge", "--version"]), "claude": version(["claude", "--version"]),
-                  "halmos": version([str(PROJECT_ROOT / ".venv" / "bin" / "halmos"), "--version"])
-                  if (PROJECT_ROOT / ".venv" / "bin" / "halmos").exists() else version(["halmos", "--version"]),
-                  "echidna": version(["echidna", "--version"])},
+        "tools": _tool_versions(),
         "knowledge_bank": {k: stats[k] for k in ("findings", "duplicates", "exploits", "exploits_with_poc",
                                                  "checklist", "documents")},
-        "cards": {"families": len(cards), "variants": sum(c.variants for c in cards),
-                  "with_errors": [c.family for c in cards if c.errors]},
+        "cards": _card_summary(),
         "jobs": {status: sum(job.status == status for job in all_jobs)
                  for status in ("queued", "running", "done", "failed", "cancelled", "interrupted")},
         "privacy": "Audits run through Claude Code: source files the agents read are sent to Anthropic's API "

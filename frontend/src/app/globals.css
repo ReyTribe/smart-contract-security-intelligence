@@ -1,29 +1,30 @@
 @import "tailwindcss";
 
-/* One design-token set for the public site and the research workbench.
-   Dark is the default; light applies via the OS preference (unless the user
-   picked dark) or an explicit data-theme="light". Colour carries meaning only:
-   blue = primary action / link / active navigation; red, orange, amber, sky =
-   severity; green = verified; amber also = warning. */
+/* Onchain Guard AI design tokens, shared by the public site and the workbench.
+   Dark (charcoal / near-black) is the default; light applies via the OS
+   preference (unless the user picked dark) or data-theme="light". Colour
+   carries meaning only: lime = primary action, focus and active navigation
+   (used sparingly); red, orange, amber, sky, grey = severity; teal = verified
+   by execution; amber also = warning. Radii stay at 6px or less. */
 :root {
   color-scheme: dark;
-  --bg: #0b0f17;
-  --surface: #111827;
-  --raised: #161e2e;
-  --subtle: #161e2e;
-  --fg: #e5e9f0;
-  --muted: #94a3b8;
-  --faint: #7d8ba1;
-  --line: #1f2a3d;
-  --line-strong: #2d3b53;
-  --accent: #3b82f6;
-  --accent-hover: #2f74e6;
-  --accent-fg: #ffffff;
-  --accent-text: #60a5fa;
-  --accent-soft: rgba(59, 130, 246, 0.14);
-  --code-bg: #0e1420;
-  --log-bg: #070a10;
-  --log-fg: #cbd5e1;
+  --bg: #0a0b0d;
+  --surface: #111316;
+  --raised: #17191d;
+  --subtle: #141619;
+  --fg: #e8eaed;
+  --muted: #a1a6ae;
+  --faint: #7f858f;
+  --line: #22252a;
+  --line-strong: #31353c;
+  --accent: #c6f432;
+  --accent-hover: #b4e21f;
+  --accent-fg: #0a0b0d;
+  --accent-text: #d4f86a;
+  --accent-soft: rgba(198, 244, 50, 0.1);
+  --code-bg: #0d0f11;
+  --log-bg: #07080a;
+  --log-fg: #c9cdd3;
 
   --sev-critical: #ef4444;
   --sev-critical-fg: #f87171;
@@ -33,10 +34,10 @@
   --sev-medium-fg: #fbbf24;
   --sev-low: #38bdf8;
   --sev-low-fg: #7dd3fc;
-  --sev-info: #94a3b8;
-  --sev-info-fg: #a7b3c5;
-  --ok: #22c55e;
-  --ok-fg: #4ade80;
+  --sev-info: #8b919a;
+  --sev-info-fg: #a7adb5;
+  --ok: #14b8a6;
+  --ok-fg: #2dd4bf;
   --tint: 13%;
   --tint-line: 32%;
 }
@@ -44,23 +45,23 @@
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     color-scheme: light;
-    --bg: #f6f8fb;
+      --bg: #f7f7f5;
     --surface: #ffffff;
-    --raised: #f1f4f9;
-    --subtle: #eef2f7;
-    --fg: #0f172a;
-    --muted: #475569;
-    --faint: #64748b;
-    --line: #e2e8f0;
-    --line-strong: #cbd5e1;
-    --accent: #2563eb;
-    --accent-hover: #1d4ed8;
-    --accent-fg: #ffffff;
-    --accent-text: #2563eb;
-    --accent-soft: rgba(37, 99, 235, 0.1);
-    --code-bg: #f1f4f9;
-    --log-bg: #0b0f17;
-    --log-fg: #cbd5e1;
+    --raised: #f0f0ed;
+    --subtle: #ecece8;
+    --fg: #111316;
+    --muted: #4a4f57;
+    --faint: #656b74;
+    --line: #e2e2dd;
+    --line-strong: #cdcdc6;
+    --accent: #c6f432;
+    --accent-hover: #b4e21f;
+    --accent-fg: #0a0b0d;
+    --accent-text: #3f6212;
+    --accent-soft: rgba(132, 204, 22, 0.14);
+    --code-bg: #f0f0ed;
+    --log-bg: #0a0b0d;
+    --log-fg: #c9cdd3;
 
     --sev-critical: #ef4444;
     --sev-critical-fg: #b91c1c;
@@ -70,10 +71,10 @@
     --sev-medium-fg: #a16207;
     --sev-low: #38bdf8;
     --sev-low-fg: #0369a1;
-    --sev-info: #94a3b8;
-    --sev-info-fg: #475569;
-    --ok: #22c55e;
-    --ok-fg: #15803d;
+    --sev-info: #8b919a;
+    --sev-info-fg: #4a4f57;
+    --ok: #14b8a6;
+    --ok-fg: #0f766e;
     --tint: 11%;
     --tint-line: 38%;
   }
@@ -81,23 +82,23 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: #f6f8fb;
+  --bg: #f7f7f5;
   --surface: #ffffff;
-  --raised: #f1f4f9;
-  --subtle: #eef2f7;
-  --fg: #0f172a;
-  --muted: #475569;
-  --faint: #64748b;
-  --line: #e2e8f0;
-  --line-strong: #cbd5e1;
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-fg: #ffffff;
-  --accent-text: #2563eb;
-  --accent-soft: rgba(37, 99, 235, 0.1);
-  --code-bg: #f1f4f9;
-  --log-bg: #0b0f17;
-  --log-fg: #cbd5e1;
+  --raised: #f0f0ed;
+  --subtle: #ecece8;
+  --fg: #111316;
+  --muted: #4a4f57;
+  --faint: #656b74;
+  --line: #e2e2dd;
+  --line-strong: #cdcdc6;
+  --accent: #c6f432;
+  --accent-hover: #b4e21f;
+  --accent-fg: #0a0b0d;
+  --accent-text: #3f6212;
+  --accent-soft: rgba(132, 204, 22, 0.14);
+  --code-bg: #f0f0ed;
+  --log-bg: #0a0b0d;
+  --log-fg: #c9cdd3;
 
   --sev-critical: #ef4444;
   --sev-critical-fg: #b91c1c;
@@ -107,10 +108,10 @@
   --sev-medium-fg: #a16207;
   --sev-low: #38bdf8;
   --sev-low-fg: #0369a1;
-  --sev-info: #94a3b8;
-  --sev-info-fg: #475569;
-  --ok: #22c55e;
-  --ok-fg: #15803d;
+  --sev-info: #8b919a;
+  --sev-info-fg: #4a4f57;
+  --ok: #14b8a6;
+  --ok-fg: #0f766e;
   --tint: 11%;
   --tint-line: 38%;
 }

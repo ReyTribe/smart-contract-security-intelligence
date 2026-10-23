@@ -235,7 +235,7 @@ export function CoverageTab({ data }: { data: Assurance }) {
           <span className="num text-xs text-faint">{coverage.covered} / {coverage.entry_points}</span>
         </div>
         <div className="mt-3 h-2 overflow-hidden rounded-full bg-raised" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label="Entry-point coverage">
-          <div className="h-full rounded-full bg-accent" style={{ width: `${pct}%` }} />
+          <div className="h-full rounded-full bg-fg/50" style={{ width: `${pct}%` }} />
         </div>
         {gaps > 0 && (
           <button type="button" onClick={() => { setOnlyGaps(true); setHunter(null); }} className="mt-2 text-xs text-medium hover:underline">
@@ -265,7 +265,7 @@ export function CoverageTab({ data }: { data: Assurance }) {
                       <span className="num text-faint">{n}</span>
                     </div>
                     <div className="mt-1 h-1 rounded-full bg-raised">
-                      <div className={`h-full rounded-full ${active ? "bg-accent" : "bg-accent/60 group-hover:bg-accent"}`} style={{ width: `${(n / max) * 100}%` }} />
+                      <div className={`h-full rounded-full ${active ? "bg-accent" : "bg-fg/30 group-hover:bg-fg/50"}`} style={{ width: `${(n / max) * 100}%` }} />
                     </div>
                   </button>
                 </li>
@@ -347,7 +347,7 @@ export function CostTab({ data }: { data: Assurance }) {
                 >
                   <span className="truncate">{STAGE_TITLE[key] ?? key}</span>
                   <span className="h-3 rounded-r bg-raised">
-                    <span className={`block h-full rounded-r ${active ? "bg-accent" : "bg-accent/70"}`} style={{ width: `${Math.max(1, (s.tokens / max) * 100)}%` }} />
+                    <span className={`block h-full rounded-r ${active ? "bg-accent" : "bg-fg/30"}`} style={{ width: `${Math.max(1, (s.tokens / max) * 100)}%` }} />
                   </span>
                   <span className="num text-right text-muted">{compact(s.tokens)}</span>
                 </button>

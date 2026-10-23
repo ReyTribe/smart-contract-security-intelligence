@@ -23,7 +23,7 @@ export function LatestEvaluations({ limit = 3 }: { limit?: number }) {
     };
   }, []);
 
-  if (failed) return <Notice>Evaluations are not available right now. Start the SCSI API to see them.</Notice>;
+  if (failed) return <Notice>Evaluations are not available right now. Start the API to see them.</Notice>;
   if (!items)
     return (
       <div className="grid gap-4 md:grid-cols-3" aria-busy="true" aria-label="Loading evaluations">

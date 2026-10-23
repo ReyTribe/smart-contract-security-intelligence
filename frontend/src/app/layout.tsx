@@ -7,15 +7,15 @@ const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: { default: "SCSI · Smart Contract Security Intelligence", template: "%s · SCSI" },
+  title: { default: "Onchain Guard AI · Smart contract security research", template: "%s · Onchain Guard AI" },
   description:
     "Automated smart-contract audits driven by a knowledge bank of past audit findings and real exploits, with findings tested by Foundry proofs of concept.",
 };
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f6f8fb" },
-    { media: "(prefers-color-scheme: dark)", color: "#0b0f17" },
+    { media: "(prefers-color-scheme: light)", color: "#f7f7f5" },
+    { media: "(prefers-color-scheme: dark)", color: "#0a0b0d" },
   ],
 };
 

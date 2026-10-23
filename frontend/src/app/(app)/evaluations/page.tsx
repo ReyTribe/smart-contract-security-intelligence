@@ -29,7 +29,7 @@ export default function EvaluationsPage() {
     <>
       <AppHeader
         title="Evaluations"
-        description="Held-out evaluations: SCSI is run blind on past audit contests that are excluded from the knowledge bank, and its report is compared with the official findings. Each run's full report and notes are published."
+        description="Held-out evaluations: Onchain Guard AI is run blind on past audit contests that are excluded from the knowledge bank, and its report is compared with the official findings. Each run's full report and notes are published."
       />
       <AppBody className="space-y-6">
         <Loadable state={evals} skeleton={<SkeletonTiles />} errorTitle="Could not load evaluations">

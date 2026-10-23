@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
+import { BrandLink } from "@/components/brand";
 import { buttonClass } from "@/components/button";
 import { CommandPalette, PaletteButton } from "@/components/command-palette";
 import {
@@ -87,16 +88,7 @@ export function breadcrumbs(pathname: string): Crumb[] {
 }
 
 function Brand() {
-  return (
-    <Link href="/" className="inline-flex items-center gap-2 rounded-md" aria-label="SCSI home">
-      <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" className="text-accent">
-        <path d="M10 1.5 17 4.5v5c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9v-5Z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
-        <path d="m6.8 10 2.2 2.2 4.2-4.4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-      <span className="text-[0.9375rem] font-semibold tracking-tight">SCSI</span>
-      <span className="rounded border border-line px-1 font-mono text-[0.625rem] tracking-wide text-faint uppercase">workbench</span>
-    </Link>
-  );
+  return <BrandLink />;
 }
 
 function Sidebar({ pathname, onNavigate }: { pathname: string; onNavigate?: () => void }) {

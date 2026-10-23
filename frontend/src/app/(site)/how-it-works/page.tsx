@@ -6,7 +6,7 @@ import { PIPELINE, PRINCIPLES } from "@/lib/pipeline";
 
 export const metadata: Metadata = {
   title: "How it works",
-  description: "The SCSI audit pipeline: ingest, recon, context, investigation, fuzzing, convergence, falsification, proof and report.",
+  description: "The Onchain Guard AI audit pipeline: ingest, recon, context, investigation, fuzzing, convergence, falsification, proof and report.",
 };
 
 export default function HowItWorks() {

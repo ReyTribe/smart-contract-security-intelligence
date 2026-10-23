@@ -187,14 +187,13 @@ def _files(h: Hypothesis) -> set[str]:
     return {location.split(":")[0] for location in h.locations}
 
 
-def _lines(h: Hypothesis) -> set[tuple[str, int]]:
-    result = set()
+def _spans(h: Hypothesis) -> list[tuple[str, int, int]]:
+    spans = []
     for location in h.locations:
         path, _, span = location.partition(":")
         start, _, end = span.partition("-")
-        for line in range(int(start), int(end or start) + 1):
-            result.add((path, line))
-    return result
+        spans.append((path, int(start), int(end or start)))
+    return spans
 
 
 def same_issue(a: Hypothesis, b: Hypothesis) -> bool:
@@ -202,7 +201,8 @@ def same_issue(a: Hypothesis, b: Hypothesis) -> bool:
     if not _files(a) & _files(b):
         return False
     title = jaccard(trigrams(normalize_title(a.title)), trigrams(normalize_title(b.title)))
-    near = any(abs(la - lb) <= 3 for (fa, la) in _lines(a) for (fb, lb) in _lines(b) if fa == fb)
+    # Two spans in the same file at most 3 lines apart.
+    near = any(fa == fb and sa <= eb + 3 and sb <= ea + 3 for fa, sa, ea in _spans(a) for fb, sb, eb in _spans(b))
     # Specialists word the same bug very differently, so titles alone miss
     # it; at the same lines, overlapping explanations are the better signal.
     # (Measured: duplicates share >= 0.30 of description words, distinct bugs

@@ -48,7 +48,7 @@ export function LiveStats() {
         <Stat label="Heuristic variants" value={variants ? variants.toLocaleString("en-US") : loading ? "…" : "—"} />
       </StatGrid>
       {offline && (
-        <p className="mt-3 text-xs text-faint">Knowledge-bank counts unavailable: the SCSI API is not reachable. Showing approximate figures.</p>
+        <p className="mt-3 text-xs text-faint">Knowledge-bank counts unavailable: the API is not reachable. Showing approximate figures.</p>
       )}
     </div>
   );

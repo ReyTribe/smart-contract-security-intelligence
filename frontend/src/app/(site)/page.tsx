@@ -80,7 +80,7 @@ export default function Home() {
               Automated smart-contract audits that reason like an auditor
             </h1>
             <p className="mt-6 max-w-2xl text-lg leading-relaxed text-muted">
-              SCSI maps your system, hunts each vulnerability family with specialists briefed from a knowledge bank of ~42k
+              Onchain Guard AI maps your system, hunts each vulnerability family with specialists briefed from a knowledge bank of ~42k
               past audit findings and 900 real exploits, and tests what it finds with Foundry proofs of concept, invariant
               fuzzing and symbolic checks.
             </p>
@@ -135,7 +135,7 @@ export default function Home() {
       <Section
         eyebrow="After the audit"
         title="Proof, re-audits and monitoring"
-        description="An audit is a snapshot. SCSI also checks properties with more than one engine, re-audits only what changed, and watches the deployed contracts."
+        description="An audit is a snapshot. Onchain Guard AI also checks properties with more than one engine, re-audits only what changed, and watches the deployed contracts."
       >
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           {CAPABILITIES.map((c) => (
@@ -150,7 +150,7 @@ export default function Home() {
       <Section
         eyebrow="Evaluations"
         title="Measured against real contests"
-        description="SCSI is run blind on past audit contests and its report is compared with the official findings."
+        description="Onchain Guard AI is run blind on past audit contests and its report is compared with the official findings."
         actions={
           <Link href="/evaluations" className="inline-flex items-center gap-1.5 rounded text-sm font-medium text-accent-text hover:underline">
             All evaluations <ArrowRight />
@@ -168,7 +168,7 @@ export default function Home() {
         <Container className="flex flex-col items-start gap-6 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-2xl font-semibold tracking-tight">Audit a repository or a deployed contract</h2>
-            <p className="mt-2 text-muted">Point SCSI at GitHub, an on-chain address or a zip.</p>
+            <p className="mt-2 text-muted">Point Onchain Guard AI at GitHub, an on-chain address or a zip.</p>
           </div>
           <ButtonLink href="/audit/new">
             Start an audit <ArrowRight />

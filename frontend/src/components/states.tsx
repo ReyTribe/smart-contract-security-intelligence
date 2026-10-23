@@ -46,7 +46,7 @@ export function ErrorState({ title = "Could not load this data", error, onRetry 
         <p className="mt-0.5 font-mono text-xs break-all opacity-90">{error}</p>
         {offline && (
           <p className="mt-1 text-xs opacity-90">
-            Is the SCSI API running? <code className="font-mono">uvicorn scsi.web.api:app --port 8000</code>
+            Is the API running? <code className="font-mono">uvicorn scsi.web.api:app --port 8000</code>
           </p>
         )}
       </div>
