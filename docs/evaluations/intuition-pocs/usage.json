@@ -1,0 +1,170 @@
+[
+ {
+  "stage": "map",
+  "agent": "mapper-curves",
+  "tokens": 87816,
+  "duration_ms": 226187,
+  "status": "completed",
+  "at": "2026-10-21T22:36:43.534605+00:00"
+ },
+ {
+  "stage": "map",
+  "agent": "mapper-bonding",
+  "tokens": 119809,
+  "duration_ms": 275818,
+  "status": "completed",
+  "at": "2026-10-21T22:36:43.784401+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "signatures-and-proofs",
+  "tokens": 64849,
+  "duration_ms": 28698,
+  "status": "completed",
+  "at": "2026-10-22T08:32:47.271458+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "account-abstraction",
+  "tokens": 98217,
+  "duration_ms": 77031,
+  "status": "completed",
+  "at": "2026-10-22T08:33:38.792408+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "slippage-swaps",
+  "tokens": 68465,
+  "duration_ms": 86917,
+  "status": "completed",
+  "at": "2026-10-22T08:33:48.526497+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "vault-share-accounting",
+  "tokens": 100236,
+  "duration_ms": 151312,
+  "status": "completed",
+  "at": "2026-10-22T08:34:50.520470+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "native-eth",
+  "tokens": 91299,
+  "duration_ms": 198255,
+  "status": "completed",
+  "at": "2026-10-22T08:36:15.300157+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "rewards-staking",
+  "tokens": 120517,
+  "duration_ms": 246029,
+  "status": "completed",
+  "at": "2026-10-22T08:36:24.719778+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "arithmetic-precision",
+  "tokens": 124947,
+  "duration_ms": 267437,
+  "status": "completed",
+  "at": "2026-10-22T08:36:50.001086+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "time-locks-vesting",
+  "tokens": 137696,
+  "duration_ms": 280578,
+  "status": "completed",
+  "at": "2026-10-22T08:36:53.581549+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-business-logic",
+  "tokens": 156562,
+  "duration_ms": 425126,
+  "status": "completed",
+  "at": "2026-10-22T08:40:31.108980+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "access-control",
+  "tokens": 124008,
+  "duration_ms": 240271,
+  "status": "completed",
+  "at": "2026-10-22T08:40:35.527509+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-lifecycle",
+  "tokens": 146662,
+  "duration_ms": 420577,
+  "status": "completed",
+  "at": "2026-10-22T08:41:58.182336+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-consistency",
+  "tokens": 173000,
+  "duration_ms": 492545,
+  "status": "completed",
+  "at": "2026-10-22T08:42:05.204111+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-3",
+  "tokens": 51581,
+  "duration_ms": 41545,
+  "status": "completed",
+  "at": "2026-10-22T08:45:35.657842+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-2",
+  "tokens": 74133,
+  "duration_ms": 175298,
+  "status": "completed",
+  "at": "2026-10-22T08:45:47.025677+00:00"
+ },
+ {
+  "stage": "falsify",
+  "agent": "skeptic-1",
+  "tokens": 106290,
+  "duration_ms": 221738,
+  "status": "completed",
+  "at": "2026-10-22T08:46:35.745476+00:00"
+ },
+ {
+  "stage": "investigate",
+  "agent": "gap-coverage",
+  "tokens": 104600,
+  "duration_ms": 231724,
+  "status": "completed",
+  "at": "2026-10-22T08:46:35.905481+00:00"
+ },
+ {
+  "stage": "converge",
+  "agent": "chainer",
+  "tokens": 41883,
+  "duration_ms": 36770,
+  "status": "completed",
+  "at": "2026-10-22T08:48:38.518347+00:00"
+ },
+ {
+  "stage": "prove",
+  "agent": "poc-ETH-H1",
+  "tokens": 67574,
+  "duration_ms": 166199,
+  "status": "completed",
+  "at": "2026-10-22T08:48:42.490267+00:00"
+ },
+ {
+  "stage": "judge",
+  "agent": "judge",
+  "tokens": 55137,
+  "duration_ms": 57921,
+  "status": "completed",
+  "at": "2026-10-22T13:53:06.001328+00:00"
+ }
+]

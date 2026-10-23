@@ -327,3 +327,77 @@ Echidna installed. The V12 pre-scan list (out of scope per the README) was no lo
 - **Tooling found and fixed during the run**: `scsi audit verify` now resolves relative audit paths
   (Halmos produced no JSON), keeps the other tool's results when one tool is rerun, and skips Echidna
   helper contracts; a failed PoC now moves a finding to the rejected appendix.
+
+## 2026-10-22: Code4rena 2026-03 Intuition (2 Medium, one a V12 known issue)
+
+Intuition protocol v2 (TrustBonding/VotingEscrow emissions, bonding-curve vaults, ERC-4337 AtomWallet)
+plus the periphery swap-and-bridge router. The audit ran in an earlier session on 2026-10-22; this
+session scored it (separate judge agent) and re-ran the Halmos/Echidna verifier on the fuzzer's tests.
+The contest README declares V12 pre-scan findings out of scope.
+
+| Metric | Value |
+|---|---|
+| Discovery recall | 1 / 2 (1 / 1 eligible) |
+| Reported recall | 1 / 2 (1 / 1 eligible; M-02 confirmed by PoC, reported as High) |
+| Reported precision vs official list | 1 / 3 |
+| Hypotheses | 16 raw -> 10 after merge; 3 reported (2 confirmed, 1 likely), 5 informational, 2 rejected |
+| Invariants | 13 in the ledger; the fuzzer wrote Foundry, Echidna and Halmos tests but no results file; Echidna re-run: 3 curve properties hold (INV-01, INV-02) |
+| Cost recorded | 22 agents, 2.17M tokens |
+
+- **M-02** (epoch-end reward snapshot taken at the first second of the next epoch, so a just-in-time
+  lock claims rewards and dilutes stakers) was found by 7 agents independently: the fuzzer (FZ-H1,
+  deterministic reproduction of INV-06/INV-07 counterexamples), the rewards hunter (RWD-H1, PoC on the
+  real TrustBonding fixture) and five others. Graded High by the auditor, Medium by the contest.
+- **M-01** (AtomWallet validity window not covered by the signature) is the first V12 pre-scan item,
+  ineligible for awards; no hypothesis mentioned it (the mapper flagged it as V12-known and the hunters
+  correctly left it out).
+- **Unmatched reported**: ETH-H1 (partially filled Slipstream swap leaves unspent input stuck in the
+  router; PoC confirmed with modelled partial fill) is a real issue the contest did not list, more
+  realistically Low; GLC-H1 (a pause over an epoch's claim window cuts affected bonders to the floor)
+  is a false positive: it needs the trusted pauser and the single-epoch window is documented.
+- Evidence: `intuition-pocs/` (PoCs, verifier results, usage), report `2026-03-intuition-report.md`.
+
+## 2026-10-23: Code4rena 2025-11 SukukFi (1 High, 3 Medium)
+
+Telecom settlement layer (WERC7575 KYC share token with validator batch netting and rBalance, 1:1
+settlement vaults) and an upgradeable ERC-7540 async investment layer that invests idle assets into the
+settlement vaults; 6 files, 1,670 nSLOC. The README's KNOWN_ISSUES.md (747 lines) declares all five roles
+trusted and most centralization/non-standard-ERC20 behaviour QA; a V12 pre-scan lists 25 more items.
+First run after the trusted-role calibration from Monetrix; the first headless attempt lost its mappers
+to a write block (repo path with a trailing space, fixed by moving targets to `~/.scsi`), so the audit was
+orchestrated in-session.
+
+| Metric | Value |
+|---|---|
+| Discovery recall | 3 / 4 (1/1 High, 2/3 Medium) |
+| Reported recall | 2 / 4 (H-01 and M-03, both confirmed by PoC) |
+| Reported precision vs official list | 2 / 2 |
+| Hypotheses | 11 raw -> 8 after merge; 2 reported (both confirmed), 4 informational (Low), 2 rejected (duplicates) |
+| Invariants | 15 in the ledger; invariant fuzzer still running at write-up time |
+| Cost recorded | 32 agents, 2.76M tokens (includes ~0.41M from the 5 lost headless mappers) |
+
+- **H-01** (`WERC7575Vault.withdraw/redeem` never check the caller, so anyone can burn an owner's shares
+  and pay any receiver): GEC-H1 by the economic gap hunter, framed as draining the investment layer's
+  settlement shares (which must carry a validator self-allowance for `withdrawFromInvestment`). Both
+  skeptics judged the caller check distinct from the V12 "wrong spender" items. PoC: an unprivileged,
+  non-KYC attacker takes 600e18 of invested assets; a normal holder with a self-allowance is drained too.
+- **M-03** (`totalAssets()` floors the reserve shortfall at 0 while fulfilled redeem shares leave the
+  supply, inflating the price): found independently by 5 hunters (consistency, business logic,
+  lifecycle, vault accounting, withdrawals). Skeptics cut it to Medium because it needs the manager to
+  fulfil before withdrawing from the investment. PoC: the second of two equal redeemers is paid 1.2857
+  per share instead of 1.0 and the remaining holder loses 21.4%; the documented order is fair.
+- **M-01** (a 1-wei donation blocks `unregisterVault`): found (DOS-H1) but graded Low by the hunter and
+  the skeptic as an "admin-only inconvenience". The contest graded it Medium. Proposed calibration (to
+  validate on the next contest before encoding): a permissionless griefing that permanently blocks an
+  admin lifecycle function of a non-upgradeable contract is Medium.
+- **M-02** (redeem claims are fixed at the fulfilment price, so a later loss falls entirely on the
+  remaining holders and the last claimants find the vault short): missed. The chainer described the same
+  redistribution, but only as a consequence of the H-01 theft, and the skeptic folded it into H-01. No
+  hunter modelled an ordinary loss (an investment write-down, an rBalance drop) between two async steps.
+  Proposed hunter prompt addition for gap-economic and gap-lifecycle: "value can change between request,
+  fulfilment and claim without any attacker; who bears a loss or gain in each window?"
+- **Precision**: nothing reported was a false positive; the Monetrix trusted-role rule kept centralization
+  items (pause scope, rBalance admin powers) at Low, as the contest did.
+- Coverage: 70 entry points, 63 examined by 2+ hunters; the 7 under-covered ones are constructors and
+  trusted-role setters, so the gap-coverage hunter was skipped.
+- Evidence: `sukukfi-pocs/`, report `2025-11-sukukfi-report.md`.

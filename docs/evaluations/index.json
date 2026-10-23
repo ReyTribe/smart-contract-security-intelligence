@@ -103,5 +103,35 @@
   "section": "## 2026-10-21: Code4rena 2026-04 Monetrix",
   "report": "2026-04-monetrix-report.md",
   "summary": "The only official Medium (Portfolio Margin borrows ignored in backing) was found and confirmed with live HyperCore testnet data; 9 other reported findings were real code paths but graded too high (trusted-role and reversible-migration cases)."
+ },
+ {
+  "slug": "2026-03-intuition",
+  "title": "Intuition: TrustBonding emissions, bonding curves, AtomWallet",
+  "contest": "2026-03-intuition",
+  "platform": "Code4rena",
+  "date": "2026-10-22",
+  "official_total": 2,
+  "found_any": 1,
+  "found_reported": 1,
+  "reported": 3,
+  "confirmed": 2,
+  "section": "## 2026-10-22: Code4rena 2026-03 Intuition",
+  "report": "2026-03-intuition-report.md",
+  "summary": "The only award-eligible Medium (just-in-time lock at the epoch-end snapshot) was found by 7 agents and confirmed by the fuzzer's PoC; the other official Medium was a V12 pre-scan item. 1 of 3 reported findings was official, 1 more is a real Low the contest did not list."
+ },
+ {
+  "slug": "2025-11-sukukfi",
+  "title": "SukukFi: KYC settlement layer and ERC-7540 investment vaults",
+  "contest": "2025-11-sukukfi",
+  "platform": "Code4rena",
+  "date": "2026-10-23",
+  "official_total": 4,
+  "found_any": 3,
+  "found_reported": 2,
+  "reported": 2,
+  "confirmed": 2,
+  "section": "## 2026-10-23: Code4rena 2025-11 SukukFi",
+  "report": "2025-11-sukukfi-report.md",
+  "summary": "The High (no caller check on settlement-vault redeem) and a Medium (reserve shortfall floored at 0) were found and confirmed by PoC with no false positives; a third Medium was found but graded Low, and the fourth (later losses fall on remaining holders) was missed."
  }
 ]

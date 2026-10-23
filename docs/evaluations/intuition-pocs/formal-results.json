@@ -1,0 +1,29 @@
+[
+ {
+  "tool": "echidna",
+  "file": "test/scsi/echidna/CurveEchidna.sol",
+  "contract": "CurveEchidna",
+  "property": "echidna_inv_01_noProfit",
+  "status": "holds",
+  "invariant": "INV-01",
+  "detail": ""
+ },
+ {
+  "tool": "echidna",
+  "file": "test/scsi/echidna/CurveEchidna.sol",
+  "contract": "CurveEchidna",
+  "property": "echidna_inv_02_redeemAllCovered",
+  "status": "holds",
+  "invariant": "INV-02",
+  "detail": ""
+ },
+ {
+  "tool": "echidna",
+  "file": "test/scsi/echidna/CurveEchidna.sol",
+  "contract": "CurveEchidna",
+  "property": "echidna_inv_02_noRedeemRevert",
+  "status": "holds",
+  "invariant": "INV-02",
+  "detail": ""
+ }
+]

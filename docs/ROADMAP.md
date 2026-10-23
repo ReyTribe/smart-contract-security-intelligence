@@ -3,7 +3,7 @@
 Goal: an automated auditing system for smart contracts and blockchain code
 that reasons like a senior auditor, driven by a knowledge bank of past audits
 and real exploits, that anyone can point at a repo, an address or a zip and
-get a PoC-backed report. Status as of 2026-10-22.
+get a PoC-backed report. Status as of 2026-10-23.
 
 ## Done
 
@@ -36,12 +36,16 @@ get a PoC-backed report. Status as of 2026-10-22.
 - [x] Code4rena 2025-11 Megapot 10/11 found (8/11 reported); Merkl 2/3 found, 0/3 reported (led to calibration rules)
 - [x] Code4rena 2025-10 Covenant (0 official H/M): false-positive test, 5 reported at Medium+, 4 PoC-confirmed (led to calibration rules)
 - [x] Code4rena 2026-04 Monetrix: 1/1 found and reported, confirmed against live HyperCore testnet data; precision 1/10 (led to trusted-role and migration calibration)
+- [x] Code4rena 2026-03 Intuition: 1/1 eligible found and reported (PoC); precision 1/3
+- [x] Code4rena 2025-11 SukukFi: 3/4 found, 2/4 reported (High + Medium, both PoC-confirmed); precision 2/2
 
 ## Next
 
-1. **Validate the calibration rules** on more post-2025-10 contests before tuning
-   further: Monetrix done (2026-10-21); next Intuition (2026-03, 2 M) and SukukFi
-   (2025-11, 1 H 3 M), both cloned with sealed ground truth in data/eval/.
+1. **Validate the calibration rules**: Monetrix, Intuition and SukukFi done (precision
+   1/10 -> 1/3 -> 2/2 after the trusted-role rule). Two proposals from SukukFi wait for one
+   more contest before encoding: permissionless griefing that permanently blocks an admin
+   lifecycle function of a non-upgradeable contract is Medium; hunters ask who bears value
+   changes between async request, fulfilment and claim.
 2. ~~Run Halmos and Echidna on a real audit~~: done 2026-10-21 on Monetrix (results in
    the report's invariant appendix; Halmos 0.1.13 with z3 is weak on nonlinear 256-bit math).
 3. **Non-EVM end to end**: run a held-out Solana or Cosmos contest through the
@@ -52,6 +56,10 @@ get a PoC-backed report. Status as of 2026-10-22.
    Chainlink, shown in the report; automatic for audits started from an address).
 6. ~~Distill the queued exploits~~: done 2026-10-21 (batch 18: 21 sharpen entries; the
    queue is empty apart from the safety-stopped batch 11, which stays excluded).
+
+7. **Workbench redesign (Onchain Guard AI)**: Phase 1 assessment done 2026-10-23; tokens and
+   brand done; next: source viewer with finding locations, address/zip-first new-audit flow
+   with scope review, report provenance, settings. No user accounts (local single-user tool).
 
 ## Principles
 
