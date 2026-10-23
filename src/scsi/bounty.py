@@ -165,6 +165,11 @@ def create_program(data: dict) -> Program:
     return save(program)
 
 
+def delete_program(program_id: str) -> None:
+    """Remove a program and its submissions. The linked audit runs are kept."""
+    _path(program_id).unlink()
+
+
 def update_program(program: Program, data: dict) -> Program:
     if "status" in data:
         if data["status"] not in PROGRAM_STATUSES:

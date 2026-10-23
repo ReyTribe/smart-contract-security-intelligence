@@ -97,6 +97,19 @@ proxies are followed), or a zip. Targets are made forge-buildable automatically.
 Audits run headless Claude Code (`claude -p "/scsi-audit ..."`) with a restricted
 tool allow-list, so the machine must have Claude Code installed and logged in.
 CLI equivalent: `scsi audit fetch <url|0x…|file.zip> [--chain …]`.
+Fetched targets, settings and bounty programs live in `SCSI_HOME` (default `~/.scsi`).
+
+Smoke tests (Playwright with the installed Chrome; they start the API and UI if
+they are not running and use this machine's runs and findings):
+
+```bash
+cd frontend && npm run test:e2e
+```
+
+They sweep every page at desktop and phone widths (no console errors, failed
+requests, sideways scroll or unnamed buttons) and exercise the palette, New audit
+validation, run tabs, code evidence, settings and programs. Tests that change
+settings or create a program restore or delete them afterwards.
 
 ## Auditing
 

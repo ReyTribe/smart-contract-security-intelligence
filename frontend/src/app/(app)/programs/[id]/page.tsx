@@ -33,6 +33,17 @@ function ProgramPage() {
   const selected = search.get("sub");
   const program = useApi<Program>(`/api/programs/${encodeURIComponent(id)}`);
   const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  async function remove() {
+    setError(null);
+    try {
+      await api(`/api/programs/${id}`, { method: "DELETE" });
+      router.push("/programs");
+    } catch (e) {
+      setError(apiErrorMessage(e as Error));
+    }
+  }
 
   async function patch(body: object) {
     setError(null);
@@ -86,6 +97,14 @@ function ProgramPage() {
               </>
             ) : (
               <Button size="sm" variant="secondary" onClick={() => patch({ status: "active" })}>Reopen</Button>
+            )}
+            {confirmDelete ? (
+              <>
+                <Button size="sm" variant="secondary" className="text-critical" onClick={remove}>Delete program and its submissions</Button>
+                <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>Keep</Button>
+              </>
+            ) : (
+              <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(true)}>Delete</Button>
             )}
           </>
         }

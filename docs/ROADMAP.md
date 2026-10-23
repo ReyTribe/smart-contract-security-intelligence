@@ -62,8 +62,8 @@ get a PoC-backed report. Status as of 2026-10-23.
    findings, reports with executive summary / provenance / limitations, settings (audit defaults
    enforced by the backend, integrations as set/not set, chains, tools, storage). No user
    accounts (local single-user tool). Bug-bounty programs done (scope, audits per asset,
-   submissions with status history and exported write-ups). Next: frontend smoke tests,
-   sandboxed builds and PoCs.
+   submissions with status history and exported write-ups) and frontend smoke tests
+   (Playwright, `npm run test:e2e`) done. Next: sandboxed builds and PoCs.
 
 ## Principles
 

@@ -972,6 +972,13 @@ def update_program(program_id: str, payload: Payload) -> dict:
         _bad_request(exc)
 
 
+@app.delete("/api/programs/{program_id}")
+def delete_program(program_id: str) -> dict:
+    _program_or_404(program_id)
+    bounty.delete_program(program_id)
+    return {"deleted": program_id}
+
+
 @app.post("/api/programs/{program_id}/assets")
 def add_program_asset(program_id: str, payload: Payload) -> dict:
     try:

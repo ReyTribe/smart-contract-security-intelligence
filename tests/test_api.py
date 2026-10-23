@@ -362,3 +362,5 @@ def test_bounty_program_scope_submission_lifecycle(client, tmp_path, monkeypatch
     assert [(f["program_name"], f["status"]) for f in found] == [("Demo bounty", "accepted")]
     assert client.patch(f"/api/programs/{pid}", json={"status": "closed"}).json()["status"] == "closed"
     assert client.get("/api/programs/prg-zzzz").status_code == 404
+    assert client.delete(f"/api/programs/{pid}").json() == {"deleted": pid}
+    assert client.get(f"/api/programs/{pid}").status_code == 404 and client.delete(f"/api/programs/{pid}").status_code == 404
