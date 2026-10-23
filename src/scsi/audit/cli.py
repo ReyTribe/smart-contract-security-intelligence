@@ -217,7 +217,9 @@ def run(args) -> int:
     if args.audit_cmd == "report":
         audit_dir = Path(args.audit_dir)
         name = args.project_name or audit_dir.resolve().parent.name
-        text, errors, merged = build_report(audit_dir, name)
+        from scsi.audit.report import full_report
+
+        text, errors, merged, _ = full_report(audit_dir, name)
         for error in errors:
             print(f"! {error}")
         (audit_dir / "report.md").write_text(text, encoding="utf-8")

@@ -371,9 +371,9 @@ orchestrated in-session.
 |---|---|
 | Discovery recall | 3 / 4 (1/1 High, 2/3 Medium) |
 | Reported recall | 2 / 4 (H-01 and M-03, both confirmed by PoC) |
-| Reported precision vs official list | 2 / 2 |
-| Hypotheses | 11 raw -> 8 after merge; 2 reported (both confirmed), 4 informational (Low), 2 rejected (duplicates) |
-| Invariants | 15 in the ledger; invariant fuzzer still running at write-up time |
+| Reported precision vs official list | 2 / 3 (the third is a PoC-confirmed dust-level Low the contest did not list) |
+| Hypotheses | 12 raw -> 9 after merge; 3 reported (all confirmed by PoC), 4 informational (Low), 2 rejected (duplicates) |
+| Invariants | 15 in the ledger; the invariant fuzzer was stopped by a usage limit before writing results, after turning one INV-05/INV-08 counterexample into FZ-H1 |
 | Cost recorded | 32 agents, 2.76M tokens (includes ~0.41M from the 5 lost headless mappers) |
 
 - **H-01** (`WERC7575Vault.withdraw/redeem` never check the caller, so anyone can burn an owner's shares
@@ -396,8 +396,10 @@ orchestrated in-session.
   hunter modelled an ordinary loss (an investment write-down, an rBalance drop) between two async steps.
   Proposed hunter prompt addition for gap-economic and gap-lifecycle: "value can change between request,
   fulfilment and claim without any attacker; who bears a loss or gain in each window?"
-- **Precision**: nothing reported was a false positive; the Monetrix trusted-role rule kept centralization
-  items (pause scope, rBalance admin powers) at Low, as the contest did.
+- **Precision**: nothing reported was a false positive. The one unmatched reported finding, FZ-H1 (a partial
+  `redeem` of a claim worth 0 assets deletes the whole claim and strands the other shares), is real and
+  PoC-confirmed but worth under 1 wei; three hunters had dismissed it as dust. The Monetrix trusted-role
+  rule kept centralization items (pause scope, rBalance admin powers) at Low, as the contest did.
 - Coverage: 70 entry points, 63 examined by 2+ hunters; the 7 under-covered ones are constructors and
   trusted-role setters, so the gap-coverage hunter was skipped.
 - Evidence: `sukukfi-pocs/`, report `2025-11-sukukfi-report.md`.

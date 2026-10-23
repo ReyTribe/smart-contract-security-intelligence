@@ -37,12 +37,12 @@ get a PoC-backed report. Status as of 2026-10-23.
 - [x] Code4rena 2025-10 Covenant (0 official H/M): false-positive test, 5 reported at Medium+, 4 PoC-confirmed (led to calibration rules)
 - [x] Code4rena 2026-04 Monetrix: 1/1 found and reported, confirmed against live HyperCore testnet data; precision 1/10 (led to trusted-role and migration calibration)
 - [x] Code4rena 2026-03 Intuition: 1/1 eligible found and reported (PoC); precision 1/3
-- [x] Code4rena 2025-11 SukukFi: 3/4 found, 2/4 reported (High + Medium, both PoC-confirmed); precision 2/2
+- [x] Code4rena 2025-11 SukukFi: 3/4 found, 2/4 reported (High + Medium, both PoC-confirmed); precision 2/3 (the third is a real dust-level Low)
 
 ## Next
 
 1. **Validate the calibration rules**: Monetrix, Intuition and SukukFi done (precision
-   1/10 -> 1/3 -> 2/2 after the trusted-role rule). Two proposals from SukukFi wait for one
+   1/10 -> 1/3 -> 2/3 after the trusted-role rule, with no false positives on SukukFi). Two proposals from SukukFi wait for one
    more contest before encoding: permissionless griefing that permanently blocks an admin
    lifecycle function of a non-upgradeable contract is Medium; hunters ask who bears value
    changes between async request, fulfilment and claim.

@@ -128,10 +128,10 @@
   "official_total": 4,
   "found_any": 3,
   "found_reported": 2,
-  "reported": 2,
-  "confirmed": 2,
+  "reported": 3,
+  "confirmed": 3,
   "section": "## 2026-10-23: Code4rena 2025-11 SukukFi",
   "report": "2025-11-sukukfi-report.md",
-  "summary": "The High (no caller check on settlement-vault redeem) and a Medium (reserve shortfall floored at 0) were found and confirmed by PoC with no false positives; a third Medium was found but graded Low, and the fourth (later losses fall on remaining holders) was missed."
+  "summary": "The High (no caller check on settlement-vault redeem) and a Medium (reserve shortfall floored at 0) were found and confirmed by PoC; the only other reported finding is a real dust-level Low. A third Medium was found but graded Low, and the fourth (later losses fall on remaining holders) was missed."
  }
 ]

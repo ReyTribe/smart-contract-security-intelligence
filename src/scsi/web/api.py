@@ -538,7 +538,10 @@ def get_run(run_id: str) -> dict:
         if (run.audit_dir / "map").exists():
             from scsi.audit import system_map
             _, _, unexplained = system_map.check(run.audit_dir)
-            data["unexplained_entry_points"] = unexplained
+            # Scope = files the mappers were given; entry points of other files (faucets, mocks) are out of scope.
+            mapped = {str(note.get("function", "")).rpartition(":")[0] for path in (run.audit_dir / "map").glob("*.json")
+                      for note in _json_or(path, []) if isinstance(note, dict)}
+            data["unexplained_entry_points"] = [e for e in unexplained if not mapped or e.rpartition(":")[0] in mapped]
     return data
 
 
@@ -754,8 +757,9 @@ def run_report_markdown(run_id: str) -> str:
     run = _run_or_404(run_id)
     if not (run.audit_dir / "hypotheses").exists():
         raise HTTPException(404, "no findings yet")
-    report, _, _ = build_report(run.audit_dir, run.label)
-    return report
+    from scsi.audit.report import full_report
+
+    return full_report(run.audit_dir, run.label)[0]
 
 
 @app.get("/api/runs/{run_id}/report.pdf")
@@ -765,8 +769,10 @@ def run_report_pdf(run_id: str) -> Response:
     run = _run_or_404(run_id)
     if not (run.audit_dir / "hypotheses").exists():
         raise HTTPException(404, "no findings yet")
-    report, _, _ = build_report(run.audit_dir, run.label)
-    html = pdf.to_html(report, run.label, f"SCSI security review, run {run.id}")
+    from scsi.audit.report import full_report
+
+    report = full_report(run.audit_dir, run.label)[0]
+    html = pdf.to_html(report, run.label, f"Onchain Guard AI security review, run {run.id}")
     try:
         data = pdf.to_pdf(html)
     except pdf.PdfUnavailable as exc:
@@ -778,7 +784,10 @@ def run_report_pdf(run_id: str) -> Response:
 @app.get("/api/runs/{run_id}/report.json")
 def run_report_json(run_id: str) -> dict:
     run = _run_or_404(run_id)
-    return {"run": runs.as_dict(run), "pipeline": runs.pipeline(run), "findings": runs.findings(run)}
+    from scsi.audit.report import provenance
+
+    return {"run": runs.as_dict(run), "pipeline": runs.pipeline(run), "findings": runs.findings(run),
+            "provenance": provenance(run.audit_dir)}
 
 
 @app.post("/api/jobs/{job_id}/cancel")

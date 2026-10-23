@@ -60,8 +60,22 @@ def family_path(family: str) -> Path:
     return HEURISTICS_DIR / f"{family}.yaml"
 
 
+_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)  # libyaml is ~10x faster when installed
+_LOADED: dict[str, tuple[tuple[int, int], dict]] = {}
+
+
 def load(family: str) -> dict:
-    return yaml.safe_load(family_path(family).read_text(encoding="utf-8"))
+    """A family's cards, parsed once per file version (callers get their own copy)."""
+    import copy
+
+    path = family_path(family)
+    stat = path.stat()
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    hit = _LOADED.get(family)
+    if not hit or hit[0] != stamp:
+        hit = (stamp, yaml.load(path.read_text(encoding="utf-8"), Loader=_LOADER))
+        _LOADED[family] = hit
+    return copy.deepcopy(hit[1])
 
 
 def available() -> list[str]:
