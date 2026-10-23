@@ -359,10 +359,26 @@ def _headless_audit(job: jobs.Job, prompt: str) -> None:
                                text=True)
     jobs.register_process(job.id, process)
     assert process.stdout is not None
+    limit = None
     for line in process.stdout:
-        job.log(_summarize_stream_line(line))
+        summary = _summarize_stream_line(line)
+        if summary:
+            job.log(summary)
+        if '"type":"result"' in line and ("session limit" in line or "usage limit" in line.lower()):
+            limit = _limit_message(line)
     if process.wait() != 0:
+        if limit:
+            raise RuntimeError(limit)
         raise RuntimeError(f"claude exited with {process.returncode}")
+
+
+def _limit_message(line: str) -> str:
+    import re
+
+    match = re.search(r"resets ([^\"\\]+?)(?:\\n|\"|$)", line)
+    when = f" (resets {match.group(1).strip()})" if match else ""
+    return (f"Claude usage limit reached{when}. Artifacts written so far stay in the audit folder; "
+            "run the audit again after the reset.")
 
 
 class ReauditRequest(BaseModel):
@@ -408,7 +424,7 @@ def reaudit(target_id: str, request: ReauditRequest) -> dict:
 
 
 def _summarize_stream_line(line: str) -> str:
-    """Keep the job log readable: one short line per stream-json event."""
+    """Keep the job log readable: one short line per meaningful stream-json event, "" to skip one."""
     try:
         event = json.loads(line)
     except json.JSONDecodeError:
@@ -416,12 +432,27 @@ def _summarize_stream_line(line: str) -> str:
     kind = event.get("type", "?")
     if kind == "assistant":
         parts = event.get("message", {}).get("content", [])
-        texts = [p.get("text", "") for p in parts if p.get("type") == "text"]
-        tools = [p.get("name", "") for p in parts if p.get("type") == "tool_use"]
-        return f"[assistant] {' '.join(texts)[:300]}" + (f" (tools: {', '.join(tools)})" if tools else "")
+        text = " ".join(p.get("text", "") for p in parts if p.get("type") == "text").strip()
+        tools = []
+        for part in parts:
+            if part.get("type") != "tool_use":
+                continue
+            args = part.get("input") or {}
+            detail = args.get("description") or args.get("command") or args.get("file_path") or ""
+            tools.append(f"{part.get('name', '')}: {str(detail)[:120]}" if detail else part.get("name", ""))
+        if not text and not tools:
+            return ""
+        return (f"[assistant] {text[:300]}" if text else "") + (("\n" if text else "") + "\n".join(f"  -> {t}" for t in tools) if tools else "")
+    if kind == "user":
+        errors = [str(p.get("content"))[:200] for p in event.get("message", {}).get("content", [])
+                  if isinstance(p, dict) and p.get("type") == "tool_result" and p.get("is_error")]
+        return "\n".join(f"  !! {e}" for e in errors)
+    if kind == "rate_limit_event":
+        info = event.get("rate_limit_info", {})
+        return "" if info.get("status") == "allowed" else f"[rate limit] {info.get('status')} until {info.get('resetsAt')}"
     if kind == "result":
         return f"[result] {str(event.get('result', ''))[:500]}"
-    return f"[{kind}]"
+    return ""
 
 
 @app.get("/api/targets/{target_id}/results")
@@ -676,6 +707,26 @@ def estimate() -> dict:
 
     return {"runs": len(totals), "tokens": round(median(totals)), "tokens_range": [min(totals), max(totals)],
             "agent_hours": round(median(hours), 1), "lines_of_code_range": [min(sizes), max(sizes)] if sizes else None}
+
+
+SOURCE_SUFFIXES = {".sol", ".vy", ".rs", ".go", ".move", ".cairo", ".ts", ".js", ".py", ".toml", ".json", ".md", ".txt", ".yaml", ".yml"}
+SOURCE_MAX_BYTES = 2_000_000
+
+
+@app.get("/api/runs/{run_id}/source")
+def run_source(run_id: str, path: str = Query(min_length=1, max_length=500)) -> dict:
+    """One source file of the run's project, read-only, for showing cited code next to a finding.
+    Confined to the project root; only source-like extensions; dotfiles and secrets are never served."""
+    run = _run_or_404(run_id)
+    root = Path(run.root).resolve()
+    candidate = (root / path).resolve()
+    if (not candidate.is_relative_to(root) or not candidate.is_file()
+            or candidate.suffix.lower() not in SOURCE_SUFFIXES
+            or any(part.startswith(".") and part != ".scsi-audit" for part in candidate.relative_to(root).parts)
+            or candidate.stat().st_size > SOURCE_MAX_BYTES):
+        raise HTTPException(404, "source file not found")
+    text = candidate.read_text(encoding="utf-8", errors="replace")
+    return {"path": candidate.relative_to(root).as_posix(), "text": text, "lines": text.count("\n") + 1}
 
 
 @app.get("/api/findings")

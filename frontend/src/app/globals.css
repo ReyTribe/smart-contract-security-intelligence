@@ -141,6 +141,7 @@
   --color-low: var(--sev-low);
   --color-info: var(--sev-info);
   --color-ok: var(--ok);
+  --color-ok-fg: var(--ok-fg);
 }
 
 html {

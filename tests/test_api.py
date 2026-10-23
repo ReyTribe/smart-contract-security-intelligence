@@ -287,3 +287,14 @@ def test_estimate_reports_what_past_audits_cost(client, tmp_path, monkeypatch):
                                                    "duration_ms": 3_600_000, "status": "completed"}]))
     assert client.get("/api/estimate").json() == {"runs": 1, "tokens": 2_000_000, "tokens_range": [2_000_000, 2_000_000],
                                                  "agent_hours": 1.0, "lines_of_code_range": [1000, 1000]}
+
+
+def test_source_endpoint_serves_project_files_only(client, tmp_path, monkeypatch):
+    run_id = _eval_run(tmp_path, monkeypatch)
+    root = tmp_path / "eval" / "2099-01-demo" / "repo"
+    (root / ".env").write_text("SECRET=1")
+    (tmp_path / "outside.sol").write_text("contract X {}")
+    ok = client.get(f"/api/runs/{run_id}/source", params={"path": "src/Vault.sol"}).json()
+    assert ok == {"path": "src/Vault.sol", "text": "contract Vault {}", "lines": 1}
+    for bad in ["../../outside.sol", ".env", "src/missing.sol", "/etc/passwd", "src"]:
+        assert client.get(f"/api/runs/{run_id}/source", params={"path": bad}).status_code == 404, bad

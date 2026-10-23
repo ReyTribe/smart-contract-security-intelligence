@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import type { ReactNode } from "react";
 import { AppBody, AppHeader, Field, SectionTitle } from "@/components/app-page";
 import { Badge, PocBadge, SeverityBadge, TIER_LABEL, TierBadge, VerificationBadge } from "@/components/badge";
+import { CodeEvidence } from "@/components/code-evidence";
 import { findingHref } from "@/components/findings-table";
 import { EmptyState, ErrorState, Skeleton, SkeletonRows } from "@/components/states";
 import { kbItemHref, type FindingRow } from "@/lib/api";
@@ -162,13 +163,7 @@ export default function FindingPage() {
               <p className="whitespace-pre-wrap">{f.description}</p>
             </Block>
           )}
-          {f.locations.length > 0 && (
-            <Block title={`Locations (${f.locations.length})`}>
-              <ul className="space-y-0.5 font-mono text-xs break-all">
-                {f.locations.map((l, i) => <li key={i}>{l}</li>)}
-              </ul>
-            </Block>
-          )}
+          {f.locations.length > 0 && <CodeEvidence runId={f.run_id} locations={f.locations} />}
           {f.preconditions.length > 0 && (
             <Block title="Preconditions">
               <ul className="list-disc space-y-1 pl-5">
