@@ -274,3 +274,16 @@ def test_move_checkout_follows_the_remote(tmp_path):
     assert head != first and head == ingest.git_head(origin)
     assert ingest.move_checkout(clone, first) == first
     assert ingest.move_checkout(clone, "main") == head
+
+
+def test_estimate_reports_what_past_audits_cost(client, tmp_path, monkeypatch):
+    import json
+
+    _eval_run(tmp_path, monkeypatch)
+    assert client.get("/api/estimate").json() == {"runs": 0}
+    audit = tmp_path / "eval" / "2099-01-demo" / "repo" / ".scsi-audit"
+    (audit / "audit-map.json").write_text(json.dumps({"compiled": True, "contracts": [], "lines_of_code": 1000}))
+    (audit / "usage.json").write_text(json.dumps([{"stage": "investigate", "agent": "a", "tokens": 2_000_000,
+                                                   "duration_ms": 3_600_000, "status": "completed"}]))
+    assert client.get("/api/estimate").json() == {"runs": 1, "tokens": 2_000_000, "tokens_range": [2_000_000, 2_000_000],
+                                                 "agent_hours": 1.0, "lines_of_code_range": [1000, 1000]}

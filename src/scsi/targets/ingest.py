@@ -289,7 +289,7 @@ def from_upload(zip_path: str | Path, name: str = "upload", target_id: str | Non
                 raise TargetError("archive too large when extracted")
         archive.extractall(src)
     root = find_project_root(src)
-    target = Target(id=base.name, kind="upload", origin=zip_path.name, root=str(root), created_at=_now())
+    target = Target(id=base.name, kind="upload", origin=f"{name}.zip" if name != "upload" else zip_path.name, root=str(root), created_at=_now())
     prepare(target)
     return target
 

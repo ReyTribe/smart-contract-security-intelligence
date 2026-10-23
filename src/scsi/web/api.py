@@ -651,6 +651,33 @@ def run_impact(run_id: str, request: ImpactRequest) -> dict:
     return {"job_id": jobs.start("impact", request.model_dump(), work, target_id=run.id).id}
 
 
+@app.get("/api/estimate")
+def estimate() -> dict:
+    """What past full audits on this machine cost (recorded agent usage). Cost follows the number of
+    agents (specialists, skeptics, PoCs) far more than code size, so this is a range, not a formula."""
+    totals, hours, sizes = [], [], []
+    for run in runs.list_runs():
+        records = usage.load(run.audit_dir)
+        if not records:
+            continue
+        summary = usage.summary(records)
+        totals.append(summary["tokens"])
+        hours.append(summary["agent_hours"])
+        audit_map = _json_or(run.audit_dir / "audit-map.json", {})
+        if isinstance(audit_map, dict) and audit_map.get("lines_of_code"):
+            sizes.append(audit_map["lines_of_code"])
+    if not totals:
+        return {"runs": 0}
+
+    def median(values: list[float]) -> float:
+        ordered = sorted(values)
+        mid = len(ordered) // 2
+        return ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+
+    return {"runs": len(totals), "tokens": round(median(totals)), "tokens_range": [min(totals), max(totals)],
+            "agent_hours": round(median(hours), 1), "lines_of_code_range": [min(sizes), max(sizes)] if sizes else None}
+
+
 @app.get("/api/findings")
 def all_findings() -> list[dict]:
     return [row for run in runs.list_runs() for row in runs.findings(run)]
