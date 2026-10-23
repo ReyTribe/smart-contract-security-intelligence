@@ -99,6 +99,15 @@ tool allow-list, so the machine must have Claude Code installed and logged in.
 CLI equivalent: `scsi audit fetch <url|0x…|file.zip> [--chain …]`.
 Fetched targets, settings and bounty programs live in `SCSI_HOME` (default `~/.scsi`).
 
+Untrusted code is sandboxed: builds, npm installs, PoC and fuzz tests, Halmos, Echidna,
+Slither, Aderyn, clippy and go vet run under macOS Seatbelt (`src/scsi/sandbox.py`). They may
+only write inside the target's folder (plus temp space and toolchain caches), cannot read
+credentials, browser profiles, Claude's config or sealed evaluation answers, and get an
+environment without API keys or webhooks (RPC URLs stay for fork tests). In headless audits
+the agents' `forge`, `cast`, `anvil`, `echidna`, `halmos`, ... are sandboxed wrappers on PATH.
+Settings has a switch to keep project code offline; `SCSI_SANDBOX=off` disables the sandbox.
+On Linux (no sandbox-exec) commands run unsandboxed and Settings says so.
+
 Smoke tests (Playwright with the installed Chrome; they start the API and UI if
 they are not running and use this machine's runs and findings):
 

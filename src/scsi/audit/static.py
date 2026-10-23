@@ -19,6 +19,8 @@ import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from scsi import sandbox
+
 from scsi.config import PROJECT_ROOT
 
 
@@ -82,7 +84,7 @@ def run_aderyn(workspace: Path, scope: tuple[str, ...], src: str | None, out_dir
         return []
     report = out_dir / "aderyn.json"
     command = [binary, ".", "-o", str(report)] + (["--src", src] if src else [])
-    subprocess.run(command, cwd=workspace, capture_output=True, text=True, timeout=1800)
+    sandbox.run(command, cwd=workspace, writable=[out_dir], capture_output=True, text=True, timeout=1800)
     if not report.exists():
         return []
     data = json.loads(report.read_text())
@@ -106,7 +108,7 @@ def run_slither(workspace: Path, scope: tuple[str, ...], out_dir: Path) -> list[
     report.unlink(missing_ok=True)
     command = [binary, ".", "--json", str(report), "--exclude-informational", "--exclude-optimization",
                "--filter-paths", "lib/|node_modules/|test/|mocks/|script/"]
-    subprocess.run(command, cwd=workspace, capture_output=True, text=True, timeout=3600)
+    sandbox.run(command, cwd=workspace, writable=[out_dir], capture_output=True, text=True, timeout=3600)
     if not report.exists():
         return []
     data = json.loads(report.read_text())
@@ -151,7 +153,7 @@ def run_clippy(workspace: Path, scope: tuple[str, ...], out_dir: Path) -> list[S
     command = ["cargo", "clippy", "--message-format=json", "--quiet", "--", "-A", "clippy::all"]
     for lint in CLIPPY_LINTS:
         command += ["-W", f"clippy::{lint}"]
-    out = subprocess.run(command, cwd=workspace, capture_output=True, text=True, timeout=3600)
+    out = sandbox.run(command, cwd=workspace, writable=[out_dir], capture_output=True, text=True, timeout=3600)
     (out_dir / "clippy.jsonl").write_text(out.stdout)
     signals = []
     for line in out.stdout.splitlines():
@@ -173,7 +175,8 @@ def run_clippy(workspace: Path, scope: tuple[str, ...], out_dir: Path) -> list[S
 
 def run_go(workspace: Path, scope: tuple[str, ...], out_dir: Path) -> list[Signal]:
     signals = []
-    vet = subprocess.run(["go", "vet", "./..."], cwd=workspace, capture_output=True, text=True, timeout=3600)
+    vet = sandbox.run(["go", "vet", "./..."], cwd=workspace, writable=[out_dir], capture_output=True, text=True,
+                      timeout=3600)
     for line in vet.stderr.splitlines():
         match = GO_VET_RE.match(line.strip())
         if match and _in_scope(match.group("path"), scope):
@@ -182,8 +185,8 @@ def run_go(workspace: Path, scope: tuple[str, ...], out_dir: Path) -> list[Signa
     gosec = _tool("gosec")
     if gosec:
         report = out_dir / "gosec.json"
-        subprocess.run([gosec, "-fmt=json", f"-out={report}", "-quiet", "./..."], cwd=workspace,
-                       capture_output=True, text=True, timeout=3600)
+        sandbox.run([gosec, "-fmt=json", f"-out={report}", "-quiet", "./..."], cwd=workspace, writable=[out_dir],
+                    capture_output=True, text=True, timeout=3600)
         data = json.loads(report.read_text()) if report.exists() else {}
         for issue in data.get("Issues") or []:
             path = _relative(issue.get("file", ""), workspace)

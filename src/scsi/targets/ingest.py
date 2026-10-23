@@ -78,8 +78,13 @@ class Target:
         (_folder(self.id) / "target.json").write_text(json.dumps(asdict(self), indent=1))
 
 
-def _run(command: list[str], cwd: Path | None = None, timeout: int = 900) -> subprocess.CompletedProcess:
+def _run(command: list[str], cwd: Path | None = None, timeout: int = 900,
+         sandboxed: bool = False) -> subprocess.CompletedProcess:
+    """`sandboxed` for anything that executes the project's code (builds, installs): see scsi.sandbox."""
     try:
+        if sandboxed and cwd is not None:
+            from scsi import sandbox
+            return sandbox.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout)
         return subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError as exc:
         raise TargetError(f"{command[0]} is not installed") from exc
@@ -386,7 +391,7 @@ def infer_remapping(root: Path, missing_import: str) -> str | None:
 
 
 def _build_with_inferred_remappings(root: Path, target: Target, attempts: int = 6) -> subprocess.CompletedProcess:
-    build = _run(["forge", "build"], cwd=root, timeout=1800)
+    build = _run(["forge", "build"], cwd=root, timeout=1800, sandboxed=True)
     for _ in range(attempts):
         if build.returncode == 0:
             break
@@ -398,7 +403,7 @@ def _build_with_inferred_remappings(root: Path, target: Target, attempts: int = 
         with (root / "remappings.txt").open("a") as handle:
             handle.write("\n".join(added) + "\n")
         target.notes.append(f"inferred remappings: {', '.join(added)}")
-        build = _run(["forge", "build"], cwd=root, timeout=1800)
+        build = _run(["forge", "build"], cwd=root, timeout=1800, sandboxed=True)
     return build
 
 
@@ -411,10 +416,10 @@ def install_js_dependencies(root: Path, target: Target) -> None:
     else:
         target.notes.append("package.json present but neither yarn nor npm is installed")
         return
-    result = _run(command, cwd=root, timeout=1800)
+    result = _run(command, cwd=root, timeout=1800, sandboxed=True)
     if result.returncode != 0 and command[0] == "yarn":
         command = ["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"]
-        result = _run(command, cwd=root, timeout=1800)
+        result = _run(command, cwd=root, timeout=1800, sandboxed=True)
     target.notes.append(f"{command[0]} install ok" if result.returncode == 0
                         else f"{command[0]} install failed: {result.stderr[-300:]}")
 

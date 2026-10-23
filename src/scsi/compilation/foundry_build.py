@@ -48,9 +48,12 @@ def build_project(
     ]
 
     try:
-        completed = subprocess.run(
+        from scsi import sandbox  # the project's code runs while it builds
+
+        completed = sandbox.run(
             command,
             cwd=project,
+            writable=[out_dir, cache_dir, build_info_dir],
             capture_output=True,
             text=True,
             timeout=timeout,

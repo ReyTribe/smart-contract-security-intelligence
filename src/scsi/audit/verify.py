@@ -22,6 +22,8 @@ import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from scsi import sandbox
+
 from scsi.config import PROJECT_ROOT
 
 
@@ -77,7 +79,8 @@ def run_halmos(workspace: Path, out_dir: Path, timeout: int, solver_timeout_ms: 
                # is reported as inconclusive, never as a pass.
                "--solver-timeout-assertion", str(solver_timeout_ms)]
     try:
-        subprocess.run(command, cwd=workspace, capture_output=True, text=True, timeout=timeout)
+        sandbox.run(command, cwd=workspace, writable=[out_dir], capture_output=True, text=True, timeout=timeout,
+                    env={"PATH": _env()["PATH"]})
     except subprocess.TimeoutExpired:
         return [], f"halmos: timed out after {timeout}s"
     try:
@@ -124,8 +127,8 @@ def run_echidna(workspace: Path, timeout: int, test_limit: int) -> tuple[list[Re
             if config.exists():
                 command += ["--config", str(config)]
             try:
-                out = subprocess.run(command, cwd=workspace, capture_output=True, text=True, timeout=timeout,
-                                     env=_env())
+                out = sandbox.run(command, cwd=workspace, capture_output=True, text=True, timeout=timeout,
+                                  env={"PATH": _env()["PATH"]})
             except subprocess.TimeoutExpired:
                 notes.append(f"{contract}: timed out")
                 continue

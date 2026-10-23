@@ -355,7 +355,7 @@ def run_audit(target_id: str) -> dict:
             measured = impact.measure(target.chain, [target.origin])
             impact.write(audit_dir, measured)
             job.log(f"funds at risk: {impact.usd(measured.total_usd)} held by {target.origin}")
-        _headless_audit(job, f"/scsi-audit {target.root}")
+        _headless_audit(job, f"/scsi-audit {target.root}", target)
         _require_report(target)
         return _audit_summary(target)
 
@@ -370,14 +370,26 @@ def _require_report(target: ingest.Target) -> None:
                            "folder; run the audit again to continue.")
 
 
-def _headless_audit(job: jobs.Job, prompt: str) -> None:
-    """Run the /scsi-audit skill in headless Claude Code, streaming a summary into the job log."""
+def _headless_audit(job: jobs.Job, prompt: str, target: ingest.Target | None = None) -> None:
+    """Run the /scsi-audit skill in headless Claude Code, streaming a summary into the job log.
+    The agents' forge, cast, anvil, echidna, halmos, slither, cargo, go, ... resolve to sandboxed
+    wrappers (scsi.sandbox) that may only write inside the target's folder."""
+    from scsi import sandbox
+
     command = ["claude", "-p", prompt, "--permission-mode", "acceptEdits", "--add-dir", str(ingest.TARGETS_ROOT),
                "--allowedTools", *AUDIT_TOOLS, "--output-format", "stream-json", "--verbose"]
     job.log("$ claude -p " + prompt.splitlines()[0])
     # Print mode otherwise stops background subagents (hunters, the fuzzer) 10 minutes after the
     # orchestrator's last turn, which ends the audit before the report.
     env = os.environ | {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "0"}
+    if target is not None:
+        target_folder = Path(target.root).resolve()
+        while target_folder.parent != ingest.TARGETS_ROOT.resolve() and target_folder.parent != target_folder:
+            target_folder = target_folder.parent  # the whole target folder (source, audit, workspace)
+        shims = sandbox.shim_dir([target_folder], root=ingest.SCSI_HOME / "sandbox" / job.id)
+        env["PATH"] = f"{shims}{os.pathsep}{env.get('PATH', '')}"
+        job.log("sandbox: " + ("tools run in macOS Seatbelt, writes limited to the target folder"
+                               if sandbox.available() else "unavailable, tools run unsandboxed"))
     process = subprocess.Popen(command, cwd=PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                text=True, env=env)
     jobs.register_process(job.id, process)
@@ -440,7 +452,8 @@ def reaudit(target_id: str, request: ReauditRequest) -> dict:
         job.log(f"build {'ok' if target.build_ok else 'FAILED'}")
         _headless_audit(job, f"/scsi-audit {target.root}\n\nRe-audit mode: the previous audit covered commit {old}; "
                              f"the project is now at {new}. The previous audit folder is kept at {keep}. "
-                             "Follow the skill's re-audit mode, including the fix review of every earlier finding.")
+                             "Follow the skill's re-audit mode, including the fix review of every earlier finding.",
+                       target)
         _require_report(target)
         return {"base": old, "head": new} | _audit_summary(target)
 
@@ -872,6 +885,7 @@ class SettingsUpdate(BaseModel):
 @app.get("/api/settings")
 def get_settings() -> dict:
     """Editable settings plus a read-only view of the environment. Secrets: presence only."""
+    from scsi import sandbox
     from scsi.audit import impact, native
     from scsi.audit.verify import _tool as _verify_tool
     from scsi.config import kb_path
@@ -902,6 +916,7 @@ def get_settings() -> dict:
         "ecosystems": [{"name": "evm", "test_command": "forge test"}]
                       + [{"name": name, "test_command": command} for name, _, _, command in native.ECOSYSTEMS],
         "tools": tools,
+        "sandbox": sandbox.status(),
         "execution": {"tools": AUDIT_TOOLS, "permission_mode": "acceptEdits", "waits_for_background_agents": True,
                       "max_upload_mb": ingest.MAX_UPLOAD_BYTES // (1024 * 1024)},
     }

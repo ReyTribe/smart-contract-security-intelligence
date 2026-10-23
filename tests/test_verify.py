@@ -1,3 +1,4 @@
+import pytest
 import json
 import subprocess
 from pathlib import Path
@@ -25,6 +26,12 @@ def _workspace(tmp_path):
     (ws / "test/scsi/symbolic/Math.t.sol").write_text("contract MathCheck {}")
     (ws / "test/scsi/echidna/Props.sol").write_text("contract CovenantEchidna { function echidna_x() public {} }")
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def _no_sandbox(monkeypatch):
+    """These tests fake subprocess.run and inspect the tool command; scsi.sandbox has its own tests."""
+    monkeypatch.setenv("SCSI_SANDBOX", "off")
 
 
 def test_halmos_and_echidna_results_are_normalised(tmp_path, monkeypatch):

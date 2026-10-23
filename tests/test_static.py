@@ -1,3 +1,4 @@
+import pytest
 import json
 import subprocess
 
@@ -29,6 +30,12 @@ def _fake_tools(monkeypatch):
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(static.subprocess, "run", run)
+
+
+@pytest.fixture(autouse=True)
+def _no_sandbox(monkeypatch):
+    """These tests fake subprocess.run and inspect the tool command; scsi.sandbox has its own tests."""
+    monkeypatch.setenv("SCSI_SANDBOX", "off")
 
 
 def test_signals_are_scoped_mapped_and_rendered(tmp_path, monkeypatch):

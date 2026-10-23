@@ -16,6 +16,7 @@ DEFAULTS = {
     "follow_proxy": True,              # follow EIP-1967 proxies when fetching an address
     "max_concurrent_audits": 1,        # audits started while this many run are refused (usage limits)
     "auto_price_funds": True,          # price the contract's holdings when an address audit starts
+    "sandbox_network": True,           # sandboxed project code may reach the internet (fork tests need RPC)
 }
 LIMITS = {"max_concurrent_audits": (1, 4)}
 

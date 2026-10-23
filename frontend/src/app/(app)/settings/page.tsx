@@ -12,7 +12,7 @@ import { api } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { apiErrorMessage } from "@/lib/use-job";
 
-type Settings = { default_chain: string; follow_proxy: boolean; max_concurrent_audits: number; auto_price_funds: boolean };
+type Settings = { default_chain: string; follow_proxy: boolean; max_concurrent_audits: number; auto_price_funds: boolean; sandbox_network: boolean };
 type SettingsView = {
   settings: Settings;
   defaults: Settings;
@@ -22,6 +22,7 @@ type SettingsView = {
   chains: { name: string; rpc_override: boolean; funds_at_risk: boolean }[];
   ecosystems: { name: string; test_command: string }[];
   tools: Record<string, string | null>;
+  sandbox: { enabled: boolean; mechanism: string | null; reason: string | null; protected_reads: string[]; writable_caches: string[] };
   execution: { tools: string[]; permission_mode: string; waits_for_background_agents: boolean; max_upload_mb: number };
 };
 
@@ -81,6 +82,7 @@ export default function SettingsPage() {
                     ))}
                   </ul>
                 </section>
+                <Sandbox data={data} />
                 <Execution data={data} />
                 <Storage data={data} />
               </div>
@@ -138,6 +140,9 @@ function Defaults({ data, onSaved }: { data: SettingsView; onSaved: () => void }
         </Row>
         <Row label="Price funds at risk" hint="Read the contract's ETH and stablecoin holdings when an address audit starts">
           <Switch checked={draft.auto_price_funds} onChange={(v) => set("auto_price_funds", v)} label="Price funds at risk" />
+        </Row>
+        <Row label="Sandbox network" hint="Let sandboxed project code reach the internet. Fork-based PoCs need RPC access; localhost always works">
+          <Switch checked={draft.sandbox_network} onChange={(v) => set("sandbox_network", v)} label="Sandbox network" />
         </Row>
         <Row label="Concurrent audits" hint="Further audits are refused while this many run; each audit uses many agents against your Claude usage limit">
           <div role="radiogroup" aria-label="Concurrent audits" className="inline-flex rounded-md border border-line-strong">
@@ -256,6 +261,33 @@ function Tools({ data }: { data: SettingsView }) {
           </li>
         ))}
       </ul>
+    </section>
+  );
+}
+
+function Sandbox({ data }: { data: SettingsView }) {
+  const sb = data.sandbox;
+  return (
+    <section>
+      <SectionTitle title="Sandbox" hint="Builds, tests, PoCs, fuzzers and analyzers run the project's own code" />
+      <div className="space-y-3 rounded-lg border border-line bg-surface p-4 text-sm">
+        <p className="flex flex-wrap items-center gap-2">
+          {sb.enabled ? <Badge tone="ok">enabled</Badge> : <Badge tone="critical">off</Badge>}
+          <span className="text-muted">{sb.enabled ? sb.mechanism : sb.reason}</span>
+        </p>
+        <ul className="list-disc space-y-1 pl-5 text-xs leading-relaxed text-muted">
+          <li>Writes only inside the target&apos;s folder, temp space and toolchain caches.</li>
+          <li>API keys, tokens and webhooks are removed from the environment; RPC URLs are kept for fork tests.</li>
+          <li>Network: {data.settings.sandbox_network ? "allowed (switch it off above to keep project code offline)" : "denied except localhost"}.</li>
+          <li>Unreadable: credentials and private data, and sealed evaluation answers.</li>
+        </ul>
+        <details className="text-xs">
+          <summary className="cursor-pointer text-faint hover:text-fg">Protected paths ({sb.protected_reads.length})</summary>
+          <ul className="mt-2 space-y-0.5 font-mono text-[0.6875rem] text-muted">
+            {sb.protected_reads.map((p) => <li key={p} className="break-all">{p}</li>)}
+          </ul>
+        </details>
+      </div>
     </section>
   );
 }

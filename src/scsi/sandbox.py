@@ -1,0 +1,157 @@
+"""
+Run untrusted project code (builds, tests, PoCs, fuzzers, analyzers) in a sandbox.
+
+The project's own code runs whenever we build or test it: Solidity tests with
+FFI, Rust build scripts, Go tests, npm-free Hardhat configs. On macOS this
+wraps the command in Seatbelt (`sandbox-exec`, the mechanism Claude Code's own
+sandbox uses):
+
+- writes only inside the given folders, temp space and toolchain caches;
+- no reads of credentials and private data (SSH/cloud keys, keychains, browser
+  profiles, Claude credentials, shell history) or of sealed evaluation answers;
+- a scrubbed environment: API keys and webhooks of the server are not passed on;
+- network on by default (fork tests need RPC); `network=False` denies it.
+
+Without sandbox-exec (Linux, or SCSI_SANDBOX=off) commands run unsandboxed and
+`status()` says so; the Settings page shows it.
+"""
+
+import os
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+from scsi.config import PROJECT_ROOT
+
+HOME = Path.home()
+# Read-protected: credentials and private data. Toolchains never need these.
+SECRET_PATHS = [
+    HOME / ".ssh", HOME / ".aws", HOME / ".gnupg", HOME / ".config" / "gh", HOME / ".config" / "gcloud",
+    HOME / ".netrc", HOME / ".docker", HOME / ".kube", HOME / ".npmrc", HOME / ".pypirc",
+    HOME / "Library" / "Keychains", HOME / "Library" / "Cookies", HOME / "Library" / "Mail", HOME / "Library" / "Messages",
+    HOME / "Library" / "Application Support" / "Google", HOME / "Library" / "Application Support" / "BraveSoftware",
+    HOME / "Library" / "Application Support" / "Firefox", HOME / "Library" / "Safari",
+    HOME / ".claude", HOME / ".claude.json", HOME / ".zsh_history", HOME / ".bash_history",
+    HOME / ".scsi" / "settings.json", HOME / ".scsi" / "programs",
+]
+SECRET_PATTERNS = [str(PROJECT_ROOT / "data" / "eval") + "/[^/]+/grading"]  # sealed evaluation answers
+# Writable besides the caller's folders: temp space and toolchain caches (solc downloads, crates, modules).
+CACHE_PATHS = [HOME / ".foundry", HOME / ".svm", HOME / ".cargo", HOME / ".rustup", HOME / "go", HOME / "Library" / "Caches",
+               HOME / ".cache", HOME / ".npm", HOME / ".echidna", HOME / ".halmos"]
+# Environment passed through; everything else (API keys, webhooks, tokens) is dropped.
+TEMP_PATHS = [Path("/private/tmp"), Path("/private/var/folders"), Path("/dev")]
+ENV_KEEP = {"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL",
+            "FOUNDRY_PROFILE", "FOUNDRY_TEST", "FOUNDRY_OFFLINE", "RUSTUP_HOME", "CARGO_HOME", "GOPATH", "GOFLAGS",
+            "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"}
+ENV_KEEP_PREFIXES = ("SCSI_RPC_", "ETH_RPC_URL")
+
+
+def available() -> bool:
+    return os.environ.get("SCSI_SANDBOX", "on") != "off" and shutil.which("sandbox-exec") is not None
+
+
+def status() -> dict:
+    return {"enabled": available(), "mechanism": "macOS Seatbelt (sandbox-exec)" if available() else None,
+            "reason": None if available() else ("SCSI_SANDBOX=off" if os.environ.get("SCSI_SANDBOX") == "off"
+                                                else "sandbox-exec not found: commands run unsandboxed"),
+            "protected_reads": [str(p) for p in SECRET_PATHS] + SECRET_PATTERNS,
+            "writable_caches": [str(p) for p in CACHE_PATHS]}
+
+
+def _quote(path: Path | str) -> str:
+    escaped = str(path).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _real(path: Path) -> Path:
+    """Seatbelt matches resolved paths (/var -> /private/var, /tmp -> /private/tmp)."""
+    try:
+        return path.resolve()
+    except OSError:
+        return path
+
+
+def profile(writable: list[Path], network: bool = True) -> str:
+    lines = ["(version 1)", "(allow default)", "(deny file-write*)"]
+    allowed = [*writable, *TEMP_PATHS, *CACHE_PATHS]
+    lines += [f"(allow file-write* (subpath {_quote(_real(p))}))" for p in allowed]
+    lines += [f"(deny file-read* file-write* (subpath {_quote(_real(p))}))" for p in SECRET_PATHS]
+    lines += [f"(deny file-read* file-write* (regex #\"^{pattern}\"))" for pattern in SECRET_PATTERNS]
+    if not network:
+        # Outbound denied except Unix sockets and localhost (a local anvil fork stays reachable).
+        lines += ["(deny network-outbound)", "(allow network-outbound (remote unix-socket))",
+                  '(allow network-outbound (remote ip "localhost:*"))']
+    return "\n".join(lines) + "\n"
+
+
+def scrubbed_env(extra: dict | None = None) -> dict:
+    env = {k: v for k, v in os.environ.items() if k in ENV_KEEP or k.startswith(ENV_KEEP_PREFIXES)}
+    return env | (extra or {})
+
+
+def default_network() -> bool:
+    """The Settings page decides whether sandboxed code may reach the internet (fork tests need RPC)."""
+    try:
+        from scsi.web import settings
+        return bool(settings.load().get("sandbox_network", True))
+    except Exception:  # settings unreadable: keep fork tests working
+        return True
+
+
+def wrap(command: list[str], writable: list[Path], network: bool | None = None) -> list[str]:
+    if not available():
+        return command
+    return ["sandbox-exec", "-p", profile(writable, default_network() if network is None else network), *command]
+
+
+def run(command: list[str], cwd: Path, writable: list[Path] | None = None, network: bool | None = None,
+        timeout: int | None = None, env: dict | None = None, **kwargs) -> subprocess.CompletedProcess:
+    """subprocess.run inside the sandbox; cwd is always writable."""
+    folders = [Path(cwd), *(writable or [])]
+    return subprocess.run(wrap(command, folders, network), cwd=cwd, timeout=timeout,
+                          env=scrubbed_env(env), **kwargs)
+
+
+SHIMMED = ["forge", "cast", "anvil", "echidna", "halmos", "slither", "aderyn", "cargo", "go", "npx", "node",
+           "scarb", "snforge", "sui", "aptos", "anchor"]
+
+
+def _shim_script(real: str, profile_path: Path | None) -> str:
+    """Drop every environment variable not on the keep-list (API keys, tokens, webhooks), then exec
+    the real tool inside the sandbox profile."""
+    keep = "|".join(sorted(ENV_KEEP)) + "|" + "|".join(f"{prefix}*" for prefix in ENV_KEEP_PREFIXES)
+    run = f'sandbox-exec -f "{profile_path}" "{real}"' if profile_path else f'"{real}"'
+    return ("#!/bin/sh\n"
+            "for name in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do\n"
+            f"  case \"$name\" in {keep}) ;; *) unset \"$name\" 2>/dev/null ;; esac\n"
+            "done\n"
+            f'exec {run} "$@"\n')
+
+
+def shim_dir(writable: list[Path], network: bool | None = None, root: Path | None = None) -> Path:
+    """
+    A folder of wrappers that run each tool sandboxed, to put first on an agent's PATH:
+    agents call `forge test ...` as usual and get the sandboxed forge. The wrappers call
+    the real binaries by absolute path, so they cannot recurse into themselves.
+    """
+    # Outside every writable folder and outside the agents' working directories, so neither the
+    # sandboxed code nor an agent's file tools can rewrite a wrapper.
+    from scsi.targets import ingest
+
+    folder = root or (ingest.SCSI_HOME / "sandbox" / "shims")
+    folder.mkdir(parents=True, exist_ok=True)
+    profile_path = folder / "profile.sb"
+    profile_path.write_text(profile(writable, default_network() if network is None else network))
+    shim_parent = str(folder.resolve())
+    search = os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep) if Path(p).resolve() != Path(shim_parent))
+    venv_bin = PROJECT_ROOT / ".venv" / "bin"
+    for name in SHIMMED:
+        real = str(venv_bin / name) if (venv_bin / name).exists() else shutil.which(name, path=search)
+        script = folder / name
+        if not real:
+            script.unlink(missing_ok=True)
+            continue
+        script.write_text(_shim_script(real, profile_path if available() else None))
+        script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return folder
