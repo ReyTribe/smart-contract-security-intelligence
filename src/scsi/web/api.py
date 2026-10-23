@@ -33,7 +33,7 @@ from scsi.config import PROJECT_ROOT, kb_path
 from scsi.knowledge import heuristics, query
 from scsi.knowledge.store import connect
 from scsi.targets import ingest
-from scsi.web import jobs, runs
+from scsi.web import jobs, runs, settings
 
 
 @asynccontextmanager
@@ -332,14 +332,23 @@ def run_recon(target_id: str) -> dict:
     return {"job_id": job.id}
 
 
+def _check_audit_capacity() -> None:
+    limit = settings.load()["max_concurrent_audits"]
+    running = sum(job.kind == "audit" and job.status in {"queued", "running"} for job in jobs.list_jobs())
+    if running >= limit:
+        raise HTTPException(409, f"{running} audit(s) already running; the limit is {limit} (Settings)")
+
+
 @app.post("/api/targets/{target_id}/audit")
 def run_audit(target_id: str) -> dict:
     target = _target_or_404(target_id)
     if not shutil.which("claude"):
         raise HTTPException(400, "Claude Code CLI not found; install it and log in to run audits")
+    _check_audit_capacity()
+    price_funds = settings.load()["auto_price_funds"]
 
     def work(job: jobs.Job) -> dict:
-        if target.kind == "chain" and target.chain:  # funds at risk, from the deployed contract's holdings
+        if price_funds and target.kind == "chain" and target.chain:  # funds at risk, from the contract's holdings
             from scsi.audit import impact
             audit_dir = Path(target.root) / ".scsi-audit"
             audit_dir.mkdir(exist_ok=True)
@@ -414,6 +423,7 @@ def reaudit(target_id: str, request: ReauditRequest) -> dict:
         raise HTTPException(400, "invalid ref")
     if not shutil.which("claude"):
         raise HTTPException(400, "Claude Code CLI not found; install it and log in to run audits")
+    _check_audit_capacity()
 
     def work(job: jobs.Job) -> dict:
         root = Path(target.root)
@@ -819,10 +829,14 @@ def _tool_versions() -> dict:
     hit = _CACHE.get("tools")
     if hit and time.time() - hit[0][0] < TOOL_VERSIONS_TTL:
         return hit[1]  # type: ignore[return-value]
-    halmos = PROJECT_ROOT / ".venv" / "bin" / "halmos"
+    from scsi.audit.verify import _tool
+
+    def local(name: str) -> str | None:  # project venv first, then PATH
+        binary = _tool(name)
+        return _version([binary, "--version"]) if binary else None
+
     tools = {"forge": _version(["forge", "--version"]), "claude": _version(["claude", "--version"]),
-             "halmos": _version([str(halmos), "--version"]) if halmos.exists() else _version(["halmos", "--version"]),
-             "echidna": _version(["echidna", "--version"])}
+             "halmos": local("halmos"), "echidna": local("echidna")}
     _CACHE["tools"] = ((time.time(),), tools)
     return tools
 
@@ -849,6 +863,56 @@ def system() -> dict:
         "privacy": "Audits run through Claude Code: source files the agents read are sent to Anthropic's API "
                    "under your Claude account. The knowledge bank, builds, fuzzing and PoCs run locally.",
     }
+
+
+class SettingsUpdate(BaseModel):
+    model_config = {"extra": "allow"}
+
+
+@app.get("/api/settings")
+def get_settings() -> dict:
+    """Editable settings plus a read-only view of the environment. Secrets: presence only."""
+    from scsi.audit import impact, native
+    from scsi.audit.verify import _tool as _verify_tool
+    from scsi.config import kb_path
+
+    def present(name: str) -> bool:
+        return bool(os.environ.get(name))
+
+    tools = _tool_versions() | {
+        "slither": _version([binary, "--version"]) if (binary := _verify_tool("slither")) else None,
+        "aderyn": _version(["aderyn", "--version"]), "cargo": _version(["cargo", "--version"]),
+        "go": _version(["go", "version"])}
+    return {
+        "settings": settings.load(),
+        "defaults": settings.DEFAULTS,
+        "limits": settings.LIMITS,
+        "storage": {"settings": str(settings.path()), "targets": str(ingest.TARGETS_ROOT),
+                    "legacy_targets": str(ingest.LEGACY_TARGETS_ROOT), "jobs": str(jobs.JOBS_ROOT),
+                    "knowledge_bank": str(kb_path()), "monitor": str(monitor.MONITOR_ROOT)},
+        "integrations": {
+            "ETHERSCAN_API_KEY": {"set": present("ETHERSCAN_API_KEY"), "use": "verified source when Sourcify has none"},
+            "GITHUB_TOKEN": {"set": present("GITHUB_TOKEN") or present("GH_TOKEN"), "use": "higher GitHub rate limits for knowledge-bank sync"},
+            "SOLODIT_API_KEY": {"set": present("SOLODIT_API_KEY"), "use": "Solodit findings in the knowledge bank"},
+            "SCSI_MONITOR_WEBHOOK": {"set": present("SCSI_MONITOR_WEBHOOK"), "use": "monitor alerts posted to a webhook"},
+            "SCSI_CHROME": {"set": present("SCSI_CHROME"), "use": "browser used for PDF reports (auto-detected otherwise)"},
+        },
+        "chains": [{"name": chain, "rpc_override": present(f"SCSI_RPC_{chain.upper().replace('-', '_')}"),
+                    "funds_at_risk": chain in impact.ASSETS} for chain in sorted(ingest.PUBLIC_RPC)],
+        "ecosystems": [{"name": "evm", "test_command": "forge test"}]
+                      + [{"name": name, "test_command": command} for name, _, _, command in native.ECOSYSTEMS],
+        "tools": tools,
+        "execution": {"tools": AUDIT_TOOLS, "permission_mode": "acceptEdits", "waits_for_background_agents": True,
+                      "max_upload_mb": ingest.MAX_UPLOAD_BYTES // (1024 * 1024)},
+    }
+
+
+@app.put("/api/settings")
+def put_settings(update: SettingsUpdate) -> dict:
+    try:
+        return {"settings": settings.update(update.model_dump())}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
 
 
 # Live monitoring of deployed contracts -------------------------------------

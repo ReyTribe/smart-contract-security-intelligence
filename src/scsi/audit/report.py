@@ -118,7 +118,8 @@ def _plural(n: int, word: str, many: str | None = None) -> str:
 def provenance(audit_dir: Path) -> dict:
     """Where the code came from and what ran on it, for the report and its JSON export."""
     from scsi.audit import usage
-    from scsi.config import PROJECT_ROOT, kb_path
+    from scsi.audit.verify import _tool
+    from scsi.config import kb_path
 
     project = audit_dir.resolve().parent
     target = _target(project)
@@ -141,8 +142,6 @@ def provenance(audit_dir: Path) -> dict:
     from scsi.knowledge import heuristics
     families = heuristics.available()
     variants = sum(len(heuristics.load(f).get("variants") or []) for f in families)
-    halmos = PROJECT_ROOT / ".venv" / "bin" / "halmos"
-    slither = PROJECT_ROOT / ".venv" / "bin" / "slither"
     records = usage.load(audit_dir)
     return {
         "origin": target.get("origin") or project.name,
@@ -159,9 +158,8 @@ def provenance(audit_dir: Path) -> dict:
                            if kb.exists() else None, **(kb_counts or {}), "families": len(families),
                            "heuristic_variants": variants},
         "tools": {"forge": _version(["forge", "--version"]),
-                  "halmos": _version([str(halmos), "--version"]) if halmos.exists() else _version(["halmos", "--version"]),
-                  "echidna": _version(["echidna", "--version"]),
-                  "slither": _version([str(slither), "--version"]) if slither.exists() else _version(["slither", "--version"]),
+                  **{name: _version([binary, "--version"]) if (binary := _tool(name)) else None
+                     for name in ("halmos", "echidna", "slither")},
                   "aderyn": _version(["aderyn", "--version"]),
                   "claude": _version(["claude", "--version"])},
         "usage": usage.summary(records) if records else None,

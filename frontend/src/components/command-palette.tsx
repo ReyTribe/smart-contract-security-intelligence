@@ -16,6 +16,7 @@ const PAGES: Item[] = [
   ["Knowledge bank", "/knowledge"],
   ["Evaluations", "/evaluations"],
   ["System", "/system"],
+  ["Settings", "/settings"],
 ].map(([label, href]) => ({ group: "Go to", label, href, keywords: label.toLowerCase() }));
 
 type Loaded = { runs: Run[]; findings: FindingRow[]; families: FamilySummary[] };

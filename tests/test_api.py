@@ -1,3 +1,4 @@
+import json
 import io
 import time
 import zipfile
@@ -298,3 +299,27 @@ def test_source_endpoint_serves_project_files_only(client, tmp_path, monkeypatch
     assert ok == {"path": "src/Vault.sol", "text": "contract Vault {}", "lines": 1}
     for bad in ["../../outside.sol", ".env", "src/missing.sol", "/etc/passwd", "src"]:
         assert client.get(f"/api/runs/{run_id}/source", params={"path": bad}).status_code == 404, bad
+
+
+def test_settings_validate_persist_and_limit_audits(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest, "SCSI_HOME", tmp_path / "home")
+    data = client.get("/api/settings").json()
+    assert data["settings"]["max_concurrent_audits"] == 1 and data["settings"]["default_chain"] == "mainnet"
+    assert all(set(v) == {"set", "use"} for v in data["integrations"].values())    # presence only, never values
+    assert {"name": "mainnet", "rpc_override": False, "funds_at_risk": True} in data["chains"]
+    assert client.put("/api/settings", json={"default_chain": "atlantis"}).status_code == 400
+    assert client.put("/api/settings", json={"max_concurrent_audits": 9}).status_code == 400
+    assert client.put("/api/settings", json={"max_concurrent_audits": True}).status_code == 400
+    assert client.put("/api/settings", json={"nope": 1}).status_code == 400
+    saved = client.put("/api/settings", json={"default_chain": "base", "auto_price_funds": False}).json()["settings"]
+    assert saved["default_chain"] == "base" and saved["auto_price_funds"] is False
+    assert client.get("/api/settings").json()["settings"]["default_chain"] == "base"
+
+    jobs.JOBS_ROOT.mkdir(parents=True, exist_ok=True)
+    busy = jobs.Job(id="audit-busy", kind="audit", status="running", created_at="2026-01-01T00:00:00", params={},
+                    target_id="x")
+    (jobs.JOBS_ROOT / "audit-busy.json").write_text(json.dumps(busy.__dict__))
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as refused:
+        api._check_audit_capacity()
+    assert refused.value.status_code == 409

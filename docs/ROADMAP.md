@@ -57,9 +57,12 @@ get a PoC-backed report. Status as of 2026-10-23.
 6. ~~Distill the queued exploits~~: done 2026-10-21 (batch 18: 21 sharpen entries; the
    queue is empty apart from the safety-stopped batch 11, which stays excluded).
 
-7. **Workbench redesign (Onchain Guard AI)**: Phase 1 assessment done 2026-10-23; tokens and
-   brand done; next: source viewer with finding locations, address/zip-first new-audit flow
-   with scope review, report provenance, settings. No user accounts (local single-user tool).
+7. **Workbench redesign (Onchain Guard AI)**: done 2026-10-23: assessment, tokens and brand,
+   address/zip-first new-audit flow with scope review and cost range, code evidence next to
+   findings, reports with executive summary / provenance / limitations, settings (audit defaults
+   enforced by the backend, integrations as set/not set, chains, tools, storage). No user
+   accounts (local single-user tool). Next: research/bug-bounty workflow, frontend smoke tests,
+   sandboxed builds and PoCs.
 
 ## Principles
 

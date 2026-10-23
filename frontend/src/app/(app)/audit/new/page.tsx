@@ -12,6 +12,7 @@ import { ErrorState } from "@/components/states";
 import { compact } from "@/components/assurance";
 import { API_BASE, api, waitForJob, type Job, type Target } from "@/lib/api";
 import { plural } from "@/lib/format";
+import { useApi } from "@/lib/use-api";
 import { apiErrorMessage } from "@/lib/use-job";
 
 type Source = "chain" | "upload" | "github";
@@ -42,6 +43,14 @@ export default function NewAudit() {
   const [address, setAddress] = useState("");
   const [chain, setChain] = useState("mainnet");
   const [followProxy, setFollowProxy] = useState(true);
+  // Defaults from Settings, applied once they load (the user can still change them per audit).
+  const defaults = useApi<{ settings: { default_chain: string; follow_proxy: boolean } }>("/api/settings");
+  const [appliedDefaults, setAppliedDefaults] = useState(false);
+  if (defaults.data && !appliedDefaults) {
+    setAppliedDefaults(true);
+    setChain(defaults.data.settings.default_chain);
+    setFollowProxy(defaults.data.settings.follow_proxy);
+  }
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState("");
   const [ref, setRef] = useState("");
