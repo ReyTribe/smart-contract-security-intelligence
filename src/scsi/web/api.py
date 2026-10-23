@@ -55,7 +55,10 @@ FAMILIES_FILE = PROJECT_ROOT / "knowledge" / "families" / "families.yaml"
 # the SCSI CLI, JSON checks and copying the workspace.
 AUDIT_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Agent", "Bash(forge:*)",
                "Bash(.venv/bin/scsi:*)", "Bash(python3 -m json.tool:*)", "Bash(rsync:*)", "Bash(ls:*)",
-               "Bash(mkdir:*)", "Bash(cp:*)"]
+               "Bash(mkdir:*)", "Bash(cp:*)",
+               # read-only inspection, so agents (skeptics especially) are not left without a shell
+               "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)", "Bash(find:*)",
+               "Bash(diff:*)"]
 
 
 # Knowledge bank -----------------------------------------------------------
