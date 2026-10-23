@@ -61,7 +61,8 @@ get a PoC-backed report. Status as of 2026-10-23.
    address/zip-first new-audit flow with scope review and cost range, code evidence next to
    findings, reports with executive summary / provenance / limitations, settings (audit defaults
    enforced by the backend, integrations as set/not set, chains, tools, storage). No user
-   accounts (local single-user tool). Next: research/bug-bounty workflow, frontend smoke tests,
+   accounts (local single-user tool). Bug-bounty programs done (scope, audits per asset,
+   submissions with status history and exported write-ups). Next: frontend smoke tests,
    sandboxed builds and PoCs.
 
 ## Principles

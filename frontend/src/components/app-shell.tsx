@@ -19,6 +19,7 @@ import {
   IconPulse,
   IconReport,
   IconSettings,
+  IconTarget,
   IconSystem,
 } from "@/components/icons";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -34,6 +35,7 @@ const NAV: { heading: string; items: NavItem[] }[] = [
       { href: "/audit/new", label: "New audit", icon: IconPlus },
       { href: "/findings", label: "Findings", icon: IconFindings },
       { href: "/reports", label: "Reports", icon: IconReport },
+      { href: "/programs", label: "Programs", icon: IconTarget },
       { href: "/monitor", label: "Monitor", icon: IconPulse },
     ],
   },
@@ -64,6 +66,7 @@ const SECTION_LABEL: Record<string, string> = {
   system: "System",
   monitor: "Monitor",
   settings: "Settings",
+  programs: "Programs",
 };
 
 function decode(segment: string) {

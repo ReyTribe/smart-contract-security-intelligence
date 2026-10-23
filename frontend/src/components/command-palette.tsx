@@ -12,6 +12,7 @@ const PAGES: Item[] = [
   ["New audit", "/audit/new"],
   ["Findings", "/findings"],
   ["Reports", "/reports"],
+  ["Programs", "/programs"],
   ["Monitor", "/monitor"],
   ["Knowledge bank", "/knowledge"],
   ["Evaluations", "/evaluations"],

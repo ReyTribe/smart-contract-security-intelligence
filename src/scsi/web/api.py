@@ -25,7 +25,7 @@ from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from scsi import monitor
+from scsi import bounty, monitor
 from scsi.audit import usage
 from scsi.audit.hypotheses import build_report
 from scsi.audit.recon import recon, to_json, to_markdown
@@ -913,6 +913,141 @@ def put_settings(update: SettingsUpdate) -> dict:
         return {"settings": settings.update(update.model_dump())}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+
+
+# Bug-bounty programs and submissions ---------------------------------------
+
+class Payload(BaseModel):
+    model_config = {"extra": "allow"}
+
+
+def _program_or_404(program_id: str) -> bounty.Program:
+    try:
+        return bounty.load(program_id)
+    except (FileNotFoundError, json.JSONDecodeError):
+        raise HTTPException(404, "program not found") from None
+
+
+def _bad_request(exc: Exception):
+    raise HTTPException(400, str(exc)) from None
+
+
+def _program_view(program: bounty.Program) -> dict:
+    data = asdict(program)
+    counts: dict[str, int] = {}
+    for submission in program.submissions:
+        counts[submission.status] = counts.get(submission.status, 0) + 1
+    data["submission_counts"] = counts
+    return data
+
+
+@app.get("/api/programs")
+def list_programs() -> list[dict]:
+    return [_program_view(p) for p in bounty.list_programs()]
+
+
+@app.post("/api/programs")
+def create_program(payload: Payload) -> dict:
+    try:
+        return _program_view(bounty.create_program(payload.model_dump()))
+    except bounty.BountyError as exc:
+        _bad_request(exc)
+
+
+@app.get("/api/programs/{program_id}")
+def get_program(program_id: str) -> dict:
+    program = _program_or_404(program_id)
+    data = _program_view(program)
+    runs_by_id = {run.id: run for run in runs.list_runs()}
+    for asset in data["assets"]:
+        asset["run_details"] = [_run_summary(runs_by_id[r]) for r in asset["runs"] if r in runs_by_id]
+    return data
+
+
+@app.patch("/api/programs/{program_id}")
+def update_program(program_id: str, payload: Payload) -> dict:
+    try:
+        return _program_view(bounty.update_program(_program_or_404(program_id), payload.model_dump()))
+    except bounty.BountyError as exc:
+        _bad_request(exc)
+
+
+@app.post("/api/programs/{program_id}/assets")
+def add_program_asset(program_id: str, payload: Payload) -> dict:
+    try:
+        return asdict(bounty.add_asset(_program_or_404(program_id), payload.model_dump()))
+    except bounty.BountyError as exc:
+        _bad_request(exc)
+
+
+@app.delete("/api/programs/{program_id}/assets/{asset_id}")
+def remove_program_asset(program_id: str, asset_id: str) -> dict:
+    try:
+        bounty.remove_asset(_program_or_404(program_id), asset_id)
+    except KeyError:
+        raise HTTPException(404, "asset not found") from None
+    return {"removed": asset_id}
+
+
+class LinkRequest(BaseModel):
+    run_id: str
+
+
+@app.post("/api/programs/{program_id}/assets/{asset_id}/runs")
+def link_program_run(program_id: str, asset_id: str, request: LinkRequest) -> dict:
+    _run_or_404(request.run_id)
+    try:
+        return asdict(bounty.link_run(_program_or_404(program_id), asset_id, request.run_id))
+    except KeyError:
+        raise HTTPException(404, "asset not found") from None
+
+
+class DraftRequest(BaseModel):
+    run_id: str
+    finding_id: str
+
+
+@app.post("/api/programs/{program_id}/submissions")
+def draft_submission(program_id: str, request: DraftRequest) -> dict:
+    program = _program_or_404(program_id)
+    finding = next((row for row in runs.findings(_run_or_404(request.run_id)) if row["id"] == request.finding_id), None)
+    if finding is None:
+        raise HTTPException(404, "finding not found")
+    try:
+        submission, warnings = bounty.draft_submission(program, finding)
+    except bounty.BountyError as exc:
+        _bad_request(exc)
+    return asdict(submission) | {"warnings": warnings}
+
+
+@app.patch("/api/programs/{program_id}/submissions/{submission_id}")
+def update_submission(program_id: str, submission_id: str, payload: Payload) -> dict:
+    try:
+        return asdict(bounty.update_submission(_program_or_404(program_id), submission_id, payload.model_dump()))
+    except KeyError:
+        raise HTTPException(404, "submission not found") from None
+    except bounty.BountyError as exc:
+        _bad_request(exc)
+
+
+@app.get("/api/programs/{program_id}/submissions/{submission_id}/report.md", response_class=PlainTextResponse)
+def submission_markdown(program_id: str, submission_id: str) -> str:
+    program = _program_or_404(program_id)
+    submission = next((s for s in program.submissions if s.id == submission_id), None)
+    if submission is None:
+        raise HTTPException(404, "submission not found")
+    return bounty.render_submission(program, submission)
+
+
+@app.get("/api/submissions")
+def find_submissions(run_id: str | None = None, finding_id: str | None = None) -> list[dict]:
+    """Submissions across programs, optionally for one finding (the finding page shows where it went)."""
+    rows = []
+    for program in bounty.list_programs():
+        for submission in program.submissions:
+            if (run_id is None or submission.run_id == run_id) and (finding_id is None or submission.finding_id == finding_id):
+                rows.append(asdict(submission) | {"program_id": program.id, "program_name": program.name})
+    return rows
 
 
 # Live monitoring of deployed contracts -------------------------------------

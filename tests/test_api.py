@@ -323,3 +323,42 @@ def test_settings_validate_persist_and_limit_audits(client, tmp_path, monkeypatc
     with pytest.raises(HTTPException) as refused:
         api._check_audit_capacity()
     assert refused.value.status_code == 409
+
+
+def test_bounty_program_scope_submission_lifecycle(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest, "SCSI_HOME", tmp_path / "home")
+    run_id = _eval_run(tmp_path, monkeypatch)
+    base = {"name": "Demo bounty", "platform": "immunefi", "url": "https://immunefi.com/bounty/demo",
+            "authorization_note": "public bounty, rules read", "out_of_scope": ["front-running"],
+            "assets": [{"kind": "address", "value": "0x" + "a" * 40, "chain": "mainnet"}]}
+    assert "authorized" in client.post("/api/programs", json=base).json()["detail"]
+    assert client.post("/api/programs", json=base | {"authorized": True, "platform": "myspace"}).status_code == 400
+    assert client.post("/api/programs", json=base | {"authorized": True, "assets": [{"kind": "address", "value": "0x12"}]}).status_code == 400
+    program = client.post("/api/programs", json=base | {"authorized": True}).json()
+    pid, asset = program["id"], program["assets"][0]
+    assert client.post(f"/api/programs/{pid}/assets", json={"kind": "address", "value": "0x" + "A" * 40, "chain": "mainnet"}).status_code == 400
+    gh = client.post(f"/api/programs/{pid}/assets", json={"kind": "github", "value": "https://github.com/o/r"}).json()
+    assert client.delete(f"/api/programs/{pid}/assets/{gh['id']}").json() == {"removed": gh["id"]}
+
+    draft = {"run_id": run_id, "finding_id": "VLT-H1"}
+    assert "not linked" in client.post(f"/api/programs/{pid}/submissions", json=draft).json()["detail"]
+    client.post(f"/api/programs/{pid}/assets/{asset['id']}/runs", json={"run_id": run_id})
+    detail = client.get(f"/api/programs/{pid}").json()
+    assert detail["assets"][0]["run_details"][0]["id"] == run_id
+    sub = client.post(f"/api/programs/{pid}/submissions", json=draft).json()
+    assert sub["status"] == "draft" and sub["severity"] == "high" and sub["snapshot"]["poc"]["status"] == "confirmed"
+    assert "already has submission" in client.post(f"/api/programs/{pid}/submissions", json=draft).json()["detail"]
+
+    url = f"/api/programs/{pid}/submissions/{sub['id']}"
+    assert client.patch(url, json={"status": "paid"}).status_code == 400            # draft -> paid is not a move
+    assert client.patch(url, json={"severity": "critical"}).json()["severity"] == "critical"
+    assert client.patch(url, json={"status": "submitted", "platform_ref": "IMM-123", "note": "sent"}).json()["status"] == "submitted"
+    assert client.patch(url, json={"severity": "low"}).status_code == 400          # frozen after submission
+    final = client.patch(url, json={"status": "accepted", "note": "triaged"}).json()
+    assert [h["status"] for h in final["history"]] == ["draft", "submitted", "accepted"]
+    text = client.get(f"{url}/report.md").text
+    assert text.startswith("# Inflation") and "**Severity:** Critical" in text and "test/scsi/VLT-H1.t.sol" in text
+    found = client.get("/api/submissions", params={"run_id": run_id, "finding_id": "VLT-H1"}).json()
+    assert [(f["program_name"], f["status"]) for f in found] == [("Demo bounty", "accepted")]
+    assert client.patch(f"/api/programs/{pid}", json={"status": "closed"}).json()["status"] == "closed"
+    assert client.get("/api/programs/prg-zzzz").status_code == 404

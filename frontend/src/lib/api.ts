@@ -326,3 +326,36 @@ export async function waitForJob(jobId: string, onUpdate?: (job: Job) => void): 
     await new Promise((resolve) => setTimeout(resolve, 1500));
   }
 }
+
+/** Bug-bounty programs (GET /api/programs). */
+export type ProgramAsset = { id: string; kind: "address" | "github" | "zip" | "other"; value: string; chain: string | null; notes: string; runs: string[]; run_details?: Run[] };
+export type SubmissionStatus = "draft" | "submitted" | "acknowledged" | "duplicate" | "rejected" | "accepted" | "paid" | "withdrawn";
+export type Submission = {
+  id: string;
+  run_id: string;
+  finding_id: string;
+  title: string;
+  severity: string;
+  status: SubmissionStatus;
+  created_at: string;
+  snapshot: Partial<FindingRow> & { run_label?: string };
+  platform_ref: string;
+  reward: string;
+  history: { status: SubmissionStatus; note: string; at: string }[];
+  warnings?: string[];
+};
+export type Program = {
+  id: string;
+  name: string;
+  platform: string;
+  url: string;
+  status: "active" | "paused" | "closed";
+  authorized: boolean;
+  authorization_note: string;
+  created_at: string;
+  rewards: string;
+  out_of_scope: string[];
+  assets: ProgramAsset[];
+  submissions: Submission[];
+  submission_counts: Partial<Record<SubmissionStatus, number>>;
+};

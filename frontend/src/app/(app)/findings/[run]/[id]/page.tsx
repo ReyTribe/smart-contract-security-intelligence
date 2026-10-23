@@ -11,6 +11,7 @@ import { EmptyState, ErrorState, Skeleton, SkeletonRows } from "@/components/sta
 import { kbItemHref, type FindingRow } from "@/lib/api";
 import { STAGE_TITLE } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
+import { SubmitToProgram } from "@/components/submit-to-program";
 import { TriagePanel } from "@/components/triage-panel";
 
 function Block({ title, children }: { title: string; children: ReactNode }) {
@@ -215,6 +216,7 @@ export default function FindingPage() {
         </div>
         <aside className="min-w-0 space-y-4">
           <TriagePanel key={`${f.run_id}/${f.id}/${f.triage?.updated_at ?? ""}`} finding={f} onSaved={rows.reload} />
+          {f.tier !== "rejected" && <SubmitToProgram finding={f} />}
           <section>
             <SectionTitle title="Audit trail" hint="Derived from the run's artifacts" />
             <ol className="rounded-lg border border-line bg-surface p-4">

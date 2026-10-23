@@ -64,6 +64,14 @@ export const IconReport = (p: IconProps) => (
     <path d="M9.3 1.8V5h3.2M6 8.5h4.5M6 11h4.5" />
   </Icon>
 );
+export const IconTarget = (p: IconProps) => (
+  <Icon {...p}>
+    <circle cx="8" cy="8" r="5.5" />
+    <circle cx="8" cy="8" r="2.5" />
+    <path d="M8 1v2M8 13v2M1 8h2M13 8h2" />
+  </Icon>
+);
+
 export const IconSettings = (p: IconProps) => (
   <Icon {...p}>
     <path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6" />

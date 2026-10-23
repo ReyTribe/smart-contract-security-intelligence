@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useRef, useState, type DragEvent, type FormEvent, type ReactNode } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useRef, useState, type DragEvent, type FormEvent, type ReactNode } from "react";
 import { AppBody, AppHeader, Metric } from "@/components/app-page";
 import { Badge, StatusBadge } from "@/components/badge";
 import { Button } from "@/components/button";
@@ -37,22 +37,37 @@ const INPUT =
 const LABEL = "block text-sm font-medium";
 const HINT = "mt-1.5 text-xs text-faint";
 
-export default function NewAudit() {
+export default function Page() {
+  return (
+    <Suspense fallback={null}>
+      <NewAudit />
+    </Suspense>
+  );
+}
+
+function NewAudit() {
   const router = useRouter();
-  const [source, setSource] = useState<Source>("chain");
-  const [address, setAddress] = useState("");
-  const [chain, setChain] = useState("mainnet");
+  const params = useSearchParams();
+  // Opened from a program's in-scope asset: prefilled, and the run is linked back to the asset.
+  const programId = params.get("program");
+  const assetId = params.get("asset");
+  const presetSource = params.get("source") as Source | null;
+  const presetValue = params.get("value") ?? "";
+  const presetChain = params.get("chain");
+  const [source, setSource] = useState<Source>(presetSource && ["chain", "upload", "github"].includes(presetSource) ? presetSource : "chain");
+  const [address, setAddress] = useState(presetSource === "chain" ? presetValue : "");
+  const [chain, setChain] = useState(presetChain ?? "mainnet");
   const [followProxy, setFollowProxy] = useState(true);
   // Defaults from Settings, applied once they load (the user can still change them per audit).
   const defaults = useApi<{ settings: { default_chain: string; follow_proxy: boolean } }>("/api/settings");
   const [appliedDefaults, setAppliedDefaults] = useState(false);
   if (defaults.data && !appliedDefaults) {
     setAppliedDefaults(true);
-    setChain(defaults.data.settings.default_chain);
+    if (!presetChain) setChain(defaults.data.settings.default_chain);
     setFollowProxy(defaults.data.settings.follow_proxy);
   }
   const [file, setFile] = useState<File | null>(null);
-  const [url, setUrl] = useState("");
+  const [url, setUrl] = useState(presetSource === "github" ? presetValue : "");
   const [ref, setRef] = useState("");
 
   const [phase, setPhase] = useState<Phase>("source");
@@ -88,6 +103,11 @@ export default function NewAudit() {
       const fetched = await waitForJob(started.job_id, setJob);
       const targetId = fetched.result?.target_id as string | undefined;
       if (fetched.status !== "done" || !targetId) throw new Error(fetched.error ?? "Fetching the code failed.");
+      if (programId && assetId) {
+        await api(`/api/programs/${encodeURIComponent(programId)}/assets/${encodeURIComponent(assetId)}/runs`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ run_id: targetId }),
+        });
+      }
 
       // Recon right away so the scope can be reviewed before anything is sent to the agents.
       setPhase("recon");
@@ -136,6 +156,12 @@ export default function NewAudit() {
       <AppBody>
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
           <div className="min-w-0 space-y-6">
+            {programId && (
+              <p className="rounded-md border border-line bg-surface px-4 py-2.5 text-sm text-muted">
+                Auditing an in-scope asset of a program; the run will be linked to it.{" "}
+                <Link href={`/programs/${programId}`} className="text-accent-text hover:underline">Back to the program</Link>
+              </p>
+            )}
             <Steps phase={phase} failed={!!error && !working} />
 
             {phase === "source" || working ? (
