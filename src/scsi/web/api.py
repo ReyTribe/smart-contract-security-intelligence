@@ -326,7 +326,7 @@ def run_audit(target_id: str) -> dict:
 
 def _headless_audit(job: jobs.Job, prompt: str) -> None:
     """Run the /scsi-audit skill in headless Claude Code, streaming a summary into the job log."""
-    command = ["claude", "-p", prompt, "--permission-mode", "acceptEdits",
+    command = ["claude", "-p", prompt, "--permission-mode", "acceptEdits", "--add-dir", str(ingest.TARGETS_ROOT),
                "--allowedTools", *AUDIT_TOOLS, "--output-format", "stream-json", "--verbose"]
     job.log("$ claude -p " + prompt.splitlines()[0])
     process = subprocess.Popen(command, cwd=PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

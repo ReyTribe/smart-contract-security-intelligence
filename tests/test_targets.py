@@ -11,6 +11,7 @@ from scsi.targets import ingest
 @pytest.fixture(autouse=True)
 def targets_root(tmp_path, monkeypatch):
     monkeypatch.setattr(ingest, "TARGETS_ROOT", tmp_path / "targets")
+    monkeypatch.setattr(ingest, "LEGACY_TARGETS_ROOT", tmp_path / "legacy-targets")
 
 
 def _zip(tmp_path, files: dict[str, str], name="project.zip"):

@@ -12,6 +12,7 @@ from scsi.web import api, jobs
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(ingest, "TARGETS_ROOT", tmp_path / "targets")
+    monkeypatch.setattr(ingest, "LEGACY_TARGETS_ROOT", tmp_path / "legacy-targets")
     monkeypatch.setattr(jobs, "JOBS_ROOT", tmp_path / "jobs")
     return TestClient(api.app)
 

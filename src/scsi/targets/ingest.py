@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import os
 import subprocess
 import zipfile
 from dataclasses import asdict, dataclass, field
@@ -26,7 +27,13 @@ from pathlib import Path
 from scsi.config import PROJECT_ROOT
 
 
-TARGETS_ROOT = PROJECT_ROOT / "data" / "targets"
+# Fetched targets live outside the repo (SCSI_HOME, default ~/.scsi): headless audits write
+# into them, and Claude Code asks for approval on writes under a path segment with a trailing
+# space (this repo sits in "engineering excel /"), which an unattended run cannot give.
+SCSI_HOME = Path(os.environ.get("SCSI_HOME", Path.home() / ".scsi")).expanduser()
+TARGETS_ROOT = SCSI_HOME / "targets"
+# Targets fetched before the move stay readable where they are.
+LEGACY_TARGETS_ROOT = PROJECT_ROOT / "data" / "targets"
 ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 GITHUB_RE = re.compile(r"^https://(github\.com|gitlab\.com|bitbucket\.org)/[\w.-]+/[\w.-]+?(\.git)?/?$")
 REF_RE = re.compile(r"^[\w./-]{1,100}$")
@@ -68,7 +75,7 @@ class Target:
     notes: list[str] = field(default_factory=list)
 
     def save(self) -> None:
-        (TARGETS_ROOT / self.id / "target.json").write_text(json.dumps(asdict(self), indent=1))
+        (_folder(self.id) / "target.json").write_text(json.dumps(asdict(self), indent=1))
 
 
 def _run(command: list[str], cwd: Path | None = None, timeout: int = 900) -> subprocess.CompletedProcess:
@@ -412,12 +419,18 @@ def install_js_dependencies(root: Path, target: Target) -> None:
                         else f"{command[0]} install failed: {result.stderr[-300:]}")
 
 
+def _folder(target_id: str) -> Path:
+    legacy = LEGACY_TARGETS_ROOT / target_id
+    return legacy if (legacy / "target.json").exists() and not (TARGETS_ROOT / target_id).exists() else TARGETS_ROOT / target_id
+
+
 def load(target_id: str) -> Target:
-    data = json.loads((TARGETS_ROOT / target_id / "target.json").read_text())
+    if not re.fullmatch(r"[\w.-]+", target_id):
+        raise FileNotFoundError(target_id)
+    data = json.loads((_folder(target_id) / "target.json").read_text())
     return Target(**data)
 
 
 def list_targets() -> list[Target]:
-    if not TARGETS_ROOT.exists():
-        return []
-    return [load(path.parent.name) for path in sorted(TARGETS_ROOT.glob("*/target.json"))]
+    paths = [p for root in (TARGETS_ROOT, LEGACY_TARGETS_ROOT) if root.exists() for p in root.glob("*/target.json")]
+    return [load(path.parent.name) for path in sorted(paths, key=lambda p: p.parent.name)]
