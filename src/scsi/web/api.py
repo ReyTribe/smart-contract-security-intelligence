@@ -344,10 +344,18 @@ def run_audit(target_id: str) -> dict:
             impact.write(audit_dir, measured)
             job.log(f"funds at risk: {impact.usd(measured.total_usd)} held by {target.origin}")
         _headless_audit(job, f"/scsi-audit {target.root}")
+        _require_report(target)
         return _audit_summary(target)
 
     job = jobs.start("audit", {}, work, target_id=target_id)
     return {"job_id": job.id}
+
+
+def _require_report(target: ingest.Target) -> None:
+    """A headless run can exit cleanly without finishing; only a written report counts as done."""
+    if not (_audit_dir(target) / "report.md").exists():
+        raise RuntimeError("The auditor stopped before writing the report. Artifacts written so far stay in the audit "
+                           "folder; run the audit again to continue.")
 
 
 def _headless_audit(job: jobs.Job, prompt: str) -> None:
@@ -355,8 +363,11 @@ def _headless_audit(job: jobs.Job, prompt: str) -> None:
     command = ["claude", "-p", prompt, "--permission-mode", "acceptEdits", "--add-dir", str(ingest.TARGETS_ROOT),
                "--allowedTools", *AUDIT_TOOLS, "--output-format", "stream-json", "--verbose"]
     job.log("$ claude -p " + prompt.splitlines()[0])
+    # Print mode otherwise stops background subagents (hunters, the fuzzer) 10 minutes after the
+    # orchestrator's last turn, which ends the audit before the report.
+    env = os.environ | {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "0"}
     process = subprocess.Popen(command, cwd=PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               text=True)
+                               text=True, env=env)
     jobs.register_process(job.id, process)
     assert process.stdout is not None
     limit = None
@@ -417,6 +428,7 @@ def reaudit(target_id: str, request: ReauditRequest) -> dict:
         _headless_audit(job, f"/scsi-audit {target.root}\n\nRe-audit mode: the previous audit covered commit {old}; "
                              f"the project is now at {new}. The previous audit folder is kept at {keep}. "
                              "Follow the skill's re-audit mode, including the fix review of every earlier finding.")
+        _require_report(target)
         return {"base": old, "head": new} | _audit_summary(target)
 
     job = jobs.start("audit", {"reaudit": True, "ref": ref}, work, target_id=target_id)
