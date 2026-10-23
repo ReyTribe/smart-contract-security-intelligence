@@ -117,6 +117,8 @@ const TYPES = /^(u?int\d*|address|bool|bytes\d*|string|uint|int|u8|u16|u32|u64|u
 
 /** Minimal tokenizer: comments, strings, numbers, keywords and types. Display only. */
 function highlight(line: string, language: string): ReactNode {
+  // Continuation lines of block comments and NatSpec ("/**", " * ...", " */") are comments as a whole.
+  if (/^\s*(\/\*|\*)/.test(line)) return <span className="text-faint italic">{line}</span>;
   const keywords = new Set(KEYWORDS[language === "vy" ? "sol" : language] ?? KEYWORDS.sol);
   const out: ReactNode[] = [];
   const re = /(\/\/.*$|\/\*.*?\*\/|#.*$)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(\b0x[0-9a-fA-F]+\b|\b\d[\d_]*(?:e\d+)?\b)|([A-Za-z_]\w*)/g;
