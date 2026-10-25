@@ -1,0 +1,7 @@
+{
+ "id": "SWP-H2",
+ "status": "confirmed",
+ "test": "contracts/pool-manager/src/tests/scsi_swp_h2.rs",
+ "command": "cargo test --offline -p pool-manager --lib scsi_swp_h2 -- --nocapture",
+ "notes": "uwhale/uluna CP pool 1e9/1e9, 0.3% swap fee. Control: victim zaps 2e7 uwhale single-sided with max_spread 1% and exits immediately: loses 196,080 (0.98%) valued at 1:1. Attack: attacker front-runs selling 5e8 uwhale (gets 332,333,334 uluna); victim's identical zap with max_spread 1% still succeeds (spread check only measures the victim's own impact vs the manipulated spot since the internal swap uses belief_price None); attacker back-runs selling the uluna. Victim then loses 6,734,418 (33.67% of deposit, +6,538,338 vs control) and the attacker nets +3,631,227; the rest of the victim's loss accrues to the existing LP via the min-share mint on the unbalanced re-deposit. Limitation: the suite's provide_liquidity helper hardcodes slippage_tolerance None (and TestingSuite.app is private), so slippage_tolerance Some(1%) was not exercised; per code the reply re-provides [half, simulated ask] whose ratio is derived from the same manipulated post-swap pool, so assert_slippage_tolerance would compare matching ratios and not catch the front-run. No protocol or mock code modified; only the test module and its mod line."
+}

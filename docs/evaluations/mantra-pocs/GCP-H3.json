@@ -1,0 +1,7 @@
+{
+ "id": "GCP-H3",
+ "status": "confirmed",
+ "test": "contracts/pool-manager/src/tests/scsi_gcp_h3.rs (registered via `pub mod scsi_gcp_h3;` in contracts/pool-manager/src/tests/mod.rs)",
+ "command": "cargo test --offline -p pool-manager scsi_gcp_h3 -- --nocapture",
+ "notes": "Two CP pools (whale/luna 1e9/2e9, luna/usd 2e9/2e9; 1% protocol + 2% swap fee), 2-hop route whale->luna->usd, user wants exactly 100,000,000 uusd. Control: chaining the single-hop ReverseSimulation backwards quotes 59,354,225 uwhale; ExecuteSwapOperations with that offer and minimum_receive=100,000,000 succeeds and delivers 100,000,000 uusd. Attack path (fresh identical state): ReverseSimulateSwapOperations quotes only 42,826,582 uwhale (27.85% under). Executing with that offer and minimum_receive=WANT reverts ('minimum receive amount: 100000000, swap amount: 74320743'); without the bound the user receives 74,320,743 uusd, a 25,679,257 (25.68%) shortfall. Root cause: queries.rs reverse_simulate_swap_operations calls query_simulation(offer=coin(amount, token_out), ask=token_in) per hop (forward sale) instead of query_reverse_simulation. Quote error only, no pool loss. No protocol code or mocks modified. Note: `cargo test -p pool-manager scsi_gcp_h3` also runs integration test binaries with 0 matches; the unit test is in the lib target."
+}

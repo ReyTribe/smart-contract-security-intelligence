@@ -403,3 +403,52 @@ orchestrated in-session.
 - Coverage: 70 entry points, 63 examined by 2+ hunters; the 7 under-covered ones are constructors and
   trusted-role setters, so the gap-coverage hunter was skipped.
 - Evidence: `sukukfi-pocs/`, report `2025-11-sukukfi-report.md`.
+
+## 2026-10-25: Code4rena 2024-11 Mantra DEX (12 High, 19 Medium) - first non-EVM contest
+
+The first held-out contest that is not Solidity: a CosmWasm (Rust) DEX of four contracts (pool-manager
+with constant-product and StableSwap pools of 2-4 assets, farm-manager with locked positions and epoch
+rewards, epoch-manager, fee-collector); 67 files, 6,592 lines. The whole pipeline ran on the non-EVM
+path: framework-convention recon and map (no solc AST), clippy as the static layer, and PoCs and the
+invariant fuzzer written as Rust `cw-multi-test` tests run with `cargo test`. The contest's
+`discord-export` was quarantined before the audit.
+
+| Metric | Value |
+|---|---|
+| Discovery recall | 19 / 31 (10/12 High, 9/19 Medium) |
+| Reported recall | 14 / 31 (9/12 High, 5/19 Medium) |
+| Reported precision vs official list | 13 / 18 (the other 5 are PoC-confirmed but not on the contest's H/M list) |
+| Severity of reported Highs | 3 of 9 graded High (H-06, H-07, H-11); 4 Medium (H-01, H-02, H-08, H-12); 2 Low (H-03, H-05) |
+| Hypotheses | 41 after merge; 18 reported (16 Medium+ confirmed by PoC, 2 Likely graded Low), 13 informational, 10 rejected |
+| PoCs | 26 written, 26 pass (Rust `cw-multi-test`) |
+| Invariants | 25 in the ledger, all fuzzed: 14 hold, 11 broken (stateful `cw-multi-test` fuzzer, 12 seeds x 150 steps) |
+| Cost recorded | 50 agents, 4.22M tokens, 70 agent-hours |
+
+- **Reported (14)**, 12 of them PoC-confirmed: the multi-asset pool bugs (H-01 3-4 asset
+  constant-product pools on two-token math, H-11 StableSwap swaps solving D over only two balances), the
+  decimals bug (H-06, LP minting on raw amounts: the PoC drains 957k of a 1M/1M mixed-decimal pool, with
+  a same-decimal control that loses money), the fee bugs (H-02 / M-01 creation fee underpayment, H-08
+  fee-free imbalanced deposit), the farm bugs (H-07 DivideByZero locking claims and closes, M-02 penalty
+  captured by a throw-away farm), H-12 / M-09 / M-11 / M-13. H-03 (a first StableSwap deposit omitting
+  an asset bricks the pool) and H-05 (farms starting in the past) were reported only as Likely Low.
+- **Under-graded**: H-01, H-02, H-08 and H-12 were reported as Medium; H-03 and H-05 as Low because
+  the skeptics judged the setup unusual. Lesson: a permissionless setup step that permanently bricks a pool or misdirects funds
+  for later users is at least Medium.
+- **Found but not reported (5)**: H-04 (unbounded claim gas) and M-07 / M-15 / M-16 were graded
+  informational; M-03 (expand after end) was rejected as GLC-H1 and only survives as a side remark in
+  GBL-H3.
+- **Missed (12)**: mostly StableSwap math and slippage: the one-sided StableSwap slippage check (H-10,
+  M-17, M-19), no min-out on withdraw_liquidity (M-04), the spread computed before fees (M-06), floor
+  rounding in the reverse CP quote (M-08), intermediate Uint256 overflow (M-12), no amp ramping (M-14),
+  compute_d not converging (M-18), caller-supplied decimals that mismatch the token (M-05),
+  creator-controlled protocol fees (M-10), and a tokenfactory `MsgForceTransfer` pulling farm rewards
+  (H-09, chain-specific knowledge). The StableSwap gaps point at a missing heuristic set: compare every
+  StableSwap function against the reference Curve implementation (normalisation, convergence, slippage
+  on D, amp ramping).
+- **Precision**: no false positive in the usual sense. The 5 unmatched reported findings are all
+  PoC-confirmed: three Decimal/u128 overflows or underflows that revert swaps and emergency unlocks at
+  large amounts (MTH-H3/H4/H5), a chain of two of them (CHN-H1) and a weight-flooring drift (FZ-H10).
+  The contest likely graded these QA or never received them.
+- Report fix from this run: provenance said "did not compile (text-only review)" for every non-EVM
+  project because `compiled` tracks solc only; it now names the native toolchain.
+- Evidence: `mantra-pocs/`, report `2024-11-mantra-dex-report.md`.

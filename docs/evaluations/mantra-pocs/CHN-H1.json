@@ -1,0 +1,7 @@
+{
+ "id": "CHN-H1",
+ "status": "confirmed",
+ "test": "contracts/farm-manager/tests/scsi_chn_h1.rs",
+ "command": "cargo test --offline -p farm-manager --test scsi_chn_h1 -- --nocapture",
+ "notes": "No protocol or mock changes. Default farm-manager suite (10% emergency penalty), farms created by the suite creator with default epochs (no past-start farm / GBL-H3 needed). Victim and control-1 lock 1000 LP-A at epoch 0 and claim at epoch 3 (LAST_CLAIMED_EPOCH=3). At epoch 5 a farm on new pool B is created (start 6); victim locks 1e21 LP-B, control-1 1e20 LP-B, control-2 (never claimed) 1e21 LP-B, all with a 1-day unlock. Epoch 7: control-2 claims +680 uusdy, closes, and after the unlock withdraws its full 1e21 LP. Control-1 is GBL-H1-bricked (claim DivideByZero) but emergency-withdraws its 1e20 B position (9e19 LP back) and claims again. Victim: claim, query_rewards, close of A and of B fail with 'Cannot divide by zero'; Withdraw{emergency_unlock:true} on B panics 'Multiplication overflow' (Decimal::from_ratio(1e21,1), position/commands.rs:324); normal Withdraw returns Unauthorized because an open position has expiring_at=None (only Close sets it, and Close is blocked). Emergency-withdrawing the small A position succeeds but claim still fails (B stays open). The same four failures hold at +2, +30 and +365 days (well past the 1-day unlock); victim's LP-B balance never changes, so 1e21 LP plus A/B rewards stay frozen while the B farm exists. Panics are caught with catch_unwind (cw-multi-test propagates contract panics; on chain the tx aborts)."
+}

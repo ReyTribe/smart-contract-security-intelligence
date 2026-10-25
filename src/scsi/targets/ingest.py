@@ -166,10 +166,12 @@ def move_checkout(repo: Path, ref: str = "") -> str:
 SUBMODULE_RE = re.compile(r'\[submodule "[^"]*"\]\s*path\s*=\s*(\S+)\s*url\s*=\s*(\S+)', re.MULTILINE)
 
 
-def repair_empty_submodules(repo: Path) -> list[str]:
+def repair_empty_submodules(repo: Path, before: str | None = None) -> list[str]:
     """
     Submodules sometimes check out as a bare `.git` pointer with no files
     (seen in the Cap contest repo). Clone those directly from their URL.
+    `before` (ISO date) is used when no commit is pinned: take the library as it
+    was on that date rather than its current default branch.
     """
     gitmodules = repo / ".gitmodules"
     if not gitmodules.exists():
@@ -184,7 +186,7 @@ def repair_empty_submodules(repo: Path) -> list[str]:
             continue
         if folder.exists():
             shutil.rmtree(folder)
-        if _clone_at_pinned_commit(repo, path, url, folder):
+        if _clone_at_pinned_commit(repo, path, url, folder, before):
             repaired.append(path)
     return repaired
 
@@ -196,14 +198,19 @@ def _pinned_commit(repo: Path, path: str) -> str | None:
     return parts[2] if result.returncode == 0 and len(parts) >= 3 and parts[1] == "commit" else None
 
 
-def _clone_at_pinned_commit(repo: Path, path: str, url: str, folder: Path) -> bool:
+def _clone_at_pinned_commit(repo: Path, path: str, url: str, folder: Path, before: str | None = None) -> bool:
     """
     Check the submodule out at exactly the recorded commit: the library's
     default branch can have moved or reorganised files since (Covenant's
-    OpenZeppelin did). Falls back to the default branch only when no commit
-    is recorded.
+    OpenZeppelin did). With no recorded commit, take the last commit before
+    `before` if given, else the default branch.
     """
     commit = _pinned_commit(repo, path)
+    if commit is None and before:
+        if _run(["git", "clone", "-q", "--filter=blob:none", "--", url, str(folder)], timeout=3600).returncode != 0:
+            return False
+        dated = _run(["git", "rev-list", "-1", f"--before={before}", "HEAD"], cwd=folder).stdout.strip()
+        return not dated or _run(["git", "checkout", "-q", dated], cwd=folder).returncode == 0
     if commit is None:
         return _run(["git", "clone", "--depth", "1", "--", url, str(folder)], timeout=1800).returncode == 0
     folder.mkdir(parents=True, exist_ok=True)
@@ -284,6 +291,8 @@ def from_upload(zip_path: str | Path, name: str = "upload", target_id: str | Non
     src.mkdir()
     with zipfile.ZipFile(zip_path) as archive:
         total = 0
+        # GitHub's "Download ZIP" stamps every file with the last commit's date.
+        newest = max((m.date_time for m in archive.infolist()), default=None)
         for member in archive.infolist():
             path = Path(member.filename)
             # Untrusted archive: no absolute paths, no "..", no symlinks.
@@ -295,6 +304,14 @@ def from_upload(zip_path: str | Path, name: str = "upload", target_id: str | Non
         archive.extractall(src)
     root = find_project_root(src)
     target = Target(id=base.name, kind="upload", origin=f"{name}.zip" if name != "upload" else zip_path.name, root=str(root), created_at=_now())
+    # GitHub's "Download ZIP" leaves submodules (lib/forge-std, ...) as empty
+    # folders. With no git history the pinned commits are unknown, so each
+    # library is taken as it was on the zip's newest file date.
+    before = "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}".format(*newest) if newest else None
+    repaired = repair_empty_submodules(root, before)
+    if repaired:
+        target.notes.append(f"fetched empty submodules as of {before or 'their default branch'} "
+                            f"(a zip has no pinned commits): {', '.join(repaired)}")
     prepare(target)
     return target
 

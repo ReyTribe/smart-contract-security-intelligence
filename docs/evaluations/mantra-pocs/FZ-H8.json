@@ -1,0 +1,6 @@
+{
+  "id": "FZ-H8",
+  "status": "confirmed",
+  "test": "contracts/pool-manager/tests/scsi_fz_h8.rs::fz_h8_unvalidated_pool_params_panic",
+  "notes": "Passes: cd .scsi-audit/workspace && cargo test -p pool-manager --test scsi_fz_h8 -- --nocapture"
+}

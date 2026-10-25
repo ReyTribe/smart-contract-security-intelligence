@@ -1,0 +1,7 @@
+{
+ "id": "GBL-H1",
+ "status": "confirmed",
+ "test": "contracts/farm-manager/tests/scsi_gbl_h1.rs",
+ "command": "cargo test --offline -p farm-manager --test scsi_gbl_h1 -- --nocapture",
+ "notes": "No protocol or mock changes. Victim and control both lock 1000 LP-A at epoch 0 and claim at epoch 3 (LAST_CLAIMED_EPOCH=3). At epoch 5 a farm on new pool B is created (start epoch 6); the victim and a fresh user lock 1000 LP-B. At epoch 7: control claims +1428 uusdy (A), fresh user claims +714 uusdy (B), but the victim's claim, query_rewards and close of its A position all fail with 'Cannot divide by zero' (start_from_epoch=4 for B, contract weight map lacks epoch 6, total weight 0). Still failing at epoch 17 while control keeps claiming (3927 total). Only exit: emergency withdraw of B, returning 900/1000 LP (100 LP penalty) and forfeiting all B rewards for epochs 6-17; afterwards the victim's claim works again (+3927 uusdy, A only)."
+}

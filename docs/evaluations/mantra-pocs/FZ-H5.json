@@ -1,0 +1,6 @@
+{
+  "id": "FZ-H5",
+  "status": "confirmed",
+  "test": "contracts/farm-manager/tests/scsi_fz_h5.rs::fz_h5_emergency_withdraw_overflow_large_lp",
+  "notes": "Passes: cd .scsi-audit/workspace && cargo test -p farm-manager --test scsi_fz_h5 -- --nocapture"
+}

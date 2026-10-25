@@ -1,0 +1,7 @@
+{
+ "id": "RWD-H4",
+ "status": "confirmed",
+ "test": "contracts/farm-manager/tests/scsi_rwd_h4.rs",
+ "command": "cargo test --offline -p farm-manager --test scsi_rwd_h4 -- --nocapture",
+ "notes": "Default suite config (10% emergency penalty, create_farm_fee 1,000 uom, max 2 concurrent farms). Alice locks 1e8 LP for 1 year, then emergency-withdraws. Control with an honest farm on the LP denom: Alice loses 1e7 LP, the honest owner gets 5e6 and the fee collector 5e6. Attack: right before withdrawing, Alice creates a 1,000 uusdy dust farm (start epoch 5, current epoch 3) on the same LP, withdraws, then closes the farm. She loses only 7.5e6 LP. The honest owner gets 2.5e6 (loses 2.5e6) and she recovers the full 1,000 uusdy, so her only cost is the 1,000 uom creation fee. With no other farms (control: 1e7 loss, 1e7 to the fee collector), the attack halves her penalty to 5e6 and the fee collector loses 5e6. No protocol or mock changes."
+}

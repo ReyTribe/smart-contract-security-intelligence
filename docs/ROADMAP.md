@@ -3,7 +3,7 @@
 Goal: an automated auditing system for smart contracts and blockchain code
 that reasons like a senior auditor, driven by a knowledge bank of past audits
 and real exploits, that anyone can point at a repo, an address or a zip and
-get a PoC-backed report. Status as of 2026-10-23.
+get a PoC-backed report. Status as of 2026-10-25.
 
 ## Done
 
@@ -48,8 +48,9 @@ get a PoC-backed report. Status as of 2026-10-23.
    changes between async request, fulfilment and claim.
 2. ~~Run Halmos and Echidna on a real audit~~: done 2026-10-21 on Monetrix (results in
    the report's invariant appendix; Halmos 0.1.13 with z3 is weak on nonlinear 256-bit math).
-3. **Non-EVM end to end**: run a held-out Solana or Cosmos contest through the
-   pipeline (native analyzers are done: clippy lints for Rust, go vet / gosec for Go).
+3. ~~Non-EVM end to end~~: done 2026-10-25 on Code4rena 2024-11 Mantra DEX (CosmWasm):
+   19/31 found, 14/31 reported, 13/18 precision, 26 Rust PoCs pass. Next: StableSwap heuristics
+   (compare against the Curve reference) for the 12 misses.
 4. ~~Monitoring depth~~: done 2026-10-21 (state checks, admin events, large ERC-20
    outflows, oracle deviation and staleness, webhook notifications).
 5. ~~Funds at risk~~: done 2026-10-21 (`scsi audit impact`: on-chain holdings priced with

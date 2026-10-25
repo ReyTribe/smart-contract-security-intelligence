@@ -1,0 +1,7 @@
+{
+ "id": "MTH-H1",
+ "status": "confirmed",
+ "test": "contracts/pool-manager/src/tests/scsi_mth_h1.rs",
+ "command": "cargo test --offline -p pool-manager scsi_mth_h1 -- --nocapture",
+ "notes": "cw-multi-test, StableSwap amp 100, 0.3% swap fee. Honest LP (alice) deposits 1M uusdc (6 dec) + 1M udai (18 dec). Attacker (bob): swap 800k USDC -> 781,897 DAI (max_spread 50%), provide [1 uusdc, 781,897 DAI] -> mints 63.77% of LP supply (raw-amount compute_d), withdraw -> +347,963 USDC net and 637,757 DAI, swap DAI back -> attacker net +957,427 USDC; alice withdraws and is down 957,427 USD (she gets back about 42.6k USDC + 1M DAI for her 1M/1M deposit). Control: same sequence on a 6/6 (uusdc/uusdt) pool mints only 28.44% of supply and the attacker loses 3,402 USDC (paid to alice as fees). Only the test module and its mod line were added; no protocol or mock changes."
+}

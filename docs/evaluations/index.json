@@ -133,5 +133,20 @@
   "section": "## 2026-10-23: Code4rena 2025-11 SukukFi",
   "report": "2025-11-sukukfi-report.md",
   "summary": "The High (no caller check on settlement-vault redeem) and a Medium (reserve shortfall floored at 0) were found and confirmed by PoC; the only other reported finding is a real dust-level Low. A third Medium was found but graded Low, and the fourth (later losses fall on remaining holders) was missed."
+ },
+ {
+  "slug": "2024-11-mantra-dex",
+  "title": "Mantra DEX: CosmWasm AMM (constant-product and StableSwap) with farms",
+  "contest": "2024-11-mantra-dex",
+  "platform": "Code4rena",
+  "date": "2026-10-25",
+  "official_total": 31,
+  "found_any": 19,
+  "found_reported": 14,
+  "reported": 18,
+  "confirmed": 16,
+  "section": "## 2026-10-25: Code4rena 2024-11 Mantra DEX",
+  "report": "2024-11-mantra-dex-report.md",
+  "summary": "First non-EVM contest (Rust/CosmWasm): 10 of 12 Highs found and 9 reported (only 3 graded High), 26 Rust PoCs all passing, and 13 of 18 reported findings on the official list (the other 5 are PoC-confirmed overflows and drift). Most misses are StableSwap math and slippage issues."
  }
 ]

@@ -1,0 +1,6 @@
+{
+  "id": "FZ-H2",
+  "status": "confirmed",
+  "test": "contracts/farm-manager/tests/scsi_fz_h2.rs::fz_h2_cross_denom_claim_divide_by_zero_dos",
+  "notes": "Passes: cd .scsi-audit/workspace && cargo test -p farm-manager --test scsi_fz_h2 -- --nocapture"
+}

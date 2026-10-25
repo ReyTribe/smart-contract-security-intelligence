@@ -1,0 +1,7 @@
+{
+ "id": "SWP-H1",
+ "status": "confirmed",
+ "test": "contracts/pool-manager/src/tests/scsi_swp_h1.rs",
+ "command": "cargo test --offline -p pool-manager scsi_swp_h1 -- --nocapture",
+ "notes": "Deploys epoch manager, fee collector, farm manager and pool manager on the suite's cw-multi-test app type inside the test file (TestingSuite hard-codes slippage_tolerance=None and keeps app private; suite.rs untouched; no protocol or mock changes). Two CP pools with identical reserves 1e9 uwhale / 4e9 uluna: o.rev created as [uwhale, uluna] (non-lexicographic), o.fwd as [uluna, uwhale]. Test 1: exact-ratio deposit 1_000_000 uwhale + 4_000_000 uluna succeeds on o.fwd with 5% tolerance (control) but reverts with ContractError::MaxSlippageAssertion on o.rev at 1%, 5%, 20%, 50% and 90% tolerance (math: passes only at >=93.75%); only slippage_tolerance=None is accepted. Single-sided 1_000_000 uwhale at 5%: ok on o.fwd, MaxSlippageAssertion on o.rev. Test 2: deposit at the inverted ratio (4_000_000 uwhale + 1_000_000 uluna, 17_000_000 uluna-equivalent) with 1% tolerance is rejected on o.fwd (control) but ACCEPTED on o.rev; immediate withdraw shows a loss of 14_996_253 uluna-equivalent (~88%). So the check both blocks correct protected deposits and lets grossly mis-ratioed deposits through on reverse-ordered pools."
+}

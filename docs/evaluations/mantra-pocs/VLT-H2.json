@@ -1,0 +1,4 @@
+{"id": "VLT-H2", "status": "confirmed",
+ "test": "contracts/pool-manager/src/tests/scsi_vlt_h2.rs",
+ "command": "cargo test --offline -p pool-manager scsi_vlt_h2 -- --nocapture",
+ "notes": "Permissionless create_pool accepted a ConstantProduct pool with 3 assets [uwhale, uluna, uusdc]. Victim (creator) provided 1_000_000 of each. Attacker provided only 10_000_000 uwhale + 10_000_000 uluna (no uusdc), was minted 10_000_000 LP (min of the two asset shares; third asset ignored), then withdrew all LP: net -1 uluna, -1 uwhale (rounding), +909_090 uusdc deposited by nobody but the victim. Victim's full withdrawal then lost 909_181 of 1_000_000 uusdc (909_090 to attacker, 91 locked against MINIMUM_LIQUIDITY in the contract; asserted exactly). Control: same attack on a 2-asset CP pool yields uluna -1, uwhale -1, uusdc 0 (no profit). No protocol code or mocks modified; only test module + mod line added. Repeating or larger k drains the rest."}

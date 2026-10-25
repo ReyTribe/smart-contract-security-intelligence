@@ -154,6 +154,8 @@ def provenance(audit_dir: Path) -> dict:
         "files": len(audit_map.get("sources", [])) if isinstance(audit_map, dict) else None,
         "lines_of_code": audit_map.get("lines_of_code") if isinstance(audit_map, dict) else None,
         "compiled": audit_map.get("compiled") if isinstance(audit_map, dict) else None,
+        "ecosystem": audit_map.get("ecosystem") if isinstance(audit_map, dict) else None,
+        "test_command": audit_map.get("test_command") if isinstance(audit_map, dict) else None,
         "knowledge_bank": {"updated_at": datetime.fromtimestamp(kb.stat().st_mtime, timezone.utc).isoformat()
                            if kb.exists() else None, **(kb_counts or {}), "families": len(families),
                            "heuristic_variants": variants},
@@ -180,7 +182,7 @@ def provenance_section(info: dict) -> list[str]:
         rows.append(("Fetched", info["fetched_at"][:19].replace("T", " ") + " UTC"))
     if info.get("lines_of_code") is not None:
         rows.append(("Scope", f"{_plural(info['files'] or 0, 'file')}, {_plural(info['lines_of_code'], 'line')} of code; "
-                              + ("compiled" if info.get("compiled") else "did not compile (text-only review)")))
+                              + _build_note(info)))
     kb = info["knowledge_bank"]
     if kb.get("findings") is not None:
         rows.append(("Knowledge bank", f"{kb['findings']:,} audit findings, {kb['exploits']:,} exploits, "
@@ -196,6 +198,20 @@ def provenance_section(info: dict) -> list[str]:
     return ["", "## Scope and provenance", "", "| | |", "|---|---|"] + [f"| {k} | {v} |" for k, v in rows]
 
 
+def _non_evm(info: dict) -> bool:
+    return bool(info.get("ecosystem")) and info["ecosystem"] != "evm"
+
+
+def _build_note(info: dict) -> str:
+    # `compiled` tracks the solc build only; non-EVM code is built by its own toolchain (cargo, go) in the PoC stage.
+    if info.get("compiled"):
+        return "compiled"
+    if _non_evm(info):
+        return f"{info['ecosystem']}, built with its native toolchain" + (f" (`{info['test_command']}`)"
+                                                                          if info.get("test_command") else "")
+    return "did not compile (text-only review)"
+
+
 def _tool(name: str, version: str) -> str:
     """"forge Version: 1.7.1" -> "forge 1.7.1"; "Halmos 0.1.13" -> "halmos 0.1.13"."""
     import re
@@ -209,7 +225,7 @@ def limitations_section(audit_dir: Path, hypotheses: list[Hypothesis], info: dic
              "and Confirmed only means a test demonstrates the specific impact it asserts.",
              "Trusted roles are assumed to act as documented; attacks that need them to act maliciously are out of "
              "scope unless the documentation promises a limit."]
-    if info.get("compiled") is False:
+    if info.get("compiled") is False and not _non_evm(info):
         items.append("The code did not compile: no proof of concept or fuzzing could run, so nothing could be "
                      "confirmed by execution.")
     if (audit_dir / "audit-map.json").exists() and (audit_dir / "coverage").exists():

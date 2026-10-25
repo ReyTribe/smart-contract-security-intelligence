@@ -1,0 +1,7 @@
+{
+ "id": "MTH-H3",
+ "status": "confirmed",
+ "test": "contracts/pool-manager/src/tests/scsi_mth_h3.rs",
+ "command": "cargo test --offline -p pool-manager scsi_mth_h3 -- --nocapture",
+ "notes": "Three CP pools umeme(18 dec)/uusdc(6 dec), 0.3% swap fee, max_spread 0.5. Control pool B (1e23 vs 1e11, rate 1e-12 exact): 0.1% sell succeeds. Pool A (1.37e27 umeme vs 1e11 uusdc, rate 7.299e-17 truncated to 72e-18): selling 0.1% of reserve (1.37e24) reverts with 'Cannot Sub with given operands' because return_amount=99,900,099 > floor(offer*72e-18)=98,640,000; a 1000-token (1e21) sell also reverts; Simulation query errors the same way; a 10% sell succeeds (9,063,636,363 uusdc received) and buys work. Pool C (3e27 umeme vs 1e9 uusdc, rate 3.3e-19 truncates to 0): sells of 1%, 10% and 50% of reserve all revert, and an ExecuteSwapOperations route through it reverts, while buys succeed (one-way pool). No protocol code or mocks changed; only the test module and its mod line in src/tests/mod.rs."
+}

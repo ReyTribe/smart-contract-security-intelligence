@@ -1,0 +1,7 @@
+{
+ "id": "GCP-H2",
+ "status": "confirmed",
+ "test": "contracts/pool-manager/src/tests/scsi_gcp_h2.rs (registered via `pub mod scsi_gcp_h2;` in contracts/pool-manager/src/tests/mod.rs)",
+ "command": "cargo test --offline -p pool-manager scsi_gcp_h2 -- --nocapture",
+ "notes": "3-asset StableSwap pool (uwhale/uluna/uusd, 6 decimals, amp 10, 0.05% protocol + 0.05% swap fee) seeded by the creator with 1,000,000,000 of each. Attacker (unprivileged) swaps 600M whale->luna, then runs 20 cycles of whale->usd->luna->whale starting with 400M whale (plain Swap msgs, max_spread 50%). The first cycle alone returns 489,272,354 whale for 400,000,000. Attacker's summed balance rises by +795,859,338 units; pool reserve sum falls from 3,000,000,000 to 2,192,031,193 (reserves 783,398,966 / 412,564,877 / 996,067,350), i.e. LPs lose 807,968,807 (~27% of the pool; difference to attacker profit is protocol fee). Control: identical 2-asset StableSwap pool with the same imbalance + 20 whale->luna->whale round trips: first cycle returns 399,179,439 < 400M, attacker loses 58,519,147, pool sum grows to 2,051,627,030. Confirms the pairwise 2-reserve invariant (helpers.rs calculate_stableswap_d/y over [offer_pool, ask_pool] with n_coins=3) is path-inconsistent. No protocol code or mocks modified."
+}

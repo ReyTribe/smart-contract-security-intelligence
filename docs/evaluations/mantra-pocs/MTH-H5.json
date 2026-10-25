@@ -1,0 +1,7 @@
+{
+ "id": "MTH-H5",
+ "status": "confirmed",
+ "test": "contracts/farm-manager/tests/scsi_mth_h5.rs",
+ "command": "cargo test --offline -p farm-manager --test scsi_mth_h5 -- --nocapture",
+ "notes": "Default farm-manager suite (10% emergency penalty, max unlock 31_556_926s), one farm on the LP denom. Control: 1e20 LP position (100e18+100e18 CP deposit size) emergency-unlocks fine: 9e19 LP returned, 1e19 penalty split 5e18 fee collector / 5e18 farm owner. Victim: 1e21 LP position (1,000e18+1,000e18 18-decimal CP deposit, sqrt(x*y)=1e21) locked for 1 year: ManagePosition Withdraw{emergency_unlock:true} panics with 'Multiplication overflow' (cosmwasm-std 2.1.3 decimal.rs:180, from Decimal::from_ratio(lp_amount,1) at position/commands.rs:324) on every attempt: open position, after Close, and half a year later. Normal withdraw before expiry returns PositionNotExpired; victim LP balance unchanged. Only after the full 31_556_926s does a normal Withdraw return the 1e21 LP. In cw-multi-test the contract panic propagates as a Rust panic (caught with catch_unwind); on chain a Wasm panic aborts the tx, i.e. same revert. Limit is amount*1e18 > u128::MAX, i.e. positions above ~3.4e20 raw LP. LP minting size (1e21 for 1,000e18+1,000e18) is from the CP formula, not exercised in pool-manager here; farm-manager LP denom comes from the suite's pool-manager stub. No protocol code or mocks modified."
+}

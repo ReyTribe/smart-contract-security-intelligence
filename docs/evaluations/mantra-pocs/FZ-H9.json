@@ -1,0 +1,6 @@
+{
+  "id": "FZ-H9",
+  "status": "confirmed",
+  "test": "contracts/pool-manager/tests/scsi_fz_h9.rs::fz_h9_belief_price_overflow_and_dust_withdraw",
+  "notes": "Passes: cd .scsi-audit/workspace && cargo test -p pool-manager --test scsi_fz_h9 -- --nocapture"
+}
