@@ -423,6 +423,20 @@ function Review({ target, estimate, starting, onStart, onReset }: { target: Targ
               {target.notes.map((n, i) => <li key={i} className="break-words">{n}</li>)}
             </ul>
           )}
+          {target.build_ok === false && target.build_log && (
+            <details className="mt-3 text-xs">
+              <summary className="cursor-pointer text-muted hover:text-fg">Why the build failed</summary>
+              <ul className="mt-2 space-y-1.5">
+                {buildErrors(target.build_log).map((e, i) => (
+                  <li key={i} className="break-words font-mono text-[11px] leading-relaxed">
+                    <span className="text-critical">{e.message}</span>
+                    {e.where && <span className="block text-faint">{e.where}</span>}
+                  </li>
+                ))}
+              </ul>
+              <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded border border-line p-2 font-mono text-[11px] text-faint">{target.build_log}</pre>
+            </details>
+          )}
           {target.kind === "chain" && <p className="mt-2 text-xs text-faint">Funds at risk are priced from the contract&apos;s holdings when the audit starts.</p>}
         </Panel>
         <Panel title="Specialists">
@@ -478,4 +492,20 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
       {children}
     </div>
   );
+}
+
+
+/** Distinct compiler errors with their first location, most frequent first. */
+function buildErrors(log: string): { message: string; where: string | null }[] {
+  const lines = log.split("\n");
+  const seen = new Map<string, { message: string; where: string | null; count: number }>();
+  lines.forEach((line, i) => {
+    const message = line.trim();
+    if (!/^(Error|ParserError|TypeError|DeclarationError)\b/.test(message) && !/^Encountered invalid solc version/.test(message)) return;
+    const where = lines.slice(i + 1, i + 3).find((l) => l.trim().startsWith("-->"))?.trim().slice(4) ?? null;
+    const entry = seen.get(message);
+    if (entry) entry.count += 1;
+    else seen.set(message, { message, where, count: 1 });
+  });
+  return [...seen.values()].sort((a, b) => b.count - a.count).slice(0, 8);
 }

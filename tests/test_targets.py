@@ -137,3 +137,27 @@ def test_generic_prefixes_are_never_remapped(tmp_path):
     (tmp_path / "lib" / "x" / "lib" / "a").mkdir(parents=True)
     (tmp_path / "lib" / "x" / "lib" / "a" / "B.sol").write_text("")
     assert ingest.infer_remapping(tmp_path, "lib/a/B.sol") is None
+
+
+def test_zip_submodules_use_the_linked_repos_pins(tmp_path, monkeypatch):
+    import subprocess
+    root = tmp_path / "2025-10-proj-main"
+    root.mkdir()
+    (root / "README.md").write_text("Repo: [link](https://github.com/org/2025-10-proj) and https://github.com/other/lib\n")
+    calls = []
+
+    def fake_run(command, cwd=None, timeout=900):
+        calls.append(command)
+        out = ""
+        if command[:3] == ["git", "rev-list", "-1"]:
+            out = "dated\n"
+        elif command[:3] == ["git", "ls-tree", "-r"]:
+            out = "100644 blob aaa\tREADME.md\n160000 commit c0ffee\tlib/dep\n"
+        return subprocess.CompletedProcess(command, 0, out, "")
+
+    monkeypatch.setattr(ingest, "_run", fake_run)
+    url, pins = ingest.upstream_pins(root, root.name, "2025-10-09T00:00:00", tmp_path)
+    assert url == "https://github.com/org/2025-10-proj" and pins == {"lib/dep": "c0ffee"}
+    clone = next(c for c in calls if c[:2] == ["git", "clone"])
+    assert clone[clone.index("-b") + 1] == "main"
+    assert ["git", "ls-tree", "-r", "dated"] in calls

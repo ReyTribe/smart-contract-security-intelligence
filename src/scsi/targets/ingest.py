@@ -169,13 +169,15 @@ def move_checkout(repo: Path, ref: str = "") -> str:
 SUBMODULE_RE = re.compile(r'\[submodule "[^"]*"\]\s*path\s*=\s*(\S+)\s*url\s*=\s*(\S+)', re.MULTILINE)
 
 
-def repair_empty_submodules(repo: Path, before: str | None = None, failed: list[str] | None = None) -> list[str]:
+def repair_empty_submodules(repo: Path, before: str | None = None, failed: list[str] | None = None,
+                            pins: dict[str, str] | None = None) -> list[str]:
     """
     Submodules sometimes check out as a bare `.git` pointer with no files
     (seen in the Cap contest repo). Clone those directly from their URL.
     `before` (ISO date) is used when no commit is pinned: take the library as it
     was on that date rather than its current default branch. Paths that could
-    not be fetched (after one retry) are appended to `failed`.
+    not be fetched (after one retry) are appended to `failed`. `pins` maps a
+    submodule path to its commit when the repo itself has no git history (a zip).
     """
     gitmodules = repo / ".gitmodules"
     if not gitmodules.exists():
@@ -191,7 +193,7 @@ def repair_empty_submodules(repo: Path, before: str | None = None, failed: list[
         for _attempt in range(2):
             if folder.exists():
                 shutil.rmtree(folder)
-            if _clone_at_pinned_commit(repo, path, url, folder, before):
+            if _clone_at_pinned_commit(repo, path, url, folder, before, (pins or {}).get(path)):
                 repaired.append(path)
                 break
         else:
@@ -207,14 +209,15 @@ def _pinned_commit(repo: Path, path: str) -> str | None:
     return parts[2] if result.returncode == 0 and len(parts) >= 3 and parts[1] == "commit" else None
 
 
-def _clone_at_pinned_commit(repo: Path, path: str, url: str, folder: Path, before: str | None = None) -> bool:
+def _clone_at_pinned_commit(repo: Path, path: str, url: str, folder: Path, before: str | None = None,
+                            commit: str | None = None) -> bool:
     """
     Check the submodule out at exactly the recorded commit: the library's
     default branch can have moved or reorganised files since (Covenant's
     OpenZeppelin did). With no recorded commit, take the last commit before
     `before` if given, else the default branch.
     """
-    commit = _pinned_commit(repo, path)
+    commit = commit or _pinned_commit(repo, path)
     if commit is None and before:
         if _run(["git", "clone", "-q", "--filter=blob:none", "--", url, str(folder)], timeout=3600).returncode != 0:
             return False
@@ -231,6 +234,34 @@ def _clone_at_pinned_commit(repo: Path, path: str, url: str, folder: Path, befor
     if _run(["git", "clone", "-q", "--", url, str(folder)], timeout=3600).returncode != 0:
         return False
     return _run(["git", "checkout", "-q", commit], cwd=folder).returncode == 0
+
+
+def upstream_pins(root: Path, folder_name: str, before: str | None, workdir: Path) -> tuple[str, dict[str, str]] | None:
+    """
+    A GitHub "Download ZIP" has no submodule commits, but its folder is named
+    <repo>-<branch> and its README usually links the repo. Find that link, read
+    the repo's submodule commits as of the zip's date, and return (url, pins).
+    """
+    texts = [f.read_text(errors="replace") for f in [*root.glob("README*.md"), root / "package.json"] if f.is_file()]
+    links = re.findall(r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?=[/)\]\s\"'#?]|$)", "\n".join(texts))
+    for owner, name in dict.fromkeys(links):
+        if not (folder_name == name or folder_name.startswith(name + "-")):
+            continue
+        url, branch = f"https://github.com/{owner}/{name}", folder_name[len(name) + 1:] or None
+        clone = workdir / "upstream"
+        shutil.rmtree(clone, ignore_errors=True)
+        base = ["git", "clone", "-q", "--filter=blob:none", "--no-checkout"]
+        if not ((branch and _run([*base, "-b", branch, "--", url, str(clone)], timeout=600).returncode == 0)
+                or _run([*base, "--", url, str(clone)], timeout=600).returncode == 0):
+            continue
+        commit = (before and _run(["git", "rev-list", "-1", f"--before={before}", "HEAD"], cwd=clone).stdout.strip()) or "HEAD"
+        tree = _run(["git", "ls-tree", "-r", commit], cwd=clone).stdout
+        shutil.rmtree(clone, ignore_errors=True)
+        pins = {parts[3]: parts[2] for line in tree.splitlines()
+                if len(parts := line.split(None, 3)) == 4 and parts[1] == "commit"}
+        if pins:
+            return url, pins
+    return None
 
 
 # On-chain ---------------------------------------------------------------
@@ -318,10 +349,14 @@ def from_upload(zip_path: str | Path, name: str = "upload", target_id: str | Non
     # library is taken as it was on the zip's newest file date.
     before = "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}".format(*newest) if newest else None
     failed: list[str] = []
-    repaired = repair_empty_submodules(root, before, failed)
-    if repaired:
+    upstream = upstream_pins(root, root.name, before, base) if (root / ".gitmodules").exists() else None
+    repaired = repair_empty_submodules(root, before, failed, upstream[1] if upstream else None)
+    if repaired and upstream:
+        target.notes.append(f"fetched empty submodules at the commits {upstream[0]} pinned as of "
+                            f"{before or 'today'}: {', '.join(repaired)}")
+    elif repaired:
         target.notes.append(f"fetched empty submodules as of {before or 'their default branch'} "
-                            f"(a zip has no pinned commits): {', '.join(repaired)}")
+                            f"(a zip has no pinned commits and no linked repo was found): {', '.join(repaired)}")
     if failed:
         target.notes.append(f"could not fetch submodules (network or GitHub error): {', '.join(failed)}; "
                             "fetch again, or audit from the GitHub link, which pins exact library versions")
