@@ -57,6 +57,7 @@ function Workspace() {
 
   // Job selection: the one the user just started, else the target's active job, else its latest.
   const [startedJobId, setStartedJobId] = useState<string | null>(null);
+  const [showToolCalls, setShowToolCalls] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
 
@@ -300,8 +301,12 @@ function Workspace() {
                     <span className="font-mono">{job.data.id}</span>
                     <span>started {formatDateTime(job.data.created_at)}</span>
                     {job.data.error && <span className="text-critical">{job.data.error}</span>}
+                    <label className="ml-auto flex cursor-pointer items-center gap-1.5">
+                      <input type="checkbox" checked={showToolCalls} onChange={(e) => setShowToolCalls(e.target.checked)} />
+                      Tool calls
+                    </label>
                   </div>
-                  <LogBlock className="max-h-80 rounded-t-none">{job.data.log || "(no output yet)"}</LogBlock>
+                  <LogBlock className="max-h-80 rounded-t-none">{readableLog(job.data.log, showToolCalls) || "(no output yet)"}</LogBlock>
                 </div>
               )}
             </section>
@@ -484,4 +489,13 @@ function ReportTab({ runId, ready, version }: { runId: string; ready: boolean; v
       </div>
     </div>
   );
+}
+
+/** The job log interleaves the auditor's narrative with one line per tool call ("  -> Grep") and
+ * permission notices ("  !! ..."). Show the narrative unless tool calls are asked for, and shorten
+ * home-folder paths. */
+function readableLog(log: string | null | undefined, showToolCalls: boolean): string {
+  if (!log) return "";
+  const lines = log.split("\n").map((line) => line.replace(/\/Users\/[^/\s"]+/g, "~"));
+  return (showToolCalls ? lines : lines.filter((line) => !/^\s+(->|!!)/.test(line))).join("\n");
 }

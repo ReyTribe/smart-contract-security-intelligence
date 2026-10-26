@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // The route badge covered the sidebar's "Public site" link; build and runtime errors still show.
+  devIndicators: false,
   // Old routes from the first UI.
   async redirects() {
     return [

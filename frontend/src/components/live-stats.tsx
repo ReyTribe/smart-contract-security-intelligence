@@ -39,7 +39,7 @@ export function LiveStats() {
   return (
     <div>
       <StatGrid columns={4}>
-        <Stat label="Past audit findings" value={unique !== null ? compact(unique) : loading ? "…" : "~42k"} />
+        <Stat label="Past audit findings" value={unique !== null ? compact(unique) : loading ? "…" : "~49k"} />
         <Stat label="Real exploits" value={stats ? compact(stats.exploits) : loading ? "…" : "~900"} />
         <Stat
           label="Families with cards"

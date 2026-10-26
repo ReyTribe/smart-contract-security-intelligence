@@ -6,13 +6,16 @@ import { AppBody, AppHeader } from "@/components/app-page";
 import { SEVERITY_LABEL, SEVERITY_ORDER, TIER_LABEL, TIER_ORDER, VERIFICATION_STATE_LABEL, normalizeSeverity } from "@/components/badge";
 import { FindingsTable, sortFindings, type SortKey } from "@/components/findings-table";
 import { EmptyState, Loadable, SkeletonRows } from "@/components/states";
+import { TRIAGE_LABEL } from "@/components/triage-panel";
 import type { FindingRow } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 
 const FIELD =
   "h-8 min-w-0 rounded-md border border-line-strong bg-surface px-2 text-sm text-fg placeholder:text-faint focus-visible:border-accent";
 
-type FilterKey = "severity" | "tier" | "family" | "verification" | "run" | "poc";
+type FilterKey = "severity" | "tier" | "family" | "verification" | "run" | "poc" | "source" | "triage";
+const FILTER_KEYS: FilterKey[] = ["severity", "tier", "family", "verification", "run", "poc", "source", "triage"];
+const SOURCE_LABEL: Record<string, string> = { target: "Your audits", evaluation: "Evaluations" };
 
 function valueOf(f: FindingRow, key: FilterKey): string {
   switch (key) {
@@ -28,6 +31,10 @@ function valueOf(f: FindingRow, key: FilterKey): string {
       return f.run_id;
     case "poc":
       return f.poc_status;
+    case "source":
+      return f.run_kind;
+    case "triage":
+      return f.triage?.status ?? "open";
   }
 }
 
@@ -48,7 +55,7 @@ function FindingsExplorer() {
   const q = params.get("q") ?? "";
   const filters = useMemo(() => {
     const out: Partial<Record<FilterKey, string[]>> = {};
-    (["severity", "tier", "family", "verification", "run", "poc"] as FilterKey[]).forEach((k) => {
+    FILTER_KEYS.forEach((k) => {
       const v = params.get(k);
       if (v) out[k] = v.split(",");
     });
@@ -78,6 +85,8 @@ function FindingsExplorer() {
       verification: uniq("verification").map((v) => ({ value: v, label: VERIFICATION_STATE_LABEL[v] ?? v })),
       run: [...runs].map(([value, label]) => ({ value, label })),
       poc: uniq("poc").map((v) => ({ value: v, label: v === "not-attempted" ? "not attempted" : v })),
+      source: uniq("source").map((v) => ({ value: v, label: SOURCE_LABEL[v] ?? v })),
+      triage: (Object.keys(TRIAGE_LABEL) as (keyof typeof TRIAGE_LABEL)[]).map((v) => ({ value: v, label: TRIAGE_LABEL[v] })),
     };
   }, [all]);
 
@@ -125,7 +134,7 @@ function FindingsExplorer() {
         <Loadable state={findings} skeleton={<SkeletonRows rows={10} />} errorTitle="Could not load findings">
           {() => (
             <>
-              <div className="grid grid-cols-2 gap-3 rounded-lg border border-line bg-surface p-3 sm:grid-cols-4 xl:grid-cols-[minmax(14rem,2fr)_repeat(6,minmax(0,1fr))_auto]">
+              <div className="grid grid-cols-2 gap-3 rounded-lg border border-line bg-surface p-3 sm:grid-cols-4 xl:grid-cols-[minmax(14rem,2fr)_repeat(8,minmax(0,1fr))_auto]">
                 <label className="col-span-2 flex min-w-0 flex-col gap-1 text-xs text-faint sm:col-span-4 xl:col-span-1">
                   Search
                   <input
@@ -136,12 +145,14 @@ function FindingsExplorer() {
                     onChange={(e) => update({ q: e.target.value || null })}
                   />
                 </label>
+                {select("source", "Source")}
                 {select("severity", "Final severity")}
                 {select("tier", "Tier")}
                 {select("verification", "Verification")}
                 {select("poc", "PoC status")}
                 {select("family", "Family")}
                 {select("run", "Run")}
+                {select("triage", "Your triage")}
                 <div className="flex items-end">
                   <button
                     type="button"
