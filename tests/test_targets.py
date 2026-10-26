@@ -120,6 +120,19 @@ def test_repair_without_recorded_commit_clones_default_branch(tmp_path, monkeypa
     assert calls[-1][:4] == ["git", "clone", "--depth", "1"]
 
 
+def test_repair_retries_once_then_reports_failure(tmp_path, monkeypatch):
+    import subprocess
+    repo = tmp_path / "repo"
+    repo.mkdir()  # a zip may drop empty folders: lib/dep does not exist at all
+    (repo / ".gitmodules").write_text('[submodule "lib/dep"]\n\tpath = lib/dep\n\turl = https://github.com/a/dep\n')
+    clones = []
+    monkeypatch.setattr(ingest, "_run", lambda c, cwd=None, timeout=900: (c[:2] == ["git", "clone"] and clones.append(c))
+                        or subprocess.CompletedProcess(c, 128 if c[:2] == ["git", "clone"] else 0, "", "network"))
+    failed = []
+    assert ingest.repair_empty_submodules(repo, failed=failed) == []
+    assert failed == ["lib/dep"] and len(clones) == 2
+
+
 def test_generic_prefixes_are_never_remapped(tmp_path):
     (tmp_path / "lib" / "x" / "lib" / "a").mkdir(parents=True)
     (tmp_path / "lib" / "x" / "lib" / "a" / "B.sol").write_text("")

@@ -130,13 +130,16 @@ def from_github(url: str, ref: str | None = None, target_id: str | None = None) 
             raise TargetError(f"git checkout {ref} failed: {checkout.stderr[-500:]}")
         _run(["git", "submodule", "update", "--init", "--recursive"], cwd=src, timeout=1800)
     commit = _run(["git", "rev-parse", "HEAD"], cwd=src).stdout.strip() or None
-    repaired = repair_empty_submodules(src)
+    failed: list[str] = []
+    repaired = repair_empty_submodules(src, failed=failed)
 
     root = find_project_root(src)
     target = Target(id=base.name, kind="github", origin=url, root=str(root), created_at=_now(),
                     ref=ref, commit=commit)
     if repaired:
         target.notes.append(f"re-cloned empty submodules: {', '.join(repaired)}")
+    if failed:
+        target.notes.append(f"could not fetch submodules (network or GitHub error): {', '.join(failed)}")
     prepare(target)
     return target
 
@@ -166,12 +169,13 @@ def move_checkout(repo: Path, ref: str = "") -> str:
 SUBMODULE_RE = re.compile(r'\[submodule "[^"]*"\]\s*path\s*=\s*(\S+)\s*url\s*=\s*(\S+)', re.MULTILINE)
 
 
-def repair_empty_submodules(repo: Path, before: str | None = None) -> list[str]:
+def repair_empty_submodules(repo: Path, before: str | None = None, failed: list[str] | None = None) -> list[str]:
     """
     Submodules sometimes check out as a bare `.git` pointer with no files
     (seen in the Cap contest repo). Clone those directly from their URL.
     `before` (ISO date) is used when no commit is pinned: take the library as it
-    was on that date rather than its current default branch.
+    was on that date rather than its current default branch. Paths that could
+    not be fetched (after one retry) are appended to `failed`.
     """
     gitmodules = repo / ".gitmodules"
     if not gitmodules.exists():
@@ -184,10 +188,15 @@ def repair_empty_submodules(repo: Path, before: str | None = None) -> list[str]:
         contents = [p.name for p in folder.iterdir()] if folder.exists() else []
         if contents and contents != [".git"]:
             continue
-        if folder.exists():
-            shutil.rmtree(folder)
-        if _clone_at_pinned_commit(repo, path, url, folder, before):
-            repaired.append(path)
+        for _attempt in range(2):
+            if folder.exists():
+                shutil.rmtree(folder)
+            if _clone_at_pinned_commit(repo, path, url, folder, before):
+                repaired.append(path)
+                break
+        else:
+            if failed is not None:
+                failed.append(path)
     return repaired
 
 
@@ -308,10 +317,14 @@ def from_upload(zip_path: str | Path, name: str = "upload", target_id: str | Non
     # folders. With no git history the pinned commits are unknown, so each
     # library is taken as it was on the zip's newest file date.
     before = "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}".format(*newest) if newest else None
-    repaired = repair_empty_submodules(root, before)
+    failed: list[str] = []
+    repaired = repair_empty_submodules(root, before, failed)
     if repaired:
         target.notes.append(f"fetched empty submodules as of {before or 'their default branch'} "
                             f"(a zip has no pinned commits): {', '.join(repaired)}")
+    if failed:
+        target.notes.append(f"could not fetch submodules (network or GitHub error): {', '.join(failed)}; "
+                            "fetch again, or audit from the GitHub link, which pins exact library versions")
     prepare(target)
     return target
 
