@@ -131,6 +131,9 @@ authorisation is High. A deviation with no consumer that observes it is Low.
 
 ## Reference implementations: compare line by line
 
+The detailed walk-through of each reference (formulas, rounding direction, where forks go
+wrong) is in `defi-reference.md`; the lists below are the short version.
+
 ### Curve StableSwap
 - Balances are normalised to a common precision (rate multipliers per coin)
   before every invariant computation; decimals come from the token, not from a

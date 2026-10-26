@@ -92,7 +92,7 @@ Agents reason about code, and two stages execute it:
 `scsi kb` maintains a SQLite knowledge bank of ~42k unique audit findings
 (Code4rena, Sherlock, Pashov, Shieldify, ...), ~900 real exploits with their
 Foundry PoCs (DeFiHackLabs) and audit checklists. Findings are embedded and
-clustered into ~500 issue types mapped to 31 families; per-family dossiers
+clustered into ~500 issue types mapped to 31 families (plus Solana, Cairo/Starknet and ZK circuit families written from audit findings and tutorials); per-family dossiers
 are distilled by agents into heuristic cards (`knowledge/heuristics/*.yaml`,
 569 variants), and real exploits sharpen the cards with the code shapes that
 were actually exploited. Contests used for evaluation are held out of all of
@@ -117,7 +117,7 @@ kept separate) maps onto SCSI like this:
 | Recon engine, system map | `scsi audit recon` (forge AST: contracts, entry points, modifiers, structural signals) + mapper agents (`map/*.json` -> `system-map.md`, every entry point explained) |
 | Deterministic static analysis | `scsi audit analyze`: Aderyn and Slither on the workspace copy -> `static-signals.md`, routed per family as evidence (never reported directly) |
 | Skill router | recon's specialist plan (card triggers + structural signals + protocol category) adjusted by the orchestrator from context |
-| Skills (how to investigate) | `knowledge/heuristics/<family>.yaml`: specialist brief, variants with code signals, questions, false-positive guards, PoC recipe (31 families, 572 variants); orchestration in `.claude/skills/scsi-audit/SKILL.md` |
+| Skills (how to investigate) | `knowledge/heuristics/<family>.yaml`: specialist brief, variants with code signals, questions, false-positive guards, PoC recipe (34 families, 617 variants); orchestration in `.claude/skills/scsi-audit/SKILL.md` |
 | Knowledge (what is known) | `scsi kb`: SQLite bank of ~42k audit findings, ~900 exploits with PoC code, checklists; cards cite it by uid |
 | Tools (what can be measured) | forge (build, AST, invariant fuzzing, PoCs), Aderyn, Slither, Halmos, Echidna (`scsi audit verify`) |
 | Specialist agents | one hunter per family + gap hunters (business logic, economic, consistency, lifecycle, spec conformance, coverage) |

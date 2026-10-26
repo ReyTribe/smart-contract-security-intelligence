@@ -20,6 +20,9 @@ BRANCH = "main"
 ENTRY_RE = re.compile(r"^###\s+(20\d{6})\s+(.+?)\s*$", re.MULTILINE)
 LOST_RE = re.compile(r"^#{3,4}\s+Lost:\s*(.+?)\s*$", re.MULTILINE)
 POC_RE = re.compile(r"--contracts\s+\.?/?(\S+?\.sol)")
+# Older entries (the past/<year> pages) give `--match-contract X` plus a relative link:
+# [X_exp.sol](../../src/test/2024-10/X_exp.sol)
+POC_LINK_RE = re.compile(r"\]\((?:\.{0,2}/)*(src/test/\S+?\.sol)\)")
 LINK_RE = re.compile(r"https?://\S+")
 
 
@@ -54,7 +57,7 @@ class DeFiHackLabsSource:
             date, heading = match.groups()
             name, _, root_cause = heading.partition(" - ")
             lost = LOST_RE.search(block)
-            poc = POC_RE.search(block)
+            poc = POC_RE.search(block) or POC_LINK_RE.search(block)
             poc_path = poc.group(1) if poc else None
 
             exploits.append({

@@ -95,6 +95,15 @@ families:
   node-client-offchain:
     name: "Blockchain clients, provers and off-chain components"
     scope: "Consensus and validator rules, state roots and proofs, precompiles (KZG), decoding panics, sequencer/backend services, key management, web/app security."
+  solana-programs:
+    name: "Solana programs (native and Anchor)"
+    scope: "Account ownership/signer/writable checks, PDA seeds and bumps, account type confusion and discriminators, CPI privilege and program-id checks, close/revival, rent, remaining_accounts, init_if_needed, sysvar and instruction introspection, Token-2022 extensions."
+  cairo-starknet:
+    name: "Cairo and Starknet contracts"
+    scope: "felt252 arithmetic and casting, storage address collisions, components and embedded ABIs, library_call/class-hash upgrades, account abstraction and __validate__, signature verification, L1<->L2 messaging, native multicall, caller checks (get_caller_address of 0)."
+  zk-circuits:
+    name: "Zero-knowledge circuits and verifiers"
+    scope: "Under-constrained signals (<-- vs <==), missing range and alias checks, unconstrained public inputs, nullifier and commitment design, Fiat-Shamir transcript gaps, field overflow, verifier contracts (Groth16/PLONK) and trusted setup handling."
   hygiene:
     name: "Code quality (no cards)"
     scope: "Pragmas, naming, events, unused code, docs, gas micro-optimizations, generic input-validation reminders."

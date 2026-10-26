@@ -1,5 +1,864 @@
 {
- "updated_at": "2026-10-20T23:20:56+00:00",
- "pending": 0,
- "exploits": []
+ "updated_at": "2026-10-26T13:53:47+00:00",
+ "pending": 143,
+ "exploits": [
+  {
+   "uid": "defihacklabs:20260222:LAXO Token",
+   "date": "2026-02-22",
+   "name": "LAXO Token",
+   "loss": "~137,000 US$"
+  },
+  {
+   "uid": "defihacklabs:20250811:WXC",
+   "date": "2025-08-11",
+   "name": "WXC",
+   "loss": "37.5 WBNB"
+  },
+  {
+   "uid": "defihacklabs:20241011:P719Token",
+   "date": "2024-10-11",
+   "name": "P719Token",
+   "loss": null
+  },
+  {
+   "uid": "defihacklabs:20241006:SASHAToken",
+   "date": "2024-10-06",
+   "name": "SASHAToken",
+   "loss": null
+  },
+  {
+   "uid": "defihacklabs:20241005:AIZPTToken",
+   "date": "2024-10-05",
+   "name": "AIZPTToken",
+   "loss": null
+  },
+  {
+   "uid": "defihacklabs:20241002:LavaLending",
+   "date": "2024-10-02",
+   "name": "LavaLending",
+   "loss": "1 USDC, 125795.6 cUSDC, 0,0067 WBTC, 2.25 WETH (~$130K USD)"
+  },
+  {
+   "uid": "defihacklabs:20240926:Bedrock_DeFi",
+   "date": "2024-09-26",
+   "name": "Bedrock_DeFi",
+   "loss": "27.83925883 BTC (~$1.7M USD)"
+  },
+  {
+   "uid": "defihacklabs:20240926:OnyxDAO",
+   "date": "2024-09-26",
+   "name": "OnyxDAO",
+   "loss": "4.1M VUSD, 7.35M XCN, 5K DAI, 0.23 WBTC, 50K USDT (>$3.8M USD)"
+  },
+  {
+   "uid": "defihacklabs:20240923:Bankroll_Network",
+   "date": "2024-09-23",
+   "name": "Bankroll_Network",
+   "loss": "~404 WBNB (~234.8K USD)"
+  },
+  {
+   "uid": "defihacklabs:20240913:OTSeaStaking",
+   "date": "2024-09-13",
+   "name": "OTSeaStaking",
+   "loss": "26k"
+  },
+  {
+   "uid": "defihacklabs:20240910:Caterpillar_Coin_CUT",
+   "date": "2024-09-10",
+   "name": "Caterpillar_Coin_CUT",
+   "loss": "~1.4M USD"
+  },
+  {
+   "uid": "defihacklabs:20240903:Penpiexyz_io",
+   "date": "2024-09-03",
+   "name": "Penpiexyz_io",
+   "loss": "11,113.6 ETH (~$27,348,259 USD)"
+  },
+  {
+   "uid": "defihacklabs:20240828:AAVE",
+   "date": "2024-08-28",
+   "name": "AAVE",
+   "loss": "52000"
+  },
+  {
+   "uid": "defihacklabs:20240816:OMPx Contract",
+   "date": "2024-08-16",
+   "name": "OMPx Contract",
+   "loss": "4.37 ETH (~11527 USD)"
+  },
+  {
+   "uid": "defihacklabs:20240816:Zenterest",
+   "date": "2024-08-16",
+   "name": "Zenterest",
+   "loss": "~21000 USD"
+  },
+  {
+   "uid": "defihacklabs:20240814:YodlRouter",
+   "date": "2024-08-14",
+   "name": "YodlRouter",
+   "loss": "~5k"
+  },
+  {
+   "uid": "defihacklabs:20240813:VOW",
+   "date": "2024-08-13",
+   "name": "VOW",
+   "loss": "~ 1M USD"
+  },
+  {
+   "uid": "defihacklabs:20240812:iVest",
+   "date": "2024-08-12",
+   "name": "iVest",
+   "loss": "~338 WBNB"
+  },
+  {
+   "uid": "defihacklabs:20240806:Novax",
+   "date": "2024-08-06",
+   "name": "Novax",
+   "loss": "~25K USD"
+  },
+  {
+   "uid": "defihacklabs:20240801:Convergence",
+   "date": "2024-08-01",
+   "name": "Convergence",
+   "loss": "~200K USD"
+  },
+  {
+   "uid": "defihacklabs:20240724:Spectra_finance",
+   "date": "2024-07-24",
+   "name": "Spectra_finance",
+   "loss": "~73K USD"
+  },
+  {
+   "uid": "defihacklabs:20240723:MEVbot_0xdd7c",
+   "date": "2024-07-23",
+   "name": "MEVbot_0xdd7c",
+   "loss": "~18k USD"
+  },
+  {
+   "uid": "defihacklabs:20240716:Lifiprotocol",
+   "date": "2024-07-16",
+   "name": "Lifiprotocol",
+   "loss": "~10M USD"
+  },
+  {
+   "uid": "defihacklabs:20240714:Minterest",
+   "date": "2024-07-14",
+   "name": "Minterest",
+   "loss": "~427 ETH"
+  },
+  {
+   "uid": "defihacklabs:20240712:DoughFina",
+   "date": "2024-07-12",
+   "name": "DoughFina",
+   "loss": "~1.8M USD"
+  },
+  {
+   "uid": "defihacklabs:20240711:GAX",
+   "date": "2024-07-11",
+   "name": "GAX",
+   "loss": "~50K $BUSD"
+  },
+  {
+   "uid": "defihacklabs:20240711:SBT",
+   "date": "2024-07-11",
+   "name": "SBT",
+   "loss": "~56K USD"
+  },
+  {
+   "uid": "defihacklabs:20240708:LW",
+   "date": "2024-07-08",
+   "name": "LW",
+   "loss": "~7K USD"
+  },
+  {
+   "uid": "defihacklabs:20240705:DeFiPlaza",
+   "date": "2024-07-05",
+   "name": "DeFiPlaza",
+   "loss": "~200K USD"
+  },
+  {
+   "uid": "defihacklabs:20240703:UnverifiedContr_0x452E25",
+   "date": "2024-07-03",
+   "name": "UnverifiedContr_0x452E25",
+   "loss": "27 ETH"
+  },
+  {
+   "uid": "defihacklabs:20240702:MRP",
+   "date": "2024-07-02",
+   "name": "MRP",
+   "loss": "17 BNB"
+  },
+  {
+   "uid": "defihacklabs:20240628:Will",
+   "date": "2024-06-28",
+   "name": "Will",
+   "loss": "$52K"
+  },
+  {
+   "uid": "defihacklabs:20240627:APEMAGA",
+   "date": "2024-06-27",
+   "name": "APEMAGA",
+   "loss": "~9 ETH"
+  },
+  {
+   "uid": "defihacklabs:20240618:INcufi",
+   "date": "2024-06-18",
+   "name": "INcufi",
+   "loss": "~59K USD"
+  },
+  {
+   "uid": "defihacklabs:20240617:Dyson_money",
+   "date": "2024-06-17",
+   "name": "Dyson_money",
+   "loss": "52 BNB"
+  },
+  {
+   "uid": "defihacklabs:20240616:Crb2",
+   "date": "2024-06-16",
+   "name": "Crb2",
+   "loss": "~15K"
+  },
+  {
+   "uid": "defihacklabs:20240616:WIFCOIN_ETH",
+   "date": "2024-06-16",
+   "name": "WIFCOIN_ETH",
+   "loss": "~3.4 ETH (WIF token)"
+  },
+  {
+   "uid": "defihacklabs:20240611:JokInTheBox",
+   "date": "2024-06-11",
+   "name": "JokInTheBox",
+   "loss": "~9.2 ETH"
+  },
+  {
+   "uid": "defihacklabs:20240610:Bazaar",
+   "date": "2024-06-10",
+   "name": "Bazaar",
+   "loss": "1.4M"
+  },
+  {
+   "uid": "defihacklabs:20240608:YYStoken",
+   "date": "2024-06-08",
+   "name": "YYStoken",
+   "loss": "$28K"
+  },
+  {
+   "uid": "defihacklabs:20240606:MineSTM",
+   "date": "2024-06-06",
+   "name": "MineSTM",
+   "loss": "$13.8K"
+  },
+  {
+   "uid": "defihacklabs:20240606:SteamSwap",
+   "date": "2024-06-06",
+   "name": "SteamSwap",
+   "loss": "~$91k"
+  },
+  {
+   "uid": "defihacklabs:20240604:NCD",
+   "date": "2024-06-04",
+   "name": "NCD",
+   "loss": "$6.4K"
+  },
+  {
+   "uid": "defihacklabs:20240601:VeloCore",
+   "date": "2024-06-01",
+   "name": "VeloCore",
+   "loss": "$6.88M"
+  },
+  {
+   "uid": "defihacklabs:20240531:Liquiditytokens",
+   "date": "2024-05-31",
+   "name": "Liquiditytokens",
+   "loss": "~200K USD"
+  },
+  {
+   "uid": "defihacklabs:20240531:MixedSwapRouter",
+   "date": "2024-05-31",
+   "name": "MixedSwapRouter",
+   "loss": ">10700USD(WINR token)"
+  },
+  {
+   "uid": "defihacklabs:20240529:MetaDragon",
+   "date": "2024-05-29",
+   "name": "MetaDragon",
+   "loss": "~ $180k"
+  },
+  {
+   "uid": "defihacklabs:20240529:SCROLL",
+   "date": "2024-05-29",
+   "name": "SCROLL",
+   "loss": "76 ETH"
+  },
+  {
+   "uid": "defihacklabs:20240528:EXcommunity",
+   "date": "2024-05-28",
+   "name": "EXcommunity",
+   "loss": "33BNB"
+  },
+  {
+   "uid": "defihacklabs:20240528:Tradeonorion",
+   "date": "2024-05-28",
+   "name": "Tradeonorion",
+   "loss": "~645K"
+  },
+  {
+   "uid": "defihacklabs:20240527:RedKeysCoin",
+   "date": "2024-05-27",
+   "name": "RedKeysCoin",
+   "loss": "$12K"
+  },
+  {
+   "uid": "defihacklabs:20240526:NORMIE",
+   "date": "2024-05-26",
+   "name": "NORMIE",
+   "loss": "$490K"
+  },
+  {
+   "uid": "defihacklabs:20240522:Burner",
+   "date": "2024-05-22",
+   "name": "Burner",
+   "loss": "1.7 eth"
+  },
+  {
+   "uid": "defihacklabs:20240516:TCH",
+   "date": "2024-05-16",
+   "name": "TCH",
+   "loss": "$18K"
+  },
+  {
+   "uid": "defihacklabs:20240514:PredyFinance",
+   "date": "2024-05-14",
+   "name": "PredyFinance",
+   "loss": "$464K"
+  },
+  {
+   "uid": "defihacklabs:20240514:Sonne Finance",
+   "date": "2024-05-14",
+   "name": "Sonne Finance",
+   "loss": "$20M"
+  },
+  {
+   "uid": "defihacklabs:20240512:TGC",
+   "date": "2024-05-12",
+   "name": "TGC",
+   "loss": "$32K"
+  },
+  {
+   "uid": "defihacklabs:20240510:GFOX",
+   "date": "2024-05-10",
+   "name": "GFOX",
+   "loss": "330K USD"
+  },
+  {
+   "uid": "defihacklabs:20240510:TSURU",
+   "date": "2024-05-10",
+   "name": "TSURU",
+   "loss": "140K"
+  },
+  {
+   "uid": "defihacklabs:20240508:GPU",
+   "date": "2024-05-08",
+   "name": "GPU",
+   "loss": "~32K USD"
+  },
+  {
+   "uid": "defihacklabs:20240507:SATURN",
+   "date": "2024-05-07",
+   "name": "SATURN",
+   "loss": "~15 BNB"
+  },
+  {
+   "uid": "defihacklabs:20240506:OSN",
+   "date": "2024-05-06",
+   "name": "OSN",
+   "loss": "~109K USD"
+  },
+  {
+   "uid": "defihacklabs:20240430:PikeFinance",
+   "date": "2024-04-30",
+   "name": "PikeFinance",
+   "loss": "1.4M"
+  },
+  {
+   "uid": "defihacklabs:20240430:Yield",
+   "date": "2024-04-30",
+   "name": "Yield",
+   "loss": "181K"
+  },
+  {
+   "uid": "defihacklabs:20240427:BNBX",
+   "date": "2024-04-27",
+   "name": "BNBX",
+   "loss": "~75 $BNB"
+  },
+  {
+   "uid": "defihacklabs:20240425:NGFS",
+   "date": "2024-04-25",
+   "name": "NGFS",
+   "loss": "~190K"
+  },
+  {
+   "uid": "defihacklabs:20240424:XBridge",
+   "date": "2024-04-24",
+   "name": "XBridge",
+   "loss": ">200k USD(plus a lot of STC, SRLTY, Mazi tokens)"
+  },
+  {
+   "uid": "defihacklabs:20240424:YIEDL",
+   "date": "2024-04-24",
+   "name": "YIEDL",
+   "loss": "150k USD"
+  },
+  {
+   "uid": "defihacklabs:20240422:Z123",
+   "date": "2024-04-22",
+   "name": "Z123",
+   "loss": "136k USD"
+  },
+  {
+   "uid": "defihacklabs:20240420:Rico",
+   "date": "2024-04-20",
+   "name": "Rico",
+   "loss": "36K"
+  },
+  {
+   "uid": "defihacklabs:20240419:HedgeyFinance",
+   "date": "2024-04-19",
+   "name": "HedgeyFinance",
+   "loss": "48M USD"
+  },
+  {
+   "uid": "defihacklabs:20240417:UnverifiedContr_0x00C409",
+   "date": "2024-04-17",
+   "name": "UnverifiedContr_0x00C409",
+   "loss": "~ 18 eth"
+  },
+  {
+   "uid": "defihacklabs:20240416:MARS",
+   "date": "2024-04-16",
+   "name": "MARS",
+   "loss": ">100K"
+  },
+  {
+   "uid": "defihacklabs:20240416:SATX",
+   "date": "2024-04-16",
+   "name": "SATX",
+   "loss": "~ 50 BNB"
+  },
+  {
+   "uid": "defihacklabs:20240415:ChaingeFinance",
+   "date": "2024-04-15",
+   "name": "ChaingeFinance",
+   "loss": "~560K"
+  },
+  {
+   "uid": "defihacklabs:20240415:GFA",
+   "date": "2024-04-15",
+   "name": "GFA",
+   "loss": "~14K USD"
+  },
+  {
+   "uid": "defihacklabs:20240414:Hackathon",
+   "date": "2024-04-14",
+   "name": "Hackathon",
+   "loss": "~20K"
+  },
+  {
+   "uid": "defihacklabs:20240412:FIL314",
+   "date": "2024-04-12",
+   "name": "FIL314",
+   "loss": "~14 BNB"
+  },
+  {
+   "uid": "defihacklabs:20240412:GROKD",
+   "date": "2024-04-12",
+   "name": "GROKD",
+   "loss": "$~150 BNB"
+  },
+  {
+   "uid": "defihacklabs:20240412:SumerMoney",
+   "date": "2024-04-12",
+   "name": "SumerMoney",
+   "loss": "350K"
+  },
+  {
+   "uid": "defihacklabs:20240410:BigBangSwap",
+   "date": "2024-04-10",
+   "name": "BigBangSwap",
+   "loss": "$~5K $BUSD"
+  },
+  {
+   "uid": "defihacklabs:20240409:UPS",
+   "date": "2024-04-09",
+   "name": "UPS",
+   "loss": "$~28K USD"
+  },
+  {
+   "uid": "defihacklabs:20240408:SQUID",
+   "date": "2024-04-08",
+   "name": "SQUID",
+   "loss": "$~87K USD"
+  },
+  {
+   "uid": "defihacklabs:20240404:wsm",
+   "date": "2024-04-04",
+   "name": "wsm",
+   "loss": "$~18K USD"
+  },
+  {
+   "uid": "defihacklabs:20240402:HoppyFrogERC",
+   "date": "2024-04-02",
+   "name": "HoppyFrogERC",
+   "loss": "~0.3 ETH"
+  },
+  {
+   "uid": "defihacklabs:20240401:ATM",
+   "date": "2024-04-01",
+   "name": "ATM",
+   "loss": "$~182K USD"
+  },
+  {
+   "uid": "defihacklabs:20240401:OpenLeverage",
+   "date": "2024-04-01",
+   "name": "OpenLeverage",
+   "loss": "~234K"
+  },
+  {
+   "uid": "defihacklabs:20240329:ETHFIN",
+   "date": "2024-03-29",
+   "name": "ETHFIN",
+   "loss": "~$1.24K (2.13 BNB)"
+  },
+  {
+   "uid": "defihacklabs:20240329:PrismaFi",
+   "date": "2024-03-29",
+   "name": "PrismaFi",
+   "loss": "$~11M"
+  },
+  {
+   "uid": "defihacklabs:20240328:LavaLending",
+   "date": "2024-03-28",
+   "name": "LavaLending",
+   "loss": "~340K"
+  },
+  {
+   "uid": "defihacklabs:20240325:ZongZi",
+   "date": "2024-03-25",
+   "name": "ZongZi",
+   "loss": "~223K"
+  },
+  {
+   "uid": "defihacklabs:20240324:ARK",
+   "date": "2024-03-24",
+   "name": "ARK",
+   "loss": "~348BNB"
+  },
+  {
+   "uid": "defihacklabs:20240323:CGT",
+   "date": "2024-03-23",
+   "name": "CGT",
+   "loss": "996B (CGT token)"
+  },
+  {
+   "uid": "defihacklabs:20240321:SSS",
+   "date": "2024-03-21",
+   "name": "SSS",
+   "loss": "4.8M"
+  },
+  {
+   "uid": "defihacklabs:20240320:Paraswap",
+   "date": "2024-03-20",
+   "name": "Paraswap",
+   "loss": "~24K"
+  },
+  {
+   "uid": "defihacklabs:20240314:MO",
+   "date": "2024-03-14",
+   "name": "MO",
+   "loss": "~413k USDT"
+  },
+  {
+   "uid": "defihacklabs:20240313:IT",
+   "date": "2024-03-13",
+   "name": "IT",
+   "loss": "~13k USDT"
+  },
+  {
+   "uid": "defihacklabs:20240312:BBT",
+   "date": "2024-03-12",
+   "name": "BBT",
+   "loss": "~5.06 ETH"
+  },
+  {
+   "uid": "defihacklabs:20240311:Binemon",
+   "date": "2024-03-11",
+   "name": "Binemon",
+   "loss": "~0.2 BNB"
+  },
+  {
+   "uid": "defihacklabs:20240309:Juice",
+   "date": "2024-03-09",
+   "name": "Juice",
+   "loss": "~54 ETH"
+  },
+  {
+   "uid": "defihacklabs:20240309:UnizenIO",
+   "date": "2024-03-09",
+   "name": "UnizenIO",
+   "loss": "~2M"
+  },
+  {
+   "uid": "defihacklabs:20240307:GHT",
+   "date": "2024-03-07",
+   "name": "GHT",
+   "loss": "~57K"
+  },
+  {
+   "uid": "defihacklabs:20240306:ALP",
+   "date": "2024-03-06",
+   "name": "ALP",
+   "loss": "~10K"
+  },
+  {
+   "uid": "defihacklabs:20240306:TGBS",
+   "date": "2024-03-06",
+   "name": "TGBS",
+   "loss": "~150K"
+  },
+  {
+   "uid": "defihacklabs:20240305:Woofi",
+   "date": "2024-03-05",
+   "name": "Woofi",
+   "loss": "~8M"
+  },
+  {
+   "uid": "defihacklabs:20240228:SMOOFSStaking",
+   "date": "2024-02-28",
+   "name": "SMOOFSStaking",
+   "loss": "Unclear"
+  },
+  {
+   "uid": "defihacklabs:20240228:Seneca",
+   "date": "2024-02-28",
+   "name": "Seneca",
+   "loss": "~6M"
+  },
+  {
+   "uid": "defihacklabs:20240223:BlueberryProtocol",
+   "date": "2024-02-23",
+   "name": "BlueberryProtocol",
+   "loss": "~1,400,000 USD"
+  },
+  {
+   "uid": "defihacklabs:20240223:CompoundUni",
+   "date": "2024-02-23",
+   "name": "CompoundUni",
+   "loss": "~439,537 USD"
+  },
+  {
+   "uid": "defihacklabs:20240223:Zoomer",
+   "date": "2024-02-23",
+   "name": "Zoomer",
+   "loss": "~14 ETH"
+  },
+  {
+   "uid": "defihacklabs:20240222:SwarmMarkets",
+   "date": "2024-02-22",
+   "name": "SwarmMarkets",
+   "loss": "~7k $DAI"
+  },
+  {
+   "uid": "defihacklabs:20240221:DeezNutz 404",
+   "date": "2024-02-21",
+   "name": "DeezNutz 404",
+   "loss": "~170k"
+  },
+  {
+   "uid": "defihacklabs:20240221:GAIN",
+   "date": "2024-02-21",
+   "name": "GAIN",
+   "loss": "~6.4 ETH"
+  },
+  {
+   "uid": "defihacklabs:20240220:EGGX",
+   "date": "2024-02-20",
+   "name": "EGGX",
+   "loss": "~2 ETH"
+  },
+  {
+   "uid": "defihacklabs:20240219:RuggedArt",
+   "date": "2024-02-19",
+   "name": "RuggedArt",
+   "loss": "~10k"
+  },
+  {
+   "uid": "defihacklabs:20240216:ParticleTrade",
+   "date": "2024-02-16",
+   "name": "ParticleTrade",
+   "loss": "~50k"
+  },
+  {
+   "uid": "defihacklabs:20240215:Babyloogn",
+   "date": "2024-02-15",
+   "name": "Babyloogn",
+   "loss": "~2 $BNB"
+  },
+  {
+   "uid": "defihacklabs:20240215:DualPools",
+   "date": "2024-02-15",
+   "name": "DualPools",
+   "loss": "~42k"
+  },
+  {
+   "uid": "defihacklabs:20240215:Miner",
+   "date": "2024-02-15",
+   "name": "Miner",
+   "loss": "~150k"
+  },
+  {
+   "uid": "defihacklabs:20240213:MINER",
+   "date": "2024-02-13",
+   "name": "MINER",
+   "loss": "~3.5 WBNB"
+  },
+  {
+   "uid": "defihacklabs:20240211:Game",
+   "date": "2024-02-11",
+   "name": "Game",
+   "loss": "~20 ETH"
+  },
+  {
+   "uid": "defihacklabs:20240210:FILX DN404",
+   "date": "2024-02-10",
+   "name": "FILX DN404",
+   "loss": "200K"
+  },
+  {
+   "uid": "defihacklabs:20240208:Pandora",
+   "date": "2024-02-08",
+   "name": "Pandora",
+   "loss": "~17K USD"
+  },
+  {
+   "uid": "defihacklabs:20240205:BurnsDefi",
+   "date": "2024-02-05",
+   "name": "BurnsDefi",
+   "loss": "~67K"
+  },
+  {
+   "uid": "defihacklabs:20240202:ADC",
+   "date": "2024-02-02",
+   "name": "ADC",
+   "loss": "~20 eth"
+  },
+  {
+   "uid": "defihacklabs:20240201:AffineDeFi",
+   "date": "2024-02-01",
+   "name": "AffineDeFi",
+   "loss": "~88K"
+  },
+  {
+   "uid": "defihacklabs:20240130:MIMSpell",
+   "date": "2024-01-30",
+   "name": "MIMSpell",
+   "loss": "~6,5M"
+  },
+  {
+   "uid": "defihacklabs:20240130:XSIJ",
+   "date": "2024-01-30",
+   "name": "XSIJ",
+   "loss": "~51K USD"
+  },
+  {
+   "uid": "defihacklabs:20240129:PeapodsFinance",
+   "date": "2024-01-29",
+   "name": "PeapodsFinance",
+   "loss": "~1K $DAI"
+  },
+  {
+   "uid": "defihacklabs:20240128:BarleyFinance",
+   "date": "2024-01-28",
+   "name": "BarleyFinance",
+   "loss": "~130K"
+  },
+  {
+   "uid": "defihacklabs:20240127:CitadelFinance",
+   "date": "2024-01-27",
+   "name": "CitadelFinance",
+   "loss": "~93K"
+  },
+  {
+   "uid": "defihacklabs:20240125:NBLGAME",
+   "date": "2024-01-25",
+   "name": "NBLGAME",
+   "loss": "~180K"
+  },
+  {
+   "uid": "defihacklabs:20240122:DAO_SoulMate",
+   "date": "2024-01-22",
+   "name": "DAO_SoulMate",
+   "loss": "~319K"
+  },
+  {
+   "uid": "defihacklabs:20240117:BmiZapper",
+   "date": "2024-01-17",
+   "name": "BmiZapper",
+   "loss": "~114K"
+  },
+  {
+   "uid": "defihacklabs:20240115:Shell_MEV_0xa898",
+   "date": "2024-01-15",
+   "name": "Shell_MEV_0xa898",
+   "loss": "~1K $BUSD"
+  },
+  {
+   "uid": "defihacklabs:20240112:SocketGateway",
+   "date": "2024-01-12",
+   "name": "SocketGateway",
+   "loss": "~3.3Million $"
+  },
+  {
+   "uid": "defihacklabs:20240112:WiseLending",
+   "date": "2024-01-12",
+   "name": "WiseLending",
+   "loss": "~464K"
+  },
+  {
+   "uid": "defihacklabs:20240110:Freedom",
+   "date": "2024-01-10",
+   "name": "Freedom",
+   "loss": "74 $WBNB"
+  },
+  {
+   "uid": "defihacklabs:20240110:LQDX",
+   "date": "2024-01-10",
+   "name": "LQDX",
+   "loss": "unknown"
+  },
+  {
+   "uid": "defihacklabs:20240104:Gamma",
+   "date": "2024-01-04",
+   "name": "Gamma",
+   "loss": "~6.3M"
+  },
+  {
+   "uid": "defihacklabs:20240102:MIC",
+   "date": "2024-01-02",
+   "name": "MIC",
+   "loss": "~500K"
+  },
+  {
+   "uid": "defihacklabs:20240102:RadiantCapital",
+   "date": "2024-01-02",
+   "name": "RadiantCapital",
+   "loss": "~4,5M"
+  },
+  {
+   "uid": "defihacklabs:20240101:OrbitChain",
+   "date": "2024-01-01",
+   "name": "OrbitChain",
+   "loss": "~81M"
+  }
+ ]
 }

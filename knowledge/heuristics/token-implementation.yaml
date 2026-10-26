@@ -1365,6 +1365,13 @@ variants:
   - >-
     public, unrestricted thisAToB() (or similar burn/rebalance helper) on the token that burns the token
     held by its own AMM pair and calls pair.sync()
+  - >-
+    permissionless mining/emission contract (mine() gated only by a daily timer that is already open when
+    lastMineTime == 0) that calls token.burnFromPool / distributeFromPool, each of which moves tokens
+    out of the pair and syncs
+  - >-
+    token recycle(amount) callable by a rewards/rental contract that moves up to a fraction of balanceOf(pair)
+    to that contract and syncs, invoked once per user reward claim
   questions:
   - >-
     Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
@@ -1469,6 +1476,12 @@ variants:
   - >-
     Can anyone call a token function that burns or moves the pair's balance and syncs, and what happens
     to the price of the other side immediately afterwards?
+  - >-
+    Who can trigger the scheduled emission or burn that debits the pair, and can it fire in the same transaction
+    as a large swap (including the very first call, when the timer starts at zero)?
+  - >-
+    If a buy gate (buyEnabled, trading-enabled) exempts fee-excluded addresses, can a swap whose output
+    recipient is an excluded address bypass it?
   invariant: >
     Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
     its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
@@ -1601,6 +1614,8 @@ variants:
   - x23:x23:511:3:critical-2-excluding-from-rewards-logic-is-corrupted
   - defihacklabs:20250518:KRC
   - defihacklabs:20221006:RES-Token
+  - defihacklabs:20261017:TIPMine
+  - defihacklabs:20260728:LULA
   incidents:
   - uid: defihacklabs:20260930:SKYDAO
     note: >-
@@ -1864,6 +1879,16 @@ variants:
       RES exposed a public thisAToB() that burned RES from the RES/USDT pair and synced; after accumulating
       RES and ALL through a helper address, the attacker called it to collapse the pair's RES reserve
       and sold into the inflated price.
+  - uid: defihacklabs:20261017:TIPMine
+    note: >-
+      TIPMine.mine() was callable by anyone and burned/pushed 2% of TIP supply out of the TIP/SOL pair
+      with a forced sync; after moving most pair TIP to itself with flash capital, the attacker called
+      mine() and sold back for almost the whole SOL reserve (~667 SOL).
+  - uid: defihacklabs:20260728:LULA
+    note: >-
+      LULA's Rental contract funded reward claims via recycle(), pulling LULA from the LULA/USDT pair
+      and syncing; with a flash-loaned buy routed to the fee-excluded owner to bypass the disabled buy
+      gate, repeated claims drained the pair's LULA and a tiny sell took the USDT (~578.3K USDT).
 - id: TKN-18
   name: >-
     Rebasing token's rebasing/non-rebasing mode switch (lazy code-detected migration, opt-out, supply

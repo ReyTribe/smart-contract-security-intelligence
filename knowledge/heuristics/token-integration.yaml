@@ -1117,6 +1117,13 @@ variants:
     migrateStake(address oldStaking, uint256 amount) calling IOldStaking(oldStaking).migrateWithdraw(msg.sender,
     amount) on a caller-supplied contract, then _applyStake(msg.sender, amount) with no whitelist and
     no balance-delta check
+  - >-
+    funds module entry point taking a caller-supplied address[] of 'source' contracts, calling source.releaseFromFundsModule(recipient,
+    token) and crediting the returned amount as a deposit (then optionally paying it out from pooled reserves)
+    without comparing it to the module's balance increase
+  - >-
+    the same permissionless entry point can also force releases from genuine product contracts into the
+    shared module, so other users' funds become pooled and drainable
   questions:
   - For each token address argument, which stored record should it match, and is that equality checked?
   - >-
@@ -1136,6 +1143,9 @@ variants:
   - >-
     Is the migration source contract validated against a stored legacy address, and is the credited stake
     measured from tokens actually received?
+  - >-
+    When a source contract reports how much it released, does the receiver verify its own ETH/token balance
+    rose by that amount, and are sources restricted to registered products?
   invariant: >
     Tokens moved for a record are always the token stored in that record or an explicitly whitelisted
     token.
@@ -1145,6 +1155,9 @@ variants:
   - tokenIn is fixed/allowlisted and received amount is measured via balance delta.
   - >-
     oldStaking is an immutable or admin-set address and the stake credited is balanceAfter - balanceBefore.
+  - >-
+    Sources are checked against an on-chain registry of products and the credited amount is balanceAfter
+    - balanceBefore (or msg.value) per source.
   exploit_scenario: >
     A recurring incentive pool lets users claim with a list of pool keys and a single incentiveToken argument.
     The attacker accrues rewards in a pool paying a cheap token, then claims them with incentiveToken
@@ -1172,6 +1185,7 @@ variants:
   - defihacklabs:20230627:STRAC
   - defihacklabs:20221027:Team Finance
   - defihacklabs:20221011:Templedao
+  - defihacklabs:20261020:SliceFundsModule
   incidents:
   - uid: defihacklabs:20230723:MintoFinance
     note: >-
@@ -1191,3 +1205,9 @@ variants:
       TempleDAO's StaxLPStaking.migrateStake trusted any oldStaking address; an attacker contract with
       a no-op migrateWithdraw was credited the pool's entire LP balance as stake and then withdrew it
       (~$2.3M).
+  - uid: defihacklabs:20261020:SliceFundsModule
+    note: >-
+      Slice's FundsModule credited whatever amount a caller-supplied source contract returned and could
+      pay it out of pooled reserves; the attacker first pooled other users' product balances into the
+      module, then passed self-deployed sources that returned the module's balance while sending nothing
+      (~$41K ETH and USDC).

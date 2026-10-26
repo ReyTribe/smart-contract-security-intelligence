@@ -11,7 +11,7 @@ knowledge bank   56,188 findings (42,304 unique) from Pashov, Shieldify, Sherloc
                  Code4rena, x23 (Hacken, Hashlock, Cantina/Spearbit, OpenZeppelin,
                  Trail of Bits, ...), 892 DeFiHackLabs exploits (727 with PoC code),
                  Cyfrin checklist
-  -> dedup -> local clustering (500 issue types) -> 31 vulnerability families
+  -> dedup -> local clustering (500 issue types) -> 34 vulnerability families
   -> heuristic cards: knowledge/heuristics/<family>.yaml (569 variants: questions,
      false-positive guards, PoC recipes, cited real findings and exploits)
 
@@ -72,17 +72,23 @@ prints both). Distiller agents turn batches of incidents into defensive proposal
 (`knowledge/heuristics/proposals/exploits-NN.yaml`: sharpen an existing variant, or
 propose a new one), `kb heuristics apply-proposals` merges the sharpen entries (the
 incident becomes an example plus an `incidents` note), and a curator turns new
-candidates into variants (`proposals/curation-log.md`). Current state: 31 families,
-572 variants; 727 incidents distilled (302 from 2025-26, 425 older ones with PoC code).
+candidates into variants (`proposals/curation-log.md`). Current state: 34 families
+(incl. Solana programs, Cairo/Starknet and ZK circuits); 727 incidents distilled (302 from 2025-26, 425 older ones with PoC code).
+
+Sources: audit findings from Pashov, Shieldify, Cyfrin (markdown), Zellic and Sherlock
+report PDFs, Sherlock judging and Code4rena findings repos (Code4rena only up to 2024-11:
+newer reports exist only on code4rena.com, whose terms forbid automated access and AI use),
+the x23 dataset (CC-BY-4.0) and DeFiHackLabs incidents (Apache-2.0). Held-out evaluation
+contests (`knowledge/families/holdout.json`) never enter the bank.
 
 Keeping it current: `scsi kb refresh` syncs every source, downloads new exploit PoC
 code and writes `knowledge/heuristics/proposals/queue.json`, the exploits with PoC
-code that no distiller has read yet (the next batch takes them from the top). Run it
-on a schedule, e.g. weekly with cron (`crontab -e`):
-
-```
-0 3 * * 1  cd /path/to/repo && .venv/bin/scsi kb refresh >> data/refresh.log 2>&1
-```
+code that no distiller has read yet. `scripts/kb-cycle.sh` runs the whole loop: refresh,
+a headless Claude run of the `scsi-distill` skill on the queue (defensive proposals only),
+apply + validate, and commit/push of the cards when they validate (new-variant candidates
+wait in `proposals/pending.yaml` for curation in a session). Install it every 2 days with
+`scripts/install-kb-schedule.sh` (macOS launchd; `--remove` uninstalls; log in
+`~/.scsi/kb-cycle.log`). In a session, `/scsi-distill` does the same with curation.
 
 ## Web app
 

@@ -78,3 +78,17 @@ Every cited uid was checked with `kb show`. Validation: `kb heuristics validate`
   incidents, 2 skips (duplicates of incidents already cited: Abracadabra = MIMSpell3,
   swapX = LaunchZone), 0 new variants; applied. The 54 incidents of the safety-stopped
   batch 11 are listed in `stopped.yaml` and excluded from the queue.
+
+## Queued exploits (kb refresh), batch 19 (2026-10-26)
+
+- Batch 19 (6 incidents, 2026-07-28 to 2026-10-24): 7 sharpen entries covering 6 incidents,
+  0 skips, 0 new variants; applied. Every mechanism was checked against the PoC's root-cause notes.
+
+| uid | Decision | Reason |
+|-----|----------|--------|
+| defihacklabs:20261024:X100Senate | **Sharpen GOV-01** | Council seats and votes read live frozen stake with no snapshot or delay; same-tx propose/vote/execute is the GOV-01 flash-power pattern (GOV-18 covers window parameters, GOV-19 a dormant electorate held across a timelock) |
+| defihacklabs:20261020:SliceFundsModule | **Sharpen TKI-18** | Caller-supplied source contract's reported amount credited without a balance delta; same root cause as the TempleDAO migrateStake signal already on TKI-18 |
+| defihacklabs:20261018:AlpsCon | **Sharpen RWD-01** + **Sharpen ACL-14** | Migrated balance paid against the accumulator with entry checkpoint 0 (RWD-01 "new position snapshot initialised to 0"); the gate trusted the public Hardhat default account, a default authority with a published key (ACL-14). EIP-7702 was only the vehicle, so AA-15 was not sharpened |
+| defihacklabs:20261017:BiFi | **Sharpen LND-05** | Idle gap re-applied on every action in the block at a utilization the caller sets in the same tx; LND-05 covers per-period rate applied over a span and same-tx manipulable inputs. Considered a new variant for repeated gap accrual; one incident only, so kept as a sharpen |
+| defihacklabs:20261017:TIPMine | **Sharpen TKN-17** | Permissionless mine() burns from the pair and syncs (same class as RES thisAToB) |
+| defihacklabs:20260728:LULA | **Sharpen TKN-17** | Reward claims trigger recycle() moving pair LULA out and syncing; +1 question on buy gates exempting fee-excluded recipients |

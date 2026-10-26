@@ -131,7 +131,8 @@ def test_cancel_and_exploit_and_system_endpoints(client):
     assert client.get("/api/kb/exploits/defihacklabs:1:none").status_code == 404
     system = client.get("/api/system").json()
     assert set(system) >= {"tools", "knowledge_bank", "cards", "jobs", "privacy"}
-    assert system["cards"]["families"] == 31 and system["cards"]["with_errors"] == []
+    from scsi.knowledge import heuristics
+    assert system["cards"]["families"] == len(heuristics.available()) and system["cards"]["with_errors"] == []
 
 
 def test_cancel_terminates_a_running_process(tmp_path, monkeypatch):

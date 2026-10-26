@@ -374,3 +374,97 @@ No check.
         ("M-01", "Paused pool blocks withdrawals from other pools"), ("L-01", "Missing check")]
     assert findings[0].description == "The loop reverts on a paused pool." and findings[0].recommendation == "Skip paused pools."
     assert parse_report_meta(md).protocol == "Vaulty"
+
+
+def test_severity_section_findings_cyfrin_layout():
+    from scsi.knowledge.markdown import parse_severity_section_findings
+
+    md = """# Findings
+## High Risk
+
+### Anyone can drain the vault
+
+**Description:** `withdraw` never checks the caller.
+
+**Impact:** Loss of all funds.
+
+**Recommended Mitigation:** Check `msg.sender`.
+
+**Protocol:** Fixed in abc123.
+
+**Cyfrin:** Verified.
+
+## Low Risk
+
+### Event missing
+
+**Description:** No event.
+
+## Informational
+"""
+    findings = parse_severity_section_findings(md)
+    assert [(f.local_id, f.severity_original) for f in findings] == [("H-01", "H"), ("L-01", "L")]
+    first = findings[0]
+    assert first.title == "Anyone can drain the vault"
+    assert "never checks the caller" in first.description and first.impact == "Loss of all funds."
+    assert "Check `msg.sender`" in first.recommendation and "Verified" in first.team_response
+
+
+def test_zellic_pdf_text_skips_contents_and_reads_findings():
+    from scsi.knowledge.markdown import parse_bracket_findings
+    from scsi.knowledge.sources.markdown_repos import zellic_pdf_to_markdown
+
+    text = """3. Detailed Findings 10
+3.1. Vault can be drained 11
+4. Discussion 19
+X Security Assessment February 24, 2026
+3. Detailed Findings 3.1. Vault can be drained by anyone
+through redeem
+T arget src/Vault.sol
+Category Business Logic Severity High
+Likelihood High Impact High
+Description
+redeem never checks the owner.
+Impact
+All deposits.
+Recommendations
+Check the owner.
+Zellic © 2026 ← Back to Contents Page 11 of 36
+3.2. Rounding favours the user
+T arget src/Math.sol
+Category Coding Mistakes Severity Low
+Description
+Rounds up.
+4. Discussion
+Not a finding.
+"""
+    findings = parse_bracket_findings(zellic_pdf_to_markdown(text, "X"))
+    assert [(f.local_id, f.title) for f in findings] == [
+        ("H-01", "Vault can be drained by anyone through redeem"), ("L-01", "Rounding favours the user")]
+    assert findings[0].impact == "All deposits." and findings[0].recommendation == "Check the owner."
+    assert "Not a finding" not in findings[1].body
+
+
+def test_sherlock_pdf_text_joins_wrapped_titles():
+    from scsi.knowledge.markdown import parse_sherlock_findings
+    from scsi.knowledge.sources.markdown_repos import sherlock_pdf_to_markdown
+
+    text = """Issue M-1: Oracle can be
+stale during a sequencer outage
+Source: https://github.com/sherlock-audit/2024-01-x-judging/issues/7
+Summary
+No uptime check.
+Impact
+Bad liquidations.
+"""
+    [finding] = parse_sherlock_findings(sherlock_pdf_to_markdown(text))
+    assert finding.local_id == "M-1" and finding.title == "Oracle can be stale during a sequencer outage"
+    assert finding.url.endswith("/issues/7") and finding.impact == "Bad liquidations."
+
+
+def test_defihacklabs_poc_path_from_relative_link():
+    from scsi.knowledge.sources.incidents import POC_LINK_RE, POC_RE
+
+    block = "```sh\nforge test --match-contract P719Token_exp -vvv\n```\n[P719Token_exp.sol](../../src/test/2024-10/P719Token_exp.sol)"
+    assert POC_RE.search(block) is None
+    assert POC_LINK_RE.search(block).group(1) == "src/test/2024-10/P719Token_exp.sol"

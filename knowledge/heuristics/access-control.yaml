@@ -2235,6 +2235,10 @@ variants:
     == 0 && r == 0 && s == 0)
   - >-
     registerProtocol() callable by anyone and setting the registration that the no-signature branch trusts
+  - >-
+    whitelist, role or onlyVerified set that still contains a public development account (Hardhat/Anvil
+    default account #0 or another account derived from the default test mnemonic) whose private key is
+    published
   questions:
   - >-
     For each authority address or config used in a guard, can it be zero/unset in production, and what
@@ -2249,6 +2253,9 @@ variants:
   - >-
     In the zero-signature approval branch, is user == msg.sender enforced, and can the status it trusts
     (registered protocol/clone) be self-assigned?
+  - >-
+    Does any production allowlist, role or owner slot hold an address whose private key is public (framework
+    default accounts, test mnemonics), and was it removed after deployment?
   invariant: >
     Unset or default authority state denies access; only explicitly configured authorities and ids pass
     checks.
@@ -2279,11 +2286,17 @@ variants:
   - pashov:team/md/NFTMirror-security-review_2024-12-30.md:0:0:C-01
   - x23:x23:1167:39:unprotected-storage-allows-compromise-during-deployment
   - defihacklabs:20250524:RICE
+  - defihacklabs:20261018:AlpsCon
   incidents:
   - uid: defihacklabs:20250524:RICE
     note: >-
       A BentoBox-style vault fork let anyone register as a protocol and then approve itself as master
       contract for another user without a signature, after which it withdrew the user's RICE.
+  - uid: defihacklabs:20261018:AlpsCon
+    note: >-
+      AlpsCon's reward gate trusted the Hardhat default account; with its well-known key the attacker
+      signed an EIP-7702 delegation so that address ran its own code and passed every onlyVerified check
+      (enabling the reward over-claim above).
 - id: ACL-15
   name: Restriction enforced on one entry point but bypassable through another
   severity: high

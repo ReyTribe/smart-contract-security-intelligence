@@ -32,6 +32,7 @@ PREFIX = {
     "native-eth": "ETH", "cross-chain": "XCH", "arithmetic-precision": "MTH", "fees": "FEE",
     "time-locks-vesting": "TIM", "withdrawals-fund-flows": "WDR", "external-calls": "EXT",
     "account-abstraction": "AA", "state-logic": "LOG", "node-client-offchain": "NODE",
+    "solana-programs": "SOL", "cairo-starknet": "CAI", "zk-circuits": "ZK",
 }
 SEVERITIES = {"critical", "high", "medium", "low"}
 
@@ -43,7 +44,7 @@ VARIANT_FIELDS = {
     "poc_recipe": list, "fix": str, "protocol_types": list, "examples": list,
 }
 # Real incidents attached by `kb heuristics apply-proposals`: [{uid, note}].
-OPTIONAL_FIELDS = {"incidents"}
+OPTIONAL_FIELDS = {"incidents", "references"}  # references: source URLs (articles, specs) a variant draws on
 MIN_ITEMS = {"preconditions": 1, "code_signals": 1, "questions": 3, "false_positive_guards": 1,
              "poc_recipe": 2, "protocol_types": 1, "examples": 2}
 

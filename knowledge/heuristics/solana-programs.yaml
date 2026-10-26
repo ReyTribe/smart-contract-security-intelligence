@@ -1,0 +1,912 @@
+family: solana-programs
+version: 1
+summary: >
+  Bugs specific to Solana programs, written natively (solana_program / pinocchio) or with Anchor. On Solana
+  the caller chooses every account an instruction touches, so most real findings are a missing proof that a
+  supplied account is the one the program meant: the right signer, the right owner program, the right type,
+  the right PDA for this user, the right mint, the right sysvar, the right program to CPI into. The rest
+  come from the account model itself: lamports anyone can send to any address, accounts that can be closed,
+  revived or re-initialised, Anchor writing accounts back at the end of an instruction, PDA signer seeds that
+  grant authority over shared vaults, instruction introspection, Token-2022 extensions, and hard runtime
+  limits (compute units, 1232-byte transactions, account size).
+specialist_brief: >
+  Start by building an account matrix for every instruction: for each account in the Accounts struct (or each
+  index into the native accounts slice) record its Anchor type (Account, InterfaceAccount, AccountLoader,
+  Signer, Program, Interface, Sysvar, UncheckedAccount, AccountInfo), mut, signer, owner, seeds/bump,
+  has_one/constraint/address, token::mint/token::authority/associated_token, init/init_if_needed/close/realloc.
+  For every UncheckedAccount/AccountInfo and every entry pulled from remaining_accounts, write down which line
+  proves its identity; if none does, that is the first lead. Then map authority: which signer or PDA can move
+  each vault, which seeds sign each invoke_signed, and whether those seeds are per user or shared. Then map
+  lifecycle: who creates each PDA (and can it be pre-funded or pre-created), who can close it, and whether
+  any path can re-initialise it. Then trace every CPI: is the target program id pinned, are accounts passed
+  through unvalidated, are the callee's effects re-read (reload) before the caller decides anything. Finally
+  check numerics (checked math in release builds, u64 casts, decimals), Token-2022 support (extension-aware
+  parsing, transfer fee/hook, freeze and close authorities), oracle reads (owner, feed id, age, confidence)
+  and runtime limits (unbounded loops, account counts, account size). Native programs need every check done
+  by hand; Anchor programs mostly fail where the developer stepped outside Anchor's typed accounts. Ignore
+  pure style (msg! verbosity, unused accounts, missing events) unless it causes loss or a stuck protocol.
+  Generic business-logic bugs that happen to be in Rust belong to their own families; hunt the Solana
+  account-model angle here.
+triggers:
+  - "#[account("
+  - "#[derive(Accounts)]"
+  - "AccountInfo<'info>"
+  - "UncheckedAccount"
+  - "remaining_accounts"
+  - "invoke_signed("
+  - "invoke("
+  - "CpiContext::new_with_signer"
+  - "init_if_needed"
+  - "close ="
+  - "realloc"
+  - "Pubkey::find_program_address"
+  - "create_program_address"
+  - "load_instruction_at_checked"
+  - "load_current_index_checked"
+  - "sysvar::instructions"
+  - "spl_token_2022"
+  - "token_interface"
+  - "anchor_lang"
+  - "solana_program"
+  - "entrypoint!"
+  - "is_signer"
+  - "try_from_slice"
+  - "get_price_no_older_than"
+  - "PullFeedAccountData"
+  - "Clock::get()"
+variants:
+  - id: SOL-01
+    name: Privileged action not bound to a transaction signer
+    severity: critical
+    root_cause: >
+      An instruction performs an action that should be authorised by a specific key (admin, user, authority,
+      calling program's PDA) but either never requires that key to sign, compares a stored pubkey against an
+      account that is not a Signer, or authorises the action with a different signer than the one whose
+      funds or state are affected. Because the transaction builder chooses every account, any address can
+      be supplied in place of the authority and the action runs on its behalf.
+    preconditions:
+      - An instruction moves funds, mints, changes configuration, or writes state that belongs to a particular key.
+      - The key is passed as AccountInfo/UncheckedAccount or as a plain Pubkey argument, or the Signer that is required is not the one tied to the affected state.
+    code_signals:
+      - "authority: AccountInfo<'info> or UncheckedAccount<'info> with only a key equality check, no Signer type"
+      - "native code that reads accounts[i].key but never checks accounts[i].is_signer"
+      - "create_* or set_* instruction whose admin is any Signer instead of a stored or hard-coded admin"
+      - "a callee program instruction meant to be reachable only via CPI that does not require the caller's PDA signer"
+      - "token transfer whose authority is a shared program PDA while the source account is supplied by the caller"
+    questions:
+      - For each state-changing instruction, which account must sign, and is it typed Signer (or checked with is_signer) rather than only compared by key?
+      - Is the signer that is required the same key that is recorded as owner/authority of the account being modified (has_one or explicit constraint)?
+      - If the instruction is supposed to be callable only by another program through CPI, does it require that program's PDA as a signer?
+      - When funds are pulled from a token account, is the transfer authority the depositor who signed, or a program PDA that any caller can make sign by naming the victim's account?
+      - Are admin-only setup instructions (create pool, create oracle, set fees) restricted to a stored admin, or does any signer pass?
+    invariant: >
+      Every privileged state change is authorised by a signature from the key recorded as the owner of that
+      state, or by the PDA signer of the only program allowed to call it.
+    false_positive_guards:
+      - The account is typed Signer<'info> (or is_signer is checked) and has_one/constraint ties it to the stored authority.
+      - The action is genuinely permissionless and cannot hurt anyone (e.g. crank that only moves funds to their rightful owner).
+      - The instruction is only reachable via CPI and the PDA signer of the caller program is required and seed-checked.
+    exploit_scenario: >
+      A pool program lets anyone call create_pool with arbitrary parameters because the admin field is just
+      any Signer; an attacker creates the canonical pool PDA first with a fee recipient of their choice. In
+      another program, a trade instruction intended to be called only through a router does not require the
+      router's PDA signer, so an attacker calls it directly and skips the router's checks.
+    poc_recipe:
+      - In a solana-program-test / LiteSVM / anchor test, set up the protocol with a real admin keypair.
+      - Build the privileged instruction with an attacker keypair as the only signer, passing the admin's pubkey (unsigned) where the authority is expected, or calling the callee directly instead of via CPI.
+      - Submit the transaction and assert it succeeds.
+      - Assert the privileged state change happened (config changed, funds moved to the attacker).
+    fix: >
+      Type authority accounts as Signer and bind them to stored state with has_one or an explicit constraint;
+      in native code check is_signer and the key together. Gate setup instructions on a stored or hard-coded
+      admin. Require the calling program's PDA as signer for CPI-only instructions. Pull funds only from
+      accounts whose owner is the signer.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:1715:8:TOB-DTFSSOLANA-6"
+      - "sherlock:2024-08-woofi-solana-deployment-judging:0:3:M-2"
+      - "x23:x23:1732:0:deposit-tokens-transferred-from-depositor-token-account-instead-of-signer"
+    references:
+      - "https://rareskills.io/post/anchor-signer"
+      - "https://rareskills.io/post/solana-essential-security-checks"
+      - "https://rareskills.io/post/msg-sender-solana"
+      - "https://rareskills.io/post/solana-authority"
+
+  - id: SOL-02
+    name: Supplied account not tied to the expected owner, mint or parent state
+    severity: high
+    root_cause: >
+      The program accepts an account whose type is checked (it is a token account, it is a Position) but not
+      its relationship to the rest of the instruction: a token account's owner or mint, a recipient's
+      identity, a user-state account's stored user, a pool's paired mint. The caller substitutes an account
+      that is valid in isolation but belongs to someone else or to a different market, redirecting funds or
+      reading the wrong state.
+    preconditions:
+      - An instruction pays to, pulls from, or reads state from an account supplied by the caller.
+      - No constraint (has_one, token::mint, token::authority, associated_token, address, explicit require) links that account to the signer or to stored state.
+    code_signals:
+      - "#[account(mut)] pub user_token_account: Account<'info, TokenAccount> with no token::authority or owner constraint"
+      - "fee_recipient / treasury passed as UncheckedAccount and used as a transfer destination"
+      - "user_state PDA derived from user key but missing has_one = user"
+      - "deposit_token not compared with allowed_token.mint"
+      - "UncheckedAccount used for vault token accounts with only a /// CHECK comment"
+    questions:
+      - For every token account in the instruction, is its mint checked against the expected mint and its authority/owner against the expected party?
+      - Is every destination of a transfer (fee recipient, treasury, user payout) pinned to a stored address or derived PDA/ATA, or is it chosen by the caller?
+      - When an account stores a back-reference (user, pool, market), is that field compared with the other accounts passed in (has_one)?
+      - Do signed off-chain approvals bind the destination account, or only the user and amount?
+      - Can the caller pass two accounts that individually validate but belong to different markets or pools?
+    invariant: >
+      Every account an instruction reads from or pays to is provably linked (by key, owner, mint or PDA
+      derivation) to the signer and the market the instruction is operating on.
+    false_positive_guards:
+      - The account is an ATA constrained by associated_token::mint and associated_token::authority, or a PDA whose seeds include the owner.
+      - The downstream CPI (e.g. the token program or the AMM) itself enforces the same relationship and reverts on mismatch, and a revert is the only impact.
+      - The field is only used for an event or an informational read with no effect on funds.
+    exploit_scenario: >
+      A lending program verifies the borrower's signed approval (user, mint, amount, nonce) and then sends the
+      loan to user_token_account, which is only required to be mutable. An attacker reuses a legitimate
+      approval but passes their own token account of the same mint and receives the borrowed funds.
+    poc_recipe:
+      - Create the protocol state and a victim position or approval as the honest flow would.
+      - Create an attacker-owned token account (or other account) of the same type and mint.
+      - Call the instruction with the attacker account substituted for the expected one.
+      - Assert the instruction succeeds and the attacker's balance increased or the victim's state was used.
+    fix: >
+      Add token::mint, token::authority (or associated_token constraints), has_one and address constraints
+      for every account whose relationship matters; bind destinations into any signed message; prefer
+      deriving destination accounts as PDAs or ATAs of the rightful owner.
+    protocol_types: [any]
+    examples:
+      - "pashov:team/md/Enclave-security-review_2025-10-25.md:0:0:C-01"
+      - "sherlock:2024-09-orderly-network-solana-contract-judging:0:0:H-1"
+      - "code4rena:2024-04-lavarage-findings:0:4:M-02"
+      - "sherlock:2024-08-woofi-solana-deployment-judging:0:1:H-2"
+      - "x23:x23:1574:2:any-token-account-owned-by-delegate-can-be-used"
+      - "pashov:team/md/PumpScience-security-review_2024-12-24.md:0:9:L-04"
+    references:
+      - "https://rareskills.io/post/solana-essential-security-checks"
+      - "https://rareskills.io/post/anchor-account-types"
+      - "https://rareskills.io/post/solana-authority"
+
+  - id: SOL-03
+    name: Account owner or type not verified before deserializing (type cosplay)
+    severity: high
+    root_cause: >
+      The program parses raw bytes from an account without proving that the expected program owns it and
+      that it is the expected account type. Owner-only checks are not enough when the owner program has many
+      account types with different layouts (the 8-byte Anchor discriminator distinguishes them); type-only
+      checks are not enough when anyone can create an account with the same layout under another program.
+      Native programs using try_from_slice on AccountInfo data are the classic case, as are Anchor programs
+      that read external protocol accounts through UncheckedAccount.
+    preconditions:
+      - An instruction reads fields from account data that it did not load through Account<'info, T> / AccountLoader / InterfaceAccount.
+      - The read values influence authority, prices, balances or which accounts are trusted.
+    code_signals:
+      - "T::try_from_slice(&account.data.borrow()) with no owner == program_id check"
+      - "manual offset parsing of another protocol's account after checking only the owner"
+      - "missing DISCRIMINATOR comparison before reading fields"
+      - "data[0..8] sliced without checking data.len()"
+      - "two account structs with identical layout in the same program and no type tag"
+      - "Mint or TokenAccount accepted via token_interface without pinning which token program owns it"
+    questions:
+      - For every account parsed from raw bytes, where is its owner compared with the expected program id?
+      - If the owner program has several account types, where is the discriminator (or type tag) checked before parsing?
+      - Can two account types in this program be confused because they share a layout and the type tag is not checked?
+      - Is the data length checked before slicing, so a short account cannot cause a panic?
+      - When the program expects Token-2022 (or legacy SPL Token) specifically, is the owning token program pinned?
+    invariant: >
+      Data is trusted only after the account's owner and discriminator prove it was written by the expected
+      program as the expected type.
+    false_positive_guards:
+      - The account is loaded through Account<'info, T>, AccountLoader or InterfaceAccount, which check owner and discriminator.
+      - After parsing, enough independent fields are cross-checked (e.g. pubkeys that must equal known accounts) that a forged account cannot satisfy them.
+      - The owner program has exactly one account type with that size and the size is checked.
+    exploit_scenario: >
+      A native program stores Config and User accounts with the same leading fields. Its admin-only
+      instruction deserialises whichever account is passed as config, checks the program owns it, and reads
+      the admin field. An attacker passes their own User account, whose first pubkey is their own key, and
+      passes the admin check.
+    poc_recipe:
+      - Create an account of the wrong type (or under an attacker program) whose bytes deserialize into the expected struct with attacker-chosen fields.
+      - Pass it where the expected account type is required.
+      - Assert the instruction accepts it and acts on the forged fields (authority accepted, price used, funds moved).
+    fix: >
+      Use Anchor typed accounts, or in native code check owner == expected program id, check the
+      discriminator/type tag and the data length before deserializing. Pin the token program for mints and
+      token accounts when only one is supported.
+    protocol_types: [any]
+    examples:
+      - "pashov:team/md/Saffron-security-review_2026-03-06.md:0:11:L-05"
+      - "x23:x23:1574:0:adding-to-whitelist-allows-new-account-that-is-not-a-token-account"
+      - "x23:x23:1574:9:mint-account-can-be-owned-by-the-token-program"
+      - "x23:x23:1918:7:potential-runtime-panic-in-decodeunstakeonchainmsgfromsolanaaccountdata-due-to-unchecked-user-controlled-pda-data-length"
+    references:
+      - "https://rareskills.io/post/solana-account-owner"
+      - "https://rareskills.io/post/anchor-account-types"
+      - "https://rareskills.io/post/solana-reading-account-data"
+      - "https://rareskills.io/post/solana-borsh-serialization"
+      - "https://rareskills.io/post/solana-essential-security-checks"
+
+  - id: SOL-04
+    name: PDA not re-derived from seeds that bind the user (or bump not canonical)
+    severity: critical
+    root_cause: >
+      An instruction accepts a PDA (position, user state, bitmap, bridge account) without checking that its
+      address equals the derivation from the expected seeds, or derives it from seeds that do not include the
+      user, authority or market it should belong to. Any program-owned account of the right type is then
+      accepted, so a caller can act on another user's PDA. A related mistake is taking the bump from the
+      caller and using create_program_address, which lets different bumps yield different valid addresses for
+      the same logical seeds, or omitting a field from the seeds so two logical objects share one address.
+    preconditions:
+      - An instruction reads or writes a PDA passed in by the caller.
+      - The seeds/bump constraint is missing, uses the wrong authority, omits a distinguishing field, or the bump is caller supplied.
+    code_signals:
+      - "#[account(mut)] pub position: Account<'info, Position> with no seeds = [...] constraint"
+      - "seeds = [SEED, authority.key()] where authority is not the signer whose data is affected"
+      - "Pubkey::create_program_address(&[seeds, &[bump_arg]], program_id) with bump_arg from instruction data"
+      - "native code that never compares the passed key with find_program_address output"
+      - "seed list missing an id field so two campaigns/orders map to the same PDA"
+    questions:
+      - For every PDA in the instruction, which line re-derives it from seeds, and do those seeds include the signer or owner it is supposed to belong to?
+      - Is the bump the canonical one (stored from find_program_address at init, or bump without value in Anchor), or can the caller choose it?
+      - Can two different logical objects (different users, campaigns, ids) produce the same seeds?
+      - Are seed constants and byte literals used consistently between init and later instructions?
+      - If an account must be a specific PDA but is only marked as a signer, what stops the caller from passing their own wallet there?
+    invariant: >
+      Every PDA used by an instruction is the unique canonical derivation from seeds that include every party
+      and identifier it belongs to.
+    false_positive_guards:
+      - The seeds include the signer key (or a field verified with has_one) and use the stored canonical bump.
+      - The account is only read for data that is identical across all instances (e.g. a global config with fixed seeds).
+    exploit_scenario: >
+      claim and unstake take a position account without seeds or bump constraints. An attacker passes
+      another user's position together with their own wallet as recipient and receives the victim's rewards
+      and stake.
+    poc_recipe:
+      - Have a victim create a position PDA through the normal flow.
+      - As the attacker, call the instruction passing the victim's PDA and the attacker's wallet/token account.
+      - Assert the call succeeds and the victim's position was consumed or its funds went to the attacker.
+      - For bump issues, derive a non-canonical bump address with create_program_address and show it is accepted alongside the canonical one.
+    fix: >
+      Constrain every PDA with seeds that include the owner and a unique id, store the canonical bump at
+      initialisation and reuse it (bump = account.bump), and never accept bumps from instruction data.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:1629:20:missing-seed-and-bump-constraints-in-position-account-in-claim-and-unstake"
+      - "pashov:team/md/Gatekeeper-security-review_2025-06-28.md:0:0:C-02"
+      - "pashov:team/md/Gatekeeper-security-review_2025-06-28.md:0:1:M-01"
+      - "x23:x23:1990:2:lack-of-pda-check-on-twtm-leads-to-user-wallet-account-draining"
+      - "x23:x23:1827:4:ipfs-cid-omitted-from-campaign-account-seeds"
+    references:
+      - "https://rareskills.io/post/solana-pda"
+      - "https://rareskills.io/post/solana-essential-security-checks"
+
+  - id: SOL-05
+    name: Shared PDA signer authority lets one user's request move another user's funds
+    severity: critical
+    root_cause: >
+      A program signs CPIs with invoke_signed using a single global vault/authority PDA whose seeds do not
+      include the user. Any instruction path that reaches that signing point can therefore move any asset the
+      PDA controls, including assets belonging to other users, unless the program separately proves the
+      request belongs to the account being debited. The same pattern appears when token accounts delegate to
+      a shared program PDA: any caller can make the program sign on behalf of a victim who delegated.
+      Incorrect signer seeds are the opposite failure: the PDA cannot sign at all and funds are stuck.
+    preconditions:
+      - A vault, escrow or delegate authority is a PDA with global seeds.
+      - Withdraw/transfer paths sign with that PDA based on parameters supplied by the caller (recipient, amount, source account).
+    code_signals:
+      - "let seeds = &[VAULT_AUTHORITY_SEED, &[bump]]; invoke_signed(..., &[seeds])"
+      - "CpiContext::new_with_signer(token_program, Transfer { from: user_supplied, authority: vault_authority }, signer_seeds)"
+      - "receiver wallet in a withdraw message not compared with the account receiving tokens"
+      - "seeds passed to new_with_signer differ from the seeds used in the account's init constraint"
+    questions:
+      - Which PDAs sign CPIs, what are their seeds, and do the seeds scope the authority to one user or one market?
+      - Before signing, what proves that the source account, amount and recipient belong to the caller or to a validated message?
+      - Do any users approve (delegate) a shared program PDA on their token accounts, and can another caller trigger a transfer from those accounts?
+      - Do the signer seeds used at CPI time exactly match the seeds and bump used when the PDA was created?
+    invariant: >
+      A PDA signature is only produced for a transfer whose source, amount and recipient are authorised by
+      the owner of the debited funds.
+    false_positive_guards:
+      - The PDA seeds include the user (per-user vault), so signing cannot touch another user's assets.
+      - The request is a verified cross-chain message or signed order whose recipient and amount are checked against the accounts passed.
+    exploit_scenario: >
+      A vault's receive handler signs token withdrawals with a vault authority PDA shared by all users and
+      does not check that the receiving wallet matches the withdrawal message. User A submits a valid
+      withdrawal message of user B with their own token account as receiver and is paid B's funds.
+    poc_recipe:
+      - Deposit funds for two users through the normal flow.
+      - As user A, invoke the withdraw path with parameters (or a message) belonging to user B but A's destination account.
+      - Assert the transfer is signed by the shared PDA and A's balance increases by B's amount.
+      - For wrong-seed cases, call the CPI path and assert it fails with a signer privilege error, leaving funds stuck.
+    fix: >
+      Scope signing PDAs per user or per market where possible, bind recipient and amount to the authorised
+      request, avoid asking users to delegate to a shared PDA, and derive signer seeds from the same constants
+      and stored bump as the account's init.
+    protocol_types: [any]
+    examples:
+      - "sherlock:2024-09-orderly-network-solana-contract-judging:0:1:H-2"
+      - "x23:x23:1732:0:deposit-tokens-transferred-from-depositor-token-account-instead-of-signer"
+      - "sherlock:2024-08-woofi-solana-deployment-judging:0:0:H-1"
+    references:
+      - "https://rareskills.io/post/solana-cpi-with-invoke-and-invoke-signed"
+      - "https://rareskills.io/post/solana-pda"
+
+  - id: SOL-06
+    name: CPI trust boundary broken (unchecked target program, unauthenticated caller, forwarded accounts)
+    severity: high
+    root_cause: >
+      Cross-program invocation moves authority in both directions. As a caller, a program may invoke a
+      program id taken from an account the user supplies without checking it, handing its signer and
+      writable privileges (and any PDA it signs for) to attacker code. As a callee, a program may assume it is
+      only reached from a trusted program (the token program calling a transfer hook, a router calling a
+      vault) without checking who actually invoked it, so anyone can call it directly with fabricated
+      accounts. Forwarding caller-chosen remaining accounts into a signed CPI widens the same problem.
+    preconditions:
+      - The program performs invoke/invoke_signed to a program account supplied by the caller, or exposes an instruction meant to be called only by a specific program.
+      - The target program id or the invoking program is not pinned.
+    code_signals:
+      - "invoke(&ix, ...) where ix.program_id = *ctx.accounts.some_program.key and some_program is AccountInfo/UncheckedAccount"
+      - "Program<'info, T> not used; no address = known::ID constraint on the CPI target"
+      - "transfer_hook / execute handler that does not verify the caller is Token-2022 or that the transfer is in progress for the expected mint"
+      - "CpiContext::new_with_signer(...).with_remaining_accounts(ctx.remaining_accounts.to_vec())"
+      - "external protocol pool/market accepted because its owner is the right program, without checking its config"
+    questions:
+      - For each CPI, where is the target program id compared with a hard-coded or stored id (Program<'info, T>, address constraint, explicit require)?
+      - Which signer and writable privileges, including PDA signatures, flow into each CPI, and could the callee abuse them if it were swapped?
+      - For instructions that should only be reached from a specific program (hooks, CPI-only entry points), what verifies the invoker?
+      - Are accounts forwarded into signed CPIs validated, or taken verbatim from remaining_accounts?
+      - When accepting an external protocol's account (pool, market), is it from a vetted configuration rather than merely owned by that program?
+    invariant: >
+      Privileges held by the program are only ever passed to known program ids, and entry points meant for
+      a specific caller reject every other invoker.
+    false_positive_guards:
+      - The CPI target is typed Program<'info, Token>, Interface<'info, TokenInterface> or constrained by address to a known id.
+      - The callee's side effects are harmless when invoked directly (e.g. a hook that only reverts or only logs).
+    exploit_scenario: >
+      A Token-2022 transfer hook updates a refundable-fee ledger whenever it is called and only checks a flag
+      on the source account. An attacker creates their own mint whose hook program calls this hook with
+      chosen accounts, inflating the ledger without moving the real token, then claims the refund.
+    poc_recipe:
+      - Deploy a minimal attacker program (or use a different mint/hook) able to invoke the target instruction.
+      - Invoke the target directly or via the attacker program with fabricated accounts, or pass the attacker program as the CPI target.
+      - Assert state changes or privileged CPIs happen that the honest path would not allow.
+    fix: >
+      Pin CPI targets with Program/Interface types or address constraints; in native code compare the
+      program id and check executable. Make CPI-only entry points require the caller's PDA signer, and for
+      hooks verify the mint, the transferring flag and that the token program is the invoker. Validate every
+      forwarded account.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:1574:8:insufficient-validations-allow-attackers-to-steal-by-increasing-refundable-fee-amount-without-any-transfer-fees"
+      - "pashov:team/md/LayerZero-security-review.md:0:9:L-07"
+      - "pashov:team/md/Saffron-security-review_2026-03-06.md:0:8:L-02"
+      - "x23:x23:1715:8:TOB-DTFSSOLANA-6"
+    references:
+      - "https://rareskills.io/post/solana-cpi-with-invoke-and-invoke-signed"
+      - "https://rareskills.io/post/solana-essential-security-checks"
+      - "https://rareskills.io/post/anchor-account-types"
+
+  - id: SOL-07
+    name: Unrestricted or front-runnable initialisation of global state
+    severity: high
+    root_cause: >
+      Programs are deployed first and initialised afterwards in a separate transaction. If the instruction
+      that creates the global config/factory/pool PDA accepts any signer and lets that signer set the admin,
+      fee recipient or oracle, whoever lands the first transaction owns the protocol. Because the PDA has
+      fixed seeds, the legitimate deployer cannot create a second one.
+    preconditions:
+      - A singleton PDA (fixed seeds) is created by an initialise instruction after deployment.
+      - The instruction does not check the signer against the program's upgrade authority or a hard-coded key.
+    code_signals:
+      - "#[account(init, seeds = [b\"config\"], bump, payer = payer)] with authority: Signer<'info> and no address constraint"
+      - "initialize(ctx, admin: Pubkey) storing a caller-chosen admin"
+      - "no check against program_data.upgrade_authority_address"
+    questions:
+      - Who can call each initialise instruction for singleton state, and what stops a front-runner?
+      - Does the initialiser choose privileged keys (admin, fee recipient, oracle) from arguments or accounts it controls?
+      - If initialisation is taken over, can the legitimate team recover without redeploying?
+    invariant: >
+      Global protocol state can only be initialised by the deployer or a key fixed at build time.
+    false_positive_guards:
+      - The instruction checks the signer against the program's upgrade authority (ProgramData) or a hard-coded admin pubkey.
+      - Deployment and initialisation are atomic in the deploy script and the program is not upgradeable, and the report notes this as operational only.
+    exploit_scenario: >
+      A fund pool's initialise instruction creates the global pool PDA and stores an initial_admin argument.
+      An attacker watches for the program deployment and calls initialise first with their own key,
+      gaining every admin- and signer-gated power.
+    poc_recipe:
+      - Deploy the program without running initialise.
+      - Call initialise from an arbitrary keypair, setting itself as admin.
+      - Assert the call succeeds and the deployer's own initialise now fails.
+      - Show an admin-only action succeeding for the attacker.
+    fix: >
+      Restrict initialisation to the upgrade authority (via the ProgramData account) or a hard-coded key,
+      and never take privileged keys from an unauthenticated caller.
+    protocol_types: [any]
+    examples:
+      - "pashov:team/md/Pump-security-review_2025-03-18.md:0:2:M-04"
+      - "pashov:team/md/Enclave-security-review_2025-10-25.md:0:5:L-04"
+      - "pashov:team/md/Saffron-security-review_2026-03-06.md:0:9:L-03"
+      - "x23:x23:1629:1:broken-access-control-in-vault-initialization"
+    references:
+      - "https://rareskills.io/post/solana-initialize-account"
+      - "https://rareskills.io/post/solana-authority"
+
+  - id: SOL-08
+    name: Account lifecycle errors (init_if_needed resets, init on live accounts, close and revival)
+    severity: high
+    root_cause: >
+      Anchor's init_if_needed (and hand-written equivalents) re-runs initialisation logic whenever an
+      account is considered uninitialised, so any path that drains or reassigns it, or simply calling the
+      init instruction again, resets critical state. The opposite mistake, using init on an account that was
+      already created elsewhere, makes the instruction always fail. Closing an account returns rent and
+      clears it, but deterministic addresses can be recreated later; anything that still references the old
+      account (delegations, orders, receipts) becomes valid again, and accounts that are never closed lock
+      rent forever.
+    preconditions:
+      - An account is created via init_if_needed, a manual create path, or can be closed and later recreated at the same address.
+      - Other state assumes the account was initialised exactly once or stays closed.
+    code_signals:
+      - "init_if_needed on config, vault, position or user state that carries counters, bumps or balances"
+      - "init on an account that an earlier instruction already created"
+      - "close = recipient on an account referenced elsewhere by key"
+      - "manual close that moves lamports out but does not clear data or reassign to the system program"
+      - "raw AccountInfo data written without checking an is_initialized flag"
+    questions:
+      - For each init_if_needed, what state does the init branch set, and what happens if the instruction is called again or after the account is drained?
+      - Does any instruction use init on an account another instruction already created, making it permanently fail?
+      - When an account is closed, which other accounts still reference it, and do they become usable again if it is recreated at the same address?
+      - Does manual closing zero the data, move all lamports and reassign ownership in the same instruction?
+      - Are short-lived accounts (instruction params, receipts) closed so rent is returned to the right party?
+    invariant: >
+      Each logical object is initialised exactly once, cannot be reset by a caller, and leaves no reusable
+      references behind when closed.
+    false_positive_guards:
+      - The init_if_needed branch only sets fields to values identical to the existing ones, or the account holds no critical state.
+      - A generation counter or is_initialized flag stored elsewhere prevents stale references from reviving.
+      - The account is closed with Anchor close and nothing else references its address.
+    exploit_scenario: >
+      initialize_config uses init_if_needed with a fixed seed, so the admin (or anyone, if unguarded) can call
+      it again and reset bump, liquid flags and reward totals mid-flight. In another program, a user closes
+      a delegation registry while delegations remain; recreating it at the same PDA silently re-activates the
+      old delegations.
+    poc_recipe:
+      - Run the normal init and use the account so it holds non-default state.
+      - Call the init (or init_if_needed) instruction again, or close and recreate the account at the same address.
+      - Assert critical fields were reset or stale references are honoured again.
+      - For init-on-existing bugs, assert the dependent instruction always fails after the first setup.
+    fix: >
+      Use init for one-time creation, keep a separate initialised flag for state that must never reset, use
+      mut with seeds and stored bump for existing accounts, close with Anchor's close constraint, and add a
+      generation counter or explicit revocation for references that must not survive recreation.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:1629:9:fix-review-admin-can-reinitialize-config"
+      - "x23:x23:1629:6:dos-in-claim-function-due-to-init-constraint-on-an-already-initialized-account"
+      - "x23:x23:1629:12:incorrect-init-constraint-in-toggle_liquid-causes-fund-locking-and-dos"
+      - "x23:x23:1997:11:re-initializing-multidelegate-revives-orphaned-delegation-accounts"
+      - "x23:x23:1731:5:instruction_params-account-remains-open-after-execution"
+    references:
+      - "https://rareskills.io/post/init-if-needed-anchor"
+      - "https://rareskills.io/post/solana-close-account"
+      - "https://rareskills.io/post/solana-initialize-account"
+      - "https://rareskills.io/post/solana-account-owner"
+
+  - id: SOL-09
+    name: Lamport balance assumed to be under program control (pre-funded PDAs, donations, rent reserve)
+    severity: high
+    root_cause: >
+      Anyone can transfer lamports to any address, including PDAs that do not exist yet. Programs that create
+      deterministic accounts with system_program::create_account (or Anchor init) fail when the address
+      already holds lamports, or an ATA/account the program wants to init already exists, so an attacker can
+      block creation permanently. Programs that use an account's raw lamport balance as an accounting
+      invariant (reserves == lamports, available == lamports - rent) can be broken by an unsolicited
+      transfer. Rent calculations that ignore the existing balance or the account's real size over- or
+      under-fund accounts.
+    preconditions:
+      - An account address is predictable before the program creates it, or the program reads lamports() as accounting.
+      - The creation path does not handle an existing balance, or the accounting has no tolerance for donations.
+    code_signals:
+      - "system_instruction::create_account(...) on a PDA without first checking lamports() > 0"
+      - "#[account(init, seeds = [..., user.key()], ...)] for an address anyone can compute"
+      - "init on an associated token account an attacker can pre-create"
+      - "require!(escrow.lamports() == state.reserves)"
+      - "rent_minimum.checked_sub(account.lamports())"
+      - "available = lamports() - rent_exempt_minimum used as a gate"
+    questions:
+      - For every program-created account with a predictable address, what happens if it already holds lamports or already exists?
+      - Does any invariant compare stored reserves with lamports() exactly, and can a 1-lamport transfer break it?
+      - Does any guard require a balance to be zero that an outsider can make non-zero?
+      - Are rent top-ups computed from the shortfall for the actual final size, not the full minimum or a fixed size?
+      - Do balance checks on users leave room for the rent-exempt minimum they must keep?
+    invariant: >
+      No outsider can block account creation or change protocol accounting by sending lamports or creating
+      accounts at predictable addresses.
+    false_positive_guards:
+      - Creation uses transfer + allocate + assign when the address is pre-funded, or init_if_needed where reset is harmless.
+      - Accounting uses stored values and treats excess lamports as donations that cannot affect invariants.
+    exploit_scenario: >
+      A bonding curve checks at the end of every swap that escrow lamports equal real_sol_reserves. Before
+      the curve is created, an attacker sends a small amount of SOL to the predictable escrow PDA; creation
+      starts with reserves 0 but a non-zero balance, so every subsequent swap fails.
+    poc_recipe:
+      - Compute the PDA or ATA address the program will create.
+      - Transfer lamports to it (or create the ATA) from an attacker account before the protocol does.
+      - Call the creation or accounting instruction and assert it fails or the invariant check reverts.
+      - Show the condition is permanent because nobody can withdraw lamports from an uncreated PDA.
+    fix: >
+      Handle pre-funded addresses (top up, allocate, assign), use init_if_needed for accounts that may be
+      pre-created when reset is harmless, track reserves in state instead of reading lamports, tolerate
+      donations, and compute rent deltas from the current balance and real size.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:1997:2:attacker-can-permanently-block-pda-creation-by-over-funding-the-address-beyond-the-rent-exempt-minimum"
+      - "x23:x23:1779:6:permanent-dos-via-funding-un-initialised-pda-accounts"
+      - "pashov:team/md/PumpScience-security-review_2024-12-24.md:0:2:H-02"
+      - "shieldify-pdf:reports/Stormrae-Security-Review.pdf:0:0:H-01"
+      - "x23:x23:3105:0:attacker-can-create-token-account-for-nft-position-to-cause-deposit-dos"
+      - "pashov:team/md/PumpScience-security-review_2024-12-24.md:0:1:H-01"
+      - "x23:x23:1990:3:lamport-griefing-attack-blocks-claimholding-emergency-exit"
+      - "pashov:team/md/Gatekeeper-security-review_2025-06-28.md:0:4:L-03"
+    references:
+      - "https://rareskills.io/post/solana-essential-security-checks"
+      - "https://rareskills.io/post/solana-account-rent"
+      - "https://rareskills.io/post/solana-creating-accounts-for-storage-I"
+      - "https://rareskills.io/post/solana-creating-accounts-for-storage-ii"
+
+  - id: SOL-10
+    name: Same account passed in two mutable slots (aliasing)
+    severity: high
+    root_cause: >
+      An instruction takes several accounts of the same type (from/to pool, source/destination, two
+      positions) and assumes they are distinct. When the caller passes one account twice, Anchor deserialises
+      two independent copies and serialises both back at the end, so the last write wins and earlier updates
+      are lost, or the logic double-counts a self-transfer as a real deposit.
+    preconditions:
+      - Two or more mutable accounts of the same type appear in one instruction.
+      - No constraint requires their keys to differ, or the design legitimately allows equality but the code does not handle it.
+    code_signals:
+      - "pool_from, pool_to, pool_quote all Account<'info, Pool> with no key() != constraint"
+      - "inp_pool and out_pool accepted equal in a swap or transfer"
+      - "two Account<'info, T> fields both marked mut and both modified"
+    questions:
+      - For each pair of same-type mutable accounts, what happens if the caller passes the same account for both?
+      - If equality is a legitimate case, are updates applied to a single in-memory copy rather than two that are written back separately?
+      - Can a self-transfer be counted as both an outflow and a fresh deposit (minting, fee credit)?
+    invariant: >
+      The result of an instruction with aliased accounts equals the result of applying each update once to
+      the single underlying account, or aliasing is rejected.
+    false_positive_guards:
+      - A constraint enforces distinct keys, or the code branches on equality and uses one account reference.
+      - Only one of the aliased accounts is written, so no update can be overwritten.
+    exploit_scenario: >
+      A swap takes from/to/quote pools. In a quote-to-base swap from and quote are the same pool; the fee is
+      added to quote's copy and the reserve change to from's copy, and when both are serialised the later one
+      overwrites the fee update, losing fees (or reserves).
+    poc_recipe:
+      - Build the instruction with the same account passed in two mutable positions.
+      - Record the account state before, execute, and read it after.
+      - Assert the final state differs from applying both updates (lost update) or that value was created from a self-transfer.
+    fix: >
+      Add key inequality constraints where accounts must differ; where equality is allowed, branch and
+      operate on a single account, or reload after each write.
+    protocol_types: [dex, any]
+    examples:
+      - "sherlock:2024-08-woofi-solana-deployment-judging:0:4:M-3"
+      - "x23:x23:1990:6:same-pool-holding-swaps-allow-unbacked-sols-minting"
+    references:
+      - "https://rareskills.io/post/solana-essential-security-checks"
+
+  - id: SOL-11
+    name: remaining_accounts trusted or mis-parsed
+    severity: medium
+    root_cause: >
+      remaining_accounts bypasses every Anchor check: no owner, type, signer, seeds or ordering guarantees.
+      Programs use it for variable-length lists (per-user PDAs, hook extra accounts, route hops) and then
+      read or forward entries by position, sometimes with fragile divider/offset arithmetic, without proving
+      what each entry is. Required accounts that are omitted or reordered make the instruction fail; trusted
+      but unvalidated entries let callers substitute accounts.
+    preconditions:
+      - The instruction reads, writes or forwards ctx.remaining_accounts (or trailing native accounts).
+      - Entries are not each validated for key/owner/type, or the expected count/layout is not enforced.
+    code_signals:
+      - "ctx.remaining_accounts[i] deserialized or used without owner/key checks"
+      - ".with_remaining_accounts(ctx.remaining_accounts.to_vec()) in a signed CPI"
+      - "remaining_accounts.len() / DIVIDER arithmetic deciding which path runs"
+      - "remaining_accounts_info hard-coded to None when calling an external V2 instruction"
+    questions:
+      - For every remaining account used, which check proves its identity (expected PDA derivation, owner, mint)?
+      - Is the number and layout of remaining accounts enforced, and can a caller change which code path runs by adding or dropping entries?
+      - Are remaining accounts forwarded into a CPI that the program signs for, and could an injected account receive that privilege?
+      - When integrating a protocol that needs extra accounts (Token-2022 transfer hooks, multi-hop routes), are they passed through correctly?
+    invariant: >
+      Each remaining account is validated exactly as strictly as a named account would be, and the list
+      shape cannot change program behaviour beyond what the caller is entitled to choose.
+    false_positive_guards:
+      - Each entry is compared to a derived PDA or known key before use.
+      - Remaining accounts are only forwarded to a CPI target that validates them itself and no program signature is attached.
+    exploit_scenario: >
+      An endpoint signs a CPI to a message library and forwards all remaining accounts verbatim; a caller adds
+      a token account owned by the endpoint PDA that they funded, making the transaction appear paid by the
+      endpoint.
+    poc_recipe:
+      - Construct the instruction with crafted remaining accounts (substituted, extra, missing or reordered).
+      - Execute and assert either an unauthorised effect or that the honest flow cannot complete for a supported configuration (e.g. a mint with a transfer hook).
+    fix: >
+      Validate each remaining account against an expected derivation or key, enforce the count and layout,
+      use named constants for layout dividers, and pass extra accounts required by downstream programs.
+    protocol_types: [any]
+    examples:
+      - "pashov:team/md/LayerZero-security-review.md:0:9:L-07"
+      - "x23:x23:1715:9:TOB-DTFSSOLANA-7"
+      - "pashov:team/md/Saffron-security-review_2026-03-06.md:0:2:M-01"
+      - "shieldify-pdf:reports/Jailed-Pandemic-Labs-Security-Review.pdf:0:7:L-05"
+    references:
+      - "https://rareskills.io/post/anchor-account-types"
+      - "https://rareskills.io/post/solana-reading-account-data"
+
+  - id: SOL-12
+    name: Instruction introspection and sysvar checks that can be bypassed
+    severity: critical
+    root_cause: >
+      Programs read the Instructions sysvar to require that a companion instruction (Ed25519/secp256k1
+      signature check, repayment, collateral deposit) appears in the same transaction. Mistakes: not
+      verifying the sysvar account address, reading a fixed absolute index instead of one relative to the
+      current instruction, not checking the companion's program id and accounts, trusting offsets inside the
+      precompile data that point at another instruction or outside the expected range, not binding the
+      companion's parameters (position, amount, signer, message) to this instruction, and ignoring that the
+      current index refers to the top-level instruction when the program is reached through CPI.
+    preconditions:
+      - An instruction relies on another instruction in the same transaction for authorisation or for repayment.
+    code_signals:
+      - "load_instruction_at_checked(0, ...) or any constant index"
+      - "load_current_index_checked followed by index - 1 without checking program_id"
+      - "Ed25519 instruction data parsed without checking signature_instruction_index / public_key_instruction_index / message_instruction_index"
+      - "instructions sysvar passed as AccountInfo without address = sysvar::instructions::ID"
+      - "repay instruction found but its position/amount not compared with the borrow"
+    questions:
+      - Is the instructions sysvar account pinned to its well-known address?
+      - Is the companion instruction located relative to the current index, and can one companion satisfy several calls in the same transaction?
+      - Does the code check the companion's program id, account count and every offset/index field so the verified data is the data in that instruction?
+      - Are all parameters that matter (signer pubkey, message fields, position, amount, recipient) compared between the companion and this instruction?
+      - Can this instruction be reached through CPI so the current index points to an attacker-controlled top-level instruction?
+    invariant: >
+      The companion instruction that authorises or settles this instruction is the genuine one, belongs to
+      the expected program, and refers to exactly the same parameters, once.
+    false_positive_guards:
+      - The program uses a vetted helper that checks program id, inline offsets (all u16::MAX) and message content, and the sysvar address is constrained.
+      - CPI invocation is rejected (the program checks it is the top-level instruction or uses a CPI guard).
+    exploit_scenario: >
+      A borrow requires a matching repay instruction later in the transaction but only checks that one
+      exists, not that it refers to the same position. A borrower opens two positions, links the single
+      repay to the first, and walks away with the second loan uncollateralised. In another program the Ed25519
+      check reads the signature and message from attacker-chosen offsets, so a signature over unrelated
+      data authorises a borrow.
+    poc_recipe:
+      - Build a transaction containing the target instruction plus a crafted companion (wrong program, wrong offsets, different parameters, or one companion shared by two calls).
+      - Execute and assert the target instruction succeeds.
+      - Assert the resulting state reflects an unauthorised action (funds moved without valid signature or repayment).
+    fix: >
+      Pin the sysvar address, locate the companion relative to the current index, verify program id, account
+      list, offsets and every bound parameter, reject reuse across calls, and reject CPI invocation when the
+      check assumes a top-level instruction.
+    protocol_types: [lending, any]
+    examples:
+      - "pashov:team/md/Enclave-security-review_2025-10-25.md:0:1:C-02"
+      - "code4rena:2024-04-lavarage-findings:0:0:H-01"
+      - "code4rena:2024-04-lavarage-findings:0:1:H-02"
+      - "x23:x23:2972:8:missing-cpi-guard-on-ed25519-signature-verification"
+      - "x23:x23:2972:7:missing-validation-on-ed25519-precompile-instruction-format"
+    references:
+      - "https://rareskills.io/post/solana-instruction-introspection"
+      - "https://rareskills.io/post/solana-signature-verification"
+      - "https://rareskills.io/post/solana-sysvar"
+      - "https://rareskills.io/post/solana-essential-security-checks"
+
+  - id: SOL-13
+    name: Unchecked arithmetic and decimal scaling in release builds
+    severity: high
+    root_cause: >
+      Rust integer overflow panics in debug but wraps silently in release unless overflow-checks is enabled in
+      Cargo.toml, so plain +, -, * on u64 balances can wrap. Narrowing casts (as u64, as u32) truncate
+      silently in every build. Decimal conversions between mints, shared decimals or oracle exponents can
+      overflow u64 or lose precision when decimals are large or attacker chosen.
+    preconditions:
+      - Arithmetic on amounts, prices, shares or timestamps uses plain operators or as casts.
+      - Cargo profile does not set overflow-checks = true, or the values come from mint decimals / oracle exponents / user input.
+    code_signals:
+      - "amount * price / 10u64.pow(decimals) with plain operators"
+      - "as u64 / as u32 on a u128 intermediate"
+      - "[profile.release] without overflow-checks = true"
+      - "ld2sd / sd2ld conversion without checked_mul or a decimals cap"
+      - "checked_sub on a stale stored value that can exceed the fresh one"
+    questions:
+      - Is overflow-checks enabled for release, and if not, which arithmetic on user-influenced values can wrap?
+      - Where are u128 intermediates cast down, and is the cast checked (try_into / u64::try_from)?
+      - Can mint decimals or oracle exponents chosen at setup make scaling factors overflow or round to zero?
+      - Does any subtraction mix a fresh value with a stale stored one so it underflows or corrupts accounting?
+    invariant: >
+      All amount arithmetic either produces the mathematically correct value within range or aborts the
+      instruction.
+    false_positive_guards:
+      - overflow-checks = true is set for the release profile and no as casts narrow values.
+      - Inputs are bounded by constraints so the operation cannot reach the type limit.
+    exploit_scenario: >
+      A bridge allows mints with arbitrary decimals; the conversion multiplies by 10^(local - shared) without
+      checks, so a large inbound amount overflows u64 and wraps to a small number, or the instruction panics
+      and the message can never be delivered.
+    poc_recipe:
+      - Pick inputs at the type boundary (large amounts, high decimals, extreme exponents).
+      - Execute in a release build (or with overflow-checks disabled as configured) and record the output.
+      - Assert the result wrapped, truncated or panicked, and show the accounting impact.
+    fix: >
+      Enable overflow-checks in release, use checked_* or u128 intermediates with checked downcasts, cap
+      decimals at configuration time, and use fresh values consistently.
+    protocol_types: [any]
+    examples:
+      - "x23:x23:1629:24:not-checking-for-potential-overflows"
+      - "shieldify:KanpaiPandas-LzAppONFT-Security-Review.md:0:3:M-02"
+      - "x23:x23:1827:6:potential-overflow-in-fee-calculation-for-non-standard-oracle-decimals"
+      - "x23:x23:1990:7:stale-sol_value-base-in-rebalance-output-entry-update"
+    references:
+      - "https://rareskills.io/post/solana-essential-security-checks"
+
+  - id: SOL-14
+    name: Token and Token-2022 mint risks (freeze/close authority, extensions, legacy-only parsing)
+    severity: medium
+    root_cause: >
+      SPL mints carry authorities and, under Token-2022, extensions that change how transfers behave. Programs
+      accept arbitrary mints without checking freeze authority (any vault can be frozen), mint close
+      authority (a mint can be closed and recreated with different decimals), transfer fee (received amount
+      differs from sent), transfer hooks (extra accounts required, hook not enforced before setup), or
+      permanent delegate. Programs that parse token accounts with legacy fixed-size layouts break on
+      Token-2022 accounts with extensions, and plain transfer (instead of transfer_checked) skips the mint and
+      decimals check.
+    preconditions:
+      - The program accepts user-chosen or admin-chosen mints, or must support Token-2022.
+      - No allow-list or extension/authority checks are applied when a mint is registered.
+    code_signals:
+      - "token_interface::Mint accepted with no check on freeze_authority / mint_close_authority"
+      - "spl_token::state::Account::unpack on Token-2022 accounts"
+      - "space or rent computed with a fixed 165-byte token account size"
+      - "token::transfer instead of transfer_checked"
+      - "amount credited equals amount sent with transfer-fee mints allowed"
+      - "decimals cached at init and reused later"
+    questions:
+      - When a mint is registered, are freeze authority, mint close authority, permanent delegate, transfer fee and transfer hook extensions inspected?
+      - If a vault or user ATA is frozen, which flows (withdraw, close, liquidation) are blocked permanently?
+      - Is the received amount measured after transfer (or fees computed) for mints with transfer fees?
+      - Are token accounts and mints parsed with extension-aware helpers, and are sizes/rent computed from the real extension length?
+      - Are decimals read live or cached, and could a closed and recreated mint change them?
+    invariant: >
+      Accounting reflects tokens actually received and remains withdrawable regardless of the mint's
+      authorities and extensions, or unsupported mints are rejected at registration.
+    false_positive_guards:
+      - Only an allow-list of known mints can be used.
+      - The program rejects mints with freeze authority or unsupported extensions at registration.
+    exploit_scenario: >
+      A bridge adapter initialises with a mint whose MintCloseAuthority the initialiser controls; after the
+      supply is zero they close and recreate the mint at the same address with different decimals, inflating
+      the cached conversion rate and minting excess on the other chain. In a lending pool, a collateral
+      mint's freeze authority freezes the pool vault, blocking every repay and withdraw.
+    poc_recipe:
+      - Create a Token-2022 mint with the relevant authority or extension enabled (freeze, close, fee, hook).
+      - Register it and run the normal flow, then exercise the authority (freeze the vault, close and recreate, charge a fee).
+      - Assert funds are stuck, accounting is wrong, or parsing fails.
+    fix: >
+      Check mint authorities and extensions at registration (reject or explicitly handle them), use
+      transfer_checked and extension-aware parsing, measure received amounts, and avoid caching decimals.
+    protocol_types: [any]
+    examples:
+      - "shieldify:KanpaiPandas-LzAppONFT-Security-Review.md:0:0:C-01"
+      - "code4rena:2024-04-lavarage-findings:0:3:M-01"
+      - "x23:x23:3105:3:possibility-of-freezing-any-bridge-token-account-due-to-lack-of-freeze-authority-check"
+      - "shieldify:KanpaiPandas-LzAppONFT-Security-Review.md:0:1:H-01"
+      - "x23:x23:1760:2:incompatible-token-account-unpacking-and-strict-size-checks-break-spl-token-2022-balance-queries"
+      - "pashov:team/md/Pump-security-review_2025-10-08.md:0:0:L-01"
+      - "pashov:team/md/Pump-security-review_2025-06-26.md:0:3:L-04"
+      - "pashov:team/md/DesciLaunchpad-security-review_2025-02-07.md:0:8:L-05"
+    references:
+      - "https://rareskills.io/post/solana-essential-security-checks"
+      - "https://rareskills.io/post/anchor-account-types"
+
+  - id: SOL-15
+    name: Oracle price used without owner, staleness or confidence checks
+    severity: medium
+    root_cause: >
+      Pyth and Switchboard feeds are accounts like any other. Programs read them without pinning the feed
+      account (or feed id) to the expected asset, set a very large maximum age, ignore the confidence
+      interval or variance, or do not reject non-positive prices, so stale or uncertain prices drive
+      liquidations, swaps and minting.
+    preconditions:
+      - A price feed account is read to value assets or settle trades.
+    code_signals:
+      - "get_price_no_older_than(&clock, MAX_AGE, &feed_id) with MAX_AGE in hours or days"
+      - "price.conf never compared with price.price"
+      - "feed account passed as AccountInfo without owner or feed id check"
+      - "PullFeedAccountData::parse(...).unwrap() then get_value with a loose max_stale"
+      - "create_oracle / set_feed callable by anyone"
+    questions:
+      - Which line pins the feed account or feed id to the asset being priced, and who can change it?
+      - What maximum age is allowed, and is it short relative to the asset's volatility?
+      - Is the confidence interval (Pyth) or variance/min samples (Switchboard) checked before use?
+      - Are zero/negative prices and exponent conversion handled?
+    invariant: >
+      Only fresh, sufficiently precise prices from the configured feed for this asset affect value
+      transfers.
+    false_positive_guards:
+      - The price is only used for display or for a bound that is checked against a second source.
+      - The feed id and owner are pinned and age/confidence are checked with tight thresholds.
+    exploit_scenario: >
+      A staking program reads Pyth with a maximum age of about a day. During a volatile move the feed stops
+      updating, and users mint against a price far above the market, extracting value when the feed resumes.
+    poc_recipe:
+      - Load a price update account with an old publish time (or wide confidence) in the test validator.
+      - Call the price-consuming instruction and assert it accepts the price.
+      - Assert value extracted relative to the true price.
+    fix: >
+      Pin feed ids and owners, use a short max age, reject prices whose confidence/price ratio exceeds a
+      threshold, require minimum samples for Switchboard, and reject non-positive prices.
+    protocol_types: [lending, dex, derivatives, any]
+    examples:
+      - "x23:x23:1629:25:pyth-price-feed-maximum-age-too-high-allows-stale-price-data"
+      - "x23:x23:1629:17:missing-confidence-validation-in-pyth-oracle-price"
+      - "sherlock:2024-08-woofi-solana-deployment-judging:0:3:M-2"
+    references:
+      - "https://rareskills.io/post/solana-switchboard-oracle"
+      - "https://rareskills.io/post/solana-clock"
+
+  - id: SOL-16
+    name: Runtime limits exceeded (compute units, transaction size, account size)
+    severity: medium
+    root_cause: >
+      Solana caps compute units per transaction, transaction size (1232 bytes, which bounds how many accounts
+      and how much data fit), CPI depth and account data size (10 KiB per allocation or realloc step, 10 MiB
+      total). Programs that loop over growing collections, store unbounded lists in a fixed-size account,
+      emit large CPI-based events, or require a number of accounts that grows with state eventually exceed
+      these limits, freezing the affected instruction permanently. Hard-coded account sizes without realloc
+      make upgrades or growth impossible.
+    preconditions:
+      - An instruction's compute, account list or data size grows with user-controlled or time-growing state.
+      - No cap, pagination or realloc path exists.
+    code_signals:
+      - "for loop over a Vec stored in an account that users can append to"
+      - "account created with a fixed space that holds a growing map or list"
+      - "emit_cpi! used for every event in hot paths"
+      - "withdraw requiring accounts that depend on other users' current state"
+      - "message or payload length not bounded before building a transaction"
+    questions:
+      - Which loops or account lists grow with state, and what is the worst-case compute or transaction size?
+      - When a fixed-size account fills, which instructions start failing and can anyone fill it cheaply?
+      - Does the account list a user must pass depend on state other users can change between building and landing the transaction?
+      - Is there a realloc path (with correct rent and zero-init) for accounts whose layout may grow?
+    invariant: >
+      Every user-facing instruction stays within compute, size and account limits for all reachable states.
+    false_positive_guards:
+      - Collections are capped by constants that keep the worst case within limits, or work is paginated.
+      - Only an admin can grow the collection and the growth is bounded.
+    exploit_scenario: >
+      A lockbox stores every deposited position in one PDA limited to 10 KiB. An attacker makes many dust
+      deposits until the account is full, after which no one can deposit and withdrawals that iterate the
+      list run out of compute.
+    poc_recipe:
+      - Grow the relevant state with many cheap actions (dust deposits, many entries).
+      - Call the target instruction with the default compute limit and maximum allowed accounts.
+      - Assert it fails due to compute, size or account limits and that the condition is permanent.
+    fix: >
+      Bound collections, paginate work, split state across PDAs, enforce minimum deposits, use cheaper
+      logging, bound payload sizes, and support realloc for growable accounts.
+    protocol_types: [any]
+    examples:
+      - "code4rena:2023-12-autonolas-findings:0:0:H-01"
+      - "code4rena:2023-12-autonolas-findings:0:8:M-04"
+      - "x23:x23:1731:9:overuse-of-emit_cpi-macro-for-event-logging"
+      - "shieldify:KanpaiPandas-LzAppONFT-Security-Review.md:0:4:M-03"
+      - "shieldify:Adrastea-Security-Review.md:0:3:L-02"
+      - "pashov:team/md/LayerZero-security-review-September.md:0:3:L-03"
+    references:
+      - "https://rareskills.io/post/solana-multiple-transactions"
+      - "https://rareskills.io/post/solana-account-rent"
+      - "https://rareskills.io/post/solana-creating-accounts-for-storage-ii"

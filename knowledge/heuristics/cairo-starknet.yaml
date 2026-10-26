@@ -1,0 +1,847 @@
+family: cairo-starknet
+version: 1
+summary: >
+  Bugs specific to Cairo 1 contracts on Starknet and to the code that talks to them (L1 bridges, off-chain
+  decoders, EVM-on-Starknet layers). The recurring failures come from Starknet's execution model differing from
+  the EVM: felt252 is a field element that wraps silently modulo a 252-bit prime; typed integers and try_into
+  panic instead of wrapping, and a panic reverts the whole transaction and cannot be caught; storage slots are
+  hashes of variable names, keys and selectors; components and embedded impls decide the public ABI; upgrades
+  swap the class hash in place (replace_class_syscall) and library_call runs foreign code against local storage;
+  accounts are contracts with __validate__/__execute__ and their own nonce and fee logic; the caller can be the
+  zero address, an account, a contract or the UDC; and L1<->L2 messages have their own sender, fee and
+  cancellation rules.
+specialist_brief: >
+  Start by building four maps. (1) Public surface: every fn reachable from outside, meaning functions in impls
+  marked #[abi(embed_v0)] or #[abi(per_item)] with #[external(v0)], every embedded component mixin, every
+  #[l1_handler], the constructor, and for accounts __validate__, __validate_declare__, __validate_deploy__,
+  __execute__ and is_valid_signature. For each write down the exact caller gate (assert_only_owner, role check,
+  get_caller_address comparison, from_address check, none). Components exposed wholesale (OwnableMixinImpl,
+  UpgradeableImpl, ERC20MixinImpl, AccessControlImpl) add entry points the contract author may never have read.
+  (2) Identity: where the code reads get_caller_address(), get_contract_address(), get_tx_info().account_contract_address
+  or an address from calldata, and what each one means in that context (direct call, multicall leg, library_call,
+  UDC constructor, l1_handler, meta-tx). (3) Numeric representations: every felt252 used as an amount, index,
+  counter or hash input; every into/try_into between felt252, u128, u256, ContractAddress, EthAddress and
+  ByteArray; every u256 crossing a VM/ABI boundary as (low, high); every hand-written math helper (pow, mul_div,
+  wad/ray). (4) Trust in code and messages: replace_class_syscall and upgrade(), library_call_syscall and
+  ILibraryDispatcher targets, deploy_syscall salts and the deploy_from_zero flag, send_message_to_l1_syscall
+  payloads, the L1 StarknetMessaging calls (sendMessageToL2, consumeMessageFromL2, cancellation), and every
+  signature check (message hash fields, chain id, contract address, nonce, consumed flag). Ignore Cairo style
+  nits (assert vs assert!, compiler version, event flattening) unless they cause a wrong state transition or
+  break an integration that moves value. Generic EVM bug classes that happen to appear in Cairo code (business
+  logic, AMM math, liquidation) belong to their own families; hunt the Starknet-specific angle here.
+triggers:
+- "#[starknet::contract]"
+- "#[starknet::component]"
+- "#[starknet::interface]"
+- "#[starknet::contract(account)]"
+- "use starknet::"
+- "get_caller_address()"
+- "get_contract_address()"
+- "get_tx_info()"
+- "get_execution_info()"
+- "account_contract_address"
+- "felt252"
+- "ContractAddress"
+- "try_into().unwrap()"
+- "replace_class_syscall"
+- "library_call_syscall"
+- "LibraryDispatcher"
+- "call_contract_syscall"
+- "deploy_syscall"
+- "send_message_to_l1_syscall"
+- "#[l1_handler]"
+- "from_address"
+- "__validate__"
+- "__execute__"
+- "__validate_deploy__"
+- "is_valid_signature"
+- "check_ecdsa_signature"
+- "component!("
+- "#[abi(embed_v0)]"
+- "#[external(v0)]"
+- "#[substorage(v0)]"
+- "SafeDispatcher"
+- "pedersen"
+- "poseidon_hash_span"
+- "sendMessageToL2"
+- "consumeMessageFromL2"
+- "IPragmaABIDispatcher"
+variants:
+- id: CAI-01
+  name: felt252 modular arithmetic wraps silently instead of reverting
+  severity: high
+  root_cause: >
+    felt252 is an element of a prime field (P is about 2^251). Addition, subtraction and multiplication on it
+    are taken modulo P, so 0 - 1 yields P - 1 and a large product folds back into a small value, with no panic.
+    Code that uses felt252 for balances, lengths, counters, byte decoding or values parsed from untrusted
+    input (or legacy Cairo 0 code where everything is a felt) can be driven past the field boundary. A check
+    such as "value - x >= 0" or "decoded == expected" then passes for crafted inputs, letting an attacker
+    forge decoded bytes, a chain id, an address or an amount.
+  preconditions:
+  - Arithmetic or comparisons are performed directly on felt252 (or Cairo 0 felt) values that an attacker can influence.
+  - The result is used as an amount, length, index, chain id, address or as the input to a signature/hash check.
+  - No range check bounds the operands (for example a byte count <= 31 before packing bytes into one felt).
+  code_signals:
+  - "let x: felt252 = a - b; with a or b user-controlled"
+  - "loops that accumulate current * 256 + byte into a felt252 without bounding the length to 31 bytes"
+  - "felt252 used for balances, supply or counters instead of u128/u256"
+  - "comparisons on felt252 values with < or > after converting through u256, or hints/unconstrained values in Cairo 0"
+  - "bytes_to_felt / felt_to_bytes / split helpers written by hand"
+  questions:
+  - Which felt252 values in this function can an attacker influence, and what happens when they exceed 2^251 or go below zero?
+  - When bytes are packed into a felt252, is the number of bytes bounded so the packed value cannot exceed the field prime?
+  - If a subtraction on felt252 underflows, does any later check catch it, or does the wrapped value flow into storage, a transfer or a signature check?
+  - In decoding helpers, is the decoded output re-encoded and compared with the input, or can a different output satisfy every constraint?
+  - Would replacing felt252 with u128/u256 here change behaviour (panic instead of wrap), and is the wrap ever intended?
+  invariant: >
+    For every arithmetic result that represents a quantity or decoded value, the result equals the integer
+    result of the operation (no reduction modulo P); values decoded from bytes re-encode to the same bytes.
+  false_positive_guards:
+  - The felt252 holds a hash, selector or short string that is only compared for equality and never used in arithmetic.
+  - Operands are range-checked (for example both are below 2^128) before the operation so wrapping is impossible.
+  - The values are converted to u128/u256 with try_into before arithmetic, so overflow panics instead of wrapping.
+  exploit_scenario: >
+    An EVM-compatibility layer decodes a signed legacy transaction and packs the chain id bytes into a felt
+    without limiting the length. An attacker supplies a chain id longer than 31 bytes whose value overflows the
+    field and reduces to the expected chain id, so a signature produced for another chain validates here.
+    In a second form, a byte-splitting helper accepts an underflowed intermediate value and the prover returns
+    bytes that do not correspond to the input felt, which feeds a contract-address derivation.
+  poc_recipe:
+  - Write an snforge test that calls the function with operands chosen so the felt252 result crosses P (for example a = 0, b = 1, or a packed value of 32 bytes).
+  - Compute the expected integer result off-chain (Python big ints) and show the contract's result differs.
+  - Assert that the downstream check (signature, balance, equality) passes with the wrapped value where it should fail.
+  fix: >
+    Use bounded integer types (u8..u256) for quantities so overflow panics; range-check every felt252 that
+    comes from input before arithmetic (byte length <= 31, value < 2^128); verify decoded outputs by
+    re-encoding them.
+  protocol_types: [any, bridge, zk-evm]
+  examples:
+  - "code4rena:2024-09-kakarot-findings:0:1:H-02"
+  - "code4rena:2024-09-kakarot-findings:0:9:M-04"
+  references:
+  - "https://rareskills.io/post/cairo-integers"
+  - "https://rareskills.io/post/cairo-type-casting"
+
+- id: CAI-02
+  name: Representation mismatch across Cairo type and VM boundaries (u256 halves, address range, felt252 vs ByteArray)
+  severity: medium
+  root_cause: >
+    The same value has different encodings on each side of a boundary. A Cairo u256 is two u128 limbs
+    (low first) in calldata and return data; a ContractAddress must be below 2^251 while felt252 goes up to P
+    and an EVM uint256 goes to 2^256; legacy Starknet tokens return name/symbol as felt252 short strings while
+    newer ones return ByteArray; off-chain decoders read u128 event fields into smaller types. When one side
+    assumes the other's encoding, values are truncated, mis-decoded, wrapped into invalid addresses, or calls
+    revert for every token that uses the other convention.
+  preconditions:
+  - A value crosses between Cairo and another environment (Solidity bridge, EVM-on-Starknet, off-chain indexer) or between two Cairo interface versions.
+  - The decoding or validation on one side does not match the encoding on the other.
+  code_signals:
+  - "abi.decode(returnData, (uint256)) on data returned by a Cairo function that returns u256"
+  - "Solidity helpers that wrap a uint256 into a Starknet address checking only < felt252 prime instead of < 2^251"
+  - "IERC721Dispatcher { ... }.name() typed to return ByteArray when called on arbitrary collections"
+  - "u128 event fields decoded into uint64 or int64 off-chain"
+  - "u256 { low, high } built or split by hand"
+  - "into() from felt252 to ContractAddress or contract_address_try_from_felt252"
+  questions:
+  - For each u256 crossing a VM or ABI boundary, which limb comes first on each side, and is the full 256-bit value reconstructed?
+  - Are addresses received from L1 or calldata checked to be below 2^251 (valid ContractAddress), not just below the field prime?
+  - Does the contract call metadata or optional functions on arbitrary external Starknet contracts with a fixed return type, and what happens for contracts that use the older felt252 form or do not implement the function?
+  - Do off-chain components decode every event field with a type at least as wide as the Cairo type?
+  - Can a mismatch make deposits or withdrawals revert permanently for a class of tokens or users?
+  invariant: >
+    Every value decoded on one side of a boundary equals the value encoded on the other side, and any value
+    that cannot be represented is rejected before it changes state.
+  false_positive_guards:
+  - The value is provably bounded below the smaller type (for example token amounts capped well below 2^64) and the bound is enforced on-chain.
+  - The integration uses a library call-and-decode path (low-level call returning Span<felt252>) that handles both encodings.
+  - Only a fixed, known token or contract is ever called, and its encoding matches.
+  exploit_scenario: >
+    An L2 NFT bridge reads name() and symbol() through a dispatcher typed to return ByteArray. Every
+    collection deployed before ByteArray support returns felt252, so deposits of those collections revert and
+    users cannot bridge them. Separately, an EVM wrapper decodes a Starknet total_supply (low, high) as one
+    uint256 and reports only the low limb, mispricing anything that relies on supply.
+  poc_recipe:
+  - Deploy a mock Starknet token or collection that uses the other encoding (felt252 name, u256 split, address >= 2^251) in an snforge test.
+  - Drive the bridge or wrapper path with it and assert either a revert where success is required or a decoded value different from the source value.
+  - For the address case, feed 2^251 + 1 from the L1 side and show it is accepted and maps to an unintended L2 address.
+  fix: >
+    Decode u256 as (low, high) explicitly; validate Starknet addresses against 2^251; call optional or
+    legacy-encoded functions with call_contract_syscall and decode both felt252 and ByteArray forms; check
+    interface support (SRC-5) before calling optional extensions; decode event fields with full-width types.
+  protocol_types: [bridge, nft, zk-evm, any]
+  examples:
+  - "x23:x23:1344:13:l2bridge-incompatible-with-erc721-returning-felt252-strings"
+  - "x23:x23:1344:19:snaddresswrap-improper-range-validation"
+  - "code4rena:2024-09-kakarot-findings:0:15:M-10"
+  - "x23:x23:1344:20:starknet-bridge-missing-ierc721metadata-check"
+  - "x23:x23:1919:1:inconsistent-handling-of-u128-abi-field-in-event-decoder"
+  references:
+  - "https://rareskills.io/post/cairo-type-casting"
+  - "https://rareskills.io/post/cairo-integers"
+  - "https://rareskills.io/post/cairo-erc-20"
+  - "https://rareskills.io/post/cairo-hash-functions"
+
+- id: CAI-03
+  name: Panicking conversions and hand-rolled math break critical paths or return wrong edge values
+  severity: medium
+  root_cause: >
+    Typed Cairo integers panic on overflow, underflow and division by zero, and try_into().unwrap() panics when
+    a value does not fit. A panic reverts the whole transaction, so a reachable panic inside a function that
+    every deposit, withdrawal, liquidation or rate update passes through becomes a protocol-wide denial of
+    service. Cairo also lacks a standard fixed-point library, so protocols write their own pow, mul_div and
+    wad/ray helpers; edge cases (0^0, rounding order, scaling before division) are often wrong and shift value.
+  preconditions:
+  - A conversion with try_into().unwrap(), an integer narrowing, a division or a multiplication on a critical path can receive values outside its range.
+  - Or the protocol relies on a custom math helper whose edge cases or rounding order differ from the intended formula.
+  code_signals:
+  - "try_into().unwrap() on values derived from balances, products or user input"
+  - "u256 product narrowed to u128 or u64 after multiplication"
+  - "division by a configuration value that can be set to zero"
+  - "fn pow( that returns 0 early when the base is zero"
+  - "Wad / Ray types with a multiply-then-divide order that truncates intermediate results"
+  questions:
+  - Which try_into().unwrap() or narrowing conversions are on paths every user depends on, and what input or state makes them panic?
+  - Can any divisor (configuration value, total supply, utilisation) be zero, and is that prevented where it is set?
+  - Does the custom pow / mul_div / fixed-point helper handle 0^0, zero operands and maximum values the way callers assume?
+  - In fixed-point conversions, is division performed before multiplication anywhere, losing precision that an attacker can farm?
+  - If an intermediate product exceeds the type, does the code widen first (into u256/u512) or does it panic?
+  invariant: >
+    Functions on critical paths do not panic for any reachable state, and math helpers return the
+    mathematically correct value (within documented rounding) for all inputs including zero and boundary values.
+  false_positive_guards:
+  - The value range is enforced at input so the unwrap or division cannot fail.
+  - The panic only affects the caller's own malformed request and does not block other users.
+  - The rounding direction favours the protocol and the error is bounded to dust.
+  exploit_scenario: >
+    An admin (or a permissionless pool creator) sets a minimum target utilisation of zero, which the config
+    check allows. The interest-rate update divides by it and panics, and because every deposit, withdrawal,
+    borrow and liquidation updates the rate first, the whole pool is frozen. In another protocol, the share
+    conversion multiplies a Wad by a Wad (which divides by 1e18) before dividing by total assets, so small
+    deposits mint far fewer shares than owed.
+  poc_recipe:
+  - In snforge, set up the state or configuration that makes the conversion or division fail (zero divisor, product above 2^128).
+  - Call each user-facing function on the shared path and assert that it panics.
+  - For math helpers, compare the helper output for edge inputs (0^0, tiny deposits) with a reference computation and assert the difference.
+  fix: >
+    Validate configuration so divisors are non-zero; widen before multiplying and narrow with a handled
+    Option instead of unwrap; return 1 for 0^0; order fixed-point operations so scaling happens before division.
+  protocol_types: [lending, vault, cdp, any]
+  examples:
+  - "x23:x23:1882:2:division-by-zero-in-interest-rate-calculation"
+  - "x23:x23:1688:0:converting-potentially-512-bit-to-256-bit-causes-panic"
+  - "code4rena:2024-09-kakarot-findings:0:10:M-05"
+  - "x23:x23:1882:5:incorrect-handling-of-0-0-in-pow-math-function"
+  - "code4rena:2024-01-opus-findings:0:1:H-02"
+  references:
+  - "https://rareskills.io/post/cairo-integers"
+  - "https://rareskills.io/post/cairo-type-casting"
+
+- id: CAI-04
+  name: Storage, selector or registry key collisions from hash-derived identifiers
+  severity: high
+  root_cause: >
+    Starknet storage slots are derived from hashes of variable names (and map keys), and many Cairo systems
+    (worlds, registries, component storage) key resources by a hash of a name, namespace or selector. When two
+    components declare the same storage variable name in flat substorage, when an upgrade reuses a name with a
+    new meaning, or when a registry accepts a caller-supplied selector or namespace hash without checking it is
+    unused and consistent with the name, two logical objects map to the same slot or record and one overwrites
+    the other, often including an ownership record.
+  preconditions:
+  - Two writers can reach the same storage slot or registry key (same variable name across components or versions, or a caller-chosen key).
+  - The code does not verify that the key is unused, or that a supplied hash matches the name it claims to represent.
+  code_signals:
+  - "two components both declaring a storage member with the same name, with compiler warnings suppressed"
+  - "register / deploy_contract taking a selector or namespace_hash argument from the caller"
+  - "resources.write(selector, ...) without first checking the existing entry is empty"
+  - "storage variable renamed or retyped in a new class used with replace_class_syscall"
+  - "storage_address_from_base / storage_read_syscall / storage_write_syscall with computed addresses"
+  questions:
+  - Can any two components, or an old and new class version, address the same storage name with different meanings?
+  - When a registry stores a record under a hash or selector, who chooses that key, and is it checked to be unused before writing?
+  - Is a supplied namespace or selector hash recomputed from the name on-chain, or trusted as given?
+  - Can overwriting a record change who owns or administers an existing resource?
+  - Are raw storage syscalls used with addresses that can coincide with declared variables?
+  invariant: >
+    Each logical resource maps to exactly one storage location or registry record, and registering a new
+    resource never modifies an existing one.
+  false_positive_guards:
+  - Components use prefixed storage names (as OpenZeppelin components do) or nested substorage, so names cannot clash.
+  - The registry derives the key on-chain from name and namespace and asserts the slot is empty.
+  - An upgrade keeps every existing storage name with the same type and meaning.
+  exploit_scenario: >
+    A world contract lets anyone deploy a system and register it under a selector the deployer supplies. It
+    does not check that the selector is free, so an attacker registers a contract under the selector of the
+    world resource itself, overwriting its record and becoming its owner, after which the attacker can upgrade
+    any model in any namespace.
+  poc_recipe:
+  - Deploy the registry/world in snforge and register a legitimate resource.
+  - From an attacker address, register a new resource with the same selector or a mismatched namespace hash.
+  - Assert the original record (owner, class hash, metadata) was overwritten and the attacker now passes the owner check.
+  fix: >
+    Derive keys on-chain from the name and namespace, assert the key is unused before registering, keep
+    storage names stable across upgrades, and prefix or nest component storage.
+  protocol_types: [gaming, registry, any]
+  examples:
+  - "x23:x23:1445:9:resources-can-be-overwritten"
+  - "x23:x23:1445:2:inconsistent-namespace-separation"
+  - "x23:x23:2032:15:staking2-sol-storage-collision-in-updated-contracts-breaks-functions"
+  references:
+  - "https://rareskills.io/post/cairo-storage-variables"
+  - "https://rareskills.io/post/cairo-components-3"
+  - "https://rareskills.io/post/cairo-upgrading-contracts"
+  - "https://rareskills.io/post/cairo-hash-functions"
+
+- id: CAI-05
+  name: Embedded impls and external functions expose privileged actions without a caller check
+  severity: high
+  root_cause: >
+    Cairo has no modifiers and no visibility keywords. A function becomes public by living in an impl marked
+    #[abi(embed_v0)] (or a #[external(v0)] item), and a component's mixin embeds every function of the
+    component at once. Access control is a manual call (assert_only_owner, a role check, a caller comparison)
+    at the top of each function. Functions added to an embedded impl, wrappers around internal component
+    functions (mint, pause, set_*), or helper impls accidentally embedded therefore become callable by anyone
+    unless every one carries its own check, and role-management functions often let any holder grant the role.
+  preconditions:
+  - A state-changing function is reachable through an embedded impl, an external item or a component mixin.
+  - It does not call an owner/role assertion, or the assertion admits an unintended set of callers.
+  code_signals:
+  - "#[abi(embed_v0)] impl ... of IAdmin / IManager with functions lacking assert_only_owner"
+  - "component mixins embedded wholesale, e.g. ...MixinImpl or UpgradeableImpl embedded without review"
+  - "fn add_manager / add_operator / set_* that only checks the caller already has the same role"
+  - "public wrappers that call component InternalImpl functions (mint, burn, _transfer, pause)"
+  - "#[generate_trait] impl missing, so helpers sit in the embedded impl and appear in the ABI"
+  questions:
+  - List every function in the ABI (including those pulled in by embedded component mixins); which ones change privileged state and what check does each perform?
+  - Does any public wrapper call an InternalImpl function (mint, burn, transfer, upgrade, pause) without its own authorisation?
+  - Can a holder of a role grant that role or a more powerful one to arbitrary addresses?
+  - Is any function guarded only by a pending role or nomination state that an outsider can race (for example acting on behalf of a pending curator)?
+  - Do functions that should be internal live in an embedded impl because their trait is the public interface?
+  invariant: >
+    Every externally reachable function that changes privileged state succeeds only for the intended role,
+    and role membership changes only through the designated administrator.
+  false_positive_guards:
+  - The function is intentionally permissionless and harmless for any caller (for example a view or a keeper action with bounded effects).
+  - The check lives in a component hook (before_update) or internal function that every path goes through.
+  exploit_scenario: >
+    A pool factory exposes add_asset so the curator can configure pools through it. The factory function has no
+    caller check; when a curator nominates the factory as pending curator and does not add assets in the same
+    transaction, anyone calls add_asset first with attacker-chosen oracle and risk parameters.
+  poc_recipe:
+  - In snforge, deploy the contract with its components and print or inspect the ABI to list every external function.
+  - Use start_cheat_caller_address to impersonate an unprivileged address and call each privileged function.
+  - Assert that the call succeeds and the privileged state (owner, roles, supply, configuration) changed.
+  fix: >
+    Put helpers in #[generate_trait] impls that are not embedded, call the owner/role assertion first in every
+    privileged function, embed only the component impls you need, and separate the role admin from role holders.
+  protocol_types: [any]
+  examples:
+  - "x23:x23:1882:7:pool-factory-add-asset-function-lacks-access-control"
+  - "code4rena:2024-08-chakra-findings:0:14:M-01"
+  references:
+  - "https://rareskills.io/post/cairo-function-visibility"
+  - "https://rareskills.io/post/cairo-access-control"
+  - "https://rareskills.io/post/cairo-components-part-1"
+  - "https://rareskills.io/post/cairo-components-part-2"
+  - "https://rareskills.io/post/cairo-components-3"
+
+- id: CAI-06
+  name: Class-hash trust in upgrades and library calls (replace_class_syscall, library_call)
+  severity: critical
+  root_cause: >
+    replace_class_syscall swaps the code of a deployed contract while keeping its address and storage;
+    library_call runs the code of a class hash against the caller's own storage with the original caller
+    identity. Whoever controls the class hash controls the contract. Failures include an upgrade function
+    without an owner check or with a broken permission model, a class hash for library_call taken from
+    calldata or settable storage, authorisation that checks the code being run rather than the address whose
+    context is active, upgrades whose new class reinterprets old storage or lets users act on unmigrated state,
+    and deployed child contracts that the factory can no longer upgrade or administer.
+  preconditions:
+  - The contract calls replace_class_syscall or library_call_syscall (directly or through a component such as UpgradeableComponent or a LibraryDispatcher).
+  - The class hash, the caller allowed to supply it, or the post-upgrade state handling is not tightly controlled.
+  code_signals:
+  - "fn upgrade(ref self, new_class_hash: ClassHash) without assert_only_owner or with a role that is too broad"
+  - "replace_class_syscall(new_class_hash).unwrap_syscall() with no event and no zero-hash check"
+  - "ILibraryDispatcher { class_hash: <calldata or writable storage> }"
+  - "library_call_syscall(class_hash, selector, calldata) with selector from input"
+  - "authorisation based on code address or class hash rather than the caller address"
+  - "versioned storage (V1/V2 structs) read through a helper that falls back to old data"
+  questions:
+  - Who can call upgrade or any function reaching replace_class_syscall, and is that check enforced on every path (including a component's embedded UpgradeableImpl)?
+  - Can any user influence the class hash or selector passed to library_call, and what storage could that code write?
+  - After an upgrade, does the new class read every existing storage name with the same type and meaning, and must any migration run before users interact?
+  - Can a user act on pre-migration state (V1 data) through a function written for post-migration semantics?
+  - When authorising privileged calls, does the code check the address whose context is active, or only which code is executing (which library_call or delegatecall-style execution can spoof)?
+  - After deploying child contracts, does the parent keep a way to upgrade or transfer ownership of them if required?
+  invariant: >
+    The executable code of every contract, and any code run in its storage context, can only be chosen by the
+    designated upgrade authority, and an upgrade never lets users act on state the new code misinterprets.
+  false_positive_guards:
+  - The upgrade function uses a vetted component with the owner check and is behind a timelock or multisig as documented.
+  - The library-call class hash is a constant or set only in the constructor and never changes.
+  - Migration runs atomically inside the upgrade (upgrade_and_call) before any user entry point is reachable.
+  exploit_scenario: >
+    A contract embeds an upgrade function that forgot the owner assertion. An attacker declares a class whose
+    only function transfers all tokens out, calls upgrade with that class hash, then calls the drain function on
+    the same address, which now runs the attacker's code with the victim's storage and balances. In a
+    migration variant, a staker still on V1 data calls a V2-only function before migrating and sets their
+    commission in a way that later binds delegators unfairly.
+  poc_recipe:
+  - In snforge, declare a malicious class (for example one with a sweep function) and get its class hash.
+  - From an unprivileged caller (start_cheat_caller_address), call upgrade or the library-call entry point with that class hash.
+  - Call the new function on the victim address and assert storage or balances changed under attacker control.
+  - For migration bugs, set up V1 state, call the V2 function before migrating, then migrate and assert the resulting state breaks an invariant.
+  fix: >
+    Gate every class-hash change with an owner or governance check and emit an event; never take library-call
+    class hashes or selectors from users; authorise by the active caller address; keep storage names stable and
+    run migrations inside the upgrade transaction; give factories admin paths for children they deploy.
+  protocol_types: [any]
+  examples:
+  - "x23:x23:992:24:legacy-0002-19d0f20bfe1c"
+  - "code4rena:2024-09-kakarot-findings:0:0:H-01"
+  - "pashov:team/md/Starknet-security-review_2025-07-31.md:0:0:M-01"
+  - "x23:x23:1445:1:imprecise-permissions"
+  - "x23:x23:1344:0:bridge-cannot-administer-erc721bridgeable-on-l1"
+  - "x23:x23:77:2:delegatecall-to-user-supplied-address"
+  references:
+  - "https://rareskills.io/post/cairo-upgrading-contracts"
+  - "https://rareskills.io/post/cairo-library-call"
+  - "https://rareskills.io/post/cairo-syscalls"
+  - "https://rareskills.io/post/cairo-contract-deployment-model"
+
+- id: CAI-07
+  name: Wrong identity source (caller vs transaction account vs this contract, zero caller)
+  severity: medium
+  root_cause: >
+    Starknet exposes several addresses: get_caller_address() is the immediate caller (an account, a contract,
+    the UDC during deployment, or zero for some system-initiated or meta-transaction contexts);
+    get_tx_info().account_contract_address is the account that signed the transaction (like tx.origin);
+    get_contract_address() is the contract whose context is executing. Using the wrong one records the wrong
+    sender in cross-chain messages or events, credits or debits the wrong party, lets a contract act on behalf
+    of whoever signed the outer transaction, or lets a zero caller match an unset (zero) owner or mapping entry.
+  preconditions:
+  - Authorisation, accounting or emitted message data depends on an address read from the execution context.
+  - The chosen source differs from the party that actually authorised or funded the action in at least one reachable call path.
+  code_signals:
+  - "get_tx_info().unbox().account_contract_address used as the sender or for authorisation"
+  - "from: get_contract_address() stored where the user's address is expected"
+  - "assert(get_caller_address() == self.owner.read()) where owner may be unset (zero)"
+  - "constructor that sets owner = get_caller_address() when deployed through the UDC or a factory"
+  - "address comparisons that do not reject the zero address"
+  questions:
+  - For each address read from the context, what does it equal when the function is called directly by an account, by another contract, inside a multicall, via library_call, or from the UDC?
+  - Does any authorisation or credited sender use account_contract_address (transaction origin) where the immediate caller is meant?
+  - Is the recorded sender of a cross-chain message or escrow the user, or the contract itself?
+  - Can the caller be zero in any context, and does any check pass for zero because a stored address is unset?
+  - Does the constructor derive the owner from the caller when a factory or UDC is the caller?
+  invariant: >
+    Every privileged action and every recorded sender is attributed to the address that actually authorised
+    it, and the zero address never satisfies an authorisation check.
+  false_positive_guards:
+  - The function is only reachable by the signing account itself (for example inside the account's own __execute__) so caller and origin coincide.
+  - Owner and role storage is initialised in the constructor to a non-zero value and zero is explicitly rejected.
+  exploit_scenario: >
+    A bridge handler stores the source of a cross-chain transfer as its own contract address while the event
+    validators read reports the caller. On the destination side refunds or acknowledgements are routed to the
+    handler instead of the user, leaving funds stuck. In the origin-confusion form, a settlement contract emits
+    the transaction account as sender, so a user interacting through a smart-wallet module or router is
+    credited to the wrong address.
+  poc_recipe:
+  - Deploy the contract and an intermediary contract in snforge; route the call through the intermediary (or a multicall) rather than directly.
+  - Capture emitted events and stored records with spy_events and storage reads.
+  - Assert the recorded sender differs from the address that paid or authorised, and show the resulting refund/credit goes to the wrong party.
+  fix: >
+    Use get_caller_address() for authorisation and sender attribution, reserve account_contract_address for
+    account-level logic, take the owner as an explicit validated constructor argument, and reject the zero
+    address in every identity check.
+  protocol_types: [bridge, any]
+  examples:
+  - "code4rena:2024-08-chakra-findings:0:24:M-11"
+  - "code4rena:2024-08-chakra-findings:0:16:M-03"
+  references:
+  - "https://rareskills.io/post/cairo-syscalls"
+  - "https://rareskills.io/post/cairo-library-call"
+  - "https://rareskills.io/post/cairo-cross-contract-call"
+  - "https://rareskills.io/post/cairo-contract-deployment-model"
+  - "https://rareskills.io/post/cairo-access-control"
+
+- id: CAI-08
+  name: Account contract validation gaps (__validate__ / __execute__, outside execution, fees, versions, interface ids)
+  severity: high
+  root_cause: >
+    On Starknet every account is a contract. The protocol calls __validate__ (and __validate_declare__,
+    __validate_deploy__) to authorise a transaction and then __execute__ to run its calls; the account code
+    decides what is signed, which transaction versions and fee fields are acceptable, and what other paths
+    (outside execution / session keys / guardian escape) can execute calls. Bugs arise when validation does not
+    cover what execution does, when an alternative execution path skips nonce consumption, when fee fields of
+    new transaction versions are not capped so a lesser signer (guardian) can burn the account's fee balance,
+    when __execute__ can be called by someone other than the protocol, or when SRC-5 interface ids published
+    by the account do not match the implemented functions so integrators misdetect it.
+  preconditions:
+  - The project implements its own account, multisig, session-key or outside-execution logic.
+  - Some execution path, signer role or transaction version is accepted with weaker checks than the main path.
+  code_signals:
+  - "fn __validate__ / fn __execute__ / fn __validate_deploy__ / fn __validate_declare__"
+  - "execute_from_outside / OutsideExecution / OUTSIDE_EXECUTION_TYPE_HASH"
+  - "get_tx_info().unbox().version, resource_bounds, tip, max_fee"
+  - "assert(get_caller_address().is_zero()) protocol-only check on __execute__ (or its absence)"
+  - "is_valid_signature returning VALIDATED / supports_interface with hard-coded ids"
+  - "guardian / escape / owner signer roles with different powers"
+  questions:
+  - Is __execute__ callable only by the protocol (caller zero), and does it execute exactly the calls whose hash __validate__ checked?
+  - Do outside-execution or session paths consume a nonce (or mark the hash used), bind the caller, and enforce an expiry?
+  - For each transaction version accepted, are fee fields (max_fee, L1/L2 gas bounds, tip) capped for signer roles that should not be able to spend the account's funds?
+  - Does each __validate_* entry point check the transaction version and signature appropriate to that transaction type?
+  - Do the SRC-5 interface ids the account advertises match the functions and return types it implements?
+  invariant: >
+    A call executed by the account was authorised by a signature from a role allowed to authorise it, exactly
+    once, with fees bounded by that role's limits.
+  false_positive_guards:
+  - The account inherits a vetted implementation unchanged and the project adds no new execution paths.
+  - The nonce for outside execution is tracked in a separate used-hash map that is written before execution.
+  exploit_scenario: >
+    An account supports a guardian-only escape for lost keys. Under the newer transaction version the account
+    caps the tip but not the L1/L2 gas price bounds, so a malicious guardian submits escape transactions with
+    huge resource bounds and, with a sequencer that charges up to the limit, drains the account's fee token.
+    In another account, the outside-execution path checks the signature but never increments a nonce, so the
+    signed call bundle can be replayed by anyone who saw it.
+  poc_recipe:
+  - In snforge, deploy the account and set the signer keys; use cheat functions (start_cheat_transaction_version, start_cheat_resource_bounds, start_cheat_caller_address) to craft the transaction context.
+  - Sign a payload with the weaker role or for the alternative path and submit it twice, or with extreme fee bounds.
+  - Assert the second execution succeeds, or that validation returns VALID for fee bounds above the intended cap.
+  fix: >
+    Restrict __execute__ to the protocol, bind validation to the exact calls executed, consume a nonce or mark
+    the hash on every alternative path, cap all fee fields per signer role and version, and compute interface
+    ids from the real interface.
+  protocol_types: [account-abstraction, wallet]
+  examples:
+  - "x23:x23:987:2:lack-of-fee-limits-for-v3-transactions"
+  - "pashov:team/md/Clave-security-review_2024-11-02.md:0:0:H-01"
+  - "x23:x23:783:3:wrong-id-for-outsideexecution-interface"
+  - "x23:x23:783:1:inconsistency-between-actual-iaccount-interface-and-published-interface-id"
+  - "x23:x23:987:0:__validate_deploy__-lacks-its-own-transaction-version-check"
+  references:
+  - "https://rareskills.io/post/cairo-account-abstraction"
+  - "https://rareskills.io/post/cairo-signature-verification"
+  - "https://rareskills.io/post/cairo-native-multicall"
+
+- id: CAI-09
+  name: L1<->L2 messaging flaws (sender checks, fees, cancellation, unconsumable messages)
+  severity: high
+  root_cause: >
+    Starknet messaging has its own rules: an #[l1_handler] receives from_address (the L1 sender) as its first
+    argument and must check it, since any L1 contract can send a message to any handler; L1->L2 messages need a
+    fee paid in ETH on L1 and can only be recovered through the StarknetMessaging cancellation flow; L2->L1
+    messages must be consumed on L1 with an exactly matching payload. Bridges and messaging layers fail when
+    they skip the from_address check, do not validate or estimate the fee, provide no cancellation path, apply
+    sender aliasing incorrectly, charge fees inside the handler in a way that reverts valid messages, or accept
+    message options that the other side can never consume, trapping assets.
+  preconditions:
+  - "The project sends or receives Starknet L1<->L2 messages (StarknetMessaging on L1, #[l1_handler] or send_message_to_l1_syscall on L2)."
+  - Sender authentication, fee handling, cancellation or consumability is incomplete on at least one side.
+  code_signals:
+  - "#[l1_handler] fn ...(ref self, from_address: felt252, ...) with no comparison to a stored L1 address"
+  - "sendMessageToL2{value: msg.value} with no minimum or estimate check"
+  - "no call to startL1ToL2MessageCancellation / cancelL1ToL2Message anywhere in the L1 contract"
+  - "send_message_to_l1_syscall payload containing options the L1 side rejects"
+  - "address aliasing applied to every L1 sender, including EOAs"
+  - "fee or gas limit hard-coded inside the l1_handler execution path"
+  questions:
+  - "Does every #[l1_handler] assert that from_address equals the expected L1 contract?"
+  - If an L1->L2 message fails or is underpaid on L2, how does the user get their deposit back, and is the cancellation flow implemented?
+  - Is msg.value forwarded as the message fee validated (minimum, estimate), and is excess refunded?
+  - Can a user create a message (flag, recipient, payload shape) that the receiving side will always reject, permanently locking escrowed assets?
+  - Does sender aliasing or fee charging inside the handler make legitimate messages revert or attribute them to the wrong account?
+  invariant: >
+    Every message that locks or burns value on one layer is either executed exactly once on the other layer
+    or refundable, and only the intended counterpart contract can trigger L2 handlers.
+  false_positive_guards:
+  - The handler only accepts messages whose effects are harmless for arbitrary senders (for example a public ping).
+  - The protocol documents and implements cancellation through the core contract with a UI or keeper path.
+  exploit_scenario: >
+    An NFT bridge lets users set a use_withdraw_auto flag when depositing on Starknet, but the L1 contract
+    reverts on that flag with a not-supported error, so the NFT escrowed on L2 can never be withdrawn on L1. In
+    another bridge, the L1 deposit forwards whatever msg.value the user sent as the L2 message fee with no
+    check; underpaid messages are never processed and there is no cancellation path, so the deposit is stuck.
+  poc_recipe:
+  - On the L2 side, write an snforge test using l1_handler execution (L1HandlerTrait / spy_messages_to_l1) with an attacker-chosen from_address and assert the handler accepts it.
+  - On the L1 side, write a Foundry test against a mock StarknetMessaging that records sendMessageToL2 fees and shows no cancel path or an underpaid message accepted.
+  - For unconsumable messages, emit the L2->L1 message with the problematic option and assert the L1 consume/withdraw call reverts for every input.
+  fix: >
+    Check from_address in every l1_handler; validate and estimate message fees; implement the cancellation
+    flow; reject options on the sending side that the receiving side cannot honour; alias only contract senders
+    and keep fee charging off the handler's critical path.
+  protocol_types: [bridge, l2, zk-evm]
+  examples:
+  - "x23:x23:1344:24:starknet-use_withdraw_auto-deposits-can-never-withdraw"
+  - "x23:x23:1344:15:no-msgvalue-check-in-deposittokens-causing-token-stuck-or-overpay"
+  - "code4rena:2024-09-kakarot-findings:0:8:M-03"
+  - "code4rena:2024-09-kakarot-findings:0:16:M-11"
+  - "code4rena:2024-09-kakarot-findings:0:7:M-02"
+  references:
+  - "https://rareskills.io/post/cairo-syscalls"
+
+- id: CAI-10
+  name: Signed message replay (not consumed, not bound to chain, contract or every field)
+  severity: high
+  root_cause: >
+    Cairo contracts verifying signatures (validator sets, relayers, off-chain orders, claims) build the message
+    hash themselves with Pedersen or Poseidon. Replays happen when the processed status of a message id is not
+    checked before acting, when the hash omits the destination chain or contract so a signature for one
+    deployment is valid on another, when a signed field the processing depends on is left out of the hash so a
+    front-runner can change it, or when the consumed-message record lives in a contract that can be swapped
+    (upgradeable settlement address) and the new one starts empty.
+  preconditions:
+  - A function accepts a signature or validator approval authorising value movement or a status change.
+  - The message hash or the consumed-message check does not cover every dimension (id status, chain, contract, every processed field).
+  code_signals:
+  - "poseidon_hash_span / PedersenTrait hashing a message without chain_id or get_contract_address()"
+  - "receive_cross_chain_msg / claim / execute_order functions that read a status map but do not assert the status is unset"
+  - "parameters used after verification that are not part of the signed hash (from_chain, payload_type, recipient)"
+  - "settlement or verifier address stored in a writable variable while the processed map lives there"
+  - "SNIP-12 / StructHash implementations with a hand-built domain"
+  questions:
+  - Which storage write makes the same signed message fail the second time, and is it checked before any effect on every path?
+  - Does the signed hash include the chain id, the verifying contract address and a nonce or unique id?
+  - Are all parameters that influence processing included in the signed hash, or can a caller alter one (from_chain, payload type, status) without invalidating the signature?
+  - If the contract holding the processed-message record is upgraded or replaced, can old messages be replayed against the new one?
+  - Can anyone, not only validators, submit an already processed message?
+  invariant: >
+    Each signed message produces its effect at most once, on exactly one chain and contract, with exactly the
+    parameters that were signed.
+  false_positive_guards:
+  - The message id is derived from all fields including chain and contract, and its status is asserted unknown and set before effects.
+  - The signature scheme follows SNIP-12 with the domain including chain id and contract address.
+  exploit_scenario: >
+    A Starknet settlement contract processes validator-signed cross-chain messages but does not assert that the
+    message id is still unprocessed. Anyone takes the parameters and signatures of an already executed transfer
+    from the chain and submits them again, and the handler mints or releases the tokens a second time.
+  poc_recipe:
+  - In snforge, set up validators with known keys (StarkCurveKeyPairImpl) and sign a message exactly as the contract hashes it.
+  - Submit the message once from a validator and once more from an arbitrary address, or on a second deployment with a different chain id.
+  - Assert the second submission succeeds and balances or statuses change again.
+  fix: >
+    Hash every processed field plus chain id and contract address (SNIP-12 domain), assert the message status
+    is unset and write it before effects, and keep replay records with the token-holding contract rather than
+    a swappable dependency.
+  protocol_types: [bridge, cross-chain, any]
+  examples:
+  - "code4rena:2024-08-chakra-findings:0:1:H-02"
+  - "code4rena:2024-08-chakra-findings:0:9:H-10"
+  - "code4rena:2024-08-chakra-findings:0:21:M-08"
+  - "code4rena:2024-08-chakra-findings:0:13:H-14"
+  references:
+  - "https://rareskills.io/post/cairo-signature-verification"
+  - "https://rareskills.io/post/cairo-hash-functions"
+
+- id: CAI-11
+  name: Signature and signer-set validation flaws (duplicates, malleability, range checks, stale thresholds)
+  severity: high
+  root_cause: >
+    Starknet code verifies Stark-curve signatures with check_ecdsa_signature, secp256k1 signatures with
+    verify_eth_signature / recover_public_key, or loops over validator signatures to reach a threshold. The
+    Stark-curve check does not itself enforce canonical r and s ranges, recovery helpers must be compared with
+    the expected signer, and threshold loops must reject the same signer counted twice. When a re-implemented
+    precompile or verifier accepts out-of-range s, or a threshold counter accepts repeats, or the threshold
+    stored in one contract is not kept in sync with another, a single key or a modified signature passes.
+  preconditions:
+  - The code verifies one or more signatures and counts or compares them to authorise an action.
+  - Canonical-form, uniqueness or threshold consistency is not enforced.
+  code_signals:
+  - "check_ecdsa_signature( without asserting r < curve order and s <= order / 2"
+  - "loop over signatures incrementing a counter when the recovered signer is a validator, with no seen-set"
+  - "recover_public_key / ecrecover-style result not compared to an expected key"
+  - "required_validators stored in two contracts with only one setter updating both"
+  - "custom secp256k1 or ecrecover emulation in Cairo"
+  questions:
+  - Can the same signer's signature be submitted multiple times to reach the threshold?
+  - Are r and s range-checked (and s restricted to the lower half) where uniqueness of a signature matters?
+  - Does a re-implemented recovery return a valid signer for inputs the reference implementation rejects?
+  - Is the threshold read from the same place that the admin updates, and can it be set to zero?
+  - Is the recovered key compared to the expected signer, or only checked to be non-zero?
+  invariant: >
+    An action requiring k signatures succeeds only with valid, canonical signatures from k distinct authorised
+    signers, using the current threshold.
+  false_positive_guards:
+  - Signers must be supplied in strictly increasing order, which makes duplicates impossible.
+  - Signature uniqueness is irrelevant because replay is prevented by a consumed message id.
+  exploit_scenario: >
+    A settlement verifier loops over submitted signatures and increments the count whenever the recovered
+    address is a validator. One validator submits their signature three times to reach a threshold of three,
+    then authorises a message releasing the entire handler balance without any lock on the source chain.
+  poc_recipe:
+  - In snforge, register several validators and set a threshold above one.
+  - Submit the same validator signature repeated threshold times (or a high-s variant of a valid signature) and call the guarded function.
+  - Assert the call succeeds and value moves.
+  fix: >
+    Track signers already counted (or require sorted unique signers), enforce canonical r/s ranges and compare
+    recovered keys to the expected signer, and keep a single source of truth for the threshold.
+  protocol_types: [bridge, multisig, oracle, any]
+  examples:
+  - "code4rena:2024-08-chakra-findings:0:2:H-03"
+  - "code4rena:2024-09-kakarot-findings:0:5:H-06"
+  - "code4rena:2024-08-chakra-findings:0:25:M-12"
+  references:
+  - "https://rareskills.io/post/cairo-signature-verification"
+
+- id: CAI-12
+  name: Cross-contract call semantics (uncatchable panics, atomic multicall, ignored returns, re-entry)
+  severity: medium
+  root_cause: >
+    A panic in a called contract reverts the whole Starknet transaction; a SafeDispatcher catches only some
+    failures (not calls to undeployed addresses, missing entry points, or Cairo 0 errors), and native
+    multicall makes an account's call bundle fully atomic. Code ported from the EVM often assumes it can catch
+    a failed call and mark a message FAILED or refund, that a returned bool reports failure, or that a
+    reentrancy check on one entry point blocks re-entry via another contract (an account calling itself or
+    another account). The result is statuses that are always SUCCESS, transfers treated as successful when
+    they returned false, whole transactions reverting on unexpected panics, and re-entry around guards.
+  preconditions:
+  - The contract makes external calls (dispatchers, call_contract_syscall, library calls) whose failure or re-entry it must handle.
+  - Failure handling or reentrancy protection relies on EVM-style assumptions.
+  code_signals:
+  - "IERC20Dispatcher { ... }.transfer(...) / transfer_from(...) result ignored"
+  - "handler call result used to set a SUCCESS/FAILED status where the handler always returns true or panics"
+  - "SafeDispatcher used with the expectation that every failure is caught"
+  - "reentrancy check comparing the target address and selector instead of a storage lock"
+  - "state written after call_contract_syscall"
+  questions:
+  - If the external call panics, what happens to the transaction, and does the design need a failure branch that can never run?
+  - Is every bool returned by token transfers checked, and does the callee ever return false instead of panicking?
+  - Can a called contract (or an account executing a multicall) re-enter this contract through a different entry point before state is final?
+  - Does a status or result derived from a callee's return value reflect real success, or is the callee hard-coded to return true?
+  - Can a user cause a panic in a shared path (for example by revoking an approval or deploying failing code) that reverts other users' transactions?
+  invariant: >
+    The recorded outcome of every external interaction matches what happened, a failed interaction never
+    leaves value moved on one side only, and no external call can re-enter a function while its state is
+    inconsistent.
+  false_positive_guards:
+  - The callee is a known token that always panics on failure, so the bool return carries no extra information.
+  - A storage-based reentrancy lock (ReentrancyGuardComponent) covers every state-changing entry point.
+  exploit_scenario: >
+    An EVM-on-Starknet account forwards calls to Starknet contracts and forbids calls back into the core
+    contract except a getter, but an account can call itself or another account with a signed transaction,
+    re-entering the core while its cached state is mid-update. Elsewhere, a settlement contract marks every
+    received message SUCCESS because its handler returns true or panics, so the source chain finalises
+    transfers that never completed.
+  poc_recipe:
+  - In snforge, deploy a callee that panics, returns false, or calls back into the target through a second entry point.
+  - Invoke the target function and observe the outcome (whole revert, SUCCESS status despite failure, or nested call succeeding).
+  - Assert the invariant break (status mismatch, value moved without matching effect, re-entry reached a state-changing function).
+  fix: >
+    Design for whole-transaction reverts (no reliance on catching failures), assert transfer return values,
+    make handlers return real status, and protect state-changing entry points with a storage reentrancy lock
+    and checks-effects-interactions ordering.
+  protocol_types: [bridge, zk-evm, any]
+  examples:
+  - "code4rena:2024-09-kakarot-findings:0:12:M-07"
+  - "code4rena:2024-08-chakra-findings:0:3:H-04"
+  - "pashov:team/md/Starknet-security-review_2025-07-31.md:0:6:L-06"
+  - "code4rena:2024-09-kakarot-findings:0:11:M-06"
+  - "code4rena:2024-09-kakarot-findings:0:13:M-08"
+  references:
+  - "https://rareskills.io/post/cairo-cross-contract-call"
+  - "https://rareskills.io/post/cairo-native-multicall"
+  - "https://rareskills.io/post/cairo-syscalls"
+  - "https://rareskills.io/post/cairo-library-call"
+
+- id: CAI-13
+  name: Oracle reads (Pragma) without staleness, expiry, source-count or decimals checks
+  severity: medium
+  root_cause: >
+    Starknet protocols usually read prices from Pragma, whose responses carry the price, its decimals, the
+    last update timestamp, the number of aggregated sources and an optional expiration. Consumers frequently
+    use only the price, assume a fixed number of decimals for every pair, ignore the timestamp and source count,
+    or use spot medians where a TWAP is needed, so stale, thin or mis-scaled prices drive collateral, liquidation
+    and mint decisions.
+  preconditions:
+  - A value-moving decision depends on an oracle price.
+  - The consumer does not validate freshness, source count or the reported decimals.
+  code_signals:
+  - "IPragmaABIDispatcher { ... }.get_data_median(DataType::SpotEntry(pair_id))"
+  - "PragmaPricesResponse fields last_updated_timestamp, num_sources_aggregated, decimals unused"
+  - "constants assuming 8 decimals for every pair"
+  - "pair ids as felt252 short strings set at construction"
+  questions:
+  - Is last_updated_timestamp compared with the block timestamp and a heartbeat-appropriate maximum age?
+  - Are the decimals returned in the response used for scaling, or is a fixed decimal count assumed?
+  - Is a minimum number of aggregated sources required?
+  - Is a spot median used for a decision that a single-block move can exploit, where a TWAP would be appropriate?
+  - Can the pair id or oracle address be wrong or changed by an untrusted party?
+  invariant: >
+    Every price used for a value-moving decision is fresh, correctly scaled and aggregated from enough sources.
+  false_positive_guards:
+  - The price only feeds a display or a non-critical parameter.
+  - A wrapper validates timestamp, sources and decimals before every use.
+  exploit_scenario: >
+    A lending pool reads a Pragma spot median and assumes 8 decimals. When the feed stops updating during
+    volatility, the pool keeps valuing collateral at the old high price, letting borrowers take loans against
+    collateral that is already worth less, and leaving bad debt.
+  poc_recipe:
+  - In snforge, deploy a mock oracle returning a price with an old last_updated_timestamp (or different decimals, or one source).
+  - Warp block time forward and call borrow/mint/liquidate.
+  - Assert the action succeeds at the stale or mis-scaled price and the protocol becomes undercollateralised.
+  fix: >
+    Check timestamp against a maximum age, honour the response's decimals, require a minimum source count,
+    handle expiration, and use TWAP where manipulation within a block matters.
+  protocol_types: [lending, cdp, derivatives, any]
+  examples:
+  - "x23:x23:982:28:vst-oracle-data-could-be-stale"
+  - "x23:x23:1003:0:assumed-8-decimals-price"
+  - "x23:x23:2248:12:m-01-frenlyvault-getethusdprice-use-of-stale-price-data-from-chainlink-oracle"
+  references:
+  - "https://rareskills.io/post/cairo-oracle"
+
+- id: CAI-14
+  name: Deterministic deployment and constructor pitfalls (deploy_syscall salts, UDC, counterfactual addresses)
+  severity: medium
+  root_cause: >
+    A Starknet contract address is derived from the deployer (unless deploy_from_zero / not_from_zero is false),
+    the salt, the class hash and the constructor calldata. Factories that use a salt anyone can reproduce, or
+    deploy from zero, let an attacker deploy the same address first and block or hijack a deployment; address
+    predictions that ignore part of the calldata send funds to an address that will never be deployed as
+    expected; and constructors that trust get_caller_address() (the UDC or factory) or skip a component
+    initializer leave owner and configuration unset or wrong, with initialisation done in a separate,
+    front-runnable step.
+  preconditions:
+  - The project deploys contracts with deploy_syscall or the UDC, or depends on a precomputed address.
+  - The salt or deployer binding is reproducible by others, or initialisation is split from deployment or derived from the caller.
+  code_signals:
+  - "deploy_syscall(class_hash, salt, calldata, true) (deploy_from_zero)"
+  - "salt derived only from user-supplied values such as name or pool parameters"
+  - "precomputed address used before deployment for deposits or approvals"
+  - "constructor without calls to component initializers (ownable.initializer, erc20.initializer)"
+  - "owner set from get_caller_address() inside a constructor reached via a factory"
+  - "separate initialize() entry point callable after deployment"
+  questions:
+  - Can another party compute and deploy to the same address first, and what happens to the legitimate deployment if they do?
+  - Is the salt bound to the caller (deploy_from_zero false or caller mixed into the salt) and unique per deployment (counter)?
+  - Does any off-chain or on-chain code send funds or approvals to a predicted address whose calldata or class hash could differ?
+  - Does the constructor call every component initializer and validate owner/admin arguments (non-zero, not the factory)?
+  - Is any initialisation left to a separate function that someone else can call first?
+  invariant: >
+    Each intended deployment produces a contract at the predicted address with the intended owner and
+    configuration, and no third party can pre-empt or alter it.
+  false_positive_guards:
+  - Deployment is permissioned and the factory includes a monotonic counter or caller in the salt.
+  - Constructor arguments fully determine configuration and there is no post-deploy initializer.
+  exploit_scenario: >
+    A permissionless pool factory deploys pools with a salt derived only from the pool name and oracle. An
+    attacker watching the mempool deploys a pool with the same parameters first, so the legitimate
+    deployment fails at the same address and the attacker's pool, with their parameters, occupies the expected
+    name.
+  poc_recipe:
+  - In snforge, compute the address the factory will use for a victim's parameters.
+  - From an attacker address, call the factory (or deploy_syscall) with the same parameters first.
+  - Assert the victim's deployment reverts or that the deployed contract's owner/configuration is attacker-controlled.
+  fix: >
+    Mix the caller and a monotonic counter into salts and deploy with deploy_from_zero false; validate
+    constructor arguments and call all component initializers in the constructor; avoid separate initializers.
+  protocol_types: [factory, account-abstraction, any]
+  examples:
+  - "x23:x23:1882:8:possible-denial-of-service-during-pool-deployment"
+  - "x23:x23:3046:5:smartwalletfactory-createwallet-wallet-creation-is-vulnerable-to-front-running-dos-attacks"
+  - "x23:x23:1490:20:token-bound-account-may-not-be-deployed-at-the-counterfactual-address"
+  references:
+  - "https://rareskills.io/post/cairo-contract-deployment-model"
+  - "https://rareskills.io/post/cairo-constructor"
+  - "https://rareskills.io/post/cairo-syscalls"
+  - "https://rareskills.io/post/cairo-components-3"

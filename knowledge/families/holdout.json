@@ -60,6 +60,12 @@
    "external_id": "2024-11-mantra-dex-findings",
    "repo": "code-423n4/2024-11-mantra-dex",
    "before": "2024-11-29"
+  },
+  {
+   "source": "code4rena",
+   "external_id": "2025-10-sequence",
+   "repo": "code-423n4/2025-10-sequence",
+   "before": "2025-10-07"
   }
  ]
 }

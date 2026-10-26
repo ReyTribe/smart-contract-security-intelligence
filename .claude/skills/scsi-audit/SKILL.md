@@ -191,7 +191,7 @@ and drop ones that clearly do not apply. Add the gap hunters:
   lifecycle calls a permissionless user can make revert first (front-running a
   setter, a dust donation that blocks remove/unregister: DOS-17).
 - `gap-spec`: spec and reference conformance. Reads `knowledge/specs/conformance.md`
-  and checks every function against what it is promised to do: its interface
+  (and `knowledge/specs/defi-reference.md` for AMM, lending, vault, proxy and staking math) and checks every function against what it is promised to do: its interface
   NatSpec (read the interface files), README security properties, the standards
   it claims (ERC-4337, ERC-1271, ERC-4626, ERC-7540, EIP-712, ...) and any reference
   implementation it ports (Curve StableSwap, Uniswap V2). Start from the map's
@@ -220,7 +220,7 @@ Hunter prompt (fill the placeholders):
 > 3. Read your knowledge: `knowledge/heuristics/{FAMILY}.yaml` (variants with
 >    code signals, questions, false-positive guards, PoC recipe and real
 >    `incidents`). Gap hunters: no file; use the invariants (`gap-spec` reads
->    `knowledge/specs/conformance.md` instead).
+>    `knowledge/specs/conformance.md` and `knowledge/specs/defi-reference.md` instead).
 > 4. Read every in-scope function relevant to your family (start with the
 >    trigger hits, the hot spots and functions whose notes touch your family's
 >    concerns, then follow calls).

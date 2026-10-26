@@ -3,11 +3,13 @@ Firms that publish one markdown file per audit in a GitHub repo, using
 `# [M-01] Title` finding headings: Pashov Audit Group and Shieldify.
 """
 
+import json
 import re
 from pathlib import PurePosixPath
 
 from scsi.knowledge.http import Http, blob_url, raw_url
-from scsi.knowledge.markdown import find_date, parse_bracket_findings, parse_report_meta
+from scsi.knowledge.markdown import (find_date, parse_bracket_findings, parse_report_meta,
+                                     parse_severity_section_findings, parse_sherlock_findings)
 from scsi.knowledge.sources.base import DocRef, ParsedDocument, ParsedReport
 from scsi.knowledge.taxonomy import infer_categories
 
@@ -50,9 +52,12 @@ class MarkdownReportRepo:
     def category_hints(self, http: Http) -> dict[str, dict]:
         return {}
 
+    def parse_findings(self, content: str):
+        return parse_bracket_findings(content)
+
     def parse(self, ref: DocRef, content: str) -> ParsedDocument:
         meta = parse_report_meta(content)
-        findings = parse_bracket_findings(content)
+        findings = self.parse_findings(content)
 
         categories = ref.extra.get("categories") or []
         method = "publisher" if categories else None
@@ -154,6 +159,19 @@ class ShieldifySource(MarkdownReportRepo):
     prefixes = ("",)
 
 
+class CyfrinSource(MarkdownReportRepo):
+    """Cyfrin's private audit reports, published as markdown next to the PDFs."""
+
+    name = "cyfrin"
+    repo = "Cyfrin/cyfrin-audit-reports"
+    branch = "main"
+    firm = "Cyfrin"
+    prefixes = ("reports_md/",)
+
+    def parse_findings(self, content: str):
+        return parse_severity_section_findings(content)
+
+
 # PDF reports ---------------------------------------------------------------
 
 PDF_SECTION_LINES = {
@@ -245,3 +263,164 @@ class ShieldifyPdfSource(MarkdownReportRepo):
 
 def _norm(stem: str) -> str:
     return re.sub(r"[^a-z0-9]", "", stem.lower().replace("security-review", ""))
+
+
+# Zellic ---------------------------------------------------------------------
+
+ZELLIC_FINDING_RE = re.compile(r"^(?:\d+\.\s*Detailed Findings\s+)?(\d+)\.(\d+)\.\s+(.+)$")
+ZELLIC_SEVERITY_RE = re.compile(r"Severity\s+(Critical|High|Medium|Low|Informational)\b", re.IGNORECASE)
+ZELLIC_LABELS = {"description", "impact", "recommendations", "recommendation", "remediation", "proof of concept"}
+ZELLIC_NOISE_RE = re.compile(r"^(Zellic © \d{4}.*Page \d+ of \d+|.* Assessment (January|February|March|April|May|June|"
+                             r"July|August|September|October|November|December) \d{1,2}, \d{4})$")
+ZELLIC_LANGUAGE = [("solana", ("Solana", "anchor_lang", "solana_program")), ("move", (".move", "Sui ", "Aptos")),
+                   ("cairo", (".cairo", "Starknet")), ("rust", (".rs ", ".rs\n")), ("solidity", (".sol ", ".sol\n", "Solidity"))]
+
+
+def zellic_pdf_to_markdown(text: str, name: str) -> str:
+    """Zellic reports: findings are `3.N. Title` under "Detailed Findings", each with a
+    Target/Category/Severity block and Description / Impact / Recommendations / Remediation."""
+    lines = [line.strip() for line in text.splitlines()]
+    # The table of contents lists the same heading first; the findings start at its last occurrence.
+    start = max((i for i, line in enumerate(lines) if re.match(r"^\d+\.\s*Detailed Findings", line)), default=None)
+    if start is None:
+        return ""
+    section = re.match(r"^(\d+)\.", lines[start]).group(1)
+    out = [f"# About {name}", *lines[:40], ""]
+    counters: dict[str, int] = {}
+    current: list[str] | None = None
+    title: list[str] = []
+
+    def flush():
+        if current is None:
+            return
+        block = "\n".join(current)
+        severity = ZELLIC_SEVERITY_RE.search(block)
+        letter = (severity.group(1)[0].upper() if severity else "I")
+        counters[letter] = counters.get(letter, 0) + 1
+        out.extend([f"# [{letter}-{counters[letter]:02d}] {' '.join(title).strip()}", block, ""])
+
+    for line in lines[start:]:
+        if re.match(rf"^{int(section) + 1}\.\s+\S", line) and not ZELLIC_FINDING_RE.match(line):
+            break  # next top-level section (Discussion, Threat Model, ...)
+        if not line or ZELLIC_NOISE_RE.match(line):
+            continue
+        finding = ZELLIC_FINDING_RE.match(line)
+        if finding and finding.group(1) == section:
+            flush()
+            current, title = [], [finding.group(3)]
+            continue
+        if current is None:
+            continue
+        if title is not None and not current and not re.match(r"^T\s?arget\b|^Category\b", line):
+            title.append(line)  # wrapped title
+            continue
+        if line.lower() in ZELLIC_LABELS:
+            current.append(f"## {line}")
+        else:
+            current.append(line)
+    flush()
+    return "\n".join(out)
+
+
+class ZellicSource(MarkdownReportRepo):
+    """Zellic's published reports (PDF only): strong on Solana, Move, Cairo and Rust."""
+
+    name = "zellic"
+    repo = "Zellic/publications"
+    branch = "master"
+    firm = "Zellic"
+    prefixes = ("",)
+
+    def discover(self, http: Http):
+        for item in http.github_tree(self.repo, self.branch):
+            path = item["path"]
+            if path.endswith(".pdf") and "Zellic Audit Report" in path:
+                stem = PurePosixPath(path).stem
+                yield DocRef(external_id=path, fetch_url=raw_url(self.repo, self.branch, path),
+                             url=blob_url(self.repo, self.branch, path), title=stem, version=item.get("sha"))
+
+    def fetch(self, http: Http, ref: DocRef) -> str | None:
+        import io
+        from pypdf import PdfReader
+
+        response = http.request("GET", ref.fetch_url)
+        if response is None:
+            return None
+        reader = PdfReader(io.BytesIO(response.content))
+        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        return zellic_pdf_to_markdown(text, ref.title.split(" - Zellic")[0].strip()) or None
+
+    def parse(self, ref: DocRef, content: str) -> ParsedDocument:
+        document = super().parse(ref, content)
+        for report in document.reports:
+            report.protocol = ref.title.split(" - Zellic")[0].strip()
+            report.language = next((lang for lang, needles in ZELLIC_LANGUAGE if any(n in content for n in needles)), None)
+        return document
+
+
+# Sherlock audit reports (PDF) --------------------------------------------------
+
+SHERLOCK_PDF_ISSUE_RE = re.compile(r"^Issue\s+([HML])-(\d+):\s*(.*)$")
+
+
+def sherlock_pdf_to_markdown(text: str) -> str:
+    """`Issue M-1: Title` (title may wrap) followed by `Source: <judging issue>` -> `# Issue M-1: Title`."""
+    out: list[str] = []
+    title: list[str] | None = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        issue = SHERLOCK_PDF_ISSUE_RE.match(line)
+        if issue:
+            title = [f"Issue {issue.group(1)}-{issue.group(2)}:", issue.group(3)]
+            continue
+        if title is not None:
+            if line.startswith("Source:") or line in {"Summary", "Vulnerability Detail", "Root Cause"}:
+                out.append("# " + " ".join(part for part in title if part).replace("- ", "-").strip())
+                title = None
+                out.append(line if line.startswith("Source:") else f"## {line}")
+            else:
+                title.append(line)
+            continue
+        out.append(f"## {line}" if line in {"Summary", "Impact", "Mitigation", "Root Cause", "Vulnerability Detail",
+                                           "Recommendation", "Discussion", "PoC", "Internal Pre-conditions",
+                                           "External Pre-conditions", "Attack Path"} else line)
+    return "\n".join(out)
+
+
+class SherlockReportsSource(MarkdownReportRepo):
+    """Sherlock's final audit reports (contests and collaborative audits), published as PDFs.
+    Contest reports overlap the judging repos (dedup handles that); collaborative audits and
+    contests after the judging repos stopped (2025-07) are new."""
+
+    name = "sherlock-reports"
+    repo = "sherlock-protocol/sherlock-reports"
+    branch = "main"
+    firm = "Sherlock"
+    prefixes = ("audits/",)
+
+    def discover(self, http: Http):
+        for item in http.github_tree(self.repo, self.branch):
+            path = item["path"]
+            if path.startswith(self.prefixes) and path.endswith(".pdf"):
+                yield DocRef(external_id=path, fetch_url=raw_url(self.repo, self.branch, path),
+                             url=blob_url(self.repo, self.branch, path), title=PurePosixPath(path).stem,
+                             version=item.get("sha"))
+
+    def fetch(self, http: Http, ref: DocRef) -> str | None:
+        import io
+        from pypdf import PdfReader
+        from scsi.knowledge.dossier import HOLDOUT
+
+        response = http.request("GET", ref.fetch_url)
+        if response is None:
+            return None
+        reader = PdfReader(io.BytesIO(response.content))
+        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        held = [d["repo"].split("/")[-1] for d in json.loads(HOLDOUT.read_text())["documents"]] if HOLDOUT.exists() else []
+        if any(slug in text for slug in held):
+            return None  # an evaluation contest: never let it into the knowledge bank
+        return sherlock_pdf_to_markdown(text) or None
+
+    def parse_findings(self, content: str):
+        return parse_sherlock_findings(content)
+

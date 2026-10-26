@@ -211,6 +211,30 @@ def parse_sherlock_findings(markdown: str) -> list[ParsedFinding]:
     return findings
 
 
+# Cyfrin reports_md: `## Medium Risk` sections holding `### Title` findings, whose parts are
+# bold inline labels (`**Description:** ...`, `**Recommended Mitigation:** ...`, `**Cyfrin:** Verified.`).
+SEVERITY_SECTION_RE = re.compile(r"^##\s+(Critical|High|Medium|Low|Informational|Info|Gas[\w ]*)(?:\s+Risk)?\s*$",
+                                 re.MULTILINE | re.IGNORECASE)
+H3_RE = re.compile(r"^###\s+(.+?)\s*$", re.MULTILINE)
+BOLD_LABEL_RE = re.compile(r"^\*\*([A-Z][\w &/'-]{1,40}?):\*\*\s*", re.MULTILINE)
+SEVERITY_LETTER = {"critical": "C", "high": "H", "medium": "M", "low": "L", "informational": "I", "info": "I"}
+
+
+def parse_severity_section_findings(markdown: str) -> list[ParsedFinding]:
+    findings = []
+    sections = list(SEVERITY_SECTION_RE.finditer(markdown))
+    for index, section in enumerate(sections):
+        end = sections[index + 1].start() if index + 1 < len(sections) else len(markdown)
+        name = section.group(1).lower()
+        letter = SEVERITY_LETTER.get(name, "G" if name.startswith("gas") else "I")
+        body = _cut_at(re.compile(r"^#{1,2}\s+", re.MULTILINE), markdown[section.end(): end])
+        for number, (match, block) in enumerate(_blocks(body, H3_RE), start=1):
+            # Bold labels become subheadings so the shared section splitter sees them.
+            block = BOLD_LABEL_RE.sub(lambda m: f"#### {'Team response' if m.group(1).lower() == 'cyfrin' else m.group(1)}\n", block)
+            findings.append(_build(f"{letter}-{number:02d}", letter, match.group(1).strip(), block, None))
+    return findings
+
+
 # "*Submitted by [alice](...), also found by [bob](...), carol ([1](...), [2](...))*"
 C4_CREDITS_RE = re.compile(r"\A\s*[*_]+\s*Submitted by\b.*?(?:\n\s*\n|\Z)", re.DOTALL | re.IGNORECASE)
 MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")

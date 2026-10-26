@@ -113,6 +113,10 @@ variants:
   - >-
     LP incentive distributeAirdrop(user) paying elapsed_time_since_last_update(user) * lpToken.balanceOf(user),
     with the timestamp registered on any (even zero-amount) token transfer
+  - >-
+    versioned reward hubs whose migrate() imports the caller's balance from the previous hub and then
+    pays balance * profitPerShare with the account's entryProfitPerShare left at 0, while the previous
+    hub still accepts deposits
   questions:
   - >-
     For every function that changes balanceOf/stake/totalSupply (including token transfers, mint to a
@@ -171,6 +175,10 @@ variants:
   - >-
     Is the reward accrued against the balance held over the period, or against the balance at claim time,
     so the same LP can be passed through many pre-registered addresses?
+  - >-
+    When a balance is imported from an older version (or credited by migration), is the account's reward
+    checkpoint set to the current accumulator, and can a deposit made in the old version this block be
+    migrated and paid the new version's full history?
   invariant: >
     The sum of all users' earned rewards for any interval equals the rewards emitted in that interval,
     and each user's share uses the balance they held during that interval.
@@ -194,6 +202,9 @@ variants:
     or LP must be staked (non-transferable) to accrue.
   - Top-ups settle accrued interest and create a new tranche or a balance-weighted start time.
   - Balances are checkpointed on every LP transfer, or the reward uses a time-weighted accumulator.
+  - >-
+    migrate() sets entryProfitPerShare/rewardDebt to the current accumulator before crediting the imported
+    balance, and deposits into deprecated versions are closed.
   exploit_scenario: >
     A staking vault calls the gauge's userCheckpoint() in every function except transfer(), where it runs
     after balances are updated. Alice stakes once, waits, then transfers her vault tokens to a fresh address
@@ -239,6 +250,7 @@ variants:
   - defihacklabs:20230222:- DYNA
   - defihacklabs:20221027:VTF Token
   - defihacklabs:20221001:RL Token
+  - defihacklabs:20261018:AlpsCon
   incidents:
   - uid: defihacklabs:20260609:NovaBox
     note: >-
@@ -297,6 +309,11 @@ variants:
       RL's airdrop multiplied time since an address's last update by its current LP balance; the attacker
       pre-registered 100 contracts with zero transfers, waited a day, then passed the same flash-loaned
       LP through each to claim repeatedly.
+  - uid: defihacklabs:20261018:AlpsCon
+    note: >-
+      AlpsCon AI Trade Hub let a flash-funded ALPS stake in the still-open V6 hub be migrated forward
+      with a zero entry checkpoint, so claimServiceResults() paid it the accumulated profitPerShare history
+      of V7-V9 (~152.8K USDC).
 - id: RWD-02
   name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
   severity: medium

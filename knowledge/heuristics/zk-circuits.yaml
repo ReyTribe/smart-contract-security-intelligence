@@ -1,0 +1,691 @@
+family: zk-circuits
+version: 1
+summary: >
+  Soundness and binding bugs in zero-knowledge systems: arithmetic circuits written in Circom, Noir,
+  halo2, plonky2/plonky3 or gnark, the AIR/chip constraint systems of zkVMs, the proving-system
+  plumbing (Fiat-Shamir transcripts, lookup and bus arguments, trusted setup), and the on-chain
+  verifier and settlement contracts that consume proofs. The recurring failure is that the constraint
+  system accepts more witnesses than the developer intended: a value the witness generator computes is
+  never constrained, a range or canonical-form check is missing so field wrap-around or aliasing lets a
+  different value satisfy the same equations, a gadget degenerates on a zero or equal-input edge case,
+  or a public statement is not bound to the context (recipient, fee, nullifier, transcript) it is used
+  in. SIG-23 in signatures-and-proofs covers the narrow case of a public input that the settlement
+  contract branches on but the circuit leaves unconstrained; this family covers the wider design space
+  of circuit, proving-system and verifier bugs around it.
+specialist_brief: >
+  Start by mapping the statement. For every circuit entry point (Circom main component, Noir main, halo2
+  Circuit::synthesize, AIR eval) list the public inputs and outputs in the exact order the verifier
+  expects them, and for each one find (a) the constraint that ties it to the private witness and (b) the
+  Solidity / Rust code that builds or reads it on the verifying side. Then walk the circuit looking for
+  places where the witness generator does work the constraints do not repeat: Circom `<--` and `-->`,
+  witness hints / unconstrained functions in Noir, advice cells assigned in halo2 without a gate, AIR
+  columns asserted only boolean. For every number that is decomposed into bits or limbs, or summed,
+  compared or used as an index, ask what bound is enforced and whether the field modulus (BN254 scalar
+  field for Circom/Groth16, BabyBear / Goldilocks for STARK VMs) can wrap it. For gadgets (IsZero,
+  IsEqual, LessThan, curve addition, inverses, selectors) check the degenerate cases: zero, equal
+  inputs, point at infinity, disabled or padding rows. On the protocol side, map nullifier derivation and
+  spend tracking, commitment insertion into the Merkle tree, leaf vs node hashing, and which context
+  values (recipient, relayer, fee, chain id, encrypted note data) are inside the proven statement. On the
+  verifier side, check the verification key provenance, public-input count and range, point validation
+  and who can swap the verifier. For zkVMs, prioritise cross-chip consistency: program counter and
+  memory/timestamp continuity, bus/lookup multiplicities, and whether the recursive verifier bounds the
+  set of AIRs a prover may submit. Ignore prover performance, constraint-count optimisation and
+  completeness-only nits unless a valid user action becomes unprovable and funds lock. Do not re-file a
+  bare unconstrained public input that settlement branches on as a new issue; that is SIG-23. Generic
+  ECDSA/EIP-712 problems belong to signatures-and-proofs.
+triggers:
+- "pragma circom"
+- "template "
+- "<--"
+- "signal input"
+- "signal output"
+- "component main"
+- "Num2Bits("
+- "Bits2Num("
+- "LessThan("
+- "IsZero("
+- "Poseidon("
+- "verifyProof("
+- "Groth16Verifier"
+- "PlonkVerifier"
+- "nullifierHash"
+- "nullifier"
+- "use dep::std"
+- "ConstraintSystem"
+- "synthesize("
+- "AirBuilder"
+- "SNARK_SCALAR_FIELD"
+- "Pairing.pairing"
+- "publicInputs"
+- "_pubSignals"
+- "verificationKey"
+- "vkey"
+variants:
+- id: ZK-01
+  name: Witness value computed but never constrained (<-- assignment, hint, unconstrained column)
+  severity: critical
+  root_cause: >
+    The witness generator computes a signal, advice cell or trace column (with Circom `<--`, a Noir
+    unconstrained function, a halo2 assignment without a gate, or an AIR column that is only asserted
+    boolean) but no constraint pins it to the value the code computes. The prover is free to substitute
+    any value that satisfies the remaining constraints, so outputs, memory pointers, sign bits or
+    domain fields that depend on it can be forged while the proof still verifies.
+  preconditions:
+  - A signal or column is assigned by witness-generation code (non-quadratic expression, division, bit
+    extraction, hint) rather than by an equality constraint.
+  - No later `===` / `<==` / gate / lookup fixes it to a unique value given the other inputs.
+  - Something security-relevant (an output, an address, a sign extension, a binding to an identity) reads it.
+  code_signals:
+  - "out <-- a / b (or <-- x >> k, <-- x % m) with no matching === that re-derives the relation"
+  - "component outputs instantiated but never used in a constraint in the parent template"
+  - "AIR: builder.assert_bool(imm_sign) with no constraint tying imm_sign to the decoded instruction"
+  - "Noir: unconstrained fn result used without an assert that checks it"
+  - "read column and write column of the same memory op not equated (data_read vs data_write)"
+  - "a circuit verifies a signature but never compares the signing domain or key owner to the claimed identity"
+  questions:
+  - For each `<--` (or hint / unconstrained call), which constraint re-establishes the exact relation, and does it pin the value uniquely or only partially (e.g. checks q*b + r = a but not r < b)?
+  - If you replace this signal with an arbitrary field element in the witness file, which constraint fails?
+  - Are all outputs of every sub-component referenced by at least one constraint in the parent?
+  - Is each boolean flag that selects a behaviour (sign bit, branch flag) tied to the instruction or input that should determine it?
+  - Does the circuit bind the authenticated object (DKIM domain, public key, account) to the identity the protocol later credits?
+  invariant: >
+    Given the public inputs and the intended private inputs, every signal or column that influences a
+    public output or a state transition has exactly one value that satisfies the constraint system.
+  false_positive_guards:
+  - The `<--` value is followed by a constraint that fully determines it (e.g. inv <-- 1/x then x*inv === 1 together with the zero-case handling of IsZero).
+  - The unconstrained value only affects prover-side performance or is re-checked on-chain from data the verifier controls.
+  - A circuit-level test or formal tool (circomspect, Picus, ecne) shows the signal is uniquely determined.
+  exploit_scenario: >
+    A zkVM's jump instruction sign-extends a 12-bit immediate using a sign bit that is only constrained
+    to be 0 or 1. The prover flips the bit, adding 0xffff to the high limb of the target address, and
+    proves an execution that jumps to attacker-chosen code while the verifier accepts the trace as the
+    honest program's.
+  poc_recipe:
+  - Generate an honest witness, then edit the target signal (or trace cell) in the witness file to an alternative value.
+  - Re-run the constraint checker (snarkjs wtns check / circom --inspect / MockProver::verify / debug_constraints) and show it still passes.
+  - Produce a proof from the tampered witness and call the Solidity verifier (or the Rust verifier) in a Foundry or cargo test, asserting it returns true.
+  - Show the downstream effect (different output, different memory address, credited identity) in the settlement contract.
+  fix: >
+    Replace `<--` with `<==` where the expression is quadratic; otherwise keep the hint but add the
+    constraints that fully re-derive it (including range checks on remainders). Constrain every
+    sub-component output, tie boolean selectors to the input that defines them, and run an
+    under-constraint detector in CI.
+  protocol_types: [zk-rollup, zkvm, privacy-pool, zk-identity, bridge]
+  examples:
+  - "x23:x23:1556:13:jalr-imm_sign-unconstrained"
+  - "x23:x23:1556:34:unconstrained-sign-bit-in-rv32loadstoreadapter"
+  - "x23:x23:1556:16:missing-constraints-in-loadw-and-storew"
+  - "x23:x23:1789:12:unconstrained-domain-in-dkim-signature"
+  references:
+  - "https://rareskills.io/post/underconstrained-circom"
+  - "https://rareskills.io/post/circom-intermediate-signals"
+  - "https://rareskills.io/post/circom-component-loop"
+  - "https://rareskills.io/post/circom-symbolic-variable"
+  - "https://rareskills.io/post/stateful-zk"
+
+- id: ZK-02
+  name: Missing range, canonical-form or alias check lets values wrap the field modulus
+  severity: critical
+  root_cause: >
+    Circuit arithmetic is modulo a prime. A limb, bit decomposition, amount, length or timestamp is used
+    as if it were a bounded integer, but no constraint bounds it. The prover supplies a non-canonical
+    representation (a limb above its width, a bit array encoding v + p, a coordinate Y >= p) or values
+    whose sum wraps past the modulus, so an equality, comparison or sign check is satisfied by a value
+    the integer logic would reject: balances are inflated, comparators lie, commitments become
+    inconsistent with the canonical value and proofs downstream stall.
+  preconditions:
+  - A value is recomposed from limbs/bits, summed, subtracted or compared inside the circuit.
+  - Its width is not enforced (no Num2Bits(n) / range lookup) or a 254-bit decomposition is used without the strict alias check.
+  - The value is part of a balance equation, a comparator input, a hash/commitment, or a sign decision.
+  code_signals:
+  - "Num2Bits(254) / Bits2Num(254) instead of Num2Bits_strict / AliasCheck"
+  - "LessThan(n) / GreaterThan(n) whose inputs are not range-checked to n bits, or n > 252"
+  - "sum(inAmounts) === sum(outAmounts) with no per-amount bound (e.g. 2^248)"
+  - "BigInt limbs (k limbs of 55 or 64 bits) entering curve or sign gadgets without per-limb Num2Bits"
+  - "2*Y >= p sign test with no Y < p check"
+  - "byte array packed into one field element (32 bytes > 253 bits)"
+  - "AIR: limbs recombined by a linear equation without a byte range lookup; timestamp columns never bounded"
+  questions:
+  - For each amount, length, index or timestamp, which constraint bounds it, and is the bound small enough that the sums and differences computed from it cannot reach the modulus?
+  - Does every bit decomposition of a full-width field element use the strict variant that rules out the aliased representation?
+  - Are BigInt limbs and curve coordinates forced into canonical form before sign, equality or hashing?
+  - Do comparator templates receive inputs whose bit width is proven, and is that width within the template's limit?
+  - Can a byte string packed into a field element exceed the field size?
+  invariant: >
+    Every integer the circuit reasons about has a unique representation that is strictly less than its
+    declared bound, and no balance or comparison equation holds modulo p unless it holds over the integers.
+  false_positive_guards:
+  - The value comes from a public input that the verifier contract already range-checks (e.g. < 2^64) before verification and the circuit never adds enough of them to wrap.
+  - The decomposition is narrower than the field (e.g. Num2Bits(64)) so aliasing is impossible.
+  - The non-canonical representation can only cause the prover's own proof to fail, with no effect on others.
+  exploit_scenario: >
+    A shielded-swap circuit checks that the sum of input notes equals the sum of output notes. The
+    attacker creates an output note with value p - 1 and another with value 2, so the outputs sum to
+    1 mod p and balance against a 1-wei input. The proof verifies and the attacker withdraws the huge
+    output note.
+  poc_recipe:
+  - Write a witness where one amount or limb is set near the modulus (p - k) or above its limb width, and recompute dependent signals.
+  - Check the witness against the R1CS / constraints and generate a proof.
+  - Submit the proof to the verifier in a Foundry test and show the contract mints or releases more than was deposited (or that the canonical-value proof can no longer be produced).
+  fix: >
+    Range-check every limb, amount and length to an explicit bit width with headroom for the arithmetic
+    that follows, use strict decompositions (alias check) for full-width values, require canonical
+    representatives (< p) before sign or equality logic, and bound timestamps / counters.
+  protocol_types: [privacy-pool, zk-rollup, zkvm, bridge, light-client, zk-identity]
+  examples:
+  - "x23:x23:2709:29:hnkl-30-arithmetic-overflow-in-circom-could-drain-funds"
+  - "x23:x23:662:9:prover-can-lock-user-funds-by-including-ill-formed-bigints-in-public-key-commitment"
+  - "x23:x23:662:10:prover-can-lock-user-funds-by-supplying-non-reduced-y-values-to-g1biginttosignflag"
+  - "x23:x23:1556:6:immediate-limbs-not-range-checked"
+  - "x23:x23:1556:33:timestamp-can-overflow"
+  - "x23:x23:1736:4:non-determinism-of-some-inputs"
+  - "code4rena:2023-10-zksync-findings:0:4:H-05"
+  references:
+  - "https://rareskills.io/post/circom-aliascheck"
+  - "https://rareskills.io/post/rank-1-constraint-system"
+  - "https://rareskills.io/post/quadratic-constraints"
+  - "https://rareskills.io/post/circom-symbolic-variable"
+
+- id: ZK-03
+  name: Proof not bound to its execution context (recipient, relayer fee, note data, submitter)
+  severity: high
+  root_cause: >
+    Data that determines who benefits from a proof (withdrawal recipient, relayer and fee, encrypted
+    output notes, the submitter who earns a reward) travels next to the proof in calldata but is not part
+    of the proven statement or of a hash that is a public input. Anyone who sees the transaction in the
+    mempool, or the relayer who submits it, can reuse the valid proof with altered side data.
+  preconditions:
+  - The proof is submitted by a third party (relayer) or in a public mempool.
+  - At least one value that routes funds, fees or user-recoverable data is read from calldata outside the public inputs.
+  code_signals:
+  - "withdraw(proof, root, nullifierHash, recipient, relayer, fee) where recipient/relayer/fee are not in the public signal array"
+  - "callDataHash / extDataHash public input that omits some calldata fields (encryptedOutputs, fee token, deadline)"
+  - "reward paid to msg.sender for a proof that does not commit to msg.sender"
+  - "relayer fee computed off-chain or from unconstrained calldata with no on-chain cap"
+  questions:
+  - Which calldata fields accompany the proof, and for each one, is it a public input or included in a hash that is a public input?
+  - If a relayer or front-runner changes the recipient, fee, encrypted notes or reward address but keeps the proof, does verification still pass?
+  - Is the fee the relayer can take bounded on-chain, or only by off-chain inputs?
+  - Does the statement include chain id and contract address so the same proof cannot be submitted to another deployment?
+  invariant: >
+    Every calldata field that affects where value goes, how much fee is charged or what data the user
+    later needs is fixed by the proof's public inputs; mutating any of them makes verification fail.
+  false_positive_guards:
+  - The extra data is hashed into a public input (extDataHash) that the contract recomputes from the actual calldata.
+  - The field is purely informational and its tampering harms no one (and is not needed to recover funds).
+  - Submission is restricted to the user (msg.sender bound into the circuit) so no third party can replay it.
+  exploit_scenario: >
+    A privacy pool emits the user's encrypted output notes in an event but does not include them in the
+    calldata hash proven by the circuit. A malicious relayer replaces them with garbage; the transfer
+    succeeds, the new notes exist in the tree, but the user can no longer find or decrypt them.
+  poc_recipe:
+  - Generate a valid proof for a withdrawal or transfer with recipient/fee/notes A.
+  - In a Foundry test, submit the same proof from a different address with recipient/fee/notes B.
+  - Assert the call succeeds and value or data is routed according to B.
+  fix: >
+    Hash all side data (recipient, relayer, fee, encrypted outputs, chain id, contract address) into a
+    public input, recompute it on-chain from calldata, and cap relayer fees in the contract.
+  protocol_types: [privacy-pool, mixer, zk-identity, zk-rollup]
+  examples:
+  - "x23:x23:2709:2:hnkl-6-attackers-can-make-interactions-untraceable-for-users"
+  - "x23:x23:2709:7:hnkl-10-no-on-chain-enforcement-of-most-fees"
+  - "x23:x23:44:23:reportunauthorizedsigning-not-bound-to-reporter"
+  references:
+  - "https://rareskills.io/post/circom-public-private-inputs"
+
+- id: ZK-04
+  name: Nullifier or commitment design allows double spend or blocked exits
+  severity: critical
+  root_cause: >
+    Spending is tracked by a nullifier, but the nullifier is not a deterministic function of the note
+    secret and position that the circuit enforces, the contract does not require it to be present and
+    checked, it is keyed on a prover-chosen value (leaf index, proof bytes), or the scheme relies on
+    proof uniqueness that Groth16 does not provide. The same note can then be spent twice, a new
+    commitment can be inserted without nullifying its input, or a pending exit can be invalidated.
+  preconditions:
+  - The protocol is UTXO / note based and uses a spent-set (nullifiers) or a claimed-set for exits or withdrawals.
+  - The contract trusts a circuit-provided or calldata-provided value as the spent marker.
+  code_signals:
+  - "mapping(bytes32 => bool) nullifierHashes written only for some branch, or for an array whose length the caller sets"
+  - "spent-set keyed on keccak256(proof) or on a leaf index that is not fixed by the Merkle path"
+  - "nullifier = Poseidon(commitment) with no secret, or = Poseidon(secret) with no leaf index"
+  - "verifier dimensions chosen from calldata (number of inputs/outputs) without checking they match the circuit"
+  - "forced or delayed withdrawal that checks nullifiers unspent at request time but does not reserve them"
+  questions:
+  - What exactly is the nullifier a function of, and does the circuit enforce that derivation from the note secret and the note's position?
+  - Can a proof with zero input nullifiers (or a shape mismatch between calldata and verifier) still insert new commitments?
+  - Is the spent marker ever derived from proof bytes or another value a prover can vary for the same note?
+  - Between a withdrawal request and its execution, can the same nullifiers be spent by another path?
+  - Is the nullifier written before any external call and on every path that consumes the note?
+  invariant: >
+    Each committed note can be consumed at most once, any proof that creates commitments also consumes
+    inputs of equal value, and a nullifier is uniquely determined by the note it spends.
+  false_positive_guards:
+  - The nullifier is a public input enforced by the circuit as H(secret, leafIndex) and the contract rejects any repeated value.
+  - The scheme uses a non-malleable proof system or the spent-set never depends on proof bytes.
+  exploit_scenario: >
+    A pool accepts transfer proofs whose public-input array shape comes from calldata. The attacker
+    supplies an empty input-nullifier list and places values in other slots so the transfer verifier
+    still accepts; new commitments are inserted without spending any old note, letting the attacker
+    duplicate a note and withdraw repeatedly.
+  poc_recipe:
+  - Deposit a note, then craft a spend whose nullifier slot is empty, malleated (negated proof point) or keyed on a different index.
+  - Submit it in a Foundry test and assert verification and insertion succeed.
+  - Withdraw both the original and duplicated notes and assert the pool pays out more than was deposited.
+  fix: >
+    Derive the nullifier in-circuit from the note secret and leaf index, make it a mandatory public
+    input, validate the public-input shape against the circuit, never key spent-sets on proof bytes,
+    and reserve nullifiers when an exit is requested.
+  protocol_types: [privacy-pool, mixer, zk-rollup, bridge]
+  examples:
+  - "x23:x23:2709:36:hnkl-37-potential-malleability-attacks-on-nullifier-due-to-groth16"
+  - "x23:x23:2709:6:hnkl-1-protocol-can-be-drained-through-commitment-duplication"
+  - "x23:x23:1255:5:withdrawal-roots-can-be-specifically-crafted-such-that-multiple-withdrawals-are-possible"
+  - "x23:x23:2005:1:forced-withdrawal-can-be-blocked-by-spending-requested-nullifiers-during-delay"
+  references:
+  - "https://rareskills.io/post/zk-friendly-hash"
+
+- id: ZK-05
+  name: Gadget degenerates on zero, equal or infinity inputs (inverse of zero, unequal-add, comparators)
+  severity: high
+  root_cause: >
+    A gadget's constraints are only meaningful under an assumption the caller does not enforce: the
+    inverse of an element that may be zero, chord addition of two points that may be equal (the
+    slope denominator vanishes and the equations become tautologies), a point at infinity, or a
+    comparator whose selected difference index may point at equal limbs. Conditional logic built by
+    multiplying with a selector also collapses if the selectors are not forced to be binary and sum to
+    one. In the degenerate case the output is free and the prover chooses it.
+  preconditions:
+  - The circuit uses inversion, division, IsZero/IsEqual-style selectors, unequal-point addition or array comparators.
+  - Inputs that trigger the degenerate case are reachable by a prover (e.g. duplicate public keys, zero values).
+  code_signals:
+  - "EllipticCurveAddUnequal used where inputs may be equal (aggregating keys in a tree)"
+  - "inverse / div of a witness with no x*inv === 1 or explicit zero branch"
+  - "selector flags not constrained to b*(b-1) === 0 or their sum not constrained to 1"
+  - "IsLt array: diff marker can point at an index whose limbs are equal (no nonzero-difference check)"
+  - "point-at-infinity flag handled inconsistently between add and double"
+  questions:
+  - For every inverse or division, what happens when the denominator is zero, and is that case either impossible by constraint or handled explicitly?
+  - For each curve-add gadget, is equality of inputs excluded by a constraint, or does the gadget handle doubling and infinity?
+  - Are branch selectors boolean and mutually exclusive, and does the result equal exactly the selected branch?
+  - Does the comparator force the marked index to have a nonzero difference?
+  invariant: >
+    For every input in the domain the prover can reach, each gadget's output is uniquely determined and
+    equals the mathematically correct result, including zero, equal and infinity cases.
+  false_positive_guards:
+  - The degenerate input is excluded upstream by a constraint (e.g. distinct x-coordinates proven, value proven nonzero).
+  - The code is witness-generation only and the circuit enforces the case separately.
+  exploit_scenario: >
+    A light-client circuit aggregates validator public keys pairwise with an unequal-point addition
+    gadget. By arranging two equal keys in the aggregation tree, the attacker makes that addition's
+    constraints vacuous, chooses an aggregate key they control, and proves a forged committee signature.
+  poc_recipe:
+  - Build a witness that triggers the degenerate case (zero denominator, equal points, equal limbs) and set the gadget output to an attacker value.
+  - Show the constraints still hold and produce a proof.
+  - Verify on-chain and show the forged output (aggregate key, comparison result) is accepted.
+  fix: >
+    Use complete formulas or add constraints that exclude the degenerate case, prove nonzero with an
+    inverse witness, constrain selectors to be boolean and sum to one, and test every gadget at its
+    edge values.
+  protocol_types: [light-client, bridge, zkvm, zk-identity]
+  examples:
+  - "x23:x23:662:3:incorrect-handling-of-point-doubling-can-allow-signature-forgery"
+  - "x23:x23:1688:4:lack-of-zero-check-in-inverse-computation-for-tower-extensions"
+  - "x23:x23:1556:11:isltarraysubair-is-unsound"
+  - "x23:x23:662:1:ellipticcurveadd-mishandles-points-at-infinity"
+  references:
+  - "https://rareskills.io/post/circom-if-statement"
+  - "https://rareskills.io/post/quadratic-constraints"
+  - "https://rareskills.io/post/rank-1-constraint-system"
+
+- id: ZK-06
+  name: Fiat-Shamir transcript omits public inputs, commitments or circuit description
+  severity: critical
+  root_cause: >
+    A non-interactive proof derives its verifier challenges by hashing a transcript. If the transcript
+    omits the public inputs, some prover commitments, or a commitment to the circuit/constraint
+    configuration, the prover can choose those values after seeing the challenges, so the proof no
+    longer binds to the statement (the frozen-heart class). Proofs can then be forged for other public
+    inputs or circuits can be built with hidden backdoors.
+  preconditions:
+  - The project implements or modifies its own prover/verifier (custom PLONK, STARK, Bulletproofs, lookup argument, Solidity verifier with transcript code).
+  - Challenge derivation is hand-written rather than taken unchanged from a vetted library.
+  code_signals:
+  - "challenge = keccak256(abi.encodePacked(commitments)) without the public inputs"
+  - "transcript.observe(...) calls that skip some commitments before sample()"
+  - "LogUp / permutation challenges sampled before the interaction expressions are fixed by a commitment"
+  - "verifying key / circuit digest not absorbed at the start of the transcript"
+  questions:
+  - List every message the prover sends; is each absorbed into the transcript before the next challenge is sampled?
+  - Are the public inputs and the verifying key (or circuit digest) the first things absorbed?
+  - Do the on-chain verifier and the prover absorb exactly the same items in the same order and encoding?
+  invariant: >
+    Every challenge depends on the full statement (verifying key, public inputs) and on all prover
+    messages sent before it.
+  false_positive_guards:
+  - The verifier is generated by a mainstream tool (snarkjs, gnark, halo2 solidity verifier) without modification and the version is not known-vulnerable.
+  - The omitted item is a deterministic function of items already absorbed.
+  exploit_scenario: >
+    A PLONK verifier derives its challenges from the prover's commitments but not from the public
+    inputs. An attacker takes a valid proof and solves for a different public input that satisfies the
+    final check under the same challenges, getting the verifier to accept a statement they never proved.
+  poc_recipe:
+  - Read the verifier's challenge derivation and list the items not absorbed.
+  - In a test, fix the challenges from an honest proof, alter an unabsorbed item (public input or commitment) and adjust the remaining free values to satisfy the final equation.
+  - Show the verifier accepts the modified proof.
+  fix: >
+    Absorb the verifying key/circuit digest, all public inputs and every prover commitment in order
+    before each challenge; prefer audited transcript implementations.
+  protocol_types: [zk-rollup, zkvm, any]
+  examples:
+  - "x23:x23:786:1:plonk-missing-fiat-shamir-public-input-hash"
+  - "x23:x23:1556:36:weak-fiat-shamir-implementation-logup"
+  references:
+  - "https://rareskills.io/post/bulletproofs-zkp"
+
+- id: ZK-07
+  name: Merkle membership without leaf/node domain separation, empty-leaf or depth/index checks
+  severity: high
+  root_cause: >
+    A circuit or contract proves membership by recomputing a Merkle root, but leaves and internal nodes
+    are hashed the same way with same-length preimages, empty slots are a public constant, the leaf index
+    is not bound into the path, or the tree can grow past its depth. A prover then presents an internal
+    node as a leaf (a second-preimage style forgery), proves a non-existent zero leaf, reuses one leaf at
+    several indices, or overwrites earlier commitments.
+  preconditions:
+  - Membership in an accumulator (commitments, access tokens, withdrawals) authorises value or access.
+  - Leaf hashing is not distinguished from node hashing (no prefix, different arity or double hash), or path/index/depth constraints are missing.
+  code_signals:
+  - "leaf = Poseidon(a, b) with two field inputs, same as node hashing"
+  - "keccak256(abi.encodePacked(x, y)) leaf over 64 bytes"
+  - "empty leaves represented as 0 instead of a per-level zero hash"
+  - "require(nextIndex != 2**LEVELS) instead of < ; insertMany without remaining-capacity check"
+  - "proof loop skipped when the proof is empty or leaves_count == 1"
+  - "path index bits not range-checked to booleans, or not derived from the claimed leaf index"
+  questions:
+  - Can an internal node's preimage be presented as a valid leaf, and what distinguishes leaf hashing from node hashing?
+  - Is the empty value distinct from any value a user can prove, and can a zero/empty leaf be proven?
+  - Is the leaf index fully determined by the path bits, and is the path length fixed to the tree depth?
+  - Can insertion exceed the capacity of the tree and overwrite earlier nodes?
+  invariant: >
+    A membership proof succeeds only for a value that was inserted as a leaf, at the index it was
+    inserted, in a tree of the declared depth.
+  false_positive_guards:
+  - Leaves are hashed with a domain tag, a different arity, or double hashing, and their preimages cannot be 64 bytes / two field elements.
+  - Internal nodes are secret and cannot be learned (rarely true for on-chain trees).
+  exploit_scenario: >
+    A pool gates actions on proving that hash(x, y) is a leaf of an access-token tree. Because internal
+    nodes are public and nodes are also hash(left, right), an attacker uses two child nodes as (x, y)
+    and a shortened path, proving "membership" without holding any token.
+  poc_recipe:
+  - Build the tree off-chain, pick an internal node and use its two children as the leaf preimage with the truncated path.
+  - Generate a proof (or call the Solidity verifier) and assert it is accepted.
+  - Show the gated action (withdrawal, access) succeeds for the attacker.
+  fix: >
+    Domain-separate leaves from nodes (tag, distinct arity, or double hash), use per-level zero hashes,
+    bind the leaf index and enforce boolean path bits of fixed depth, and check tree capacity with `<`.
+  protocol_types: [privacy-pool, mixer, airdrop, zk-rollup, bridge]
+  examples:
+  - "x23:x23:2709:30:hnkl-31-insufficient-validation-of-access-token-existence"
+  - "x23:x23:1828:13:merkle-tree-hash-collision-due-to-lack-of-domain-separation"
+  - "code4rena:2022-05-factorydao-findings:0:6:M-04"
+  - "x23:x23:2709:23:hnkl-25-empty-leaf-nodes-map-to-non-zero-commitments"
+  - "x23:x23:2709:28:hnkl-3-commitments-can-be-overwritten-by-overflowing-the-tree"
+  - "x23:x23:1861:18:the-zero-leaf-can-be-verified-on-zkchains"
+  references:
+  - "https://rareskills.io/post/merkle-tree-second-preimage-attack"
+  - "https://rareskills.io/post/zk-friendly-hash"
+
+- id: ZK-08
+  name: Verifier omits a check (pairing term, public-input count, curve or subgroup validation)
+  severity: high
+  root_cause: >
+    The verifier (Solidity or native) accepts proof elements, public keys or commitments without all
+    the checks the scheme requires: a pairing equation is skipped for one proof type, the number of
+    public inputs is not compared with the verifying key, points are not checked to be on the curve and
+    in the prime-order subgroup, or low-order / identity keys are accepted. Invalid elements then pass
+    verification or make the verification equation independent of the message.
+  preconditions:
+  - The project hand-writes or modifies a verifier, signature check or commitment check over pairing-friendly or twisted Edwards curves.
+  - Some inputs (proof points, public keys, commitments, encrypted bids) come from untrusted users.
+  code_signals:
+  - "publicInputs.length not compared to vk.IC.length - 1 before the MSM"
+  - "validator for one note/proof type without the pairing check that sibling validators have"
+  - "G1/G2 points decoded from bytes with no IsOnCurve / IsInSubgroup"
+  - "EdDSA on BabyJubJub: cofactor-cleared key not checked against identity"
+  - "ecPairing / ecMul precompile called on user points with no on-curve check, reverting the whole batch"
+  questions:
+  - Does the verifier check that the number of public inputs equals what the verifying key expects?
+  - Is every proof or key point checked to be on the curve and in the correct subgroup before use?
+  - Can a low-order or identity public key be registered, and what does the signature equation become for it?
+  - Do all proof types / validators run the same full set of pairing checks?
+  - Can a single invalid point submitted by one user make a shared process (auction settlement, batch) revert forever?
+  invariant: >
+    The verifier accepts only well-formed elements of the correct groups and only proofs that satisfy
+    the complete verification equation for exactly the expected public inputs.
+  false_positive_guards:
+  - The precompile or library performs the curve/subgroup check and reverts per item without blocking others.
+  - Public-input length is enforced by every caller and the base function is internal.
+  exploit_scenario: >
+    A confidential-asset protocol's swap validator omits the pairing check its join-split validator
+    performs, so output notes with invalid commitments are accepted and an attacker creates value
+    from nothing.
+  poc_recipe:
+  - Construct the malformed element (off-curve or low-order point, identity key, short public-input array, invalid note commitment).
+  - Call the verifier or validator in a Foundry test and assert it returns success (or that one bad bid permanently reverts settlement).
+  - Show the downstream effect (forged signature, minted value, locked funds).
+  fix: >
+    Enforce public-input count, validate on-curve and subgroup membership for every untrusted point,
+    reject identity/low-order keys, and share one complete verification routine across proof types.
+  protocol_types: [privacy-pool, zk-rollup, auction, bridge, any]
+  examples:
+  - "x23:x23:22:9:TOB-AZT-010"
+  - "x23:x23:2005:6:missing-public-input-length-check-in-base-verifier"
+  - "x23:x23:2005:4:low-order-babyjubjub-keys-enable-eddsa-forgery"
+  - "x23:x23:1688:5:missing-subgroup-check-for-g2-points"
+  - "x23:x23:1660:2:missing-isoncurve-isinSubgroup-checks-for-elliptic-curve-points"
+  - "sherlock:2024-03-axis-finance-judging:0:7:H-8"
+  references:
+  - "https://rareskills.io/post/r1cs-zkp"
+
+- id: ZK-09
+  name: Verifier contract or verification key can be swapped, overwritten or front-run
+  severity: medium
+  root_cause: >
+    Soundness of the whole system rests on the verifier address and verifying key, but they can be
+    replaced instantly by a single role, overwritten without the intended setter/unsetter separation,
+    pointed at code that can change (CREATE2 + selfdestruct), or the verifier exposes a state-changing
+    entry point anyone can call first. A compromised or careless admin, or a front-runner, can then accept
+    false proofs, reject all proofs (disabling escape hatches) or desynchronise prover state.
+  preconditions:
+  - The verifier or verifying key is stored in a mutable slot or registry.
+  - Escape hatches or forced withdrawals depend on the same verifier.
+  code_signals:
+  - "setVerifier(address) / setVerifierAddress(addr, proofType) with only a non-zero check"
+  - "verifier upgrade with no timelock while forcedWithdrawal uses the same verifier"
+  - "verifier address supplied per pool/order by users without an extcodehash pin"
+  - "verifyProof() external non-view that mutates instance state with no access control"
+  questions:
+  - Who can change the verifier or verifying key, how fast, and does the change also apply to the censorship-resistant exit path?
+  - Can a setter overwrite an existing verifier when the design intends only unset-then-set by different roles?
+  - Can verifier code at a stored address change after it was approved?
+  - Is any verifier function both state-changing and callable by anyone ahead of the protocol's own call?
+  invariant: >
+    The set of statements the protocol accepts cannot change without a delayed, observable governance
+    action, and user exits keep working regardless of verifier changes.
+  false_positive_guards:
+  - The verifier is immutable or behind a timelock longer than the exit window, and the escape-hatch verifier is fixed.
+  - The verifier is pure/view and has no state to front-run.
+  exploit_scenario: >
+    A privacy rollup lets the owner replace the forced-withdrawal verifier at any time. Before a mass
+    exit, the owner installs a verifier that rejects every proof, trapping user funds that the escape
+    hatch was meant to protect.
+  poc_recipe:
+  - Deploy the system, then call the setter as the configured role to install a verifier that always returns false (or true).
+  - Show forced withdrawals revert (or a fake proof is accepted) in the same block.
+  fix: >
+    Make the escape-hatch verifier immutable, timelock verifier and key changes, separate set/unset
+    roles, pin verifier code hashes, and keep verifiers view-only.
+  protocol_types: [zk-rollup, privacy-pool, bridge]
+  examples:
+  - "x23:x23:1519:4:lack-of-restriction-for-overwriting-existing-verifier-addresses-in-setverifieraddress"
+  - "x23:x23:2005:11:verifier-upgrade-can-break-forced-withdrawal-escape-hatch"
+  - "x23:x23:31:12:verifiers-need-to-be-pure-but-its-very-difficult-to-validate-pureness"
+  - "x23:x23:2991:1:tko-05-sgx-verifyproof-allows-front-running-to-prevent-proving-l2-blocks"
+
+- id: ZK-10
+  name: Trusted setup or ceremony contribution not validated (zero toxic waste, infinity points)
+  severity: high
+  root_cause: >
+    Structured reference strings and powers-of-tau ceremonies assume each contribution uses a random
+    nonzero secret and produces valid group elements. If the setup or its verifier accepts a zero or one
+    scalar, a point decoded as infinity after an ignored decompression error, or engine-specific
+    special cases, the resulting parameters are degenerate: honest contributions are rejected or the
+    toxic waste is effectively known, letting someone forge proofs or commitments.
+  preconditions:
+  - The project runs or verifies its own setup / ceremony, or uses randomness inside verification (batching scalars).
+  - Contributions or random scalars are not checked for degenerate values.
+  code_signals:
+  - "random scalar generation with no rejection of 0 or 1"
+  - "blst_p1_uncompress / blst_p2_uncompress return value ignored"
+  - "infinity check compares to one encoding (0xc0..00) but another encoding also decodes to infinity"
+  - "zkey / ptau phase-2 contribution accepted without verifying the transcript"
+  questions:
+  - Are all random scalars used in setup or batch verification rejected when 0 or 1?
+  - Is every decompression result checked, and are all encodings of infinity rejected for tau powers?
+  - Was the proving/verifying key produced from a verified ceremony with at least one honest contributor, and does the deployed key match it?
+  invariant: >
+    Every setup contribution and batching scalar is a nonzero, non-identity value, and every published
+    parameter is a valid, non-infinity group element derived from the verified transcript.
+  false_positive_guards:
+  - The ceremony uses a widely reused audited transcript (e.g. Hermez/perpetual powers of tau, Ethereum KZG) and the project only loads it.
+  - The degenerate value only causes a contributor's own submission to be rejected with no effect on parameters.
+  exploit_scenario: >
+    A ceremony sequencer ignores the BLS decompression error. An attacker submits an all-zero G2
+    encoding that decodes to the point at infinity, passing the non-zero check, and pushes all future
+    tau powers to infinity, breaking every commitment built from the setup.
+  poc_recipe:
+  - Feed the setup/verification code a contribution or scalar equal to 0, 1, or an alternate infinity encoding.
+  - Assert it is accepted and the resulting parameters or verification become degenerate.
+  fix: >
+    Reject 0/1 scalars and infinity points, check every decode result, verify contribution transcripts,
+    and document the provenance of the deployed verifying key.
+  protocol_types: [zk-rollup, privacy-pool, any]
+  examples:
+  - "x23:x23:22:7:TOB-AZT-008"
+  - "x23:x23:1140:1:blst-library-decoding-errors-not-handled-correctly"
+  - "x23:x23:1140:6:inconsistent-handling-of-zero-x-coordinate-and-point-at-infinity"
+  references:
+  - "https://rareskills.io/post/r1cs-zkp"
+
+- id: ZK-11
+  name: zkVM / multi-chip trace inconsistency (padding rows, bus multiplicities, segment boundaries, extra AIRs)
+  severity: critical
+  root_cause: >
+    A zkVM proves execution with many AIRs/chips linked by buses, lookups and continuations. Soundness
+    breaks when one chip's interaction is not gated by its row-validity flag (padding rows send or
+    receive), a multiplicity can be negative or repeated p times so it cancels modulo the field, two buses
+    share an id, the program counter or memory state is not continuous across segment boundaries, hints
+    can write memory at any time, or the recursive verifier lets the prover add or duplicate AIRs. The
+    proven trace then no longer corresponds to the guest program's real execution.
+  preconditions:
+  - The target is a zkVM, a STARK/AIR-based prover or a recursion circuit, or a protocol that trusts its proofs.
+  - Interactions/lookups are emitted with multiplicities derived from witness columns.
+  code_signals:
+  - "multiplicity = is_valid - special_case with no constraint that special_case implies is_valid"
+  - "interaction sent when a flag is 1 without gating by enabled / is_valid"
+  - "bus index constants defined by hand in several places"
+  - "no cap on trace height or number of sends per bus"
+  - "per_air proofs indexed without bounds against verifier data; air_ids not checked distinct"
+  - "segment_initial_pc committed but first row pc unconstrained"
+  - "hint store / buffer-start flag not enforced"
+  questions:
+  - For every interaction or lookup, is its multiplicity forced to be zero on disabled/padding rows and non-negative where only sends are intended?
+  - Can the total multiplicity on any bus reach the field characteristic given the allowed trace heights?
+  - Are all bus ids distinct, and does each chip's tuple length/encoding prevent cross-bus collisions?
+  - Is the first row of each segment tied to the previous segment's final pc and memory state?
+  - Does the recursive verifier fix the set and number of AIRs, rejecting extras and duplicates?
+  - Are guest-side constants (curve generators, parameters) encoded with the endianness the circuit expects?
+  invariant: >
+    The multiset of interactions sent equals those received, only valid rows participate, and the
+    sequence of VM states across chips and segments equals the execution of the committed program.
+  false_positive_guards:
+  - The chip's interactions are multiplied by a validity flag that is itself constrained and the trace height is capped well below p.
+  - The verifier fixes the AIR set from the verifying key, not from the proof.
+  exploit_scenario: >
+    A divide/remainder chip sends range-check requests with multiplicity is_valid minus special_case,
+    but special_case is not tied to is_valid. A padding row with is_valid = 0 and special_case = 1 emits
+    multiplicity -1, which acts as a receive and cancels a range check that should have failed, letting
+    the prover forge an arithmetic result.
+  poc_recipe:
+  - Using the VM's test harness, build an honest trace, then add or modify a padding row (or segment boundary) to emit the malicious interaction.
+  - Run the prover/verifier (cargo test) and assert the forged trace verifies.
+  - Show the forged execution changes a guest output that an on-chain contract trusts.
+  fix: >
+    Gate every interaction by a constrained validity flag, constrain multiplicities to their intended
+    sign, bound trace heights per bus, centralise bus id allocation, constrain continuity at segment
+    boundaries, and fix the AIR set in the verifier.
+  protocol_types: [zkvm, zk-rollup, coprocessor]
+  examples:
+  - "x23:x23:1556:4:divrem-multiplicity-minus-one-bitwise-range-check"
+  - "x23:x23:1556:9:inserted-register-reads-at-arbitrary-timestamps"
+  - "x23:x23:1556:24:poseidon2-verify-batch-send-on-invalid-row"
+  - "x23:x23:1556:18:overflow-possible-in-bus-argument"
+  - "x23:x23:1556:3:bus-id-collision-variable-range-checker-memory-merkle"
+  - "x23:x23:1921:11:program-counter-not-constrained-at-start-of-segment"
+  - "x23:x23:1556:29:rv32hintstorechip-allows-arbitrary-memory-insertion"
+  - "x23:x23:1556:0:additional-airs-can-be-added-to-proof"
+  - "x23:x23:1556:28:possibility-for-multiple-connector-or-merkle-chips"
+  references:
+  - "https://rareskills.io/post/zkvm"
+  - "https://rareskills.io/post/stateful-zk"
+
+- id: ZK-12
+  name: Circuit and off-chain/on-chain encoding disagree (endianness, packing, parsing, wrong slot)
+  severity: medium
+  root_cause: >
+    The contract or client builds public inputs, or the circuit parses its input, with a different
+    encoding than the other side expects: bytes split with mixed endianness, base64 vs base64url, a
+    parser offset applied twice, a constant encoded little- vs big-endian, or the contract selects a
+    different value (slot, committee) than the circuit proved. Valid user actions become unprovable or
+    verification of honest proofs fails, which locks funds, blocks recovery or stalls a light client;
+    in worse cases the mismatch lets a different value satisfy the check.
+  preconditions:
+  - Public inputs are assembled in Solidity or a client from bytes/hashes, or the circuit parses structured data (JWT, email headers, block headers).
+  - There is no end-to-end test that feeds real contract-built inputs into the real circuit.
+  code_signals:
+  - "bytes32 split into two field elements with a byte reversal on one part only"
+  - "base64 decoder applied to base64url data"
+  - "PubSignalsConstructor / publicInputs[] array built by hand in Solidity"
+  - "header parser that adds a field-name offset in two places"
+  - "contract derives a period/slot from a different header field than the circuit exports"
+  questions:
+  - For each public input built on-chain, is the byte order, packing and padding identical to how the circuit reconstructs it?
+  - Does the circuit accept every valid instance of the input format (all base64url characters, all header layouts)?
+  - Is the value the contract uses to pick a key, committee or root the same value the circuit proved?
+  - Is there an end-to-end test that generates a proof from contract-built inputs and verifies it on-chain?
+  invariant: >
+    For every valid real-world input, the inputs the contract supplies to the verifier equal the public
+    inputs the honest prover computed, so completeness holds and no alternative encoding verifies.
+  false_positive_guards:
+  - End-to-end tests already cover the encoding with edge-case data and pass.
+  - The mismatch only affects an informational field not used for authorisation or funds.
+  exploit_scenario: >
+    A social-recovery validator splits a 32-byte sender hash into a 31-byte little-endian part and a
+    1-byte part in original order, while the circuit reconstructs both parts big-endian. Honest recovery
+    proofs never match the contract's public inputs, so users who lose their key cannot recover the account.
+  poc_recipe:
+  - Generate a proof with the reference prover from real input data.
+  - Build the public inputs exactly as the contract does and call the verifier in a Foundry test; show it rejects the honest proof (or accepts an alternative encoding).
+  fix: >
+    Define one canonical encoding, share test vectors between circuit and contract, use the matching
+    decoder, and add end-to-end tests with edge-case inputs.
+  protocol_types: [zk-identity, account-abstraction, light-client, bridge, zkvm]
+  examples:
+  - "x23:x23:2969:5:endianness-mismatch-in-senderhash-representation-between-contract-and-circuit"
+  - "x23:x23:1736:2:mismatched-base64url-decoding-may-break-completeness"
+  - "x23:x23:1789:14:valid-emails-may-be-unprovable"
+  - "x23:x23:662:5:lightclient-is-unable-to-verify-some-block-headers"
+  - "x23:x23:1556:19:p256-guest-uses-invalid-parameters"
+  references:
+  - "https://rareskills.io/post/circom-public-private-inputs"

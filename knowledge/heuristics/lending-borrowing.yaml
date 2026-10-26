@@ -347,6 +347,10 @@ variants:
   - >-
     utilization = totalBorrowed / totalDeposits computed from tracked deposits while borrow is allowed
     against tokens donated directly to the silo (balanceOf), so utilization can exceed 100%
+  - >-
+    first action in a block stores the whole idle block gap (inactiveActionDelta) and freezes the exchange
+    rate; every later action in the same block multiplies that full gap by a supply/borrow rate recomputed
+    from the live deposit and borrow totals
   questions:
   - >-
     Write the utilization formula out; is the denominator total supplied (borrowed + idle) and does borrowed
@@ -363,6 +367,10 @@ variants:
   - >-
     Can borrows exceed tracked deposits (for example via donated liquidity), and does the interest model
     clamp utilization or blow up when it does?
+  - >-
+    After a long idle period, is the elapsed gap consumed once at the old utilization, or can each action
+    in the same block re-apply the whole gap at a utilization the caller has just moved with deposit and
+    borrow?
   invariant: >
     Interest charged equals the integral of the specified rate curve over time, and borrow caps hold even
     after same-transaction balance changes.
@@ -372,6 +380,9 @@ variants:
     positions.
   - Deposits are locked for at least one block/epoch, preventing same-transaction utilization games.
   - Borrowable liquidity is the tracked deposit total, not balanceOf, and utilization is capped at 100%.
+  - >-
+    Accrual advances the stored index and resets the elapsed delta to zero on first touch, and the rate
+    for the gap is taken from totals before the current block's actions.
   exploit_scenario: >
     A Fraxlend-style pair computes utilization as borrowed / idle. A lender repeatedly calls addInterest
     when the miscomputed rate crosses the update threshold, inflating borrowers' interest by more than
@@ -403,12 +414,18 @@ variants:
   - sherlock:2024-04-interest-rate-model-judging:0:14:M-13
   - sherlock:2023-02-surge-judging:0:3:M-2
   - defihacklabs:20230427:Silo finance
+  - defihacklabs:20261017:BiFi
   incidents:
   - uid: defihacklabs:20230427:Silo finance
     note: >-
       Silo's bug-fix review showed that in an empty market a depositor could donate, borrow beyond tracked
       deposits, push utilization far above 100% so interest inflated their collateral shares, and then
       borrow other assets (no loss, fixed before exploitation).
+  - uid: defihacklabs:20261017:BiFi
+    note: >-
+      BiFi's USDT market had been idle ~36 days; on the first action it stored the whole gap and then
+      charged it again at the attacker-chosen utilization on every deposit/borrow/repay/withdraw in the
+      block, letting a flash-loaned deposit cash out inflated interest (~165.6K USDT).
 - id: LND-06
   name: Rounding lets debt, interest or required collateral round to zero
   severity: medium

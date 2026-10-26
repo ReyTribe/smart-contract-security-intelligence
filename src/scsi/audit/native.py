@@ -35,8 +35,9 @@ SKIP_PARTS = {"target", "vendor", "node_modules", "tests", "test", "testutil", "
               ".scsi-audit", "simulation", "e2e", "interchaintest", "scripts", "docs"}
 # Families that matter for these ecosystems beyond the protocol category.
 FAMILIES = {
-    "solana-anchor": ["access-control", "signatures-and-proofs", "state-logic", "arithmetic-precision"],
-    "solana": ["access-control", "signatures-and-proofs", "state-logic", "arithmetic-precision"],
+    "solana-anchor": ["solana-programs", "access-control", "signatures-and-proofs", "state-logic", "arithmetic-precision"],
+    "solana": ["solana-programs", "access-control", "signatures-and-proofs", "state-logic", "arithmetic-precision"],
+    "cairo": ["cairo-starknet", "access-control", "signatures-and-proofs", "arithmetic-precision", "state-logic"],
     "cosmwasm": ["access-control", "state-logic", "arithmetic-precision", "dos-griefing"],
     "cosmos-sdk": ["node-client-offchain", "dos-griefing", "state-logic", "arithmetic-precision", "access-control"],
     "go": ["node-client-offchain", "dos-griefing"],
