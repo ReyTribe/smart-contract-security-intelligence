@@ -191,3 +191,20 @@ def test_upload_repairs_submodules_declared_above_the_project(tmp_path, monkeypa
     })
     target = ingest.from_upload(archive, name="repo")
     assert ingest.Path(target.root).name == "proj" and seen and seen[0].name == "repo-main"
+
+
+def test_unpinned_uniswap_v3_uses_its_08_branch_for_08_projects(tmp_path, monkeypatch):
+    import subprocess
+    repo = tmp_path / "repo"
+    (repo / "contracts").mkdir(parents=True)
+    (repo / "contracts" / "Pool.sol").write_text("pragma solidity =0.8.29;\ncontract Pool {}")
+    (repo / ".gitmodules").write_text(
+        '[submodule "v3"]\n\tpath = lib/v3-core\n\turl = https://github.com/Uniswap/v3-core\n'
+        '[submodule "oz"]\n\tpath = lib/oz\n\turl = https://github.com/OpenZeppelin/openzeppelin-contracts\n')
+    clones = []
+    monkeypatch.setattr(ingest, "_run", lambda c, cwd=None, timeout=900: (c[:2] == ["git", "clone"] and clones.append(c))
+                        or subprocess.CompletedProcess(c, 0, "", ""))
+    ingest.repair_empty_submodules(repo, "2026-01-01T00:00:00")
+    v3 = next(c for c in clones if "v3-core" in c[-2])
+    oz = next(c for c in clones if "openzeppelin" in c[-2])
+    assert v3[v3.index("-b") + 1] == "0.8" and "-b" not in oz

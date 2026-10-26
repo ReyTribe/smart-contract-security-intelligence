@@ -209,6 +209,25 @@ def _pinned_commit(repo: Path, path: str) -> str | None:
     return parts[2] if result.returncode == 0 and len(parts) >= 3 and parts[1] == "commit" else None
 
 
+# Libraries whose default branch only compiles below Solidity 0.8; projects on 0.8 use this branch.
+SOLC08_BRANCH = {"uniswap/v3-core": "0.8", "uniswap/v3-periphery": "0.8"}
+PRAGMA_08_RE = re.compile(r"pragma\s+solidity\s+[^;]*0\.8\.")
+
+
+def _uses_solc_08(repo: Path) -> bool:
+    """Whether the project's own contracts target Solidity 0.8 (dependencies excluded)."""
+    checked = 0
+    for path in repo.rglob("*.sol"):
+        if {"lib", "node_modules", "test", "tests"} & set(path.relative_to(repo).parts):
+            continue
+        if PRAGMA_08_RE.search(path.read_text(errors="replace")[:2000]):
+            return True
+        checked += 1
+        if checked > 50:
+            break
+    return False
+
+
 def _clone_at_pinned_commit(repo: Path, path: str, url: str, folder: Path, before: str | None = None,
                             commit: str | None = None) -> bool:
     """
@@ -218,13 +237,15 @@ def _clone_at_pinned_commit(repo: Path, path: str, url: str, folder: Path, befor
     `before` if given, else the default branch.
     """
     commit = commit or _pinned_commit(repo, path)
+    slug = "/".join(url.removesuffix(".git").rstrip("/").split("/")[-2:]).lower()
+    branch = ["-b", SOLC08_BRANCH[slug]] if commit is None and slug in SOLC08_BRANCH and _uses_solc_08(repo) else []
     if commit is None and before:
-        if _run(["git", "clone", "-q", "--filter=blob:none", "--", url, str(folder)], timeout=3600).returncode != 0:
+        if _run(["git", "clone", "-q", "--filter=blob:none", *branch, "--", url, str(folder)], timeout=3600).returncode != 0:
             return False
         dated = _run(["git", "rev-list", "-1", f"--before={before}", "HEAD"], cwd=folder).stdout.strip()
         return not dated or _run(["git", "checkout", "-q", dated], cwd=folder).returncode == 0
     if commit is None:
-        return _run(["git", "clone", "--depth", "1", "--", url, str(folder)], timeout=1800).returncode == 0
+        return _run(["git", "clone", "--depth", "1", *branch, "--", url, str(folder)], timeout=1800).returncode == 0
     folder.mkdir(parents=True, exist_ok=True)
     steps = [["git", "init", "-q"], ["git", "remote", "add", "origin", url],
              ["git", "fetch", "-q", "--depth", "1", "origin", commit], ["git", "checkout", "-q", "FETCH_HEAD"]]
