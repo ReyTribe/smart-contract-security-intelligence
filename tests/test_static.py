@@ -92,3 +92,14 @@ def test_go_vet_signals(tmp_path):
     signals, notes = static.analyze(tmp_path, ("keeper/",))
     assert notes[0].startswith("go: ")
     assert any(s.tool == "go-vet" and s.location == "keeper/k.go:6" for s in signals)
+
+
+def test_a_tool_that_writes_no_report_is_reported_as_failed(tmp_path, monkeypatch):
+    monkeypatch.setattr(static, "_tool", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(static.subprocess, "run",
+                        lambda command, cwd=None, **kw: subprocess.CompletedProcess(command, 1, "", "Error: Compilation failed"))
+    (tmp_path / "workspace").mkdir()
+    signals, notes = static.analyze(tmp_path)
+    assert signals == []
+    assert notes[0].startswith("aderyn FAILED") and "Compilation failed" in notes[0]
+    assert notes[1].startswith("slither FAILED")

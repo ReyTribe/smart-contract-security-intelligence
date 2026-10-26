@@ -17,7 +17,6 @@ import json
 import os
 import re
 import shutil
-import os
 import subprocess
 import zipfile
 from dataclasses import asdict, dataclass, field
@@ -257,6 +256,77 @@ def _clone_at_pinned_commit(repo: Path, path: str, url: str, folder: Path, befor
     return _run(["git", "checkout", "-q", commit], cwd=folder).returncode == 0
 
 
+def lockfile_pins(repo: Path, project: Path) -> dict[str, str]:
+    """Exact library commits recorded by Foundry in foundry.lock (Foundry >= 1.0), keyed by the
+    submodule path relative to `repo` (the folder holding .gitmodules)."""
+    pins: dict[str, str] = {}
+    for folder in dict.fromkeys([project, repo]):
+        lock = folder / "foundry.lock"
+        if not lock.is_file():
+            continue
+        try:
+            entries = json.loads(lock.read_text())
+        except (OSError, ValueError):
+            continue
+        for path, entry in (entries or {}).items():
+            if not isinstance(entry, dict):
+                continue
+            rev = entry.get("rev") or next((v.get("rev") for v in entry.values() if isinstance(v, dict) and v.get("rev")), None)
+            if not rev or not re.fullmatch(r"[0-9a-f]{7,40}", str(rev)):
+                continue
+            try:
+                key = (folder / path).resolve().relative_to(repo.resolve()).as_posix()
+            except ValueError:
+                continue
+            pins.setdefault(key, str(rev))
+    return pins
+
+
+# Libraries imported by name that projects often vendor via remappings without a .gitmodules
+# entry (or whose entry was lost when the project was copied into a zip).
+KNOWN_LIBRARIES = {
+    "forge-std": "https://github.com/foundry-rs/forge-std",
+    "ds-test": "https://github.com/dapphub/ds-test",
+    "openzeppelin-contracts": "https://github.com/OpenZeppelin/openzeppelin-contracts",
+    "openzeppelin-contracts-upgradeable": "https://github.com/OpenZeppelin/openzeppelin-contracts-upgradeable",
+    "openzeppelin-foundry-upgrades": "https://github.com/OpenZeppelin/openzeppelin-foundry-upgrades",
+    "solmate": "https://github.com/transmissions11/solmate",
+    "solady": "https://github.com/Vectorized/solady",
+    "permit2": "https://github.com/Uniswap/permit2",
+    "v2-core": "https://github.com/Uniswap/v2-core",
+    "v3-core": "https://github.com/Uniswap/v3-core",
+    "v3-periphery": "https://github.com/Uniswap/v3-periphery",
+    "v4-core": "https://github.com/Uniswap/v4-core",
+    "v4-periphery": "https://github.com/Uniswap/v4-periphery",
+    "prb-math": "https://github.com/PaulRBerg/prb-math",
+    "erc4626-tests": "https://github.com/a16z/erc4626-tests",
+    "halmos-cheatcodes": "https://github.com/a16z/halmos-cheatcodes",
+    "chainlink-brownie-contracts": "https://github.com/smartcontractkit/chainlink-brownie-contracts",
+}
+LIB_REFERENCE_RE = re.compile(r"""(?:^|[=\s"'])(lib/[\w.-]+)""", re.MULTILINE)
+
+
+def fetch_known_libraries(project: Path, before: str | None, pins: dict[str, str] | None = None) -> list[str]:
+    """Clone well-known libraries the project's remappings point at (lib/<name>) when that folder is
+    missing or empty and no .gitmodules entry covers it. Returns the paths fetched."""
+    referenced: set[str] = set()
+    for config in ("remappings.txt", "foundry.toml"):
+        if (project / config).is_file():
+            referenced |= set(LIB_REFERENCE_RE.findall((project / config).read_text(errors="replace")))
+    if (project / "lib").is_dir():
+        referenced |= {f"lib/{d.name}" for d in (project / "lib").iterdir() if d.is_dir()}
+    fetched = []
+    for path in sorted(referenced):
+        url = KNOWN_LIBRARIES.get(path.split("/", 1)[1])
+        folder = project / path
+        if url is None or (folder.exists() and any(p.name != ".git" for p in folder.iterdir())):
+            continue
+        shutil.rmtree(folder, ignore_errors=True)
+        if _clone_at_pinned_commit(project, path, url, folder, before, (pins or {}).get(path)):
+            fetched.append(path)
+    return fetched
+
+
 def upstream_pins(root: Path, folder_name: str, before: str | None, workdir: Path) -> tuple[str, dict[str, str]] | None:
     """
     A GitHub "Download ZIP" has no submodule commits, but its folder is named
@@ -389,14 +459,21 @@ def from_upload(zip_path: str | Path, name: str = "upload", target_id: str | Non
     # The project (foundry.toml) can sit below the repository root that holds .gitmodules, whose
     # paths are then relative to that root (Fluid: fluid-contracts/lib/forge-std).
     repo = next((d for d in [root, *root.parents] if (d / ".gitmodules").exists() and (d == src or src in d.parents)), root)
+    locked = lockfile_pins(repo, root)  # the project's own record of exact versions: trusted first
     upstream = upstream_pins(repo, repo.name, before, base) if (repo / ".gitmodules").exists() else None
-    repaired = repair_empty_submodules(repo, before, failed, upstream[1] if upstream else None)
-    if repaired and upstream:
-        target.notes.append(f"fetched empty submodules at the commits {upstream[0]} pinned as of "
-                            f"{before or 'today'}: {', '.join(repaired)}")
-    elif repaired:
-        target.notes.append(f"fetched empty submodules as of {before or 'their default branch'} "
-                            f"(a zip has no pinned commits and no linked repo was found): {', '.join(repaired)}")
+    pins = {**(upstream[1] if upstream else {}), **locked}
+    repaired = repair_empty_submodules(repo, before, failed, pins)
+    if repaired:
+        sources = {"foundry.lock": [p for p in repaired if p in locked],
+                   f"the commits {upstream[0]} pinned" if upstream else "linked repo": [p for p in repaired if p not in locked and upstream and p in upstream[1]],
+                   f"a date guess ({before or 'default branch'})": [p for p in repaired if p not in pins]}
+        detail = "; ".join(f"from {how}: {', '.join(paths)}" for how, paths in sources.items() if paths)
+        target.notes.append(f"fetched empty submodules ({detail})")
+    prefix = "" if root == repo else root.relative_to(repo).as_posix() + "/"
+    project_pins = {k.removeprefix(prefix): v for k, v in pins.items()}  # keyed like lib/forge-std
+    known = fetch_known_libraries(root, before, project_pins)
+    if known:
+        target.notes.append(f"fetched libraries the remappings use but no submodule declares: {', '.join(known)}")
     if failed:
         target.notes.append(f"could not fetch submodules (network or GitHub error): {', '.join(failed)}; "
                             "fetch again, or audit from the GitHub link, which pins exact library versions")
@@ -461,9 +538,15 @@ def prepare(target: Target, install: bool = True) -> Target:
     # Foundry projects import from node_modules too (e.g. OpenZeppelin via npm).
     if install and (root / "package.json").exists() and not (root / "node_modules").exists():
         install_js_dependencies(root, target)
+    install_soldeer_dependencies(root, target)
     build = _build_with_inferred_remappings(root, target)
     target.build_ok = build.returncode == 0
     target.build_log = (build.stdout + build.stderr)[-3000:]
+    if not target.build_ok:
+        sources_only = _run(["forge", "build", "--skip", "test", "--skip", "script"], cwd=root, timeout=1800, sandboxed=True)
+        target.notes.append("the contracts compile; only the project's own tests or scripts fail to build"
+                            if sources_only.returncode == 0 else
+                            "the contracts themselves do not compile (not only the tests): see the build log")
     target.save()
     return target
 
@@ -510,6 +593,17 @@ def _build_with_inferred_remappings(root: Path, target: Target, attempts: int = 
         target.notes.append(f"inferred remappings: {', '.join(added)}")
         build = _run(["forge", "build"], cwd=root, timeout=1800, sandboxed=True)
     return build
+
+
+def install_soldeer_dependencies(root: Path, target: Target) -> None:
+    """Foundry's Soldeer package manager keeps dependencies in dependencies/ (not in git)."""
+    config = (root / "foundry.toml").read_text(errors="replace") if (root / "foundry.toml").is_file() else ""
+    uses_soldeer = (root / "soldeer.lock").is_file() or re.search(r"^\[(dependencies|soldeer)\]", config, re.M)
+    if not uses_soldeer or ((root / "dependencies").is_dir() and any((root / "dependencies").iterdir())):
+        return
+    result = _run(["forge", "soldeer", "install"], cwd=root, timeout=1800, sandboxed=True)
+    target.notes.append("soldeer install ok" if result.returncode == 0
+                        else f"soldeer install failed: {(result.stderr or result.stdout)[-300:]}")
 
 
 def install_js_dependencies(root: Path, target: Target) -> None:

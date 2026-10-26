@@ -78,15 +78,24 @@ def _tool(name: str) -> str | None:
     return str(venv) if venv.exists() else shutil.which(name)
 
 
+class AnalyzerFailed(RuntimeError):
+    """The tool ran but produced no report (compile error, crash, timeout): not the same as 0 signals."""
+
+
+def _no_report(name: str, result) -> AnalyzerFailed:
+    tail = " ".join(((result.stderr or "") + (result.stdout or "")).strip().splitlines()[-3:])[-300:]
+    return AnalyzerFailed(f"{name} produced no report (exit {result.returncode}): {tail or 'no output'}")
+
+
 def run_aderyn(workspace: Path, scope: tuple[str, ...], src: str | None, out_dir: Path) -> list[Signal]:
     binary = _tool("aderyn")
     if binary is None:
         return []
     report = out_dir / "aderyn.json"
     command = [binary, ".", "-o", str(report)] + (["--src", src] if src else [])
-    sandbox.run(command, cwd=workspace, writable=[out_dir], capture_output=True, text=True, timeout=1800)
+    result = sandbox.run(command, cwd=workspace, writable=[out_dir], capture_output=True, text=True, timeout=1800)
     if not report.exists():
-        return []
+        raise _no_report("aderyn", result)
     data = json.loads(report.read_text())
     signals = []
     for bucket, severity in (("high_issues", "high"), ("low_issues", "low")):
@@ -108,9 +117,9 @@ def run_slither(workspace: Path, scope: tuple[str, ...], out_dir: Path) -> list[
     report.unlink(missing_ok=True)
     command = [binary, ".", "--json", str(report), "--exclude-informational", "--exclude-optimization",
                "--filter-paths", "lib/|node_modules/|test/|mocks/|script/"]
-    sandbox.run(command, cwd=workspace, writable=[out_dir], capture_output=True, text=True, timeout=3600)
+    result = sandbox.run(command, cwd=workspace, writable=[out_dir], capture_output=True, text=True, timeout=3600)
     if not report.exists():
-        return []
+        raise _no_report("slither", result)
     data = json.loads(report.read_text())
     signals = []
     for result in (data.get("results") or {}).get("detectors", []):
@@ -228,7 +237,14 @@ def analyze(audit_dir: Path, scope: tuple[str, ...] = (), src: str | None = None
         if _tool(binaries.get(name, name)) is None:
             notes.append(f"{name} not installed: skipped")
             continue
-        found = runners[name]()
+        try:
+            found = runners[name]()
+        except AnalyzerFailed as exc:
+            notes.append(f"{name} FAILED, no signals from it: {exc}")
+            continue
+        except subprocess.TimeoutExpired:
+            notes.append(f"{name} FAILED: timed out")
+            continue
         notes.append(f"{name}: {len(found)} in-scope signals")
         signals += found
     (out_dir / "signals.json").write_text(json.dumps([asdict(s) for s in signals], indent=1))

@@ -208,3 +208,82 @@ def test_unpinned_uniswap_v3_uses_its_08_branch_for_08_projects(tmp_path, monkey
     v3 = next(c for c in clones if "v3-core" in c[-2])
     oz = next(c for c in clones if "openzeppelin" in c[-2])
     assert v3[v3.index("-b") + 1] == "0.8" and "-b" not in oz
+
+
+def test_foundry_lock_pins_are_keyed_from_the_gitmodules_folder(tmp_path):
+    repo = tmp_path / "repo-main"
+    project = repo / "proj"
+    project.mkdir(parents=True)
+    (project / "foundry.lock").write_text(json.dumps({
+        "lib/forge-std": {"tag": {"name": "v1.11.0", "rev": "8e40513d678f392f398620b3ef2b418648b33e89"}},
+        "lib/solmate": {"rev": "b5c9aedc24577ede91d8974323ac7a9d7f88ecbd"},
+        "lib/bad": {"rev": "not-a-sha"}}))
+    assert ingest.lockfile_pins(repo, project) == {
+        "proj/lib/forge-std": "8e40513d678f392f398620b3ef2b418648b33e89",
+        "proj/lib/solmate": "b5c9aedc24577ede91d8974323ac7a9d7f88ecbd"}
+
+
+def test_upload_prefers_foundry_lock_over_a_date_guess(tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest, "prepare", lambda target: None)
+    monkeypatch.setattr(ingest, "upstream_pins", lambda *a, **k: None)
+    monkeypatch.setattr(ingest, "fetch_known_libraries", lambda *a, **k: [])
+    got = {}
+    monkeypatch.setattr(ingest, "repair_empty_submodules",
+                        lambda repo, before, failed, pins: got.update(pins or {}) or ["proj/lib/forge-std"])
+    archive = _zip(tmp_path, {
+        "repo-main/.gitmodules": '[submodule "f"]\n\tpath = proj/lib/forge-std\n\turl = https://github.com/foundry-rs/forge-std\n',
+        "repo-main/proj/foundry.toml": "[profile.default]\n",
+        "repo-main/proj/foundry.lock": json.dumps({"lib/forge-std": {"rev": "8e40513d678f392f398620b3ef2b418648b33e89"}}),
+        "repo-main/proj/src/A.sol": "contract A {}",
+    })
+    target = ingest.from_upload(archive, name="repo")
+    assert got == {"proj/lib/forge-std": "8e40513d678f392f398620b3ef2b418648b33e89"}
+    assert any("from foundry.lock: proj/lib/forge-std" in n for n in target.notes)
+
+
+def test_known_libraries_are_fetched_for_remappings_without_submodules(tmp_path, monkeypatch):
+    project = tmp_path / "proj"
+    (project / "lib" / "solady").mkdir(parents=True)          # empty folder left by a zip
+    (project / "remappings.txt").write_text("forge-std/=lib/forge-std/src/\nsolady/=lib/solady/src/\nfoo/=lib/foo/\n")
+    calls = []
+    monkeypatch.setattr(ingest, "_clone_at_pinned_commit",
+                        lambda repo, path, url, folder, before=None, commit=None: calls.append((path, url, commit)) or True)
+    fetched = ingest.fetch_known_libraries(project, "2026-01-01T00:00:00", {"lib/forge-std": "abc1234"})
+    assert fetched == ["lib/forge-std", "lib/solady"]               # lib/foo is not a known library
+    assert ("lib/forge-std", "https://github.com/foundry-rs/forge-std", "abc1234") in calls
+
+
+def test_failed_build_says_whether_the_contracts_compile(tmp_path, monkeypatch):
+    import subprocess
+    root = tmp_path / "proj"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "A.sol").write_text("contract A {}")
+    (root / "foundry.toml").write_text("[profile.default]\n")
+
+    def run(command, cwd=None, timeout=900, sandboxed=False):
+        ok = "--skip" in command
+        return subprocess.CompletedProcess(command, 0 if ok else 1, "", "" if ok else "Error: test/Broken.t.sol")
+
+    monkeypatch.setattr(ingest, "_run", run)
+    target = ingest.Target(id="t", kind="upload", origin="x.zip", root=str(root), created_at="")
+    monkeypatch.setattr(ingest.Target, "save", lambda self: None)
+    ingest.prepare(target, install=False)
+    assert target.build_ok is False
+    assert any("contracts compile; only the project's own tests" in n for n in target.notes)
+
+
+def test_soldeer_dependencies_are_installed_when_missing(tmp_path, monkeypatch):
+    import subprocess
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "foundry.toml").write_text('[profile.default]\n\n[dependencies]\nforge-std = "1.9.7"\n')
+    calls = []
+    monkeypatch.setattr(ingest, "_run", lambda c, cwd=None, timeout=900, sandboxed=False:
+                        calls.append(c) or subprocess.CompletedProcess(c, 0, "", ""))
+    target = ingest.Target(id="t", kind="upload", origin="x.zip", root=str(root), created_at="")
+    ingest.install_soldeer_dependencies(root, target)
+    assert calls == [["forge", "soldeer", "install"]] and target.notes == ["soldeer install ok"]
+    (root / "dependencies" / "forge-std-1.9.7").mkdir(parents=True)
+    calls.clear()
+    ingest.install_soldeer_dependencies(root, target)
+    assert calls == []
