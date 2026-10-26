@@ -862,3 +862,64 @@ variants:
       - "sherlock:2025-03-crestal-network-judging:0:5:M-5"
       - "x23:x23:823:3:dos-vulnerability"
       - "pashov:team/md/Nume-security-review.md:0:0:C-01"
+
+  - id: DOS-17
+    name: Permissionless action makes a trusted admin or lifecycle function revert
+    severity: medium
+    root_cause: >
+      Admin functions are often guarded by checks on live state that users
+      control: a cap setter requires the new cap to stay above current
+      deposits, an unregister/remove requires a zero balance or no open
+      positions, a migration requires an empty queue. Any user can then keep
+      the admin from acting by front-running with a deposit, donating dust
+      or opening a tiny position. When the blocked function is needed for
+      safety (lowering a cap, retiring a broken vault or asset) or the
+      contract is not upgradeable, the protocol loses a lifecycle operation
+      permanently, at negligible cost to the griefer.
+    preconditions:
+      - An owner/governance/lifecycle function reverts on a condition derived from state that permissionless users can change.
+      - The user action that flips the condition is cheap (dust donation, minimal deposit) or can be front-run.
+    code_signals:
+      - "require(newCap >= totalDeposits) / if (cap < pool.total) revert in a setter"
+      - "require(balanceOf(vault) == 0) or totalAssets() == 0 before unregister/remove/delist"
+      - "removeAsset / unregisterVault / deleteMarket that checks a balance or position count anyone can raise"
+    questions:
+      - For each admin or lifecycle function, which require/revert conditions read state a normal user can change?
+      - Can a user flip that condition cheaply (dust transfer, donation straight to the contract, 1-wei deposit) or by front-running the admin's transaction?
+      - Is there another path (force flag, sweep, pause first, upgrade) that lets the admin complete the action anyway?
+      - Is the blocked action needed for safety or for users (lowering exposure, retiring a broken component)?
+    invariant: >
+      A trusted role can always complete its lifecycle and risk-reduction
+      actions regardless of what permissionless users do first.
+    false_positive_guards:
+      - The setter clamps instead of reverting, or a sweep/force path exists that the admin can call atomically.
+      - The condition counts only internal accounting that a donation cannot change and deposits can be paused first in the same transaction.
+      - The contract is upgradeable and the docs accept that path for this case (then Low).
+    exploit_scenario: >
+      Governance tries to lower a pool's deposit cap after an incident. A
+      watcher sees the pending transaction and deposits enough to push the
+      pool above the new cap, so the setter reverts; repeating this keeps the
+      cap high indefinitely. Separately, a 1-wei donation to a settlement
+      vault makes its balance non-zero forever, so unregisterVault can never
+      succeed on the non-upgradeable registry.
+    poc_recipe:
+      - Deploy the system and have the admin prepare the lifecycle call (new cap, unregister).
+      - As an unprivileged user, front-run with a deposit or donate dust to the checked balance.
+      - Execute the admin call and assert it reverts; show no alternative path completes it.
+      - Control case - without the user action the admin call succeeds.
+    fix: >
+      Base lifecycle checks on internal accounting rather than raw balances,
+      clamp instead of reverting, add a force/sweep path for the admin, or
+      pause the permissionless entry point in the same transaction.
+    protocol_types:
+      - vault
+      - lending
+      - yield-aggregator
+      - registry
+    examples:
+      - "x23:x23:631:3:cannot-unregister-vault"
+      - "x23:x23:1336:3:dust-donation-disruption-in-ndc-removal-process"
+      - "shieldify:SteakHut-Security-Review.md:0:3:M-02"
+      - "x23:x23:1583:8:setmaxdeposits-can-be-front-run-and-prevent-proper-deposit-management"
+      - "pashov:team/md/Increment-security-review.md:0:7:M-02"
+      - "pashov:team/md/RegnumAurum-security-review_2025-08-12.md:0:8:L-04"

@@ -60,3 +60,11 @@ def test_note_shape_slips_are_normalised(tmp_path):
     assert errors == []
     assert notes[0]["external_calls"] == ["token.transfer"] and notes[0]["value_flow"] == "in; out"
     assert notes[0]["reads"] == []
+
+
+def test_render_shows_what_a_function_is_promised(tmp_path):
+    audit = _audit(tmp_path)
+    promised = {**NOTE, "spec": "ISapient.sol:12 returns the signer's own image hash"}
+    (audit / "map" / "vault.json").write_text(json.dumps([promised]))
+    assert system_map.check(audit)[0] == []
+    assert "- `deposit`: promised ISapient.sol:12 returns the signer's own image hash" in system_map.render(audit)

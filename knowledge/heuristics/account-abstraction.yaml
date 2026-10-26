@@ -913,3 +913,110 @@ variants:
   - pashov:solo/md/Ambire-second-security-review.md:0:0:C-01
   - x23:x23:906:6:disallow-changing-cloud-guardian-during-recovery
   - x23:x23:1735:6:guardian-can-overwrite-recovery-process-and-render-it-useless
+- id: AA-17
+  name: Account, factory or validateUserOp deviates from the ERC-4337 semantics the EntryPoint and bundlers rely on
+  severity: medium
+  root_cause: >
+    ERC-4337 fixes behaviour that off-chain bundlers and the EntryPoint depend on, and an account that claims
+    4337 support but deviates breaks a supported path for every user of it. Typical deviations: the factory
+    reverts (CREATE2 collision) instead of returning the existing account address, so initCode simulation and
+    getSenderAddress fail and anyone can front-run the deployment to make the user's operation revert;
+    validateUserOp reverts on a bad or expired signature instead of returning SIG_VALIDATION_FAILED or packing
+    validUntil/validAfter, so bundlers drop the operation or the whole bundle; validation reads
+    block.timestamp or other banned opcodes/storage (ERC-7562); and validation reaches the signature check
+    through an external self-call (this.isValidSignature), so msg.sender inside it is the account itself and any
+    check bound to the caller (a static or pre-approved signature bound to the EntryPoint) can never pass.
+  preconditions:
+  - The account, factory or module states ERC-4337 support (implements validateUserOp, has a 4337 factory, documents EntryPoint use).
+  code_signals:
+  - "factory deploy/createAccount with create2 that reverts (DeployFailed / CreateCollision) when code already exists at the address"
+  - "validateUserOp calling this.isValidSignature(...) or another external self-call before checking a caller-bound condition"
+  - "revert / require inside validateUserOp for expiry or a bad signature instead of returning 1 or packed validation data"
+  - "block.timestamp, block.number or external storage reads in the validation path"
+  questions:
+  - When the account already exists, does the factory return its address (as the spec requires) or revert, and can a front-runner deploy it first to make the user's userOp fail?
+  - Inside the validation path, what is msg.sender at each signature check, and does any check compare it to the EntryPoint or another expected caller?
+  - On an invalid or expired signature, does validateUserOp return SIG_VALIDATION_FAILED / packed validUntil, or revert?
+  - Does validation touch banned opcodes or storage not associated with the account (ERC-7562)?
+  - Which signature modes the docs advertise (static, pre-approved, session, nested) can actually pass under the 4337 path?
+  invariant: >
+    Every signature mode the account supports works the same through validateUserOp as through direct
+    execution, the factory is idempotent for an existing account, and validation reports failure through its
+    return value rather than a revert.
+  false_positive_guards:
+  - The factory checks code.length and returns the existing address before calling create2.
+  - The signature check is an internal call (msg.sender is still the EntryPoint) or the expected caller is passed explicitly.
+  - The project documents that it does not support ERC-4337 or the affected mode.
+  exploit_scenario: >
+    A user binds a pre-approved signature to the EntryPoint and submits a userOp. validateUserOp checks it via
+    this.isValidSignature, so the caller seen by the check is the wallet, the binding never matches and every
+    such userOp reverts; separately, a griefer deploys the user's counterfactual wallet first, and the factory
+    call in the user's initCode reverts instead of returning the address.
+  poc_recipe:
+  - Deploy the EntryPoint (or prank as it), the factory and an account through the factory.
+  - Call the factory again with the same salt and assert it reverts instead of returning the address.
+  - Configure a caller-bound signature for the EntryPoint and call validateUserOp as the EntryPoint; assert the revert.
+  - Control case - the same signature through direct execution passes.
+  fix: >
+    Return the existing address from the factory when code is present, run caller-bound checks with the
+    original caller (internal call or explicit parameter), and report validation failure and validity windows
+    through validateUserOp's return value.
+  protocol_types:
+  - account-abstraction
+  - wallet
+  examples:
+  - code4rena:2023-01-biconomy-findings:0:8:M-02
+  - x23:x23:1694:16:validateuserop-should-not-return-early-on-invalid-signature
+  - x23:x23:1694:0:checkexpiry-reverts-on-expired-signature-in-validateuserop
+  - x23:x23:874:0:bundler-may-drop-userops-if-owner-violates-erc-4337-validation-in-isvalidsignature
+  - x23:x23:1286:5:sig_validation_failed-returned-in-incorrect-cases
+- id: AA-18
+  name: Wallet acting as a signer for another wallet (ERC-1271, nested or "sapient" signer) returns what its caller cannot use
+  severity: medium
+  root_cause: >
+    Smart wallets can sign for other wallets: ERC-1271 isValidSignature, nested multisig owners, or a
+    signer interface whose return value the parent folds into its own configuration hash. The interface
+    defines what must come back (the magic value, the signer's own image or config hash, a failure value
+    instead of a revert). Implementations drift from it: they return a constant placeholder instead of the
+    computed hash, revert where the caller expects a failure value, mutate the payload (append the parent, re-hash)
+    before looking up a stored signature that was made over the original, or check msg.sender while being
+    reached through an extra hop. The parent then rejects every valid signature, so the advertised nested-signer
+    configuration can never authorise anything.
+  preconditions:
+  - The wallet implements a signer interface used by other wallets (isValidSignature, recoverSapientSignature, a nested signer hook).
+  code_signals:
+  - "return bytes32(uint256(1)) or another constant from a function whose interface comment says it returns a computed hash"
+  - "payload.parentWallets.push(msg.sender) / payload re-encoded before hashing or looking up a stored signature"
+  - "isValidSignature that reverts on an invalid signature instead of returning 0xffffffff"
+  - "parent folding a child's return value into a Merkle leaf or config hash"
+  questions:
+  - What does the interface (NatSpec, standard) say this function returns, and does every branch return exactly that?
+  - How does the parent use the returned value, and would a constant or wrong hash ever match the parent's stored configuration?
+  - Does the wallet change the payload before hashing it, and do stored or pre-approved signatures cover the changed or the original payload?
+  - Is there a test where this wallet signs for another wallet end to end, or only unit tests of the function?
+  invariant: >
+    A configuration in which this wallet is a signer of another wallet can authorise exactly the operations the
+    child's own signers approve.
+  false_positive_guards:
+  - The parent explicitly expects the constant (documented sentinel) and compares against it.
+  - The nested-signer mode is documented as unsupported for this wallet type.
+  exploit_scenario: >
+    A team configures wallet B as a signer of wallet A. B's recoverSapientSignature validates the signature but
+    returns bytes32(1) instead of B's image hash; A builds its configuration leaf from that value, the root never
+    matches A's stored image hash, and every operation that needs B's approval fails.
+  poc_recipe:
+  - Deploy two wallets and configure the second as a signer of the first.
+  - Produce a valid signature from the child's real signer for a payload of the parent.
+  - Call the parent's signature validation and assert it fails (or the child returns a constant).
+  - Control case - the same payload signed by a plain EOA signer of the parent passes.
+  fix: >
+    Return exactly what the interface defines (the computed image hash or magic value), report failure through
+    the return value, and hash the payload the stored signature was made over.
+  protocol_types:
+  - account-abstraction
+  - wallet
+  - multisig
+  examples:
+  - code4rena:2023-01-biconomy-findings:0:12:M-06
+  - x23:x23:1196:1:eip-1271-non-compliance-and-denial-of-service-risk-for-account-abstraction-wallets-in-council-safe
+  - x23:x23:874:0:bundler-may-drop-userops-if-owner-violates-erc-4337-validation-in-isvalidsignature

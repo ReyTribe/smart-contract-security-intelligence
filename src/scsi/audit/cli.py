@@ -79,6 +79,8 @@ def add_commands(sub) -> None:
     report_cmd.add_argument("audit_dir")
     report_cmd.add_argument("--project-name", default=None)
     report_cmd.add_argument("--pdf", action="store_true", help="Also write report.pdf (needs headless Chrome)")
+    report_cmd.add_argument("--preview", action="store_true",
+                            help="Print the tiers without writing report.md (mid-run check)")
 
 
 def run(args) -> int:
@@ -222,10 +224,13 @@ def run(args) -> int:
         text, errors, merged, _ = full_report(audit_dir, name)
         for error in errors:
             print(f"! {error}")
-        (audit_dir / "report.md").write_text(text, encoding="utf-8")
         tiers = {}
         for h in merged:
             tiers[h.tier] = tiers.get(h.tier, 0) + 1
+        if args.preview:
+            print(f"report (preview, nothing written): {tiers}")
+            return 1 if errors else 0
+        (audit_dir / "report.md").write_text(text, encoding="utf-8")
         print(f"report: {tiers}. Wrote {audit_dir / 'report.md'}")
         if args.pdf:
             from scsi.audit import pdf

@@ -148,5 +148,20 @@
   "section": "## 2026-10-25: Code4rena 2024-11 Mantra DEX",
   "report": "2024-11-mantra-dex-report.md",
   "summary": "First non-EVM contest (Rust/CosmWasm): 10 of 12 Highs found and 9 reported (only 3 graded High), 26 Rust PoCs all passing, and 13 of 18 reported findings on the official list (the other 5 are PoC-confirmed overflows and drift). Most misses are StableSwap math and slippage issues."
+ },
+ {
+  "slug": "2025-10-sequence",
+  "title": "Sequence wallet v3: modular smart wallet with sessions, chained signatures and ERC-4337",
+  "contest": "2025-10-sequence",
+  "platform": "Code4rena",
+  "date": "2026-10-26",
+  "official_total": 6,
+  "found_any": 4,
+  "found_reported": 3,
+  "reported": 4,
+  "confirmed": 6,
+  "section": "## 2026-10-26: Code4rena 2025-10 Sequence",
+  "report": "2025-10-sequence-report.md",
+  "summary": "First audit started from the web app (zip upload). Both Highs found and PoC-confirmed (one graded Medium); 4 of 6 found, 3 of 6 reported, 3 of 4 reported Medium+ on the official list. The two misses were spec-conformance bugs the system map had described but no hunter compared with the interface or ERC-4337, which led to the new gap-spec hunter."
  }
 ]

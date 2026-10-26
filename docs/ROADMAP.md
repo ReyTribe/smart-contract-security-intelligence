@@ -38,14 +38,15 @@ get a PoC-backed report. Status as of 2026-10-25.
 - [x] Code4rena 2026-04 Monetrix: 1/1 found and reported, confirmed against live HyperCore testnet data; precision 1/10 (led to trusted-role and migration calibration)
 - [x] Code4rena 2026-03 Intuition: 1/1 eligible found and reported (PoC); precision 1/3
 - [x] Code4rena 2025-11 SukukFi: 3/4 found, 2/4 reported (High + Medium, both PoC-confirmed); precision 2/3 (the third is a real dust-level Low)
+- [x] Code4rena 2025-10 Sequence (first run from the web app, zip upload): 4/6 found, 3/6 reported, 3/4 precision at Medium+, 6 PoCs pass; misses were spec-conformance bugs
 
 ## Next
 
 1. **Validate the calibration rules**: Monetrix, Intuition and SukukFi done (precision
-   1/10 -> 1/3 -> 2/3 after the trusted-role rule, with no false positives on SukukFi). Two proposals from SukukFi wait for one
-   more contest before encoding: permissionless griefing that permanently blocks an admin
-   lifecycle function of a non-upgradeable contract is Medium; hunters ask who bears value
-   changes between async request, fulfilment and claim.
+   1/10 -> 1/3 -> 2/3 after the trusted-role rule, with no false positives on SukukFi). The two SukukFi proposals
+   (permissionless griefing that blocks an admin lifecycle function is Medium; who bears value
+   changes between async steps) were encoded on 2026-10-26 after Megapot, SukukFi and Mantra all
+   showed the same pattern (see item 8).
 2. ~~Run Halmos and Echidna on a real audit~~: done 2026-10-21 on Monetrix (results in
    the report's invariant appendix; Halmos 0.1.13 with z3 is weak on nonlinear 256-bit math).
 3. ~~Non-EVM end to end~~: done 2026-10-25 on Code4rena 2024-11 Mantra DEX (CosmWasm):
@@ -66,6 +67,15 @@ get a PoC-backed report. Status as of 2026-10-25.
    submissions with status history and exported write-ups) and frontend smoke tests
    (Playwright, `npm run test:e2e`) and sandboxing (macOS Seatbelt for every command that runs
    project code, including the agents' tools) done.
+
+8. **Spec conformance and calibration (2026-10-26, post hoc)**: new `gap-spec` hunter with
+   `knowledge/specs/conformance.md`; mappers record what each function is promised (`spec`);
+   cards AA-17, AA-18, DOS-17; skeptic rules for README-stated properties, advertised modes,
+   claimed standards, signed-intent integrity and permissionless blocking of admin/setup actions
+   (the SukukFi and Mantra proposals are now encoded). Next: validate all of it on a contest
+   published after the model's training cutoff, so model familiarity is ruled out too.
+9. **Chain-specific knowledge** for non-EVM targets (e.g. Cosmos tokenfactory force transfers,
+   Mantra H-09): not started.
 
 ## Principles
 

@@ -364,3 +364,27 @@ def test_bounty_program_scope_submission_lifecycle(client, tmp_path, monkeypatch
     assert client.get("/api/programs/prg-zzzz").status_code == 404
     assert client.delete(f"/api/programs/{pid}").json() == {"deleted": pid}
     assert client.get(f"/api/programs/{pid}").status_code == 404 and client.delete(f"/api/programs/{pid}").status_code == 404
+
+
+def test_report_is_refreshed_when_pocs_finish_after_it(tmp_path, monkeypatch):
+    import os
+    from scsi.web import api as web_api
+
+    root = tmp_path / "proj"
+    audit = root / ".scsi-audit"
+    (audit / "pocs").mkdir(parents=True)
+    (audit / "report.md").write_text("stale")
+    os.utime(audit / "report.md", (1, 1))
+    (audit / "pocs" / "X-H1.json").write_text("{}")
+    target = ingest.Target(id="t", kind="upload", origin="x.zip", root=str(root), created_at="")
+    monkeypatch.setattr("scsi.audit.report.full_report", lambda d, name: ("fresh", [], [1, 2], {}))
+    logged = []
+    job = type("J", (), {"log": lambda self, m: logged.append(m)})()
+
+    web_api._refresh_report(job, target)
+    assert (audit / "report.md").read_text() == "fresh" and "2 findings" in logged[0]
+
+    logged.clear()
+    (audit / "report.md").write_text("newest")  # now newer than every result: left alone
+    web_api._refresh_report(job, target)
+    assert (audit / "report.md").read_text() == "newest" and logged == []

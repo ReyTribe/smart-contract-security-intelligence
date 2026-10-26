@@ -401,10 +401,35 @@ def _headless_audit(job: jobs.Job, prompt: str, target: ingest.Target | None = N
             job.log(summary)
         if '"type":"result"' in line and ("session limit" in line or "usage limit" in line.lower()):
             limit = _limit_message(line)
-    if process.wait() != 0:
+    code = process.wait()
+    if target is not None:
+        _refresh_report(job, target)
+    if code != 0:
         if limit:
             raise RuntimeError(limit)
-        raise RuntimeError(f"claude exited with {process.returncode}")
+        raise RuntimeError(f"claude exited with {code}")
+
+
+def _refresh_report(job: jobs.Job, target: ingest.Target) -> None:
+    """PoC writers and late skeptics can finish after report.md was written (or the run can stop
+    between them): rebuild an existing report when any verdict or PoC result is newer than it."""
+    audit_dir = _audit_dir(target)
+    report = audit_dir / "report.md"
+    if not report.exists():
+        return
+    written = report.stat().st_mtime
+    results = [*audit_dir.glob("pocs/*.json"), *audit_dir.glob("verdicts/*.json"), *audit_dir.glob("hypotheses/*.json")]
+    if not any(path.stat().st_mtime > written for path in results):
+        return
+    from scsi.audit.report import full_report
+
+    try:
+        text, _, merged, _ = full_report(audit_dir, Path(target.root).name)
+    except Exception as exc:  # keep the agents' report rather than fail the job over a rebuild
+        job.log(f"report not refreshed: {exc}")
+        return
+    report.write_text(text, encoding="utf-8")
+    job.log(f"report refreshed with results that finished after it ({len(merged)} findings)")
 
 
 def _limit_message(line: str) -> str:

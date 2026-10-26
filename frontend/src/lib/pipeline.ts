@@ -51,7 +51,7 @@ export const PIPELINE: Stage[] = [
     summary: "Specialists hunt one vulnerability family at a time, guided by what has gone wrong before.",
     bullets: [
       "One specialist agent per vulnerability family, driven by heuristic cards distilled from past audits and real exploits.",
-      "Gap hunters cover business logic, economic attacks, consistency pairs and lifecycle issues no family owns.",
+      "Gap hunters cover business logic, economic attacks, consistency pairs, lifecycle issues and spec conformance (interfaces, standards, reference implementations) that no family owns.",
       "A coverage ledger makes sure every entry point is examined.",
     ],
     inputs: "System map, invariant ledger, heuristic cards",

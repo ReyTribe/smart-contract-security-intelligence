@@ -188,3 +188,14 @@ def test_failed_poc_rejects_a_needs_poc_finding(tmp_path):
                        pocs=[("p1", [{"id": "P1", "status": "failed", "notes": "live data refutes it"}])])
     _, _, merged = build_report(audit, "p")
     assert merged[0].tier == "rejected"
+
+
+def test_report_preview_does_not_write_report_md(tmp_path, monkeypatch, capsys):
+    import sys
+    from scsi import cli
+
+    audit = _audit_dir(tmp_path, [("signatures", [_h("SIG-H1", "signatures", "Replay", "src/A.sol:1")])])
+    monkeypatch.setattr(sys, "argv", ["scsi", "audit", "report", str(audit), "--preview"])
+    cli.main()
+    assert "preview, nothing written" in capsys.readouterr().out
+    assert not (audit / "report.md").exists()

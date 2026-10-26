@@ -55,7 +55,7 @@ gets a dedicated agent.
 | 1 | Recon | `scsi audit recon` | Build + AST: contracts, entry points, modifiers, structural signals, suggested specialists (`audit-map.md`) |
 | 2 | System map | 1 mapper per ~1k LOC module | Per-function notes (`map/*.json`) -> `system-map.md`; unexplained entry points are sent back |
 | 3 | Context + invariant ledger | Orchestrator | `context.md` (purpose, actors and trust, flows, integrations, hot spots) and `invariants.json` (>= 10 properties, each tied to the functions that can break it) |
-| 4 | Investigate | 10-16 family hunters + 4 gap hunters + invariant fuzzer, in parallel | `hypotheses/*.json`, `coverage/*.json`, `fuzz/results.json` |
+| 4 | Investigate | 10-16 family hunters + 5 gap hunters (incl. spec conformance) + invariant fuzzer, in parallel | `hypotheses/*.json`, `coverage/*.json`, `fuzz/results.json` |
 | 4b | Coverage gap | `scsi audit coverage` + 1 hunter | Hypotheses for under-examined entry points |
 | 5 | Merge | `scsi audit merge` | Validated, deduplicated `merged.json` (same root cause found by several agents = one finding, with consensus recorded) |
 | 6 | Falsify | Skeptics (2 independent ones for high/critical) | `verdicts/*.json`: valid / needs-poc / invalid / duplicate with corrected severity; secondary claims split out instead of dying |
@@ -120,7 +120,7 @@ kept separate) maps onto SCSI like this:
 | Skills (how to investigate) | `knowledge/heuristics/<family>.yaml`: specialist brief, variants with code signals, questions, false-positive guards, PoC recipe (31 families, 572 variants); orchestration in `.claude/skills/scsi-audit/SKILL.md` |
 | Knowledge (what is known) | `scsi kb`: SQLite bank of ~42k audit findings, ~900 exploits with PoC code, checklists; cards cite it by uid |
 | Tools (what can be measured) | forge (build, AST, invariant fuzzing, PoCs), Aderyn, Slither, Halmos, Echidna (`scsi audit verify`) |
-| Specialist agents | one hunter per family + gap hunters (business logic, economic, consistency, lifecycle, coverage) |
+| Specialist agents | one hunter per family + gap hunters (business logic, economic, consistency, lifecycle, spec conformance, coverage) |
 | Finding correlator | `scsi audit merge` (dedup, consensus) + chainer agent |
 | Red team / attack | economic gap hunter, chainer, PoC writers |
 | Verification | skeptics (two, on different models, for high/critical), invariant fuzzer, Halmos symbolic checks, Echidna, Foundry PoCs; tiers in `scsi audit report` |

@@ -452,3 +452,73 @@ invariant fuzzer written as Rust `cw-multi-test` tests run with `cargo test`. Th
 - Report fix from this run: provenance said "did not compile (text-only review)" for every non-EVM
   project because `compiled` tracks solc only; it now names the native toolchain.
 - Evidence: `mantra-pocs/`, report `2024-11-mantra-dex-report.md`.
+
+## 2026-10-26: Code4rena 2025-10 Sequence (2 High, 4 Medium) - first run started from the web app
+
+Sequence wallet v3: a modular smart wallet with a Merkle configuration tree (ECDSA, passkey, nested and
+"sapient" signers), chained signatures with a checkpointer, explicit and implicit session keys, recovery,
+and ERC-4337 support; 49 files, 2,899 lines in scope. The user uploaded the contest zip in the web app
+and started the audit there (headless), so this is the first end-to-end product run: zip -> exact
+submodule commits from the linked repo -> build -> map -> audit -> report. It stopped once on the usage
+limit during the PoC stage and was resumed from the same button. Sequence is not in `holdout.json`;
+the knowledge bank's Code4rena data ends 2024-11 and its only Sequence reports are older Quantstamp
+reviews of other Sequence products (marketplace, router), none describing these bugs.
+
+| Metric | Value |
+|---|---|
+| Discovery recall | 4 / 6 (2/2 High, 2/4 Medium) |
+| Reported recall (Medium or above) | 3 / 6 (H-01 as High; H-02 and M-01 as Medium) |
+| Reported precision at Medium or above vs official list | 3 / 4 |
+| PoCs | 6 written, 6 pass (H-01, H-02, M-01 twice, two unlisted issues) |
+| Hypotheses | 25 raw from 14 hunters + chainer + skeptic split; 6 confirmed, 1 likely, 2 informational, 5 rejected or duplicate |
+| Cost recorded | 31 agents, 3.18M tokens; about 40 minutes of wall-clock time over two sessions |
+
+- **H-01** (a chained signature without the top-level checkpointer flag skips the checkpointer, so an
+  evicted signer's stale configuration validates): found independently by 4 hunters (account-abstraction,
+  signatures-and-proofs, gap-business-logic, gap-consistency); PoC confirmed.
+- **H-02** (per-call session signatures do not commit to the batch, so anyone can execute a prefix of a
+  signed batch): found by 4 hunters, PoC confirmed, but graded Medium; the access-control hunter graded
+  its own copy Low.
+- **M-01** (session call hash omits the wallet, so signatures replay on sibling wallets): found by 5
+  agents including the chainer (nested-wallet keyless replay, CHN-H1, Medium, PoC); the plain
+  cross-wallet case (GCV-H2) was graded Low because "the SDK normally generates per-wallet session keys",
+  although the README promises that a signature for one wallet cannot be replayed on another.
+- **M-02** (static signatures bound to the EntryPoint fail under ERC-4337 because validation goes
+  through `this.isValidSignature`): found only by a skeptic splitting a rejected claim, graded Informational.
+- **M-03** (`BaseAuth.recoverSapientSignature` returns `bytes32(1)` instead of the signer's image hash) and
+  **M-04** (the factory reverts instead of returning an existing account's address, as ERC-4337 requires):
+  missed. The system map recorded both facts verbatim ("returns the constant bytes32(1)"; "reverts if the
+  address is already deployed"), but no hunter compared them with what the interface NatSpec and the
+  standard promise. Interfaces were skipped by the mappers.
+- **Unmatched reported**: M-02 (session usage limits keyed on msg.sender never accrue for a session in a
+  nested child wallet; PoC confirmed). A real, unlisted issue or one judged as part of M-01.
+- **Pipeline bug found**: Phase 7 wrote `report.md` as a preview; the run then stopped in Phase 8 and the
+  stale preview looked final (Confirmed findings shown as "not yet proven"). Phase 7 now uses
+  `audit report --preview` (writes nothing) and the backend rebuilds the report when PoC or verdict files
+  are newer than it.
+
+Caveats: the official report was published 2025-11-21, before the model's training cutoff, so
+model-level familiarity cannot be excluded. Against memorisation: four hunters reached H-01 by different
+routes, and the two misses were the simplest bugs in the contest. The contest zip's V12 pre-scan
+mentions `recoverSapientSignature` only for a different issue, and the job log shows no web access.
+
+## Cross-contest review of misses (2026-10-26)
+
+Across the 10 contests with official findings (Covenant had none), counting findings eligible for
+awards (Merkl's two and Intuition's one V12 pre-scan items excluded) and Allbridge/Oku after their
+re-tiering rules: **50 of 68 found (74%)** and **39 of 68 reported (57%)**. With every official finding
+counted it is 51 of 71 found and 39 of 71 reported. The 29 that were not reported fall into a few causes;
+each change made on 2026-10-26 targets one of them.
+
+| Cause | Findings | Change |
+|---|---|---|
+| Found, then graded below Medium by hunter or skeptic | Cap M-7; Megapot M-04, M-07; Merkl M-03; SukukFi M-01; Mantra H-03, H-04, H-05, M-07, M-15, M-16; Sequence M-01 (cross-wallet case), M-02 | Skeptic rules: README-stated security property broken = graded on the break, not on assumed SDK behaviour; advertised mode that never works = Medium; claimed-standard non-compliance that breaks its integration = Medium; executing part or another wallet's copy of a signed intent with value at stake = High; permissionless action that permanently blocks an admin/lifecycle function, or a permissionless setup step that bricks a component, = Medium (seen in Megapot, SukukFi and Mantra, so encoded now) |
+| Code contradicts its interface, a standard or a reference implementation | Sequence M-03, M-04; Mantra H-10, M-05, M-06, M-08, M-12, M-14, M-17, M-18, M-19 | New `gap-spec` hunter with `knowledge/specs/conformance.md` (standards' MUST clauses, Curve StableSwap and Uniswap V2 reference math); mappers record a `spec` field from the interface NatSpec/README/standard and flag purpose-vs-spec contradictions; hunters treat a map fact that contradicts a promise as a lead; cards AA-17 (ERC-4337 semantics) and AA-18 (wallet-as-signer return values) |
+| Attacker blocks an admin action | Megapot M-03, SukukFi M-01 | Card DOS-17; gap-lifecycle asks which admin calls a user can make revert first |
+| Value moves between async steps with no attacker | SukukFi M-02 | gap-economic asks who bears a loss or gain between request, fulfilment and claim |
+| Side remark inside a rejected hypothesis | Cap M-5, M-9; Mantra M-03 | Already addressed (one root cause per hypothesis, skeptic split) |
+| Missing slippage parameter on a withdrawal path | Cap M-9, Mantra M-04 | Covered by the conformance checklist (every user-facing value path has a min-out) |
+| Chain-specific knowledge | Mantra H-09 (tokenfactory force transfer) | Not addressed yet |
+
+All of these changes were written after seeing the results, so they are hypotheses about the
+auditor until a fresh contest confirms them, as with every earlier calibration rule.

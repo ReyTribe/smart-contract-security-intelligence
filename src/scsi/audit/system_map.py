@@ -178,5 +178,7 @@ def render(audit_dir: Path) -> str:
             if note.get("assumptions") or note.get("invariants"):
                 details.append(f"- `{name}`: assumes {_cell(note.get('assumptions'))}"
                                + (f"; affects {_cell(note.get('invariants'))}" if note.get("invariants") else ""))
+            if note.get("spec"):  # optional: what an interface, the README or a standard promises
+                details.append(f"- `{name}`: promised {_cell(note.get('spec'))}")
         lines += [""] + details + ([""] if details else [])
     return "\n".join(lines).rstrip() + "\n"

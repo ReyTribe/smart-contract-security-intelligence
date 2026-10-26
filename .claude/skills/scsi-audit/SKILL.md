@@ -121,10 +121,15 @@ close collaborators. Launch one mapper per module in one message:
 > including token transfers and callbacks), `value_flow` (assets in/out and to
 > whom, or ""), `assumptions` (what must hold for it to be correct: caller
 > checks, token behaviour, ordering, units/decimals, oracle freshness, ...),
-> `invariants` (properties it must preserve, as short sentences; ids come later).
-> Validate with `python3 -m json.tool`. Do not modify the target. Reply with
-> the function count and anything surprising (odd assumptions, functions that
-> look unfinished, the same logic implemented twice differently).
+> `invariants` (properties it must preserve, as short sentences; ids come later),
+> and `spec` (what this function is PROMISED to do by the interface it
+> implements, its NatSpec, the README or a standard it claims (ERC-4337, ERC-1271,
+> ERC-4626, ...), quoted briefly with file:line; "" if nothing promises anything).
+> Read the interface files your contracts implement for this, even though they
+> are not in your module. Validate with `python3 -m json.tool`. Do not modify the
+> target. Reply with the function count and anything surprising (odd
+> assumptions, functions that look unfinished, the same logic implemented twice
+> differently, and above all any function whose `purpose` contradicts its `spec`).
 
 Then run `SCSI audit map "AUDIT" --scope <in-scope prefixes>`. It validates the
 notes, writes `AUDIT/system-map.md` and lists entry points no mapper
@@ -173,14 +178,24 @@ and drop ones that clearly do not apply. Add the gap hunters:
 - `gap-business-logic`: attacks the invariants in invariants.json directly
   and looks for logic flaws specific to this protocol.
 - `gap-economic`: an attacker with a flash loan and arbitrary contracts:
-  multi-step, multi-transaction, cross-contract value extraction.
+  multi-step, multi-transaction, cross-contract value extraction. Also value
+  that changes with no attacker: between request, fulfilment and claim (or any
+  two async steps), who bears a loss or gain in each window?
 - `gap-consistency`: pairs of code that must agree on the same data:
   encoder vs decoder, check vs execute, cached vs source value, raw vs
   scaled amounts, sibling functions or contracts that should behave alike
   (see docs/design/grego-lessons.md).
 - `gap-lifecycle`: every state transition (creation, fill/cancel, expiry,
   parameter changes, role rotation, pause, migration/upgrade): which stored
-  values are not resynced, which checks become stale.
+  values are not resynced, which checks become stale, and which admin or
+  lifecycle calls a permissionless user can make revert first (front-running a
+  setter, a dust donation that blocks remove/unregister: DOS-17).
+- `gap-spec`: spec and reference conformance. Reads `knowledge/specs/conformance.md`
+  and checks every function against what it is promised to do: its interface
+  NatSpec (read the interface files), README security properties, the standards
+  it claims (ERC-4337, ERC-1271, ERC-4626, ERC-7540, EIP-712, ...) and any reference
+  implementation it ports (Curve StableSwap, Uniswap V2). Start from the map's
+  `spec` fields and every mapper remark where `purpose` and `spec` disagree.
 
 Launch the hunters and the invariant fuzzer in waves of about 8 agents (each
 wave in one message; start the next wave as agents finish). Launching 16+ at
@@ -204,14 +219,19 @@ Hunter prompt (fill the placeholders):
 >    noise or intended behaviour. Mention the ones you dismissed and why in your reply.
 > 3. Read your knowledge: `knowledge/heuristics/{FAMILY}.yaml` (variants with
 >    code signals, questions, false-positive guards, PoC recipe and real
->    `incidents`). Gap hunters: no file; use the invariants.
+>    `incidents`). Gap hunters: no file; use the invariants (`gap-spec` reads
+>    `knowledge/specs/conformance.md` instead).
 > 4. Read every in-scope function relevant to your family (start with the
 >    trigger hits, the hot spots and functions whose notes touch your family's
 >    concerns, then follow calls).
 > 5. For each variant: decide whether its preconditions exist; if so, answer
 >    every question against the code with file:line evidence; apply each
 >    false-positive guard. For each assumption in the map that touches your
->    family, ask whether an attacker can make it false. Search for analogous
+>    family, ask whether an attacker can make it false. Where the map states a
+>    plain fact that contradicts a promise (a function "returns a constant" whose
+>    `spec` says it returns a hash, a factory that "reverts if already deployed"
+>    under a standard that says return the address), that fact is a lead, not
+>    background: follow it to whoever consumes the result. Search for analogous
 >    past bugs when useful: `.venv/bin/scsi kb search "<terms>" -n 8` (findings
 >    and exploits) and cite matching uids in related_findings.
 > 6. Report a hypothesis only with a concrete attack path an attacker could
@@ -235,7 +255,7 @@ Hunter prompt (fill the placeholders):
 >    (id, severity, title) and anything that blocked you.
 
 Family prefixes are in `src/scsi/knowledge/heuristics.py` (`PREFIX`); gap
-hunters use `GBL`, `GEC`, `GCP` (consistency) and `GLC` (lifecycle).
+hunters use `GBL`, `GEC`, `GCP` (consistency), `GLC` (lifecycle) and `GSP` (spec).
 
 Invariant fuzzer prompt:
 
@@ -326,7 +346,22 @@ For each batch launch a skeptic with:
 > the same block on purpose) is out of scope when the README lists that role's
 > compromise as known, even if it breaks a documented code bound. A core feature that stops working for its own legitimate
 > users (they can no longer override, claim, withdraw, settle) is Medium even if
-> nobody profits and only that user is affected. When part of a hypothesis is
+> nobody profits and only that user is affected; so is a mode or configuration the
+> project advertises (a signature type, a nested signer, a 4337 path) that can never
+> work, even if nobody uses it yet, and non-compliance with a standard the project
+> claims when the integration that standard exists for (bundlers and the EntryPoint,
+> ERC-4626 integrators, ERC-1271 callers) fails. When the README or docs state a
+> security property ("a signature for one wallet cannot be replayed on another") and
+> the code breaks it, grade the break itself: do not downgrade because an SDK,
+> frontend or off-chain tool "normally" avoids the situation unless the docs say that
+> component enforces it. Executing a subset, a reordering or another wallet's or
+> chain's copy of what a user signed (partial batch, cross-wallet replay) with value
+> at stake is High. A permissionless action that permanently blocks an admin or
+> lifecycle function (front-running a setter, a dust donation that blocks
+> remove/unregister) of a non-upgradeable contract is Medium, and so is a
+> permissionless setup step (a first deposit, a pool or farm created with odd
+> parameters) that permanently bricks the component or misdirects later users'
+> funds, even if the setup looks unusual. When part of a hypothesis is
 > already a known issue, grade the remaining distinct part on its own; do not
 > downgrade the whole thing for the overlap. Conversely, behaviour the code or
 > docs explicitly delegate to a trusted off-chain component ("the engine
@@ -359,7 +394,9 @@ more skeptic for just those new ids.
 
 ## Phase 7: converge (chainer)
 
-Run `SCSI audit report "AUDIT"` once to see the current tiers, then launch one chainer:
+Run `SCSI audit report "AUDIT" --preview` once to see the current tiers (it does not
+write report.md, so a run that stops before Phase 9 never leaves a stale report), then
+launch one chainer:
 
 > You combine findings into stronger attacks. Read `{AUDIT}/merged.json`,
 > `{AUDIT}/verdicts/*.json`, `{AUDIT}/context.md`, `{AUDIT}/system-map.md` and the code.

@@ -280,7 +280,7 @@ TIER_TITLES = {
     "confirmed": "Confirmed (proof of concept passes)",
     "likely": "Likely (survived skeptic review, not yet proven)",
     "informational": "Informational / low",
-    "rejected": "Appendix: rejected hypotheses",
+    "rejected": "Appendix: rejected and duplicate hypotheses",
 }
 
 
