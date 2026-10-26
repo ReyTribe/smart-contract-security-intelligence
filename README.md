@@ -87,9 +87,10 @@ on a schedule, e.g. weekly with cron (`crontab -e`):
 ## Web app
 
 ```bash
-uvicorn scsi.web.api:app --port 8000          # API (knowledge bank, targets, jobs)
-cd frontend && npm install && npm run dev    # UI at http://localhost:3000
+scripts/start.sh    # API on :8000 and UI at http://localhost:3000; Ctrl-C stops both
 ```
+
+It works from any folder and stops old servers on those ports first.
 
 New audit accepts a GitHub URL (+ branch/commit), a deployed address + chain
 (verified source via Sourcify, or Etherscan v2 with ETHERSCAN_API_KEY; EIP-1967
