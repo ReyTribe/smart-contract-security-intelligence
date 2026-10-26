@@ -177,3 +177,17 @@ def test_upload_skips_generated_folders_and_their_size(tmp_path, monkeypatch):
     assert (root / "src" / "A.sol").exists()
     assert not (root / "deployments").exists() and not (root / "node_modules").exists()
     assert any("skipped generated folders" in n and "deployments" in n for n in target.notes)
+
+
+def test_upload_repairs_submodules_declared_above_the_project(tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest, "prepare", lambda target: None)
+    monkeypatch.setattr(ingest, "upstream_pins", lambda *a, **k: None)
+    seen = []
+    monkeypatch.setattr(ingest, "repair_empty_submodules", lambda repo, *a, **k: seen.append(repo) or [])
+    archive = _zip(tmp_path, {
+        "repo-main/.gitmodules": '[submodule "x"]\n\tpath = proj/lib/forge-std\n\turl = https://github.com/foundry-rs/forge-std\n',
+        "repo-main/proj/foundry.toml": "[profile.default]\n",
+        "repo-main/proj/src/A.sol": "contract A {}",
+    })
+    target = ingest.from_upload(archive, name="repo")
+    assert ingest.Path(target.root).name == "proj" and seen and seen[0].name == "repo-main"

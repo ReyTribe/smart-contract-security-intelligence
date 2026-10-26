@@ -365,8 +365,11 @@ def from_upload(zip_path: str | Path, name: str = "upload", target_id: str | Non
     # library is taken as it was on the zip's newest file date.
     before = "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}".format(*newest) if newest else None
     failed: list[str] = []
-    upstream = upstream_pins(root, root.name, before, base) if (root / ".gitmodules").exists() else None
-    repaired = repair_empty_submodules(root, before, failed, upstream[1] if upstream else None)
+    # The project (foundry.toml) can sit below the repository root that holds .gitmodules, whose
+    # paths are then relative to that root (Fluid: fluid-contracts/lib/forge-std).
+    repo = next((d for d in [root, *root.parents] if (d / ".gitmodules").exists() and (d == src or src in d.parents)), root)
+    upstream = upstream_pins(repo, repo.name, before, base) if (repo / ".gitmodules").exists() else None
+    repaired = repair_empty_submodules(repo, before, failed, upstream[1] if upstream else None)
     if repaired and upstream:
         target.notes.append(f"fetched empty submodules at the commits {upstream[0]} pinned as of "
                             f"{before or 'today'}: {', '.join(repaired)}")
