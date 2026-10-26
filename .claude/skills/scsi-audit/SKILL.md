@@ -455,3 +455,9 @@ what was not covered (families skipped, unexplained entry points, build problems
 - Never drop a hypothesis silently: rejected ones stay in the appendix.
 - Never modify the target codebase; tests live in AUDIT/workspace.
 - In evaluation mode, never look up the target's own reports or findings.
+- Never disable, bypass or work around the sandbox (no `SCSI_SANDBOX=off`, no running builds or tests
+  outside the sandbox wrappers, no nested `sandbox-exec`). It exists because the target is untrusted code.
+  If the build fails or a tool is blocked, do not repair it by copying libraries from other targets or
+  fetching them yourself: record "build failed: <reason>" in context.md, continue as a text-only review
+  (no PoCs, no fuzzing; findings stay Likely at most) and say so in the final reply so the user can fix
+  the build and re-fetch.
