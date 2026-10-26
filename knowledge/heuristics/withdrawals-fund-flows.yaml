@@ -68,6 +68,12 @@ variants:
   - >-
     MasterChef emergencyWithdraw(pid) transfers user.amount but does not set user.amount = 0 and user.rewardDebt
     = 0
+  - >-
+    claim(uint256[] indexes, receiver) and withdraw(uint256[] indexes, receiver) over per-deposit records
+    where withdraw does not zero the deposit amount or reset its reward checkpoint for every index processed
+  - >-
+    unstake(stakeIndex) that transfers stake.amount (plus bonus) after the lock period but never deletes
+    the stake or sets a withdrawn flag, so the same index pays repeatedly
   questions:
   - >-
     Which storage write makes a second identical call to this payout function revert or pay zero, and
@@ -90,6 +96,12 @@ variants:
   - >-
     Does every exit path including emergencyWithdraw zero the user's recorded amount before or with the
     transfer?
+  - >-
+    After withdraw(indexes) and claim(indexes), are the same deposit indexes rejected on the next call,
+    including when mixed with fresh indexes in one array?
+  - >-
+    After unstake(i) succeeds once, does any state change make a second unstake(i) revert, or does only
+    the contract's balance stop it?
   invariant: >
     For any user, the sum of all payouts across all exit functions never exceeds that user's recorded
     entitlement.
@@ -97,6 +109,9 @@ variants:
   - The entitlement record is deleted or zeroed before (or atomically with) the transfer on every path.
   - The proof includes a nullifier or nonce that is marked spent.
   - The payout is computed as cumulative entitlement minus a cumulative paid counter that is updated.
+  - >-
+    Each processed deposit is deleted or marked withdrawn and its reward reference set to the current
+    epoch before any transfer, and duplicate or already-withdrawn indexes revert.
   exploit_scenario: >
     A rollup enters exit mode; users withdraw by proving their balance at the last settled block. withdrawExodus
     verifies the proof and pays, but never records the withdrawal. An attacker with a 1 ETH balance calls
@@ -123,6 +138,8 @@ variants:
   - defihacklabs:20250817:AutoPooledTradingBot
   - defihacklabs:20250106:Mosca
   - defihacklabs:20210728:Levyathan Finance
+  - defihacklabs:20240913:OTSeaStaking
+  - defihacklabs:20240611:JokInTheBox
   incidents:
   - uid: defihacklabs:20250817:AutoPooledTradingBot
     note: >-
@@ -137,6 +154,15 @@ variants:
     note: >-
       Levyathan's emergencyWithdraw paid out user.amount without zeroing it, so the same deposit could
       be withdrawn repeatedly; compounded by a leaked deployer key that minted LEV (~$1.5M).
+  - uid: defihacklabs:20240913:OTSeaStaking
+    note: >-
+      OTSea Staking let the attacker repeatedly claim and withdraw the same deposit indexes (varying one
+      extra index per call) because the records were not invalidated, then dumped the OTSea (~$26K).
+  - uid: defihacklabs:20240611:JokInTheBox
+    note: >-
+      JokInTheBox's unstake(index) paid the staked amount without marking the stake withdrawn, so the
+      attacker staked for the shortest period and called unstake on the same index until the contract
+      was empty (~9.2 ETH).
 - id: WDR-02
   name: Emergency or rescue exit cannot actually pay out
   severity: high
@@ -658,6 +684,10 @@ variants:
   - >-
     function unwrapWETH(uint256 amount, address to) external { WETH.withdraw(amount); to.call{value: amount}('');
     }  // no caller accounting
+  - >-
+    periphery adapter (swapAndRepay/swapAndDeposit) that holds leftover token balances from earlier users
+    and executes caller-supplied aggregator calldata whose input token/amount are not bound to the user's
+    own funds
   questions:
   - >-
     For each downstream call, can it consume less than the amount the intermediary holds, and where does
@@ -671,6 +701,9 @@ variants:
   - >-
     Does a public unwrap/sweep helper pay out WETH/ETH held by the contract regardless of who deposited
     it?
+  - >-
+    Do adapters and routers sweep or refund every leftover to the user at the end of each call, and can
+    the next caller's swap data spend balances left behind by earlier users?
   invariant: >
     After any user operation, the intermediary's balance of every token is unchanged (everything not consumed
     is returned to the user).
@@ -680,6 +713,9 @@ variants:
   - >-
     The helper is only used atomically inside a router multicall and the contract never holds balances
     between transactions.
+  - >-
+    The adapter measures balance before/after and reverts if it ends with more than it started (or sweeps
+    all leftovers to the caller), and swap input is limited to tokens the caller just supplied.
   exploit_scenario: >
     A CLMM router withdraws an NFT position and re-mints a new range; the position manager uses less token1
     than provided and the remainder is left on the router, where the user cannot retrieve it.
@@ -706,11 +742,16 @@ variants:
   - x23:x23:1340:45:unbalanced-or-single-sided-liquidity-locks-tokens-in-receiver
   - sherlock:2022-11-telcoin-judging:0:2:M-3
   - defihacklabs:20250514:Unwarp
+  - defihacklabs:20240828:AAVE
   incidents:
   - uid: defihacklabs:20250514:Unwarp
     note: >-
       A public unwrapWETH(amount, recipient) on a contract that held residual WETH let the attacker send
       in 100.85 WETH and withdraw 104.83 ETH.
+  - uid: defihacklabs:20240828:AAVE
+    note: >-
+      Aave's ParaSwap Repay Adapter held tokens left by earlier operations; crafted swapAndRepay paraswap
+      data swapped those leftovers for the attacker (~$56K).
 - id: WDR-11
   name: Payout sized from the contract's whole balance or unchecked user amount (dust sweep)
   severity: high

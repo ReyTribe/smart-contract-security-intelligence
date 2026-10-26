@@ -699,12 +699,18 @@ variants:
   - usedSignatures[keccak256(signature)] = true
   - ecrecover( without `uint256(s) > 0x7FFF...5D576E7357A4501DDFE92F46681B20A0` check
   - '@openzeppelin/contracts version < 4.7.3 and ECDSA.recover(hash, bytes)'
+  - >-
+    burnToken(amount, nonce, signature) marking usedSignatures[signature] while the recovery helper normalises
+    v (adds 27 when v < 27), so the same signature with v = 0/1 is a fresh key
   questions:
   - Is the replay guard keyed on the digest/nonce or on the signature bytes?
   - Does the recovery path reject high-s values and accept only one encoding length?
   - >-
     Can an attacker who sees signature S produce S' (flip s, or convert to 64-byte compact) that the contract
     accepts as unused?
+  - >-
+    Does the replay key cover the signed message (nonce or digest) rather than raw signature bytes, given
+    that v normalisation or s-flipping yields different bytes for the same signature?
   invariant: >
     Each message can be authorised at most once regardless of how many valid encodings of its signature
     exist.
@@ -734,6 +740,12 @@ variants:
   - x23:x23:1617:3:improper-ecrecover-implementation-allows-signature-malleability
   - x23:x23:1479:24:signature-malleability-and-insufficient-signature-validation
   - x23:x23:578:3:ecdsa-malleability-risk-for-eip-2098-compact-signatures
+  - defihacklabs:20240516:TCH
+  incidents:
+  - uid: defihacklabs:20240516:TCH
+    note: >-
+      TCH stored used signatures by their bytes but accepted v = 0/1 as 27/28, so old burnToken signatures
+      were replayed with a tweaked v to burn TCH from the pair and skew its price (~$18K).
 - id: SIG-11
   name: EIP-712 typehash or struct encoding mismatch
   severity: medium

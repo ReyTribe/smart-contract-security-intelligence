@@ -125,6 +125,9 @@ variants:
   - Pyth price.price used without price.expo
   - preview/convert functions mixing paymentToken amount and 6-decimal share token
   - decimals of the wrong token (token1 vs token0) in a mixed-oracle formula
+  - >-
+    Compound-fork oracle getUnderlyingPrice returns price scaled to 18 decimals regardless of underlying
+    decimals (WBTC has 8), so the comptroller values 1 WBTC as 1e10 times its worth
   questions:
   - >-
     For each amount * price product, what are the units of each factor, and does the result divide by
@@ -134,6 +137,9 @@ variants:
     versus an 18-decimal token of equal value?
   - If the price source has an exponent (Pyth expo, Balancer scaling factor), where is it applied?
   - In a two-token formula, is each decimals() read from the token whose amount it scales?
+  - >-
+    Does the fork's oracle return price * 10^(36 - underlyingDecimals) as Compound expects, and was this
+    tested with a non-18-decimal market before listing?
   invariant: >
     Two positions of equal market value in tokens of different decimals are assigned equal value by the
     protocol.
@@ -173,6 +179,12 @@ variants:
   - x23:x23:781:5:incorrect-mathematical-operation
   - sherlock:2024-10-debita-judging:0:13:M-9
   - code4rena:2022-12-caviar-findings:0:4:M-02
+  - defihacklabs:20240223:BlueberryProtocol
+  incidents:
+  - uid: defihacklabs:20240223:BlueberryProtocol
+    note: >-
+      Blueberry's bWBTC market priced WBTC as if it had 18 decimals, so a tiny WBTC deposit borrowed the
+      protocol's other assets (~$1.4M, mostly rescued by a white hat).
 - id: ORC-03
   name: Scaling error in a derived or composite price (double scaling, wrong denominator, inverted ratio)
   severity: high
@@ -283,6 +295,9 @@ variants:
   - pyth.getPriceUnsafe(id) with no publishTime check
   - oracle wrapper exposes getAssetPriceWithStalenessCheck but callers use getAssetPrice
   - NodeOutput / PriceData struct with a timestamp field that is never read
+  - >-
+    Compound-fork price oracle that stores a per-asset price updated by a keeper or posted manually (getUnderlyingPrice
+    returns a stored mapping value) with no updatedAt and no max-age check, for illiquid collateral
   questions:
   - >-
     On every path that consumes this price, which line compares the feed's timestamp to block.timestamp,
@@ -292,6 +307,9 @@ variants:
   - >-
     For Pyth, is getPriceNoOlderThan (or an explicit publishTime check) used, and are prices on this chain
     actually pushed by someone?
+  - >-
+    If the keeper stops updating a listed asset, which markets still accept it as collateral at the last
+    stored price, and is there an age bound that pauses mint/borrow?
   invariant: >
     No value-moving operation uses a price whose source timestamp is older than the configured maximum
     age for that feed.
@@ -301,6 +319,9 @@ variants:
   - >-
     The consumer deliberately tolerates staleness and the documentation/threat model accepts it (e.g.
     a fixed-rate redemption oracle that never changes).
+  - >-
+    Stored prices carry a timestamp and getUnderlyingPrice reverts (or collateral factor drops to 0) past
+    a heartbeat.
   exploit_scenario: >
     A lending market prices collateral via latestRoundData() ignoring updatedAt. During a market crash
     the feed stops updating; the collateral is still valued at the old high price. An attacker buys the
@@ -329,6 +350,12 @@ variants:
   - pashov:team/md/ReyaNetwork-security-review.md:0:6:M-03
   - sherlock:2024-12-mach-finance-judging:0:0:M-1
   - x23:x23:626:0:ambiguous-third-party-integration
+  - defihacklabs:20240816:Zenterest
+  incidents:
+  - uid: defihacklabs:20240816:Zenterest
+    note: >-
+      Zenterest valued MPH collateral at an out-of-date price far above market; the attacker supplied
+      cheap MPH and borrowed the WHITE market's cash (~$21K).
 - id: ORC-05
   name: Staleness threshold mismatched to feed heartbeat (global or hardcoded window)
   severity: medium
@@ -713,6 +740,10 @@ variants:
     LRT market (wrsETH) priced from a single Chainlink exchange-rate feed with no bound against the protocol's
     own exchange rate or a DEX TWAP
   - no maximum price deviation per update / no circuit breaker on collateral price jumps
+  - >-
+    UniswapAnchoredView-style validator that silently keeps the last stored price when the reporter price
+    deviates from the anchor by more than the bound, with no staleness check, during a fast genuine price
+    move
   questions:
   - >-
     If the primary feed reverts or is stale, which user operations revert, and are repay, deposit-collateral
@@ -728,6 +759,9 @@ variants:
     If the collateral feed reports a value 100x the market price, does anything (deviation check vs secondary
     source, cap on collateral factor * price) stop borrowing against it?
   - Is there a per-market borrow cap that limits damage from a single mispriced collateral?
+  - >-
+    When the anchor check rejects a reported price, does the protocol keep lending against the old price,
+    and how long can the stored price lag the market before borrowing of that asset is paused?
   invariant: >
     A single failed or extreme price source cannot freeze risk-reducing operations or pin the protocol
     to an outdated price indefinitely.
@@ -736,6 +770,9 @@ variants:
     Reverting is the intended safe behaviour and an admin/guardian path with a timelock exists to switch
     sources, and liquidation is not affected.
   - The fallback branch is tested and reachable.
+  - >-
+    Rejected updates revert borrows of the asset or fall back to a fresh secondary source, and the stored
+    price has a staleness bound.
   exploit_scenario: >
     An LST oracle bounds each update to a 5% decrease. A slashing event drops the true rate 20%; every
     update reverts, the oracle stays at the pre-slash rate, and holders redeem at the inflated price,
@@ -767,11 +804,16 @@ variants:
   - x23:x23:945:32:risks-when-subset-of-price-feeds-error
   - code4rena:2022-09-canto-findings:0:5:M-05
   - defihacklabs:20251104:Moonwell
+  - defihacklabs:20240223:CompoundUni
   incidents:
   - uid: defihacklabs:20251104:Moonwell
     note: >-
       An LRT collateral feed reported an anomalous price with no deviation bound or circuit breaker, allowing
       borrowing far above the collateral's real value (~$1M bad debt).
+  - uid: defihacklabs:20240223:CompoundUni
+    note: >-
+      Compound's UNI price stayed stale after a rapid UNI rally because the anchored view rejected the
+      new reports; borrowers posted USDC, borrowed UNI at the stale low price and sold it at market (~$440K).
 - id: ORC-12
   name: Hardcoded peg or 1:1 assumption for stablecoins and pegged assets
   severity: high
@@ -1083,6 +1125,9 @@ variants:
   - >-
     market oracle deployed with a scale factor computed from wrong base/quote token decimals (e.g. PAXG
     18 vs USDC 6 treated as equal), making collateral worth 1e12x too much
+  - >-
+    token manager minting a stable/derivative token (vUSD) for deposited governance token (VOW) at an
+    admin-set fixed rate (usdRate) with no bound against the market price and no timelock on rate changes
   questions:
   - >-
     For each hardcoded feed address, does it match the documented pair on the target chain (base, quote,
@@ -1102,6 +1147,9 @@ variants:
   - >-
     For each permissionless market or oracle deployment, does oracle.price() for one unit of collateral,
     converted to loan-token units, match the real market price within a few percent?
+  - >-
+    Can an admin rate change for a manually priced mint path take effect immediately, and is it bounded
+    against an independent market price so a wrong or test value cannot be arbitraged before it is reverted?
   invariant: >
     For every supported asset, the price function reads the feed for that asset's own pair, and configuration
     changes cannot leave a supported asset without a valid feed.
@@ -1111,6 +1159,9 @@ variants:
   - >-
     Price lookup reverts when the pool is missing, the observation window is unavailable, or liquidity
     is below a floor.
+  - >-
+    Rate changes are timelocked, bounded to a small deviation from a TWAP/oracle price, and the mint path
+    is paused while the rate is being changed.
   exploit_scenario: >
     An admin updates the LTV and oracle for token A, but the function writes to the slot of the most recently
     registered token B. Token B now uses A's oracle; if A is worth 100x B, users deposit B and borrow
@@ -1138,6 +1189,7 @@ variants:
   - x23:x23:2784:23:data-consistency-oracle-type-removal-kydonix
   - defihacklabs:20260425:SingularityDynaVault
   - defihacklabs:20241013:MorphoBlue
+  - defihacklabs:20240813:VOW
   incidents:
   - uid: defihacklabs:20260425:SingularityDynaVault
     note: >-
@@ -1149,6 +1201,10 @@ variants:
       Not a core-protocol bug: a PAXG/USDC market's oracle was configured with a wrong decimals scale,
       so a small PAXG deposit could borrow ~$230k USDC. Isolated-market protocols should flag mispriced
       oracle configs.
+  - uid: defihacklabs:20240813:VOW
+    note: >-
+      VOW's team raised the VOW->vUSD conversion rate during maintenance; an attacker flash-swapped VOW,
+      minted vUSD at the inflated rate, swapped it back to VOW and sold into the WETH and USDT pairs (~$1M).
 - id: ORC-17
   name: Request/commit versioned oracle treats missing, expired or mismatched versions as valid
   severity: high

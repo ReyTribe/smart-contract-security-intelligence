@@ -60,6 +60,9 @@ variants:
   - >-
     public Invest(...) that removes liquidity and swaps BUSD->USDT inside the contract with amountOutMinimum
     = 0
+  - >-
+    convertAndBurn(address[] tokens) callable by anyone, swapping accumulated fee tokens to the protocol
+    token on a V2 pair with amountOutMin = 0 before burning it
   questions:
   - >-
     For each external swap call, what value is passed as the minimum output, and where does it originate?
@@ -121,6 +124,7 @@ variants:
   - sherlock:2024-06-leveraged-vaults-judging:0:10:H-11
   - defihacklabs:20230802:CurveBurner
   - defihacklabs:20230717:NewFi
+  - defihacklabs:20240522:Burner
   incidents:
   - uid: defihacklabs:20230802:CurveBurner
     note: >-
@@ -130,6 +134,10 @@ variants:
     note: >-
       NewFi's StakedV3.Invest let anyone make the contract remove liquidity and swap through a BUSD/USDT
       V3 pool with no slippage limit; the attacker skewed the pool with flash loans around the call.
+  - uid: defihacklabs:20240522:Burner
+    note: >-
+      pNetwork's Burner convertAndBurn was permissionless and swapped held ETH/WBTC/USDT to PNT with no
+      minimum, so the attacker sandwiched it with a flash-funded PNT buy and sell (~1.7 ETH).
 - id: SWP-02
   name: Slippage bound derived on-chain from the same manipulable pool state or quoter
   severity: high
@@ -961,6 +969,13 @@ variants:
   - >-
     bot pancakeCall(sender, amount0, amount1, data) that reads token0()/token1() from msg.sender and transfers
     amount0 of that token to an address decoded from data
+  - >-
+    uniswapV3SwapCallback that authenticates msg.sender by recomputing a CREATE2 address from a factory
+    and init-code hash decoded from the callback data instead of hard-coded canonical values
+  - >-
+    aggregator (AugustusV6) uniswapV3SwapCallback that decodes the payer from data and pulls tokenIn via
+    transferFrom(payer, msg.sender, delta) without verifying msg.sender is a pool derived from the factory
+    and the pool key
   questions:
   - >-
     In each callback, how is msg.sender authenticated as a legitimate pool (factory + init code hash +
@@ -1003,6 +1018,12 @@ variants:
   - >-
     Can callback data choose the payer, so that any address with a standing approval to the router can
     be charged?
+  - >-
+    Are the factory address and init-code hash used to verify the calling pool constants, or can the caller
+    supply them so its own CREATE2 contract passes as a pool?
+  - >-
+    Does every swap callback recompute the expected pool address (factory, token0, token1, fee) and compare
+    it to msg.sender before moving any user's tokens?
   invariant: >
     Tokens are only pulled from an address that initiated the current swap, and only by a pool the protocol
     itself called.
@@ -1021,6 +1042,12 @@ variants:
   - >-
     The callback recomputes the pool from factory/token0/token1/fee and the payer is always the original
     msg.sender stored in transient storage.
+  - >-
+    Pool verification uses an immutable factory and the canonical POOL_INIT_CODE_HASH (PoolAddress.computeAddress)
+    with the token pair and fee from trusted state.
+  - >-
+    The callback verifies msg.sender against the CREATE2-derived pool address, or the payer is always
+    address(this).
   exploit_scenario: >
     Burve exposes uniswapV3MintCallback with no access control and decodes the source address from data.
     An attacker calls it with a victim who approved the contract and amounts equal to the allowance, transferring
@@ -1055,6 +1082,8 @@ variants:
   - defihacklabs:20230708:Civfund
   - defihacklabs:20230409:SushiSwap
   - defihacklabs:20220913:MevBot private tx
+  - defihacklabs:20240723:MEVbot_0xdd7c
+  - defihacklabs:20240320:Paraswap
   incidents:
   - uid: defihacklabs:20260907:RouterDrain
     note: >-
@@ -1104,6 +1133,14 @@ variants:
     note: >-
       A MEV bot's pancakeCall accepted calls from any contract; a fake 'pair' reporting token0 = USDT/WBNB/BUSD/USDC
       made the bot pay out its balances to an address in data (~$140k).
+  - uid: defihacklabs:20240723:MEVbot_0xdd7c
+    note: >-
+      MEV bot 0xdd7c verified its V3 swap callback against a factory and code hash taken from the callback
+      data, so attacker CREATE2 contracts called it and drained its WETH, USDT and USDC (~$18K).
+  - uid: defihacklabs:20240320:Paraswap
+    note: >-
+      Paraswap's freshly deployed AugustusV6 did not authenticate its Uniswap V3 swap callback, so a fake
+      pool could pull tokens from users who had approved the router (~$24K before white-hat rescue).
 - id: SWP-14
   name: Token order or swap direction mixed up (reserves, paths, positional arguments)
   severity: high

@@ -457,6 +457,10 @@ variants:
   - >-
     collateral is an ERC4626 vault share priced by convertToAssets on a newly launched or nearly empty
     vault
+  - >-
+    Rebase(elastic, base) debt accounting where repayForAll (or per-user repay rounding) can drive totalBorrow.elastic
+    to 0 while base > 0, after which toBase/toElastic with roundUp lets borrow(1)/repay(1) loops ratchet
+    base relative to elastic
   questions:
   - >-
     On borrow, does the debt share calculation round up (against the borrower), and does it revert if
@@ -477,6 +481,12 @@ variants:
     can the inverted exchange rate round to zero and make any borrow look solvent?
   - >-
     Does the solvency check revert when exchangeRate or the collateral value is zero or outside sane bounds?
+  - >-
+    Can total debt elastic reach zero (or near zero) while base parts remain, and what do borrow and solvency
+    checks compute in that state?
+  - >-
+    Does a loop of borrow(1)/repay(1) change the elastic/base ratio, and can the resulting ratio make
+    a large borrow's recorded part or its solvency-check debt round to almost nothing?
   invariant: >
     Every unit of principal transferred to a borrower creates a non-zero debt and requires non-zero collateral;
     interest is never lost to truncation when time passes.
@@ -489,6 +499,9 @@ variants:
   - >-
     The market cannot open until the collateral vault has a seeded dead-share supply and the price feed
     is bounded.
+  - >-
+    Elastic and base are reset together when either reaches zero, borrow rounds part up and requires part
+    > 0, and a minimum outstanding debt prevents dust totals.
   exploit_scenario: >
     A bank has 1,000,000 debt over 100,000 shares. Bob borrows 9 tokens repeatedly; each borrow mints
     9*100000/1000000 = 0 shares, so he drains the pool without accruing debt. In a P2P aggregator with
@@ -511,6 +524,7 @@ variants:
   - sherlock:2024-10-debita-judging:0:21:M-17
   - defihacklabs:20260909:ZentraFinance
   - defihacklabs:20250626:ResupplyFi
+  - defihacklabs:20240130:MIMSpell
   incidents:
   - uid: defihacklabs:20260909:ZentraFinance
     note: >-
@@ -522,6 +536,11 @@ variants:
       A new market accepted shares of an almost-empty ERC4626 vault; a donation inflated the share price
       so 1e36/price rounded to 0, the LTV check computed 0 debt value, and ~10M of reUSD was borrowed
       against 1 wei of shares.
+  - uid: defihacklabs:20240130:MIMSpell
+    note: >-
+      Abracadabra's CauldronV4 let the attacker repay all users plus repayForAll to make totalBorrow.elastic
+      0 with base still positive, then inflate the base/elastic ratio by rounding loops so a huge MIM
+      borrow passed the solvency check (~$6.5M).
 - id: LND-07
   name: Solvency check missing, misplaced, inverted or using the wrong quantity
   severity: high
@@ -558,6 +577,10 @@ variants:
   - >-
     soft liquidation discount grows with how underwater the violator is, so self-made insolvency yields
     a discount larger than the collateral given up
+  - >-
+    exchange redeemAtomic(order, secret) moving the signer's internal balance to a receiver (allowed to
+    go negative as a liability) without a position health check that excludes stake already counted or
+    released
   questions:
   - >-
     For every path that increases debt or removes collateral, where is the solvency check and does it
@@ -581,6 +604,10 @@ variants:
     check, including donation, reserve and transfer helpers?
   - >-
     Can a user make their own account deeply insolvent and liquidate it from a second account at a profit?
+  - >-
+    Can an internal transfer, atomic-swap redeem or stake release push an account into liability without
+    re-running the margin/health check, and is locked stake counted both as collateral and as transferable
+    balance?
   invariant: >
     After any borrow or collateral removal completes, the account's risk-adjusted collateral value is
     at least its total debt across all markets and chains.
@@ -624,6 +651,7 @@ variants:
   - defihacklabs:20250112:Unilend
   - defihacklabs:20251004:MIMSpell3
   - defihacklabs:20230313:- EulerFinance
+  - defihacklabs:20240528:Tradeonorion
   incidents:
   - uid: defihacklabs:20250112:Unilend
     note: >-
@@ -639,6 +667,11 @@ variants:
       Euler's donateToReserves lacked a health check. With a leveraged eDAI/dDAI position, the attacker
       donated eDAI to make the account insolvent, then liquidated it from a second account at the max
       discount and withdrew the surplus (~$197M).
+  - uid: defihacklabs:20240528:Tradeonorion
+    note: >-
+      Orion's exchange let redeemAtomic and stake release move the same staked ORN twice and push accounts
+      into unchecked liabilities, so the attacker created debt-free balances and withdrew BUSD, ORN, BNB
+      and XRP (~$645K).
 - id: LND-08
   name: Decimal or unit mismatch in collateral and debt valuation
   severity: high
@@ -1299,6 +1332,9 @@ variants:
   - >-
     NFT collateral withdraw or liquidation that calls IERC721.safeTransferFrom(this, user, id) before
     collateral flags/health are finalised and without nonReentrant
+  - >-
+    Compound-fork repayBorrowBehalf/repayBorrow for native ETH that refunds excess msg.value before totalBorrows
+    and accountBorrows are reduced
   questions:
   - >-
     In each loan function, list external calls in order; is every storage write that depends on them done
@@ -1314,6 +1350,9 @@ variants:
   - >-
     Do NFT-collateral withdraw and liquidation paths finalise collateral and debt state before onERC721Received
     fires, and are borrow/liquidate guarded against re-entry from that hook?
+  - >-
+    During the native refund in repay, is getCashPrior() already increased while totalBorrows is not yet
+    decreased, inflating exchangeRate for a re-entrant redeem?
   invariant: >
     Re-entering any loan function during an external call observes the final state of the outer call or
     reverts.
@@ -1324,6 +1363,9 @@ variants:
   - >-
     The fork includes Compound's 2022 CEI patch (state written before doTransferOut) and supports no hook-bearing
     underlying.
+  - >-
+    The refund happens after all borrow state is written and the market's nonReentrant lock covers redeem,
+    borrow and repay across markets.
   exploit_scenario: >
     In a token-backed lending contract, borrowMore sends native tokens to the caller before updating Loans[msg.sender].
     The attacker's receive() re-enters borrowMore with the same parameters; the price check still passes
@@ -1355,6 +1397,7 @@ variants:
   - sherlock:2024-12-numa-audit-judging:0:0:H-1
   - defihacklabs:20230411:Paribus
   - defihacklabs:20220710:Omni NFT
+  - defihacklabs:20240412:SumerMoney
   incidents:
   - uid: defihacklabs:20230411:Paribus
     note: >-
@@ -1366,6 +1409,10 @@ variants:
       Omni's NFT-collateral paths pushed NFTs with safeTransferFrom before updating the user's collateral
       state, so the attacker re-entered from onERC721Received to borrow and liquidate against collateral
       already released (~$1.4M).
+  - uid: defihacklabs:20240412:SumerMoney
+    note: >-
+      Sumer Money (Base, Apr 2024) refunded excess ETH in repayBorrowBehalf before reducing totalBorrows,
+      so a re-entrant redeem at the inflated exchange rate and cross-market borrows drained ~$350K.
 - id: LND-18
   name: Loan management function trusts the wrong caller or caller-supplied counterparties
   severity: high

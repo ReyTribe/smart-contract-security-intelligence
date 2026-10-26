@@ -85,6 +85,13 @@ variants:
   - >-
     Compound-fork cToken market (bdToken) listed with zero or dust totalSupply, exchangeRate = (cash +
     borrows - reserves) / totalSupply where cash = underlying.balanceOf(this)
+  - >-
+    new Compound-fork market listed through queued timelock operations that anyone can execute, with the
+    seed mint/burn of cTokens done in a separate later step
+  - >-
+    Compound/Venus-fork market listed with zero or dust cToken supply where mint(tiny) followed by a direct
+    underlying transfer sets exchangeRate = (cash + borrows - reserves) / totalSupply, then enterMarkets()
+    makes the dust position collateral
   questions:
   - >-
     With totalSupply == 0, what does the first deposit mint, and can the depositor then redeem down to
@@ -128,6 +135,16 @@ variants:
   - >-
     Is any listed market empty or near-empty, so a donation sets the exchange rate and redeemUnderlying
     rounding burns zero or too few cTokens?
+  - >-
+    Is a new market's listing and collateral-factor enablement executed atomically with seeding and burning
+    initial supply, or can anyone execute the queued timelock calls and act on the empty market first?
+  - >-
+    Can a dust holder of a freshly listed market donate underlying, use the inflated cToken as collateral
+    to borrow every other market, and then redeemUnderlying almost all of the donation back because the
+    shares to burn round down?
+  - >-
+    On an Aave-v2/v3 fork's newly activated reserve, can the first supplier keep a dust scaled balance
+    and inflate liquidityIndex with repeated self-paid flash-loan premiums before any other supply exists?
   invariant: >
     For any deposit of A assets into a vault with supply S > 0, convertToAssets(sharesMinted) >= A - epsilon,
     independent of donations made before the deposit; a deposit never mints zero shares.
@@ -151,6 +168,12 @@ variants:
   - >-
     Markets are seeded with burned cTokens at listing and collateral factor stays zero until supply is
     material.
+  - >-
+    Every market is seeded with burned cTokens at listing and its collateral factor stays zero until real
+    supply exists.
+  - >-
+    New reserves are activated with a seeded, unwithdrawable supply (or flash loans disabled) until total
+    supply exceeds a safe minimum, and rayDiv in withdraw rounds the burned scaled amount up.
   exploit_scenario: >
     Attacker front-runs the first deposit of 100e18 DAI by depositing 1 wei (receives 1 share) and transferring
     100e18 DAI directly to the vault. Victim's deposit mints 100e18 * 1 / (100e18 + 1) = 0 shares. Attacker
@@ -190,6 +213,9 @@ variants:
   - defihacklabs:20231231:Channels
   - defihacklabs:20230415:HundredFinance
   - defihacklabs:20230704:BaoCommunity
+  - defihacklabs:20240514:Sonne Finance
+  - defihacklabs:20240215:DualPools
+  - defihacklabs:20240102:RadiantCapital
   incidents:
   - uid: defihacklabs:20260420:ThetanutsVaultShareRounding
     note: >-
@@ -222,6 +248,21 @@ variants:
       Bao's Compound fork had a near-empty market; donating underlying inflated the exchange rate, and
       rounding in redeem/borrow let the attacker borrow against inflated collateral and withdraw more
       than deposited (~$46k).
+  - uid: defihacklabs:20240514:Sonne Finance
+    note: >-
+      Sonne's soVELO market listing sat in a timelock that anyone could execute, so the attacker executed
+      it, minted 2 wei of cTokens, donated VELO to inflate the exchange rate, borrowed against it and
+      redeemed with rounding (~$20M).
+  - uid: defihacklabs:20240215:DualPools
+    note: >-
+      DualPools' Compound-fork dLINK market was empty; the attacker minted 2 wei of dLINK, donated LINK
+      to inflate the exchange rate, borrowed the other markets against it and redeemed the donation back
+      via rounding (~$42K).
+  - uid: defihacklabs:20240102:RadiantCapital
+    note: >-
+      Radiant's new USDC market on Arbitrum was empty; the attacker inflated its liquidityIndex with 151
+      self-flash-loans, then used rounding in withdraw to pull out more than its dust deposit while the
+      inflated rUSDC backed a WETH borrow (~$4.5M).
 - id: VLT-02
   name: Inflation via repeated rounding (no donation needed) or broken bootstrap guard
   severity: high
@@ -243,6 +284,10 @@ variants:
   - >-
     linear/boosted pool rate = totalBalance / virtualSupply with rounding that compounds when virtualSupply
     is driven near zero inside a batchSwap
+  - >-
+    lending pool where depositExactAmount/withdrawExactAmount round shares down on deposit and down on
+    withdraw-by-amount, so with pseudoTotalPool tiny the attacker loops deposit(2*pool-1)/withdraw to
+    double the share price each round
   questions:
   - >-
     If the attacker owns all shares, can deposit(totalAssets + 1) mint exactly 1 share and withdraw(1
@@ -257,6 +302,10 @@ variants:
   - >-
     If supply is driven to a tiny value within one batch, do repeated rounded conversions move the rate
     in the trader's favour?
+  - >-
+    Once a pool's share supply is 1-2 wei, does withdrawExactAmount round the shares burned up, or can
+    the deposit/withdraw loop ratchet the share price until a victim's deposit mints 0 shares or a dust
+    position is valued as large collateral?
   invariant: >
     No sequence of deposit/withdraw by a single actor increases totalAssets/totalSupply by more than the
     assets they irrevocably gave up; the first-depositor special case is reachable only once.
@@ -300,11 +349,17 @@ variants:
   - x23:x23:764:2:F-2023-0028
   - sherlock:2025-04-burve-judging:0:8:H-9
   - defihacklabs:20230827:Balancer
+  - defihacklabs:20240112:WiseLending
   incidents:
   - uid: defihacklabs:20230827:Balancer
     note: >-
       Balancer boosted pools rounded rate conversions such that draining the linear pool's supply within
       a batchSwap and repeating small swaps manipulated the bb-a-USD rate (~$2M).
+  - uid: defihacklabs:20240112:WiseLending
+    note: >-
+      Wise Lending's Pendle-LP pool was brought to dust shares (donation plus withdrawExactShares); the
+      attacker looped deposit/withdraw rounding to inflate the share value, then used the inflated position
+      as collateral to borrow wstETH (~$464K).
 - id: VLT-03
   name: Zero-amount mint or burn accepted after rounding
   severity: high
@@ -695,6 +750,9 @@ variants:
     underlyingBalance() = balanceOf(this) + outstandingAmount where filled orders drop value until rebalance
   - >-
     Beefy-style strategy harvest() callable by anyone that compounds rewards into the vault's share price
+  - >-
+    vault depositAll()/withdrawAll() with no deposit lock or fee, next to a strategy harvest() that anyone
+    can call in the same transaction
   questions:
   - Which transactions change totalAssets by a lump sum, and can anyone see or trigger them?
   - Can a user deposit and redeem around that transaction in one block with no fee, lock or delay?
@@ -705,6 +763,9 @@ variants:
   - >-
     Can a depositor enter immediately before a permissionless harvest (whose size they can inflate by
     donating to the reward source) and exit right after?
+  - >-
+    Can a caller deposit into the vault, call the public harvest that raises the share price, and withdraw
+    in one transaction, capturing rewards accrued by earlier depositors?
   invariant: >
     A deposit immediately followed by a withdrawal cannot return more than was deposited, regardless of
     interleaved harvest/rebalance/AUM updates.
@@ -744,11 +805,16 @@ variants:
   - pashov:team/md/Nexus-security-review_2024-11-29.md:0:6:H-04
   - sherlock:2023-02-olympus-judging:0:1:H-2
   - defihacklabs:20221107:MooCAKECTX
+  - defihacklabs:20240617:Dyson_money
   incidents:
   - uid: defihacklabs:20221107:MooCAKECTX
     note: >-
       The mooCAKE-CTX vault compounded via a public harvest(); the attacker donated CTK to the SmartChef,
       deposited flash-borrowed CAKE, called harvest and withdrew, capturing the compounded rewards.
+  - uid: defihacklabs:20240617:Dyson_money
+    note: >-
+      Dyson's vault let a flash depositor sandwich the public harvest() of its USD+ stable-LP strategy
+      and withdraw the step-up in share price in one transaction (~52 BNB).
 - id: VLT-08
   name: Tracked totals not updated on every path (internal accounting desync)
   severity: high
@@ -1127,6 +1193,9 @@ variants:
   - >-
     ERC4626 withdraw/redeem(assets, receiver, owner) that burns owner's shares with no _spendAllowance(owner,
     msg.sender, shares) when msg.sender != owner
+  - >-
+    redeem(uint256 _shares, address _receiver) that sends the pro-rata share of every treasury asset to
+    _receiver without burning _shares from msg.sender or checking balanceOf(msg.sender) >= _shares
   questions:
   - >-
     In withdraw/redeem, if msg.sender != owner, which line spends the owner's share allowance, and can
@@ -1142,6 +1211,9 @@ variants:
   - >-
     In redeem/withdraw, when msg.sender != owner, is the caller's share allowance checked and decremented
     before the owner's shares are burned?
+  - >-
+    Does redeem burn the shares from the caller (or an approved owner) before paying out, or can a caller
+    redeem shares it does not hold?
   invariant: >
     Only the owner or an address with sufficient allowance/operator approval from the owner can reduce
     the owner's shares, and account-specific rules apply to the account whose shares move.
@@ -1181,6 +1253,7 @@ variants:
   - pashov:team/md/Astrolab-security-review.md:0:7:H-06
   - defihacklabs:20260428:RWAVault
   - defihacklabs:20220801:Reaper Farm
+  - defihacklabs:20240122:DAO_SoulMate
   incidents:
   - uid: defihacklabs:20260428:RWAVault
     note: >-
@@ -1190,6 +1263,11 @@ variants:
     note: >-
       Reaper's ERC4626 vault withdraw(assets, receiver, owner) never checked the caller's allowance over
       owner's shares, so anyone could redeem any depositor's shares to themselves (~$1.7M).
+  - uid: defihacklabs:20240122:DAO_SoulMate
+    note: >-
+      Soulmate DAO's redeem paid out treasury assets for any share amount without burning or checking
+      the caller's shares, so the attacker redeemed the contract's whole BUI share supply and took USDC,
+      MATIC and AAVE (~$319K).
 - id: VLT-14
   name: ERC4626 view/limit functions and routers inconsistent with real behaviour
   severity: medium
@@ -1338,6 +1416,9 @@ variants:
   - >-
     one raw stETH balance backs both the ETH share class (Lido provider leg) and a newly-registered stETH
     share class
+  - >-
+    payable mint() on a BTC-denominated (uniBTC-style) vault that mints msg.value of the BTC receipt token,
+    i.e. ETH treated 1:1 with BTC, often inherited from an ETH-LST template
   questions:
   - Is each deposit token valued with its own price (oracle or pool) before computing shares?
   - Can an unregistered token pass the support check through a default mapping value?
@@ -1352,12 +1433,18 @@ variants:
   - >-
     Is per-share-class backing tracked, or does totalAssets read raw balanceOf that another class's deposit
     can inflate?
+  - >-
+    For each accepted asset including native ETH, is the minted amount converted by that asset's price
+    and decimals relative to the receipt token's underlying, or does a native-value path mint 1:1?
   invariant: >
     The value of shares minted equals the market value of the assets deposited regardless of which supported
     token is used; unsupported tokens cannot mint shares.
   false_positive_guards:
   - All accepted tokens are hard-pegged wrappers of the same asset with 1:1 redemption.
   - Exit fees exceed the maximum price deviation between basket tokens.
+  - >-
+    The native path is disabled (no payable mint) on chains/vaults whose receipt token is not ETH-denominated,
+    or it converts via an oracle with decimals normalisation.
   exploit_scenario: >
     A stablecoin vault mints shares 1:1 for DAI, USDT and 3CRV. The attacker flash-loans the cheapest
     token, deposits, and withdraws the most valuable one, extracting the spread from other depositors
@@ -1379,6 +1466,7 @@ variants:
   - pashov:team/md/Blueberry-security-review_2025-04-30.md:0:0:C-02
   - code4rena:2023-05-maia-findings:0:68:M-34
   - defihacklabs:20260905:Reddio
+  - defihacklabs:20240926:Bedrock_DeFi
   incidents:
   - uid: defihacklabs:20260905:Reddio
     note: >-
@@ -1386,6 +1474,10 @@ variants:
       the new registration so it lands in the same raw stETH balance the ETH class prices off (inflating
       rsvETH share price without minting rsvETH), redeem rsvETH at the inflated rate, recover the stETH
       and repay.
+  - uid: defihacklabs:20240926:Bedrock_DeFi
+    note: >-
+      Bedrock's uniBTC vault minted 1 uniBTC per 1 ETH sent to mint(); the attacker minted uniBTC with
+      flash-borrowed ETH and swapped it to WBTC (~$1.7M).
 - id: VLT-17
   name: Strategy allocation and rebalance math ignores constraints
   severity: medium
@@ -1484,6 +1576,9 @@ variants:
   - >-
     pool removeLiquidity computes outputs as units * token.balanceOf(pool) / totalSupply (spot balances
     including unsynced donations) while addLiquidity uses balance minus stored reserves
+  - >-
+    strategy burn() that pays out pro rata to pool.balanceOf(address(this)) while mint() credits balance
+    - cachedBalance, so donated pool tokens are paid to the burner and then re-minted
   questions:
   - >-
     Which tokens held by this contract belong to other users/pools/fees, and does any transfer use the
@@ -1505,6 +1600,9 @@ variants:
   - >-
     Do add and remove liquidity use the same notion of pool assets (stored reserves vs live balances),
     or can a donation be counted on one side and reclaimed on the other?
+  - >-
+    If pool tokens are donated to the strategy between a mint and a burn, does burn() hand the donation
+    to the burner and can the donation be re-captured by the next mint()?
   invariant: >
     Operations move and check only the amounts attributable to the current action; unsolicited transfers
     or delegations cannot block them.
@@ -1513,6 +1611,7 @@ variants:
   - The equality check is on a tracked delta (balanceAfter - balanceBefore).
   - Market tracks internal cash rather than balanceOf.
   - Both paths sync to stored reserves and donations are skimmable only to the protocol.
+  - Both mint and burn use the cached internal balance and the cache is updated on every path.
   exploit_scenario: >
     A hook holds am-AMM bids and rents in pool tokens. The attacker creates a pool whose token is the
     victim pool's LP token and triggers a rebalance; the post-hook forwards the hook's whole balance of
@@ -1543,6 +1642,7 @@ variants:
   - defihacklabs:20250227:Venus_ZKSync
   - defihacklabs:20221213:- ElasticSwap
   - defihacklabs:20210502:Spartan
+  - defihacklabs:20240430:Yield
   incidents:
   - uid: defihacklabs:20261009:BitBay
     note: >-
@@ -1563,6 +1663,10 @@ variants:
       Spartan's removeLiquidity paid from live balances while addLiquidity credited only the delta vs
       reserves; donate-then-remove then re-add recaptured the donation plus a share of others' assets
       (~$30.5M).
+  - uid: defihacklabs:20240430:Yield
+    note: >-
+      Yield Protocol strategy (Arbitrum, Apr 2024) priced burn from the live pool-token balance but mint
+      from the cached delta, so a donate-burn-remint cycle extracted ~$181K.
 - id: VLT-19
   name: >-
     Customised ERC4626 leaves an inherited entry point that mints or redeems without the customised payment

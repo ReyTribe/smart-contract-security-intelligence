@@ -227,6 +227,9 @@ variants:
     _transfer burns burnRate of the liquidity pool's balance when block.timestamp > lastBurnTime + lastBurnGapTime,
     then calls pair.sync()
   - lastBurnTime is not updated (or updated only on another path) after the auto-burn fires
+  - >-
+    public hourBurn() on a self-AMM ("314"-style) token that burns from the contract's own liquidity balance
+    without updating the last-burn timestamp
   questions:
   - >-
     Which storage write prevents the same period's emission from being minted twice, and is it executed
@@ -238,6 +241,9 @@ variants:
     After a periodic burn or rebase fires inside transfer, is the timestamp marker updated in the same
     branch so it can fire at most once per period?
   - Can a zero-value or self transfer trigger the periodic pool burn?
+  - >-
+    Can the hourly or daily burn be called repeatedly in one transaction, and does it shrink the reserve
+    that prices sells?
   invariant: >
     Total tokens minted in any period never exceed that period's scheduled emission or quota, and each
     period's emission remains mintable once.
@@ -273,12 +279,17 @@ variants:
   - x23:x23:1704:5:mint-can-exceed-epoch-limit
   - code4rena:2023-10-nextgen-findings:0:3:H-04
   - defihacklabs:20250320:BBXToken
+  - defihacklabs:20240412:FIL314
   incidents:
   - uid: defihacklabs:20250320:BBXToken
     note: >-
       BBX burned a percentage of the pair's token balance on every transfer once the burn gap had elapsed
       but never advanced lastBurnTime; 500 zero-value self transfers burned the pair's BBX away and the
       attacker sold into the inflated price. See also TKN-17.
+  - uid: defihacklabs:20240412:FIL314
+    note: >-
+      FIL314 (BSC, Apr 2024) let anyone call hourBurn() thousands of times in one transaction, deflating
+      the token's built-in liquidity so a buyer sold back for ~14 BNB.
 - id: TKN-05
   name: Self-transfer (from == to) inflates balance or shares
   severity: high
@@ -328,6 +339,25 @@ variants:
   - >-
     iToken _internalTransferFrom: caches _balancesFrom and _balancesTo, then writes balances[from] = _balancesFrom
     - amount; balances[to] = _balancesTo + amount (self-transfer overwrites the debit)
+  - >-
+    fee/reflection token whose transfer(msg.sender, balanceOf(msg.sender)) doubles the balance, repeatable
+    in a loop
+  - >-
+    _transfer with separate if (from == pair) and if (to == pair) credit branches that are both taken
+    when sender == recipient == pair
+  - >-
+    _transfer reads fromBalance and toBalance into locals, then writes _balances[from] = fromBalance -
+    amount and _balances[to] = toBalance + amount, so from == to ends with balance + amount
+  - >-
+    ERC404/DN404 hybrid _transfer that caches the sender's and recipient's balances (and NFT bookkeeping)
+    before writing both, so a self-transfer adds amount to the holder
+  - >-
+    ERC20/ERC404-style _transfer that caches fromBalance and toBalance before writing (balance[from] =
+    fromBalance - amt; balance[to] = toBalance + amt), so a transfer to oneself, or alternating transfers
+    inside a pool callback, credits without debiting
+  - >-
+    token whose self-transfer bug is reachable through an AMM pair: pair.skim(address(pair)) makes the
+    pair transfer its excess to itself, so each transfer-then-skim loop inflates the pair's token balance
   questions:
   - If from == to, what is the final stored balance after both writes?
   - Do reward/incentive/share side effects for sender and receiver net to zero on a self-transfer?
@@ -359,6 +389,19 @@ variants:
     the debit?
   - >-
     Does running pair.skim(pair) repeatedly change any balance, fee counter or reward state of the token?
+  - >-
+    Does repeatedly self-transferring the full balance grow it geometrically, and is the token's pair
+    then drainable by a single sell?
+  - When sender and recipient are both the pair, is the recipient credited once per matching branch?
+  - >-
+    If from == to, does the transfer path write a stale cached balance over the debit, and is there a
+    test of self-transfer conserving balance and totalSupply?
+  - >-
+    When from == to, does the transfer leave the balance unchanged, or does the second write overwrite
+    the first and mint the amount?
+  - >-
+    Can a third party make the AMM pair call token.transfer(pair, x) on itself (skim to the pair's own
+    address), and does that inflate the pair's balance through a from == to bug?
   invariant: >
     A transfer with from == to leaves every balance, share and reward accumulator of that account unchanged,
     and sum of balances equals totalSupply.
@@ -371,6 +414,12 @@ variants:
   - >-
     Hook returns early when from == to, or rewards are paid from an accumulator that is checkpointed before
     any transfer.
+  - >-
+    Balances are updated in place (_balances[from] -= amount; _balances[to] += amount) or from == to is
+    short-circuited.
+  - >-
+    Self-transfer is handled as a no-op or debits before crediting the same storage slot, verified with
+    a fuzz test on transfer(self, amount).
   exploit_scenario: >
     A yield token computes base balances into locals and writes _baseBalances[from] then _baseBalances[to].
     Alice transfers her full balance to herself repeatedly, doubling it each time, then redeems the inflated
@@ -401,6 +450,12 @@ variants:
   - defihacklabs:20200912:bzx
   - defihacklabs:20220810:XSTABLE Protocol
   - defihacklabs:20220809:ANCH
+  - defihacklabs:20240508:GPU
+  - defihacklabs:20240414:Hackathon
+  - defihacklabs:20240321:SSS
+  - defihacklabs:20240221:DeezNutz 404
+  - defihacklabs:20240215:Miner
+  - defihacklabs:20240213:MINER
   incidents:
   - uid: defihacklabs:20250307:SBR Token
     note: >-
@@ -451,6 +506,32 @@ variants:
     note: >-
       ANCH credited more than it debited when the pair transferred to itself; 60 skim(pair) iterations
       inflated the attacker's skimmable excess, which was sold back for USDT.
+  - uid: defihacklabs:20240508:GPU
+    note: >-
+      GPU (BSC, May 2024) credited the recipient from a cached balance on self-transfer, so ~87 self-transfers
+      doubled a flash-bought balance each time and the inflated balance was sold (~$32K).
+  - uid: defihacklabs:20240414:Hackathon
+    note: >-
+      Hackathon (BSC, Apr 2024) credited the recipient in both the buy and the sell branch when the pair
+      transferred to itself, so skim(pair)/skim(self) loops inflated balances (~$20K).
+  - uid: defihacklabs:20240321:SSS
+    note: >-
+      SSS on Blast cached both balances before writing them back, so each self-transfer doubled the sender's
+      balance; the attacker inflated tokens and sold them into the pool (~$4.8M).
+  - uid: defihacklabs:20240221:DeezNutz 404
+    note: >-
+      DeezNutz (an ERC404 token) doubled balances on self-transfer; the attacker flash-borrowed tokens,
+      self-transferred repeatedly and sold the excess into the pool (~$170K).
+  - uid: defihacklabs:20240215:Miner
+    note: >-
+      MINER on Ethereum mishandled transfers whose destination was the sender, so inside a Uniswap V3
+      swap callback the attacker repeatedly self-transferred to inflate its balance and paid the pool
+      with minted tokens (~140 ETH).
+  - uid: defihacklabs:20240213:MINER
+    note: >-
+      MINER on BSC had the same self-transfer flaw; the attacker sent tokens to the pair and called skim
+      to the pair itself in a loop, inflating the pair's MINER balance and swapping the excess for WBNB
+      (~3.5 WBNB).
 - id: TKN-06
   name: transferFrom does not consume the spender's allowance correctly
   severity: critical
@@ -483,6 +564,17 @@ variants:
   - >-
     _approve(sender, msg.sender, allowance(sender, recipient).sub(amount)) - allowance read for recipient
     but written for msg.sender
+  - >-
+    custom transferFrom that lets from == address(this) (the token contract's own balance) pass, or computes
+    allowance - amount without a checked revert (unchecked block or pre-0.8 code), so any caller can pull
+    the contract's tokens
+  - >-
+    transferFrom(from, to, amount) that moves balances without reading or decreasing _allowances[from][msg.sender],
+    so the pair's or the token contract's own balance can be moved by anyone
+  - >-
+    ERC404 transferFrom(from, to, amountOrId) that decrements allowance[from][msg.sender] inside unchecked
+    (or without a >= check) on the ERC20 branch, so a caller with zero allowance can move another holder's
+    (including the AMM pair's) balance
   questions:
   - >-
     On every path that moves tokens of `from` on behalf of msg.sender, which storage write reduces msg.sender's
@@ -507,6 +599,15 @@ variants:
     holder's balance?
   - >-
     Is the allowance read, checked and written for the same (owner, spender = msg.sender) pair in transferFrom?
+  - >-
+    Can transferFrom move the token contract's own balance (or any balance) when allowance is zero, for
+    example because the allowance subtraction underflows silently?
+  - >-
+    Does transferFrom fail when the caller has no allowance from `from`, including when `from` is the
+    AMM pair or the token contract itself?
+  - >-
+    In hybrid ERC20/ERC721 tokens, does the fungible transferFrom branch revert when allowance < amount,
+    or does an unchecked subtraction wrap?
   invariant: >
     The total amount a spender can move from an owner never exceeds the sum of allowances the owner granted,
     in the units the owner approved.
@@ -515,6 +616,11 @@ variants:
     The allowance is type(uint256).max and the token documents infinite-approval semantics (OZ v5 behaviour).
   - The path is restricted to a trusted contract that cannot be directed by the spender.
   - Uses OZ _spendAllowance(account, _msgSender(), amount).
+  - >-
+    Solidity >= 0.8 checked subtraction on allowance with no unchecked block, or OpenZeppelin _spendAllowance.
+  - >-
+    The allowance check is a checked subtraction (or explicit require) on every branch, and the max-allowance
+    shortcut only skips the write.
   exploit_scenario: >
     A token's transferFrom checks allowance >= amount but never subtracts it. A DEX router holding a 1-token
     approval from Alice (or an attacker Alice approved for 1 token) calls transferFrom repeatedly and
@@ -541,6 +647,9 @@ variants:
   - defihacklabs:20220618:SNOOD
   - defihacklabs:20220529:NOVO Protocol
   - defihacklabs:20220329:Redacted Cartel
+  - defihacklabs:20240708:LW
+  - defihacklabs:20240307:GHT
+  - defihacklabs:20240208:Pandora
   incidents:
   - uid: defihacklabs:20250428:tcdp
     note: >-
@@ -570,6 +679,19 @@ variants:
       wxBTRFLY's transferFrom read allowance(sender, recipient) but wrote the reduced value to (sender,
       msg.sender), so a zero-amount transferFrom naming an approved recipient gave the caller that full
       allowance over the victim (bug bounty, no loss).
+  - uid: defihacklabs:20240708:LW
+    note: >-
+      LW's transferFrom underflowed on the allowance check, so the attacker pulled a huge LW balance out
+      of the token contract itself and sold it for USDT (~$7K).
+  - uid: defihacklabs:20240307:GHT
+    note: >-
+      GHT's transferFrom skipped the allowance check; the attacker moved the pair's GHT to the token contract,
+      synced the pair to a dust reserve, moved it back and swapped out the WETH (~$57K).
+  - uid: defihacklabs:20240208:Pandora
+    note: >-
+      PANDORA (ERC404) let anyone transferFrom without allowance because the allowance decrement underflowed;
+      the attacker pulled the pair's PANDORA, synced, returned it and swapped the difference for ~17K
+      USD of ETH.
 - id: TKN-07
   name: Transfer logic acts on msg.sender instead of the `from` argument
   severity: high
@@ -799,15 +921,28 @@ variants:
   - _balances[to] + amount <= maxWalletAmount + CONSTANT
   - if (isExcludedFromLimits[from] || isExcludedFromLimits[to]) return;
   - limits applied to the DEX pair as a recipient
+  - >-
+    per-sell limit (everyTimeSellLimitAmount-style) enforced only in one transfer branch or only while
+    balanceOf(pair) exceeds a threshold
+  - >-
+    buy-side restriction skipped when the swap recipient is a fee/limit-exempt address (creator, marketing,
+    owner)
   questions:
   - Is the wallet limit checked on every incoming transfer to a non-exempt address?
   - Does exempting the pair skip only the wallet check or every limit?
   - Will sells revert once the pair's balance exceeds maxWallet?
+  - >-
+    Can the anti-dump sell limit be avoided by moving the pair's token balance down to the threshold first,
+    or by sending tokens to the pair directly and calling pair.swap()?
+  - Can a buyer route the purchase output to an exempt address to escape buy-side limits?
   invariant: >
     No non-exempt address can hold more than maxWallet, and normal sells to the pair never revert because
     of wallet limits.
   false_positive_guards:
   - The limits are explicitly launch-only and documented as advisory.
+  - >-
+    The limit is applied on every transfer whose recipient is any registered pair, independent of the
+    pair's current balance and of the recipient's exemption status.
   exploit_scenario: >
     maxWallet is enforced only in buy(). A whale buys up to the limit with many wallets and transfers
     everything into one address, holding 10x the cap.
@@ -828,6 +963,13 @@ variants:
     x23:x23:1842:2:improper-wallet-limit-check-in-checklimits-for-dex-pair-address-enables-anti-whale-restriction-bypass-or-blocks-token-sales
   - x23:x23:2259:8:maxwalletamount-check-in-transfer-does-not-reflect-the-maxwalletamount
   - x23:x23:2015:7:incomplete-transfer-classification-causes-inconsistent-limit-and-tax-behavior
+  - defihacklabs:20240507:SATURN
+  incidents:
+  - uid: defihacklabs:20240507:SATURN
+    note: >-
+      SATURN (BSC, May 2024) sell limit depended on the pair's balance and exemptions, so a flash-funded
+      buy (routed to an exempt address) pushed the pair to the threshold and a large direct-to-pair sell
+      then extracted ~15 BNB.
 - id: TKN-12
   name: Transfer tax exemption or classification lets users avoid fees
   severity: medium
@@ -848,6 +990,10 @@ variants:
     _isAddLiquidity() / _isRemoveLiquidity() decided by comparing pair token balances with getReserves()
     inside the token transfer
   - balance-vs-reserve liquidity detection used to bypass buy tax/cooldown and sell profit tax
+  - >-
+    privileged or fee-exempt status (e.g. 'premarket user') granted inside _transfer when the received
+    amount equals another wallet's observable balance (team wallet), plus a swap-back path that mints
+    tokens when the contract balance is short
   questions:
   - Can a user become exempt themselves or route through an existing exempt contract?
   - >-
@@ -860,6 +1006,9 @@ variants:
   - >-
     Can the buyer make the pair output 1 wei of the quote token or donate 1 wei before a sell so the tax
     classifier flips?
+  - >-
+    Can an ordinary buyer obtain an exemption or role inside the token's transfer logic just by matching
+    an observable amount, and does any transfer-triggered path mint new supply?
   invariant: 'Every transfer that the tokenomics say is taxable pays the configured tax, regardless of
     routing.
 
@@ -889,6 +1038,7 @@ variants:
   - x23:x23:1411:4:inconsistent-and-ambiguous-application-of-fees
   - defihacklabs:20260605:DTXT
   - defihacklabs:20260529:YSDAO
+  - defihacklabs:20240526:NORMIE
   incidents:
   - uid: defihacklabs:20260605:DTXT
     note: >-
@@ -898,6 +1048,11 @@ variants:
     note: >-
       YSDAO's _isRemoveLiquidity/_isAddLiquidity heuristics were flipped by 1-wei pair balance tweaks,
       bypassing buy and sell taxes (combined with a public Staking.sync).
+  - uid: defihacklabs:20240526:NORMIE
+    note: >-
+      Per public post-mortems, NORMIE granted fee-exempt status to a buyer whose received amount matched
+      the team wallet balance and its swap-back path minted supply, so a transfer-and-skim loop on the
+      Sushi pair inflated NORMIE that was sold (~$490K).
 - id: TKN-13
   name: Tax swap-back inside transfer reverts or is sandwichable
   severity: medium
@@ -939,6 +1094,9 @@ variants:
   - >-
     _isAddLiquidityV1() deciding fee exemption from pair balance > reserve, satisfiable with a 1001-wei
     donation
+  - >-
+    transfer to the pair triggers the token contract to swap its fee balance token->WBNB->USDT through
+    the same pair, repeatable via transfer-then-skim
   questions:
   - Can the denominator of any distribution division be zero (fees set to 0, counters reset)?
   - If the internal swap reverts, does the user's transfer revert too?
@@ -965,6 +1123,12 @@ variants:
   - >-
     Is the swap-and-liquify routine externally callable, so it can run right after an attacker moves the
     pool price?
+  - >-
+    Can a holder transfer tokens to the token contract to push its balance over the swap-back threshold
+    and then trade around the forced sell?
+  - >-
+    Can transfer(pair) followed by skim() be looped to make the token's internal swap sell into the pair
+    many times while the attacker's tokens are returned each time?
   invariant: >
     A user transfer or sell never reverts due to the token's internal fee processing, and the fee swap
     receives a fair price.
@@ -1002,6 +1166,8 @@ variants:
   - defihacklabs:20230529:BabyDogeCoin
   - defihacklabs:20221129:- SEAMAN
   - defihacklabs:20221129:- MBC & ZZSH
+  - defihacklabs:20240402:HoppyFrogERC
+  - defihacklabs:20240401:ATM
   incidents:
   - uid: defihacklabs:20240905:HANAToken
     note: >-
@@ -1038,6 +1204,14 @@ variants:
       MBC and ZZSH exposed swapAndLiquifyStepv1() publicly; the attacker skewed each pool, forced the
       contract to add liquidity at the bad ratio, then sold tax-free by faking an add-liquidity via a
       dust donation (~$5.9k).
+  - uid: defihacklabs:20240402:HoppyFrogERC
+    note: >-
+      HoppyFrog (Ethereum, Apr 2024) swap-back was forced by a direct transfer into the token contract
+      and sandwiched for ~0.3 ETH.
+  - uid: defihacklabs:20240401:ATM
+    note: >-
+      ATM (BSC, Apr 2024) ran its fee swap on every transfer to the pair, so transfer-skim loops made
+      the token repeatedly sell WBNB out of the pair, netting ~$182K.
 - id: TKN-14
   name: totalSupply desynchronised from balances on mint/burn/fee paths
   severity: medium
@@ -1372,6 +1546,41 @@ variants:
   - >-
     token recycle(amount) callable by a rewards/rental contract that moves up to a fraction of balanceOf(pair)
     to that contract and syncs, invoked once per user reward claim
+  - >-
+    burn or 'deflation' hook fired by liquidity add/remove on a secondary pair (token/WBNB) that debits
+    the token balance of the primary pair (token/USDT) instead of the tokens in flight
+  - >-
+    transfer to address(0) handled as a burn that debits the sender, reachable through pair.skim(address(0))
+    so the pair itself becomes the burned-from account, followed by public sync()
+  - >-
+    public family(address account) (or similar 'relation/bonus' helper) that cuts the balance of an arbitrary
+    account, callable with account == the AMM pair, followed by a permissionless pair.sync()
+  - >-
+    project-specific router or swap helper whose sell path burns or removes token liquidity from the pair
+    on every call
+  - >-
+    reflection token whose AMM pair is not excluded from reflections, so taxed trades credit the pair
+    beyond its reserves and the surplus is skimmed or synced
+  - >-
+    transfer to the pair whose balance change does not match the amount debited from the sender, so a
+    transfer-skim loop grows the sender's balance
+  - >-
+    public autoBurnLiquidityPairTokens() with no caller check and no effective cooldown that burns a percentage
+    of balanceOf(pair) and calls pair.sync(), callable repeatedly in one transaction
+  - >-
+    ecosystem loan contract whose borrow(amount, duration) takes the collateral token out of the token's
+    AMM pair (and syncs) instead of from the borrower, accepting duration 0 and an amount equal to the
+    pair's whole balance
+  - >-
+    price-stabiliser hook (mintToPoolIfNeeded) that mints new tokens directly into the pair during a buy
+    when the post-trade price would exceed a cap, using reserves read inside the transfer
+  - >-
+    transfer hook that burns from the pair once per block (guarded by _burnBlock != block.number), triggerable
+    by any 1-wei self-transfer, so the burn can be fired once in each of many consecutive calls across
+    blocks or iterations
+  - >-
+    token transfer hook that, on any transfer to the pair (even 1 wei), removes an accumulated removePoolAmount
+    from the pair's balance and syncs, so repeated dust transfers drain the pair's token reserve
   questions:
   - >-
     Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
@@ -1482,6 +1691,40 @@ variants:
   - >-
     If a buy gate (buyEnabled, trading-enabled) exempts fee-excluded addresses, can a swap whose output
     recipient is an excluded address bypass it?
+  - >-
+    When the token has several pairs, can an action on a cheap secondary pair (tiny add/remove liquidity)
+    trigger a burn or balance change on the valuable primary pair?
+  - >-
+    If almost the entire token reserve is flash-swapped out of the pair and sold back, does the token's
+    burn mechanism debit the pair during that window so the stored reserve no longer matches the quote
+    side?
+  - >-
+    Does a transfer whose recipient is address(0) (or dead) run burn/fee logic against the sender, and
+    can skim(address(0)) make the pair that sender?
+  - >-
+    Does selling through the project's own router (rather than the canonical router) remove pair liquidity
+    or burn pair tokens, and can it be called repeatedly in one transaction?
+  - >-
+    Is the pair excluded from reflection rewards, and can repeated taxed buys push reflections into the
+    pair that skim/sync then turns into a price change?
+  - >-
+    Does the token's transfer branch for to == pair or from == pair (inside a pair flash-swap callback)
+    change balanceOf(pair) so that skim() then sync() leaves a collapsed token reserve?
+  - >-
+    Is balanceOf(pair) increased by exactly the amount debited from the sender on every transfer to the
+    pair, so skim() returns no more than was sent?
+  - >-
+    Is the periodic pair-burn rate-limited by a timestamp that is updated before the burn, so calling
+    it many times in one block burns at most once?
+  - >-
+    Can a companion contract (loan, staking, buyback) move the token's balance held by its pair, and is
+    the amount bounded by what the caller actually deposited?
+  - >-
+    Does the token mint into or remove from its pair while a swap is in progress, letting the swapper
+    withdraw more than the pre-swap reserves supported?
+  - >-
+    Can a holder trigger the pair-debiting logic repeatedly with dust transfers in one transaction, and
+    is the debited amount bounded per block or per transfer size?
   invariant: >
     Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
     its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
@@ -1516,6 +1759,16 @@ variants:
   - >-
     The pair-burn helper is owner-only and rate-limited, and cannot be called within the same transaction
     as a large swap.
+  - >-
+    Burns only ever reduce the sender's in-flight amount, never the balance of any pair, and pair addresses
+    are excluded from every burn path.
+  - Transfers to address(0) revert (standard OZ) and the pair is exempt from burn/whale-fee branches.
+  - >-
+    The pair and router are excluded from reflections (and from rate changes) so balanceOf(pair) only
+    changes through transfers.
+  - >-
+    Supply adjustments to the pair happen only in a separate keeper-only transaction, never inside a user
+    transfer.
   exploit_scenario: >
     An attacker flash-borrows the quote asset and buys most of the token reserve. It then triggers the
     pair-debit path: a small sell whose hook burns the pair's remaining tokens and syncs (CrowdRingCircle,
@@ -1616,6 +1869,19 @@ variants:
   - defihacklabs:20221006:RES-Token
   - defihacklabs:20261017:TIPMine
   - defihacklabs:20260728:LULA
+  - defihacklabs:20260222:LAXO Token
+  - defihacklabs:20250811:WXC
+  - defihacklabs:20240812:iVest
+  - defihacklabs:20240627:APEMAGA
+  - defihacklabs:20240422:Z123
+  - defihacklabs:20240416:MARS
+  - defihacklabs:20240416:SATX
+  - defihacklabs:20240409:UPS
+  - defihacklabs:20240324:ARK
+  - defihacklabs:20240314:MO
+  - defihacklabs:20240313:IT
+  - defihacklabs:20240306:TGBS
+  - defihacklabs:20240130:XSIJ
   incidents:
   - uid: defihacklabs:20260930:SKYDAO
     note: >-
@@ -1889,6 +2155,60 @@ variants:
       LULA's Rental contract funded reward claims via recycle(), pulling LULA from the LULA/USDT pair
       and syncing; with a flash-loaned buy routed to the fee-excluded owner to bypass the disabled buy
       gate, repeated claims drained the pair's LULA and a tiny sell took the USDT (~578.3K USDT).
+  - uid: defihacklabs:20260222:LAXO Token
+    note: >-
+      LAXO's burn logic let a flash-funded buyer, after a dust add/remove on the WBNB pair, shrink the
+      USDT pair's LAXO reserve and swap the pair's USDT out (~$137K).
+  - uid: defihacklabs:20250811:WXC
+    note: >-
+      WXC's token burn mechanism let an attacker flash-swap nearly all WXC from its pair and sell back
+      after the burn had shrunk the pair's token side, netting 37.5 WBNB.
+  - uid: defihacklabs:20240812:iVest
+    note: >-
+      iVest's transfer logic burned from the sender on transfers to the zero address; repeated transfer-to-pair,
+      skim(address(0)) and sync() loops collapsed the pair's iVest reserve (~338 WBNB).
+  - uid: defihacklabs:20240627:APEMAGA
+    note: >-
+      APEMAGA's public family(address) reduced any account's balance, so calling it on the WETH pair and
+      syncing collapsed the APEMAGA reserve and the attacker sold into it (~9 ETH).
+  - uid: defihacklabs:20240422:Z123
+    note: >-
+      Z123 (BSC, Apr 2024) sold through a custom router that burned pair liquidity on each sell, so ~79
+      small sells after a flash-loaned buy skewed the reserves and extracted ~$136K.
+  - uid: defihacklabs:20240416:MARS
+    note: >-
+      MARS (BSC, Apr 2024) paid reflections to its own pair, so flash-funded buys through many fresh receivers
+      followed by chunked sells drained >$100K.
+  - uid: defihacklabs:20240416:SATX
+    note: >-
+      SATX (BSC, Apr 2024) pair-branch transfer logic let a transfer-skim-sync sequence inside a pair
+      flash swap collapse the token reserve and sell into it (~50 BNB).
+  - uid: defihacklabs:20240409:UPS
+    note: >-
+      UPS (BSC, Apr 2024) mis-accounted transfers into its pair, so transfer-skim loops inflated the attacker's
+      balance and direct sells drained ~$28K.
+  - uid: defihacklabs:20240324:ARK
+    note: >-
+      ARK's autoBurnLiquidityPairTokens() could be called in a loop by anyone, burning the pair's ARK
+      down to dust before a sync; the attacker then sold a small amount for the WBNB side (~348 BNB).
+  - uid: defihacklabs:20240314:MO
+    note: >-
+      MO's loan contract on Optimism let a borrower repeatedly borrow/redeem with zero duration and finally
+      borrow an amount equal to the pair's MO balance, leaving the pair with dust MO so a tiny sell took
+      its USDT (~$413K).
+  - uid: defihacklabs:20240313:IT
+    note: >-
+      IT minted tokens into its own pair whenever a buy would push the price more than 1%, so repeated
+      buys of almost the whole reserve were refilled by fresh mints the attacker then sold (~13K USDT).
+  - uid: defihacklabs:20240306:TGBS
+    note: >-
+      TGBS burned a slice of the pair's balance on the first transfer of each block; the attacker bought,
+      triggered the burn ~1,600 times with dust self-transfers, and sold into the shrunken reserve (~$150K).
+  - uid: defihacklabs:20240130:XSIJ
+    note: >-
+      XSIJ burned a pending amount from its PancakeSwap pair on each transfer to the pair; after buying,
+      the attacker sent thousands of 1-wei transfers until the pair's XSIJ reserve collapsed and sold
+      back for BUSD (~$51K).
 - id: TKN-18
   name: >-
     Rebasing token's rebasing/non-rebasing mode switch (lazy code-detected migration, opt-out, supply

@@ -1153,6 +1153,10 @@ variants:
   - >-
     Compound GovernorAlpha fork with quorum and proposal threshold met by buying a small amount of FTS,
     and a proposal that lists a new collateral market and sets its collateral factor
+  - >-
+    MakerDAO-style DSChief where the 'hat' (the address with most approvals) gets authority over a DSPause,
+    the current hat has fewer approvals than a newcomer can lock, and DSPause.delay is 0 so plot() and
+    exec() of a spell can happen in the same transaction
   questions:
   - >-
     Are quorum and pass thresholds measured against total eligible supply, or only against the small set
@@ -1173,6 +1177,9 @@ variants:
   - >-
     Can a single holder of cheaply acquired governance tokens list a new collateral and set its collateral
     factor without a guardian veto?
+  - >-
+    In a DSChief/DSPause setup, how many tokens are currently backing the hat, what would it cost to lift
+    a new hat, and is the pause delay long enough for anyone to react?
   invariant: >
     No single independently acquired stake that is small relative to total supply can both propose and
     pass an action transferring admin or treasury control; critical actions require a turnout floor or
@@ -1187,6 +1194,9 @@ variants:
   - >-
     minimumBond is large relative to controlled value, an arbitrator/guardian can veto, and proposal monitoring
     is in place.
+  - >-
+    The hat's backing is a large share of supply and DSPause enforces a multi-day delay with a guardian
+    able to drop plans.
   exploit_scenario: >
     The attacker buys a few percent of supply (or wraps about one share into a governance token whose
     wrapped supply is a fraction of a token), self-delegates, proposes a single setPendingAdmin / add-strategy
@@ -1216,6 +1226,7 @@ variants:
   - x23:x23:1137:7:dxd-08-low-totallocked-may-result-in-guild-takeover
   - defihacklabs:20221009:Xave Finance
   - defihacklabs:20220508:Fortress Loans
+  - defihacklabs:20240323:CGT
   incidents:
   - uid: defihacklabs:20260912:YamFinance
     note: >-
@@ -1237,3 +1248,8 @@ variants:
     note: >-
       The attacker bought enough FTS to pass a proposal alone, then listed a collateral with a high collateral
       factor; paired with an oracle that accepted forged prices, this borrowed out ~$3M.
+  - uid: defihacklabs:20240323:CGT
+    note: >-
+      CurioDAO's DSChief hat could be taken by locking a small CGT stake; with a zero pause delay the
+      attacker lifted itself, plotted and executed a spell that minted ~1B CGT and sold it across DEXs
+      and bridges.

@@ -117,6 +117,12 @@ variants:
     versioned reward hubs whose migrate() imports the caller's balance from the previous hub and then
     pays balance * profitPerShare with the account's entryProfitPerShare left at 0, while the previous
     hub still accepts deposits
+  - >-
+    token-embedded holding reward minted on transfer as balanceOf(holder) * (now - mineStartTime[holder])
+    * rate, where mineStartTime is set on first receipt and not reset when the balance later grows
+  - >-
+    LP-dividend distributor that pays every registered holder pro rata to their current LP balance with
+    no minimum hold time and no contract-holder exclusion
   questions:
   - >-
     For every function that changes balanceOf/stake/totalSupply (including token transfers, mint to a
@@ -179,6 +185,9 @@ variants:
     When a balance is imported from an older version (or credited by migration), is the account's reward
     checkpoint set to the current accumulator, and can a deposit made in the old version this block be
     migrated and paid the new version's full history?
+  - >-
+    Can the same LP tokens be passed through many pre-registered helper contracts so each is counted as
+    a distinct holder in the same distribution round?
   invariant: >
     The sum of all users' earned rewards for any interval equals the rewards emitted in that interval,
     and each user's share uses the balance they held during that interval.
@@ -205,6 +214,8 @@ variants:
   - >-
     migrate() sets entryProfitPerShare/rewardDebt to the current accumulator before crediting the imported
     balance, and deposits into deprecated versions are closed.
+  - >-
+    Dividends are computed from a time-weighted or checkpointed LP balance that moves with the LP on transfer.
   exploit_scenario: >
     A staking vault calls the gauge's userCheckpoint() in every function except transfer(), where it runs
     after balances are updated. Alice stakes once, waits, then transfers her vault tokens to a fresh address
@@ -251,6 +262,8 @@ variants:
   - defihacklabs:20221027:VTF Token
   - defihacklabs:20221001:RL Token
   - defihacklabs:20261018:AlpsCon
+  - defihacklabs:20240604:NCD
+  - defihacklabs:20240506:OSN
   incidents:
   - uid: defihacklabs:20260609:NovaBox
     note: >-
@@ -314,6 +327,15 @@ variants:
       AlpsCon AI Trade Hub let a flash-funded ALPS stake in the still-open V6 hub be migrated forward
       with a zero entry checkpoint, so claimServiceResults() paid it the accumulated profitPerShare history
       of V7-V9 (~152.8K USDC).
+  - uid: defihacklabs:20240604:NCD
+    note: >-
+      NCD paid a holding reward on the current balance times time since each holder's first receipt, so
+      100 pre-registered helper contracts were topped up after a day and each claimed on the full balance
+      (~$6.4K).
+  - uid: defihacklabs:20240506:OSN
+    note: >-
+      OSN (BSC, May 2024) paid LP dividends on instantaneous LP balances with no hold-time check, so one
+      flash-funded LP position cycled through many helper contracts collected ~$109K of rewards.
 - id: RWD-02
   name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
   severity: medium
@@ -428,6 +450,13 @@ variants:
     Subscribe(tradeParams) mints fund shares and credits subscription reward plus referral reward proportional
     to the subscribed amount, with referral = any address and priceImpactTolerance chosen by the caller
   - Redeem allowed in the same block with no holding period
+  - >-
+    claim/check(tokenIds[]) that pays a reward to the current ownerOf(id) for an ERC404 token, where NFT
+    ids follow fungible balances and can be acquired with a flash loan of the fungible side
+  - >-
+    token's permissionless swapManual()/distribute that pays accumulated fees to LP holders pro rata to
+    their current pair balanceOf with only a per-address 'claimed this round' marker, so the same LP tokens
+    moved to a fresh contract claim again
   questions:
   - >-
     When rewards enter the contract, are they released over a duration (rewardRate) or credited instantly
@@ -455,6 +484,12 @@ variants:
   - >-
     Can the referral be a contract controlled by the subscriber, earning referral rewards on self-referred
     flow?
+  - >-
+    Is a per-NFT reward claimable by whoever holds the id at call time, and can those ids be obtained
+    transiently (flash-borrowed fungible ERC404 balance) and returned in the same transaction?
+  - >-
+    Are LP-holder dividends computed from a snapshot or a per-LP-token accumulator, or from live balances
+    that can be transferred to new addresses and re-claimed in the same transaction?
   invariant: >
     Rewards attributable to period P are paid only to stake that was present during P, in proportion to
     stake x time.
@@ -471,6 +506,12 @@ variants:
     warmupPeriod > 0 so new stake does not participate in the next rebase, or rebase catches up all elapsed
     epochs in a single call.
   - Rewards vest over time or are forfeited on early redemption; self-referral is blocked.
+  - >-
+    Eligibility is snapshotted at an earlier block or requires the NFT to have been held/staked for a
+    minimum period.
+  - >-
+    Dividends use a reward-per-share accumulator checkpointed on LP transfer, or a balance snapshot taken
+    before the distribution can be triggered.
   exploit_scenario: >
     The staking manager periodically calls rewardValidators(), crediting the reward to all current delegators
     pro rata. An attacker watches the mempool, stakes a large amount just before the call and immediately
@@ -511,6 +552,8 @@ variants:
   - defihacklabs:20230905:JumpFarm
   - defihacklabs:20230905:QuantumWN
   - defihacklabs:20210625:xWin Finance
+  - defihacklabs:20240220:EGGX
+  - defihacklabs:20240102:MIC
   incidents:
   - uid: defihacklabs:20260617:LBP
     note: >-
@@ -537,6 +580,15 @@ variants:
     note: >-
       xWin paid rewards (and referral rewards to a self-controlled referrer) on each subscription with
       no holding requirement; a flash-loaned subscribe/redeem loop farmed ~$300k of XWIN.
+  - uid: defihacklabs:20240220:EGGX
+    note: >-
+      EGGX paid per-NFT rewards to current holders; the attacker flash-borrowed the pool's EGGX (receiving
+      the ERC404 NFTs), claimed for those ids and repaid (~2 ETH).
+  - uid: defihacklabs:20240102:MIC
+    note: >-
+      MIC distributed fees to LP holders by live LP balance; the attacker added liquidity with a flash
+      loan, triggered the distribution, then passed the same LP tokens through ten fresh contracts that
+      each claimed again (~$500K).
 - id: RWD-04
   name: Rewards emitted while total staked is zero are lost or stuck
   severity: medium
@@ -1120,6 +1172,13 @@ variants:
   - >-
     claimStakeLp(addr, amount) that adds newly accrued reward to a stored quota each call without resetting
     what was already credited
+  - >-
+    claimEarned(stakingId, burnRate) that pays the earned amount for a staking plan but never updates
+    the user's lastClaim/rewardDebt, so it can be called in a loop until the pool reverts
+  - >-
+    airdrop/claim entry point gated only by holding or approving an NFT (setApprovalForAll to the airdrop)
+    that pays a fixed token amount per call with no per-tokenId or per-account claimed flag, so it can
+    be called in a loop until the airdrop balance is empty
   questions:
   - >-
     For each claim-like function, which storage write makes a second identical call pay zero, and is that
@@ -1138,6 +1197,9 @@ variants:
   - >-
     Does repeated calling of the claim function with a tiny amount re-add the same accrued reward to the
     user's quota?
+  - >-
+    Is each airdrop claim recorded against the NFT id or account that earned it, and does a second call
+    with the same NFT revert instead of paying again?
   invariant: >
     For each (user/position, epoch or accrual interval), rewards are paid at most once and total paid
     never exceeds total accrued.
@@ -1146,6 +1208,9 @@ variants:
     The accrual is cumulative and the contract pays only total - alreadyClaimed, so repeated calls pay
     zero.
   - The claimed flag is enforced in a shared internal function that every entry point routes through.
+  - >-
+    claimed[tokenId] (or claimed[account]) is set before the transfer and checked on entry, or the NFT
+    is escrowed/burned as part of the claim.
   exploit_scenario: >
     A front-end fee claim sets round.frontRewarded[msg.sender] = true but _viewFrontFee never checks it.
     The front-end owner calls withdrawFrontFee in a loop and drains every bettor's stake from the contract.
@@ -1178,6 +1243,8 @@ variants:
   - code4rena:2024-07-loopfi-findings:0:0:H-01
   - defihacklabs:20250104:SorStaking
   - defihacklabs:20220909:DPC
+  - defihacklabs:20240616:WIFCOIN_ETH
+  - defihacklabs:20240215:Babyloogn
   incidents:
   - uid: defihacklabs:20250104:SorStaking
     note: >-
@@ -1187,6 +1254,15 @@ variants:
     note: >-
       DPC's LP-staking claim re-accumulated already-counted rewards on each call; nine claims of 1 wei
       compounded the user's reward quota, which claimDpcAirdrop paid out (~$104k).
+  - uid: defihacklabs:20240616:WIFCOIN_ETH
+    note: >-
+      WIFCOIN's staking claimEarned did not record what had been claimed, so the attacker staked once
+      and called it in a loop until the contract ran dry (~3.4 ETH).
+  - uid: defihacklabs:20240215:Babyloogn
+    note: >-
+      Babyloogn's airdrop paid a fixed token amount per call to any NFT approver without recording the
+      claim, so the attacker looped the claim until the airdrop contract was empty and sold the tokens
+      (~2 BNB).
 - id: RWD-12
   name: Epoch or Merkle distributor bookkeeping blocks or mis-scopes legitimate claims
   severity: medium
@@ -1762,6 +1838,9 @@ variants:
   - >-
     proxyDeposit(asset, recipient, amount) adds a fixed boost from the contract's reserve to every call,
     with no require(amount >= MIN)
+  - >-
+    stake(amount, lockBlocks) where the user-chosen lock length multiplies reward weight with no maximum,
+    and harvest() pays accrued rewards before the lock ends
   questions:
   - Is every duration or multiplier input clamped to the documented maximum?
   - >-
@@ -1777,6 +1856,9 @@ variants:
   - >-
     Is a per-call bonus or boost granted independently of the amount deposited, so that zero-amount calls
     repeated in a loop drain the bonus reserve?
+  - >-
+    Is a user-chosen lock duration capped, and are boosted rewards only payable once the committed lock
+    has actually been served?
   invariant: >
     A position's bonus or boost is never greater than the documented maximum for the lock it actually
     holds, and is accrued at most once per unit of time.
@@ -1786,6 +1868,9 @@ variants:
     the whole position.
   - Multiplier inputs are immutable once staked.
   - The bonus is proportional to the deposit and capped per account/epoch.
+  - >-
+    Lock duration is bounded by a configured maximum and harvest of boost-derived rewards is deferred
+    until unlock.
   exploit_scenario: >
     A staking contract computes stakedTimeBonus from _unlockTime without enforcing maxStakeBonusTime.
     An attacker stakes one NFT with an unlockTime far in the future (or via a wrapper whose lock is then
@@ -1814,8 +1899,13 @@ variants:
   - sherlock:2022-11-frankendao-judging:0:9:M-6
   - pashov:team/md/Roots-security-review_2025-02-09.md:0:3:H-03
   - defihacklabs:20250612:AAVEBoost
+  - defihacklabs:20240309:Juice
   incidents:
   - uid: defihacklabs:20250612:AAVEBoost
     note: >-
       Each proxyDeposit added a fixed boost from the contract's AAVE reserve to the recipient's lending
       position even with amount 0; 163 zero deposits followed by a withdraw emptied the reserve.
+  - uid: defihacklabs:20240309:Juice
+    note: >-
+      Juice staking accepted an absurd lock length that scaled the staker's reward weight without bound
+      and let it harvest one block later, draining the reward pool (~54 ETH).

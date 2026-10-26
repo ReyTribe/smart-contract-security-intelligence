@@ -1164,18 +1164,27 @@ variants:
   - setTokenMapping onlyOwner but invoked by the L2 mailbox
   - anyone can deploy an L2 token pointing to any L1 token on a standard bridge
   - auto-whitelist on first bridge regardless of whitelist flag
+  - >-
+    permissionless listToken() (fee-paying) that records the caller as the token's owner/lister even when
+    the token is already listed, and an owner-only withdrawTokens(token, receiver, amount)
   questions:
   - Who can register or change a token pair, and can it be done before the legitimate owner?
   - Can a registration be made for the origin chain or a chain where the token already exists?
   - >-
     Does the cross-chain relay have the permission required to apply mapping updates on the remote chain?
   - Can incompatible tokens (fee-on-transfer, rebasing, blocklist) be linked by anyone?
+  - >-
+    Can re-listing an already registered token overwrite its owner, and can that owner withdraw the bridge's
+    whole balance of the token?
   invariant: >
     Each token has exactly one legitimate counterpart per chain, set only by the token owner or governance,
     and mappings are identical on both sides.
   false_positive_guards:
   - Registration is restricted to the token owner/governance and is reversible.
   - The bridge uses deterministic CREATE2 counterparts derived from the origin token.
+  - >-
+    listToken reverts for tokens already listed and token withdrawals are limited to the lister's own
+    deposited liquidity.
   exploit_scenario: >
     An attacker front-runs the token's registerTokenOnL2 call with an attacker-controlled L2 token address.
     The gateway records it permanently, so all future bridges of the real token mint the attacker's token
@@ -1196,6 +1205,12 @@ variants:
   - x23:x23:1892:0:broken-set-token-mapping-flow
   - >-
     x23:x23:1344:25:tokens-are-automatically-whitelisted-upon-creation-and-binding-even-when-whitelistenabled-false
+  - defihacklabs:20240424:XBridge
+  incidents:
+  - uid: defihacklabs:20240424:XBridge
+    note: >-
+      XBridge (Ethereum, Apr 2024) let anyone re-list an existing token and become its owner, then withdraw
+      the bridge's holdings of it (>$200K plus STC, SRLTY, Mazi).
 - id: XCH-19
   name: State mirrored across chains not synchronised or applied out of order
   severity: high

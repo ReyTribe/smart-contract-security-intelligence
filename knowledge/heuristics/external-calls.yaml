@@ -74,6 +74,9 @@ variants:
   - >-
     sell/withdraw path pays the user with usdt.approve(msg.sender, amount) (pull payout) in addition to,
     or without debiting, an internal balance
+  - >-
+    function taking a pool address parameter that approves the pool for WETH and calls pool.swapExactAmountIn
+    without checking the pool against a registry
   questions:
   - >-
     Which address receives each approve/increaseAllowance call, and can a caller influence it directly
@@ -101,6 +104,9 @@ variants:
   - >-
     If the contract pays out by approving the recipient rather than transferring, is the allowance the
     only payout, is it overwritten rather than accumulated, and is it zeroed when the entitlement is consumed?
+  - >-
+    Can a caller pass their own "pool" that reports fake reserves and pulls the contract's approved WETH
+    via transferFrom?
   invariant: >
     After any external interaction completes, no address other than the protocol's trusted contracts holds
     a non-zero allowance over tokens owned by this contract.
@@ -150,6 +156,7 @@ variants:
   - defihacklabs:20230715:USDTStakingContract28
   - defihacklabs:20230619:Contract_0x7657
   - defihacklabs:20230602:NST Simple Swap
+  - defihacklabs:20240417:UnverifiedContr_0x00C409
   incidents:
   - uid: defihacklabs:20260407:SquidMulticallAllowanceDrain
     note: >-
@@ -171,6 +178,10 @@ variants:
     note: >-
       NST's unverified swap contract granted the seller a USDT allowance on top of the swap flow, so after
       a buy/sell round trip the attacker also transferFrom'd ~$31.5k of USDT from the swapper.
+  - uid: defihacklabs:20240417:UnverifiedContr_0x00C409
+    note: >-
+      An unverified Ethereum contract (Apr 2024) swapped through a caller-supplied pool after approving
+      it, letting a fake pool pull ~18 ETH of WETH.
 - id: EXT-02
   name: Swap or execution calldata not bound to the parameters the protocol validated
   severity: high
@@ -207,6 +218,18 @@ variants:
     encodes its own recipient and sellAmount
   - >-
     swapper holds intermediate tokens between steps and never checks the swap output landed in the swapper/BentoBox
+  - >-
+    deleverage connector flashloanReq(..., bytes[] swapData) that decodes a target and calldata from each
+    swapData entry and calls it while acting on behalf of a user position with Aave credit delegation
+    / approvals
+  - >-
+    vault redeem(shares, asset, minOut, bytes[] dataList, ...) that forwards caller-supplied aggregator
+    calldata (unoswapTo/swap) using the vault's own assets, with no check that sold amounts are proportional
+    to the shares redeemed
+  - >-
+    newly added gateway route whose performAction(fromToken, toToken, amount, receiver, metadata, swapExtraData)
+    executes fromToken/swap-target.call(swapExtraData) without decoding or restricting the selector, while
+    users hold infinite approvals to the gateway
   questions:
   - >-
     Which values in the opaque payload (amountIn, minOut, recipient, tokenIn/out, path) duplicate the
@@ -233,6 +256,15 @@ variants:
   - >-
     After executing aggregator calldata, does the contract verify its own balance of the output token
     increased by at least the expected amount, and that the recipient field equals itself?
+  - >-
+    Is each swap step's target, token and recipient checked against the debt/collateral amounts the connector
+    validated, and can the onBehalfOf position be one the caller does not own?
+  - >-
+    Does redeem(0, ...) still execute the caller's swap calldata, and are the swap's input amount and
+    recipient derived from the redeemed shares rather than taken from the calldata?
+  - >-
+    When a route executes extra swap calldata, is the target restricted to an allowlisted DEX and is the
+    calldata checked so it cannot encode transferFrom against the gateway's approvers?
   invariant: >
     The externally executed payload can only produce the exact transfer the protocol validated: input
     spent <= validated amount, output >= validated minimum, and output delivered to the validated recipient.
@@ -252,6 +284,9 @@ variants:
     balance deltas match the order.
   - >-
     Aggregator calldata is constructed on-chain or decoded and its recipient/token/amount fields validated.
+  - >-
+    The route only calls allowlisted routers, rejects ERC20 transfer/transferFrom/approve selectors, and
+    checks the gateway's balance change matches the declared amount.
   exploit_scenario: >
     A liquidation helper takes `dexTxnData` and only checks its PAR balance grew. The liquidator passes
     data for swapExactTokensForETH with a tiny amount and their contract as ETH recipient; during the
@@ -286,6 +321,9 @@ variants:
   - defihacklabs:20250815:SizeFlashLoanLooping
   - defihacklabs:20250812:Bebop
   - defihacklabs:20230620:MIMSpell
+  - defihacklabs:20240712:DoughFina
+  - defihacklabs:20240424:YIEDL
+  - defihacklabs:20240112:SocketGateway
   incidents:
   - uid: defihacklabs:20250815:SizeFlashLoanLooping
     note: >-
@@ -300,6 +338,20 @@ variants:
     note: >-
       Abracadabra's 0x swapper forwarded caller-built 0x calldata; the attacker encoded sellToLiquidityProvider
       with themselves as recipient and swapped the USDT sitting in the swapper into MIM for themselves.
+  - uid: defihacklabs:20240712:DoughFina
+    note: >-
+      Dough Finance's ConnectorDeleverageParaswap executed caller-supplied swapData, so the attacker repaid
+      a victim's USDC debt and made the connector withdraw and transferFrom the victim's WETH collateral
+      to itself (~$1.8M).
+  - uid: defihacklabs:20240424:YIEDL
+    note: >-
+      YIEDL SportVault (BSC, Apr 2024) executed user-supplied 1inch calldata during redeem even for zero
+      shares, letting the caller swap vault assets to themself (~$150K).
+  - uid: defihacklabs:20240112:SocketGateway
+    note: >-
+      Socket's newly added route 406 forwarded unvalidated swapExtraData to a call whose target could
+      be USDC, so the attacker encoded transferFrom from users who had approved the gateway, with amount
+      0 declared (~$3.3M).
 - id: EXT-03
   name: Low-level call or delegatecall to an address with no code treated as success
   severity: medium
@@ -1073,6 +1125,10 @@ variants:
   - >-
     router swapExactTokensForTokens(amountIn, minOut, path, factories[], fees[], to, deadline) that resolves
     pairs via a caller-supplied factory and credits swap-mining rewards per swap
+  - >-
+    liquidation helper (liquidateWithSingleRepay(borrower, oTokenCollateral, oTokenRepay, amount)) that
+    takes market addresses as parameters and calls their liquidateBorrow/seize/underlying without checking
+    comptroller.markets[oToken].isListed
   questions:
   - For every view call used in an authorization or safety check, can the callee be attacker-deployed?
   - Does a codehash/proxy check also verify the implementation/singleton behind it?
@@ -1131,6 +1187,9 @@ variants:
   - >-
     Are factories passed to the router restricted to an allowlist before their pairs' swaps are counted
     for trading rewards?
+  - >-
+    Does every function that accepts a cToken/oToken/market address verify it against the comptroller's
+    listed markets before calling it, transferring to it or trusting its return values?
   invariant: >
     Every property used for a security decision about an external contract is established by a trusted
     source, not by the contract's own answers.
@@ -1147,6 +1206,9 @@ variants:
     The factory keeps its own registry of tokenId -> (token, creator) written at launch and never reads
     identity from the token contract.
   - Jars are looked up from controller.jars(token) mappings, not from calldata.
+  - >-
+    Market addresses are validated with comptroller.isMarketListed (or are immutables), and seized amounts
+    are measured by balance delta of a known token.
   exploit_scenario: >
     An options teller supports permissionless option tokens and reads the payout token's decimals() on
     create and on exercise. The attacker's token returns 18 on create and 0 on exercise, so the quote
@@ -1182,6 +1244,7 @@ variants:
   - defihacklabs:20201121:Pickle Finance
   - defihacklabs:20221021:OlympusDAO
   - defihacklabs:20221001:BabySwap
+  - defihacklabs:20240926:OnyxDAO
   incidents:
   - uid: defihacklabs:20260921:InternetToken
     note: >-
@@ -1238,6 +1301,11 @@ variants:
     note: >-
       BabySwap's router accepted caller-supplied factories; a fake factory/pair reported absurd reserves
       so tiny swaps were credited huge volume in SwapMining, and takerWithdraw paid out BABY rewards.
+  - uid: defihacklabs:20240926:OnyxDAO
+    note: >-
+      Onyx's NFTLiquidation accepted attacker-deployed fake oToken collateral and repay contracts, letting
+      the attacker extract real VUSD after first inflating borrows through a near-empty oETH market's
+      exchange-rate rounding (>$3.8M).
 - id: EXT-16
   name: >-
     External protocol behaviour assumed wrongly (refunds, fees, returned amounts, availability, required

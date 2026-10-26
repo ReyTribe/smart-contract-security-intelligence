@@ -92,3 +92,27 @@ Every cited uid was checked with `kb show`. Validation: `kb heuristics validate`
 | defihacklabs:20261017:BiFi | **Sharpen LND-05** | Idle gap re-applied on every action in the block at a utilization the caller sets in the same tx; LND-05 covers per-period rate applied over a span and same-tx manipulable inputs. Considered a new variant for repeated gap accrual; one incident only, so kept as a sharpen |
 | defihacklabs:20261017:TIPMine | **Sharpen TKN-17** | Permissionless mine() burns from the pair and syncs (same class as RES thisAToB) |
 | defihacklabs:20260728:LULA | **Sharpen TKN-17** | Reward claims trigger recycle() moving pair LULA out and syncing; +1 question on buy gates exempting fee-excluded recipients |
+
+## Batches 20-24 (2026-10-26): DeFiHackLabs entries from the archived past/2024 page
+
+These 143 incidents had never reached the queue: the archived year pages link their PoC with a relative
+markdown link instead of a `forge test --contracts` command, so no PoC path was parsed (fixed in
+`sources/incidents.py`). Five distillers worked in parallel without touching cards; batches were applied
+in order afterwards.
+
+| Batch | Sharpen | New | Skip |
+|---|---|---|---|
+| 20 | 25 | 1 (2 uids) | 2 (SASHAToken: cross-pool arbitrage, no code root cause; Caterpillar_Coin_CUT: unverified contract) |
+| 21 | 28 | 0 | 1 (MineSTM: same victim as SteamSwap) |
+| 22 | 29 | 0 | 0 |
+| 23 | 27 | 0 | 2 (Binemon: mechanism unverified, already a MEV-07 signal; GAIN: no published root cause) |
+| 24 | 26 | 0 | 1 (OrbitChain: off-chain validator key compromise) |
+
+New candidate (batch 20, P719Token + AIZPTToken): **New MEV-24** "token is its own market priced from live
+balances". MEV-18 (round-trip asymmetry) and MEV-23 (split-invariance) describe symptoms; the recurring
+root cause here is a token contract acting as an AMM over `balanceOf(address(this))` / `address(this).balance`
+with a sell path that burns or moves reserve tokens after pricing (also seen in the 314-style MRP, sharpened on REE-01).
+
+Lower-confidence mappings flagged by the distillers (PoC only, contract unverified): Crb2 (MEV-23), EXcommunity
+(MEV-01), Tradeonorion (LND-07), NORMIE (TKN-12), Zoomer (MEV-01), MO and IT (TKN-17), SATX/UPS (TKN-17), GFA
+(ACL-01), BigBangSwap (MEV-18), Freedom (MEV-07). Their notes are hedged; revisit if a post-mortem appears.

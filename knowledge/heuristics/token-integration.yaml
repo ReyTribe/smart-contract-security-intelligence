@@ -318,16 +318,25 @@ variants:
   - approve(callTo, amount) followed by try target.call(...) {} catch { transfer to fallback }
   - approve(target, type(uint256).max) for a target passed in calldata or order data
   - no approve(target, 0) after the external interaction
+  - >-
+    createLockedCampaign approves a caller-supplied tokenLocker for the campaign amount, and cancelCampaign
+    refunds the deposit without resetting that approval
   questions:
   - Who chooses the spender address being approved here?
   - On failure or partial use, which code path resets the allowance to zero?
   - Can the same spender later call transferFrom on this contract for other users' funds?
+  - >-
+    After a campaign or order is cancelled and refunded, does the approval granted to the creator-chosen
+    locker or spender survive?
   invariant: >
     After a call returns, no external address retains an allowance from the contract except explicitly
     trusted, fixed spenders.
   false_positive_guards:
   - The spender is a fixed, trusted protocol contract.
   - The allowance is set to exactly the consumed amount and reset to zero in every branch.
+  - >-
+    Locker addresses are restricted to an allowlist and allowances are set immediately before use and
+    zeroed after, including on cancel.
   exploit_scenario: >
     A cross-chain fulfil approves the user's callTo for the amount, then calls it in try/catch. The attacker's
     callTo reverts, so funds go to the fallback receiver, but the approval stays. The attacker later calls
@@ -349,6 +358,12 @@ variants:
   examples:
   - code4rena:2021-07-connext-findings:0:4:H-05
   - sherlock:2024-11-oku-judging:0:4:H-5
+  - defihacklabs:20240419:HedgeyFinance
+  incidents:
+  - uid: defihacklabs:20240419:HedgeyFinance
+    note: >-
+      Hedgey Finance (Apr 2024) left a creator-chosen locker approved after cancelCampaign refunded the
+      flash-loaned deposit, and the leftover allowance drained ~$48M across Ethereum and Arbitrum.
 - id: TKI-06
   name: Fee-on-transfer token credited with the requested amount instead of the received amount
   severity: medium
@@ -1124,6 +1139,10 @@ variants:
   - >-
     the same permissionless entry point can also force releases from genuine product contracts into the
     shared module, so other users' funds become pooled and drainable
+  - >-
+    reward distributor claimMultipleStaking(claimContracts[], account, ...) that calls each caller-supplied
+    contract's claimCvgCvxMultiple(account) and mints the returned CVG amount, with no check that the
+    contract is a registered staking service
   questions:
   - For each token address argument, which stored record should it match, and is that equality checked?
   - >-
@@ -1146,6 +1165,9 @@ variants:
   - >-
     When a source contract reports how much it released, does the receiver verify its own ETH/token balance
     rose by that amount, and are sources restricted to registered products?
+  - >-
+    Are contracts passed in an array to a claim/aggregate function verified against a registry before
+    their returned amounts are used to mint or transfer?
   invariant: >
     Tokens moved for a record are always the token stored in that record or an explicitly whitelisted
     token.
@@ -1158,6 +1180,9 @@ variants:
   - >-
     Sources are checked against an on-chain registry of products and the credited amount is balanceAfter
     - balanceBefore (or msg.value) per source.
+  - >-
+    Each claim contract is checked against the protocol's control tower/registry and minted amounts are
+    bounded by emissions accounting.
   exploit_scenario: >
     A recurring incentive pool lets users claim with a list of pool keys and a single incentiveToken argument.
     The attacker accrues rewards in a pool paying a cheap token, then claims them with incentiveToken
@@ -1186,6 +1211,7 @@ variants:
   - defihacklabs:20221027:Team Finance
   - defihacklabs:20221011:Templedao
   - defihacklabs:20261020:SliceFundsModule
+  - defihacklabs:20240801:Convergence
   incidents:
   - uid: defihacklabs:20230723:MintoFinance
     note: >-
@@ -1211,3 +1237,7 @@ variants:
       pay it out of pooled reserves; the attacker first pooled other users' product balances into the
       module, then passed self-deployed sources that returned the module's balance while sending nothing
       (~$41K ETH and USDC).
+  - uid: defihacklabs:20240801:Convergence
+    note: >-
+      Convergence's CvxRewardDistributor minted whatever amount a caller-supplied claim contract returned;
+      a fake contract returned max supply minus current supply and the attacker sold the minted CVG (~$200K).

@@ -947,6 +947,9 @@ variants:
   - >-
     batchTransfer(address[] receivers, uint256 value): uint256 amount = uint256(cnt) * value (no SafeMath)
     then require(balances[msg.sender] >= amount) and credits value to each receiver
+  - >-
+    token transfer that subtracts from the sender inside unchecked or without a balance check, so a contract
+    holding zero (a router's sweep/transfer command) can send any amount and its balance wraps
   questions:
   - >-
     For each unchecked/assembly operation, what is the maximum input size, and is it constrained before
@@ -1029,6 +1032,7 @@ variants:
   - defihacklabs:20220320:Umbrella Network
   - defihacklabs:20180424:SmartMesh
   - defihacklabs:20180422:Beauty Chain
+  - defihacklabs:20240529:SCROLL
   incidents:
   - uid: defihacklabs:20260903:NotionalFinance
     note: >-
@@ -1065,6 +1069,11 @@ variants:
     note: >-
       BEC's batchTransfer multiplied receivers by value without overflow checks; value = 2**255 with two
       receivers made amount wrap to 0, minting enormous balances.
+  - uid: defihacklabs:20240529:SCROLL
+    note: >-
+      The SCROLL token let an underflowing balance subtraction pass, so transfers out of Uniswap's Universal
+      Router (holding none) minted huge amounts into the pair that the attacker swapped for WETH (~76
+      ETH).
 - id: MTH-14
   name: Library ported to Solidity 0.8 that relies on intentional wraparound
   severity: high
@@ -1207,6 +1216,10 @@ variants:
   - scalingFactor * expWad(x) - WAD
   - custom pow returning 0 when base == 0 regardless of exponent
   - weightRatio passed to pow without dividing by BASE**exp
+  - >-
+    multi-asset pool single-token removeLiquidity(LPamount, outputToken, min) whose output is computed
+    with a fixed-point power/exponential approximation that loses precision when LPamount is a large fraction
+    of supply
   questions:
   - >-
     Is the exponent argument an integer or a fixed-point number, and does the chosen pow function accept
@@ -1219,12 +1232,18 @@ variants:
   - >-
     Does the formula match the specification's parenthesisation, and what does it return at the boundary
     (t = 0, x = 0, exponent = 0)?
+  - >-
+    Has the single-sided withdraw formula been tested at the extremes (LP fraction close to 1, after a
+    large addMultiple), and does its output stay below the exact closed-form value?
   invariant: >
     For every input accepted without revert, the helper returns the mathematically correct value within
     a documented error bound, and at t = 0 a price curve returns its initial price.
   false_positive_guards:
   - The exponent is always a small integer and rpow is used as intended.
   - Inputs are clamped well below the overflow bound before the call.
+  - >-
+    The approximation is bounded so the payout always rounds down against the exact formula, and a per-call
+    cap on the fraction of reserves withdrawn exists.
   exploit_scenario: >
     A weighted pool calls rpow(base, weight) where weight is a WAD fraction (0.5e18). rpow treats it as
     an integer exponent of 5e17 and overflows, so every swap and liquidity operation in non-trivial pools
@@ -1255,6 +1274,12 @@ variants:
   - sherlock:2023-06-Index-judging:0:1:M-2
   - code4rena:2021-05-yield-findings:0:2:H-03
   - code4rena:2024-09-kakarot-findings:0:10:M-05
+  - defihacklabs:20240705:DeFiPlaza
+  incidents:
+  - uid: defihacklabs:20240705:DeFiPlaza
+    note: >-
+      DeFiPlaza's single-token removeLiquidity formula lost precision for a large LP amount minted via
+      addMultiple, letting the attacker (front-run by a bot) withdraw more than the LP's share (~$200K).
 - id: MTH-17
   name: Formula transcription error (precedence, wrong operator, wrong constant)
   severity: high

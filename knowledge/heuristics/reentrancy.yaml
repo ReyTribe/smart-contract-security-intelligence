@@ -74,6 +74,18 @@ variants:
   - >-
     LedgerChannel createChannel(..., _token, ...) accepts any token address; LCOpenTimeout transfers ETH
     deposit to partyA and then calls token.transfer before deleting the channel
+  - >-
+    314-style token with a built-in native-coin AMM: receive()/buy refunds or pays BNB via call{value}
+    to msg.sender before updating the internal reserves or the buyer's balance
+  - >-
+    NFT staking Withdraw(tokenId, forceWithTax) that safeTransferFroms the NFT back (triggering onERC721Received)
+    and pays tokens before deleting the stake record
+  - >-
+    makeBid() refunds the previous highest bidder with a raw call{value} before updating highestBidder/highestBid,
+    and the minimum-next-bid helper is computed from state that the refund leaves stale
+  - >-
+    NFT staking slot whose withdrawNft(index) returns the NFT with safeTransferFrom (triggering onERC721Received)
+    and pays the deposited ERC20 before clearing the slot, with depositNft/withdrawNft not nonReentrant
   questions:
   - >-
     Which storage write makes a second identical call fail, and does it happen before or after the first
@@ -104,6 +116,19 @@ variants:
   - >-
     Does a refund/timeout path send ETH and call an attacker-chosen token before deleting the channel
     record?
+  - >-
+    In a token with an embedded native-coin pool, does any buy, sell or refund path send native coin to
+    the caller before the virtual reserves and balances are final, and can the caller's fallback buy again
+    at the stale price?
+  - >-
+    Does the NFT withdraw path delete the stake and settle payouts before the safe transfer callback can
+    re-stake and re-withdraw the same token?
+  - >-
+    If the previous bidder is a contract, can its receive() place another bid during the refund and be
+    refunded again for the same prior bid?
+  - >-
+    Inside onERC721Received from a withdrawal, can the receiver redeposit the NFT into the same slot and
+    withdraw again, collecting the slot's ERC20 twice?
   invariant: >
     For each user and record, the total paid out across any nested call sequence is at most the entitlement
     that existed at the start of the outermost call.
@@ -118,6 +143,9 @@ variants:
     The entitlement is already zeroed before the call even if other bookkeeping (events, counters with
     no value impact) comes after.
   - nonReentrant on both buy and sell, or burn happens before the native transfer.
+  - >-
+    The bid state is updated before the refund and makeBid is nonReentrant, or refunds are credited to
+    a pull-withdraw balance.
   exploit_scenario: >
     A lock keeper's cancelLock() transfers the locked amount to the recipient and then deletes the lock.
     The attacker's recipient contract calls cancelLock() again from receive(); the lock still exists so
@@ -161,6 +189,10 @@ variants:
   - defihacklabs:20230809:EarningFram
   - defihacklabs:20210817:XSURGE
   - defihacklabs:20181007:SpankChain
+  - defihacklabs:20240702:MRP
+  - defihacklabs:20240228:SMOOFSStaking
+  - defihacklabs:20240211:Game
+  - defihacklabs:20240125:NBLGAME
   incidents:
   - uid: defihacklabs:20260527:Joe Agent
     note: >-
@@ -188,6 +220,23 @@ variants:
       SpankChain's payment channel let the creator pick a malicious token; LCOpenTimeout paid the ETH
       refund and then called the token, which re-entered to claim the refund repeatedly before the channel
       was deleted (~155 ETH).
+  - uid: defihacklabs:20240702:MRP
+    note: >-
+      MRP's wrapped 314-style token paid native BNB to the buyer before its internal pool state was final,
+      so the attacker's fallback re-bought at the stale price and then sold the excess back (~17 BNB).
+  - uid: defihacklabs:20240228:SMOOFSStaking
+    note: >-
+      SMOOFS staking returned the NFT via safeTransferFrom before clearing the stake, so the receiver
+      hook re-staked and withdrew repeatedly, collecting payouts each time (Polygon, loss unclear).
+  - uid: defihacklabs:20240211:Game
+    note: >-
+      Game's makeBid pushed the outbid refund before recording the new bid and its minimum-bid helper
+      was wrong, so a contract bidder re-entered from the refund over 100 times and collected its prior
+      bid repeatedly (~20 ETH).
+  - uid: defihacklabs:20240125:NBLGAME
+    note: >-
+      NBL Game's NFT staking sent the NFT back with a safe transfer before clearing the slot, so in the
+      receiver hook the attacker redeposited it and withdrew again, receiving the slot's NBL twice (~$180K).
 - id: REE-02
   name: Mint receiver hook re-enters before supply or claim counters are updated
   severity: critical
@@ -541,6 +590,17 @@ variants:
   - >-
     depositByAddLiquidity(pid, address[2] tokens, amounts) taking caller-chosen token addresses and measuring
     LP received by balance delta
+  - >-
+    batchHarvestMarketRewards/harvest measuring rewards as rewardToken.balanceOf(this) after - before
+    around market.redeemRewards(), without nonReentrant, for markets that anyone can register (permissionless
+    market/SY listing)
+  - >-
+    the reward tokens of an attacker-registered market include real staking receipt tokens (LP tokens)
+    that can be deposited into the same contract during the measurement window
+  - >-
+    margin trade measures dstToken received via balanceOf delta around an aggregator swap whose executor
+    is caller-chosen, while a sibling contract (borrowing delegator) sharing the same pools is not under
+    the same lock
   questions:
   - >-
     Which external calls happen between the 'before' and 'after' balance reads, and can any of them reach
@@ -566,6 +626,12 @@ variants:
   - >-
     Are the tokens a deposit helper transfers caller-supplied, so a fake token's transferFrom can re-enter
     deposit and the same LP delta is credited twice?
+  - >-
+    Can a market or SY that anyone registers call back into deposit/stake functions during the harvest's
+    balance-delta window, so the deposit is counted as rewards and credited to the attacker?
+  - >-
+    Can the swap executor re-enter a sibling borrowing or liquidation contract during the trade so the
+    trade's balance delta and the sibling's position both count the same tokens?
   invariant: 'Every unit of incoming value is credited to exactly one operation.
 
     '
@@ -577,6 +643,12 @@ variants:
   - >-
     The flash-loan entry point and all repay/deposit paths share a global reentrancy lock, or the loan
     is repaid by an explicit pull.
+  - >-
+    Harvest and deposit share a reentrancy lock, markets are allow-listed, and rewards are taken from
+    the callee's reported/claimed amounts reconciled with explicit accounting.
+  - >-
+    A shared reentrancy lock spans all contracts that touch the same pools, and swap output is measured
+    on a dedicated receiver the caller cannot fund.
   exploit_scenario: >
     A lending NFT protocol checks a sale by requiring the contract's ETH balance to grow by the sale amount.
     The attacker supplies a fake NFT whose safeTransferFrom re-enters sellNftToMarket for a second lien
@@ -604,6 +676,8 @@ variants:
   - defihacklabs:20230711:Libertify
   - defihacklabs:20230203:- Orion Protocol
   - defihacklabs:20220313:Paraluni
+  - defihacklabs:20240903:Penpiexyz_io
+  - defihacklabs:20240401:OpenLeverage
   incidents:
   - uid: defihacklabs:20231222:PineProtocol
     note: >-
@@ -623,6 +697,15 @@ variants:
     note: >-
       Paraluni's MasterChef deposit helper accepted user-supplied token contracts; their transferFrom
       re-entered deposit() and the LP balance delta was counted for both calls (~$1.7M).
+  - uid: defihacklabs:20240903:Penpiexyz_io
+    note: >-
+      Penpie let anyone register a Pendle market with a fake SY whose claimRewards re-entered depositMarket
+      with real Pendle LP; the harvest's balance delta counted that deposit as rewards, which the attacker
+      claimed and then withdrew the LP too (~$27M).
+  - uid: defihacklabs:20240401:OpenLeverage
+    note: >-
+      OpenLeverage (BSC, Apr 2024) let the 1inch executor re-enter OPBorrowing during marginTrade, so
+      the same funds were counted by both contracts and a liquidate-then-payoff sequence extracted ~$234K.
 - id: REE-06
   name: Protocol callback to the caller before state is finalised
   severity: high
@@ -645,6 +728,10 @@ variants:
   - buyShares refunds excess AVAX to msg.sender before share/subject state is written
   - >-
     sibling function that sets the subject's pricing/fee parameters is callable while the subject is mid-registration
+  - >-
+    targetedPurchase(tokenIds, swapParam) on an ERC404 staking proxy that executes a caller-supplied Universal
+    Router command and refunds/transfers NFTs and ETH to the caller before reward and stake totals are
+    updated
   questions:
   - >-
     Which storage writes and checks come after the callback, and what can be read or exploited in the
@@ -657,6 +744,9 @@ variants:
     check is deferred?
   - >-
     During the refund call in buy, can the buyer call a parameter-setting function that later prices sellShares?
+  - >-
+    During a purchase or claim that sends ETH or NFTs to the caller, can the caller's fallback or onERC721Received
+    stake/unstake on the same contract while reward per share is mid-update?
   invariant: >
     Any state observable or actionable during the callback is identical to the state after the function
     completes, or the action is blocked.
@@ -667,6 +757,7 @@ variants:
   - >-
     A protocol-wide lock prevents every state-changing entry point (including liquidator contracts) during
     the callback.
+  - All proxy entry points share a nonReentrant guard and payouts happen after accounting.
   exploit_scenario: >
     During a sub-account transfer, the manager data hook calls an attacker contract before risk checks.
     The attacker starts and completes a liquidation auction on the now-insolvent account, moving its liabilities
@@ -696,11 +787,16 @@ variants:
   - >-
     x23:x23:1367:13:funds-can-be-drained-from-the-protocol-by-liquidating-an-account-during-an-asset-transfer
   - defihacklabs:20231007:StarsArena
+  - defihacklabs:20240219:RuggedArt
   incidents:
   - uid: defihacklabs:20231007:StarsArena
     note: >-
       Stars Arena paid the ETH refund before finalising state; the attacker re-entered a weight/fee setter
       for their own subject and then sold one share at the manipulated price, draining ~$3M.
+  - uid: defihacklabs:20240219:RuggedArt
+    note: >-
+      RuggedArt's staking proxy let the caller re-enter stake() from the ETH/NFT callback inside targetedPurchase(),
+      so flash-borrowed RUGGED was staked mid-flow and unstaked with inflated rewards (~$10K).
 - id: REE-07
   name: Cross-function reentrancy into an unguarded sibling sharing state
   severity: high
@@ -1215,6 +1311,10 @@ variants:
   - >-
     pool valuation input (globalShortAveragePrices) maintained by a wrapper (ShortsTracker / PositionRouter)
     but not by the core Vault.increasePosition
+  - >-
+    pool trade() sets the caller as locker and runs predyTradeAfterCallback, during which take(asset,
+    to, amount) can withdraw any pair's tokens and supply() into a caller-registered pair satisfies the
+    end-of-lock balance check
   questions:
   - >-
     What prevents a contract called during the window from calling the privileged/callback function itself?
@@ -1229,6 +1329,9 @@ variants:
   - >-
     Is every input to AUM / LP price updated inside the core state change, or only by the wrapper paths
     that are supposed to be the sole callers?
+  - >-
+    Inside the lock/callback window, can take() reach funds belonging to other pairs, and does the final
+    settlement check per-pair accounting or only the contract's total token balance?
   invariant: >
     Privileged callback entry points execute only the actions of the initiating request and only while
     that request is in progress.
@@ -1262,12 +1365,17 @@ variants:
   - sherlock:2023-04-splits-judging:0:0:M-1
   - x23:x23:33:10:timelock-spam-prevention-can-be-bypassed
   - defihacklabs:20250709:GMX
+  - defihacklabs:20240514:PredyFinance
   incidents:
   - uid: defihacklabs:20250709:GMX
     note: >-
       GMX v1 refunded ETH to the order owner during executeDecreaseOrder while leverage was enabled, letting
       the attacker call Vault.increasePosition directly and skew globalShortAveragePrices (bypassing ShortsTracker),
       which inflated AUM and GLP redemptions (~$42M).
+  - uid: defihacklabs:20240514:PredyFinance
+    note: >-
+      Predy let anyone register a pair and become locker via trade(); in the callback it took all pool
+      WETH/USDC and re-supplied them to its own pair, passing the balance check, then withdrew them (~$464K).
 - id: REE-14
   name: Attacker-supplied contract address gives the attacker control flow
   severity: high

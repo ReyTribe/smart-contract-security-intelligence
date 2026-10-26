@@ -2,31 +2,31 @@ family: gaming-randomness
 version: 1
 summary: >
   Bugs in games, lotteries, raffles, loot boxes and randomized mints: where the entropy comes from (block
-  data, future blockhash, commit-reveal, Chainlink VRF, Pyth Entropy), how the request/fulfil lifecycle is
-  wired, how a random word is mapped to an outcome, and how the game state machine escrows, pays and refunds.
-  The recurring failures are that someone (player, block builder, operator, VRF provider) can know, choose
-  or re-roll the outcome before their stake is irrevocable, that the randomness lifecycle can be stalled
-  or re-requested, and that prize/escrow accounting or state transitions let funds be paid twice, paid
-  wrongly or locked.
+  data, future blockhash, commit-reveal, Chainlink VRF, Pyth Entropy), how the request/fulfil lifecycle
+  is wired, how a random word is mapped to an outcome, and how the game state machine escrows, pays and
+  refunds. The recurring failures are that someone (player, block builder, operator, VRF provider) can
+  know, choose or re-roll the outcome before their stake is irrevocable, that the randomness lifecycle
+  can be stalled or re-requested, and that prize/escrow accounting or state transitions let funds be paid
+  twice, paid wrongly or locked.
 specialist_brief: >
   Before hunting, build four maps. (1) Randomness sources: every expression that produces a "random" value
   (keccak256 over block.timestamp/prevrandao/difficulty/number/blockhash/msg.sender/nonce/salt, blockhash(target),
   requestRandomWords/fulfillRandomWords, Pyth entropy request/reveal/entropyCallback, custom commit/reveal),
   and for each, list every input and who knows or controls it at the moment the outcome becomes final.
   (2) Consumers: every place a random value selects a winner, rarity, card, payout multiplier, operator
-  or index, including how it is reduced (modulo, shifts, re-hashing per draw) and whether one word is reused
-  for several selections or several requests. (3) The game state machine: enumerate states (open, entries
-  closed, drawing/requested, fulfilled, claimable, cancelled, refunded, dead) and for each external function
-  the state it requires and the state it writes; check that requesting randomness freezes all outcome-relevant
-  inputs, that every terminal path (win, lose, cancel, timeout, refund) writes a terminal state exactly
-  once, and that a stalled request (no fulfilment, callback revert, cancelled subscription, expired blockhash)
-  has a recovery path that cannot be used to re-roll. (4) Value flow: what is escrowed per game/round,
-  what each branch pays (winner, fees, house, stakers, claimer bots, refunds) and whether the sum can exceed
-  the escrow or leave residue locked; who (owner, host, operator) can change odds, VRF config, prize pools
-  or withdraw escrow mid-game. Ask for every outcome: can the beneficiary simulate it and revert, delay
-  settlement until it is favourable, or retry? Generic "use VRF" remarks on outcomes with no value at stake,
-  pure admin trust with timelocks, and modulo bias on small ranges are low/info unless the dossier-style
-  impact (stealing a jackpot, rigging a draw, locking prizes) is shown.
+  or index, including how it is reduced (modulo, shifts, re-hashing per draw) and whether one word is
+  reused for several selections or several requests. (3) The game state machine: enumerate states (open,
+  entries closed, drawing/requested, fulfilled, claimable, cancelled, refunded, dead) and for each external
+  function the state it requires and the state it writes; check that requesting randomness freezes all
+  outcome-relevant inputs, that every terminal path (win, lose, cancel, timeout, refund) writes a terminal
+  state exactly once, and that a stalled request (no fulfilment, callback revert, cancelled subscription,
+  expired blockhash) has a recovery path that cannot be used to re-roll. (4) Value flow: what is escrowed
+  per game/round, what each branch pays (winner, fees, house, stakers, claimer bots, refunds) and whether
+  the sum can exceed the escrow or leave residue locked; who (owner, host, operator) can change odds,
+  VRF config, prize pools or withdraw escrow mid-game. Ask for every outcome: can the beneficiary simulate
+  it and revert, delay settlement until it is favourable, or retry? Generic "use VRF" remarks on outcomes
+  with no value at stake, pure admin trust with timelocks, and modulo bias on small ranges are low/info
+  unless the dossier-style impact (stealing a jackpot, rigging a draw, locking prizes) is shown.
 triggers:
 - keccak256(abi.encodePacked(block.timestamp
 - block.prevrandao / block.difficulty
@@ -48,13 +48,14 @@ variants:
   severity: high
   root_cause: >
     A value-bearing outcome (winner, rarity, reward branch, starting index) is computed from block.timestamp,
-    block.number, block.prevrandao/difficulty, blockhash(block.number - 1), msg.sender, a public nonce, user-supplied
-    salt or contract state. All of these are known before the transaction is included (or chosen by the
-    block producer / the privileged caller who decides when to call), so the outcome can be predicted and
-    the action taken only when it is favourable. Mixing a VRF word that is already public on-chain with
-    such values does not add entropy.
+    block.number, block.prevrandao/difficulty, blockhash(block.number - 1), msg.sender, a public nonce,
+    user-supplied salt or contract state. All of these are known before the transaction is included (or
+    chosen by the block producer / the privileged caller who decides when to call), so the outcome can
+    be predicted and the action taken only when it is favourable. Mixing a VRF word that is already public
+    on-chain with such values does not add entropy.
   preconditions:
-  - The random value decides something with economic value (prize, rare NFT, extra mint, winner selection).
+  - >-
+    The random value decides something with economic value (prize, rare NFT, extra mint, winner selection).
   - Every input of the hash is observable or controllable by some party before the outcome is fixed.
   code_signals:
   - uint256(keccak256(abi.encodePacked(block.timestamp, block.prevrandao, msg.sender))) % n
@@ -63,27 +64,46 @@ variants:
   - blockhash(block.number - 1) or blockhash(block.number) (always 0) in a random expression
   - user-provided salt / tokenId / nonce as the only extra input
   - a stored VRF word (already public) combined with block.number or msg.sender
+  - >-
+    playGame(choice, ratio, amount) settling with randomNumber(counter + 1) built from block.timestamp,
+    prevrandao, coinbase, gaslimit, block.number and a public counter
   questions:
-  - For each input of the random expression, who knows its value before the deciding transaction is mined, and who can choose it?
-  - Can the caller (or the owner/keeper who triggers the draw) pick the block, timestamp, salt or msg.sender that produces a favourable value?
-  - Is the expression evaluated in the same transaction that pays out, so it can be predicted with an eth_call or an on-chain view?
-  - Does any off-chain signer authorise parameters (salt, id) without an expiry, letting the user hold the signature until a favourable block?
-  - On the target chain (L2 with a sequencer, BSC with few validators), how much control does the block producer have over timestamp/prevrandao?
+  - >-
+    For each input of the random expression, who knows its value before the deciding transaction is mined,
+    and who can choose it?
+  - >-
+    Can the caller (or the owner/keeper who triggers the draw) pick the block, timestamp, salt or msg.sender
+    that produces a favourable value?
+  - >-
+    Is the expression evaluated in the same transaction that pays out, so it can be predicted with an
+    eth_call or an on-chain view?
+  - >-
+    Does any off-chain signer authorise parameters (salt, id) without an expiry, letting the user hold
+    the signature until a favourable block?
+  - >-
+    On the target chain (L2 with a sequencer, BSC with few validators), how much control does the block
+    producer have over timestamp/prevrandao?
   invariant: >
     No participant or block producer can compute the outcome of a value-bearing draw before their stake
     or action becomes irrevocable.
   false_positive_guards:
   - The value only drives cosmetic or zero-value effects (e.g. visual traits with no rarity premium).
-  - Entropy comes from VRF/Pyth Entropy delivered in a later transaction, and the request froze all other inputs.
-  - The outcome is committed in one transaction and resolved from a future source the committer cannot see or influence (see RND-03/RND-10 for the caveats).
+  - >-
+    Entropy comes from VRF/Pyth Entropy delivered in a later transaction, and the request froze all other
+    inputs.
+  - >-
+    The outcome is committed in one transaction and resolved from a future source the committer cannot
+    see or influence (see RND-03/RND-10 for the caveats).
   exploit_scenario: >
     A raffle picks entries[uint(keccak256(block.timestamp, block.prevrandao, msg.sender)) % entries.length].
-    The owner (or any caller allowed to finalize) simulates finalize for the next blocks and submits it only
-    in a block where their own entry wins. In a randomized mint, a contract computes the same hash and mints
-    only when the rare branch is selected.
+    The owner (or any caller allowed to finalize) simulates finalize for the next blocks and submits it
+    only in a block where their own entry wins. In a randomized mint, a contract computes the same hash
+    and mints only when the rare branch is selected.
   poc_recipe:
   - Deploy or fork the game and register several entries, one controlled by the attacker.
-  - In the test, reproduce the contract's random expression for the current block (vm.warp / vm.roll / vm.prevrandao to iterate).
+  - >-
+    In the test, reproduce the contract's random expression for the current block (vm.warp / vm.roll /
+    vm.prevrandao to iterate).
   - Advance until the expression selects the attacker, then call the draw/mint.
   - Assert the attacker wins with probability 1 across runs, versus 1/n expected.
   fix: >
@@ -106,6 +126,7 @@ variants:
   - pashov:team/md/Subsquid-security-review.md:0:8:M-04
   - defihacklabs:20250314:H2O
   - defihacklabs:20220824:LuckyTiger NFT
+  - defihacklabs:20240527:RedKeysCoin
   incidents:
   - uid: defihacklabs:20250314:H2O
     note: >-
@@ -114,40 +135,55 @@ variants:
       to trigger the mint repeatedly (~$22k).
   - uid: defihacklabs:20220824:LuckyTiger NFT
     note: >-
-      Mint outcome depended on keccak256(block.difficulty, block.timestamp) % 2, which the attacker's contract
-      computed before minting.
+      Mint outcome depended on keccak256(block.difficulty, block.timestamp) % 2, which the attacker's
+      contract computed before minting.
+  - uid: defihacklabs:20240527:RedKeysCoin
+    note: >-
+      RedKeys' game derived its outcome from block fields and a public counter, so a contract computed
+      the result before each playGame and won 50 times in a row (~$12K).
 - id: RND-02
   name: Outcome settled atomically so a contract caller can inspect it and revert (free re-roll)
   severity: high
   root_cause: >
-    The draw is resolved inside the same transaction as the bet, mint or open call. Even if the entropy were
-    unpredictable, a contract caller can read the result (balance change, received token id, event, return
-    value) and revert the whole transaction when it is unfavourable, retrying at the cost of gas only. onlyEOA
-    / extcodesize checks do not stop this (constructor calls, or EIP-7702 delegated EOAs).
+    The draw is resolved inside the same transaction as the bet, mint or open call. Even if the entropy
+    were unpredictable, a contract caller can read the result (balance change, received token id, event,
+    return value) and revert the whole transaction when it is unfavourable, retrying at the cost of gas
+    only. onlyEOA / extcodesize checks do not stop this (constructor calls, or EIP-7702 delegated EOAs).
   preconditions:
   - Bet/mint/open and outcome determination happen in one transaction.
-  - The caller can be a contract, or the outcome is observable before the transaction ends (ERC721 onReceived hook, return value, balance).
+  - >-
+    The caller can be a contract, or the outcome is observable before the transaction ends (ERC721 onReceived
+    hook, return value, balance).
   code_signals:
   - spin()/open()/mint() that computes the random value and transfers the prize in the same call
-  - _safeMint / safeTransferFrom of the prize (onERC721Received hook to the winner) before the transaction ends
+  - >-
+    _safeMint / safeTransferFrom of the prize (onERC721Received hook to the winner) before the transaction
+    ends
   - require(msg.sender == tx.origin) or extcodesize(msg.sender) == 0 as the only protection
   - randomness used inside a token transfer hook
   questions:
-  - Can the caller observe the outcome before its transaction completes (return value, minted id, callback, balance)?
+  - >-
+    Can the caller observe the outcome before its transaction completes (return value, minted id, callback,
+    balance)?
   - If the outcome is unfavourable, what does the caller lose by reverting, beyond gas?
   - Does any EOA-only check actually hold for constructor calls and for EIP-7702 delegated accounts?
-  - Can the randomized branch be triggered many times in one transaction (loops over transfers/skims/mints)?
+  - >-
+    Can the randomized branch be triggered many times in one transaction (loops over transfers/skims/mints)?
   invariant: >
     Once a participant commits value to a draw, the draw resolves to a result they cannot discard by reverting.
   false_positive_guards:
-  - The request and the resolution are in different transactions (VRF callback, commit then reveal later) and the stake is taken at request time.
+  - >-
+    The request and the resolution are in different transactions (VRF callback, commit then reveal later)
+    and the stake is taken at request time.
   - Reverting forfeits a non-refundable fee or the bet already recorded in a prior transaction.
   exploit_scenario: >
-    A loot box mints a jar and immediately picks a "fermented" winner with on-chain randomness in the same
-    call. An attacker contract mints through a wrapper that checks whether it received the special token and
-    reverts otherwise, repeating until it wins every special jar.
+    A loot box mints a jar and immediately picks a "fermented" winner with on-chain randomness in the
+    same call. An attacker contract mints through a wrapper that checks whether it received the special
+    token and reverts otherwise, repeating until it wins every special jar.
   poc_recipe:
-  - Write a helper contract that calls the game, checks the outcome (balance/ownerOf/event), and reverts if it lost.
+  - >-
+    Write a helper contract that calls the game, checks the outcome (balance/ownerOf/event), and reverts
+    if it lost.
   - Call it repeatedly across blocks with vm.roll/vm.warp, counting successful (winning) transactions.
   - Assert every successful call is a win and that losing attempts cost only gas.
   fix: >
@@ -167,8 +203,8 @@ variants:
   incidents:
   - uid: defihacklabs:20221205:- RFB
     note: >-
-      Token buy-reward lottery resolved in the same transaction; the attacker's contract bought, checked whether
-      the reward was won and reverted otherwise, retrying until it won (12 BNB).
+      Token buy-reward lottery resolved in the same transaction; the attacker's contract bought, checked
+      whether the reward was won and reverted otherwise, retrying until it won (12 BNB).
   - uid: defihacklabs:20220824:LuckyTiger NFT
     note: >-
       Attacker contract minted only when the precomputed bit was favourable; losing attempts were simply
@@ -177,22 +213,30 @@ variants:
   name: Future-blockhash commitment can be expired or recommitted when settlement timing is player-chosen
   severity: high
   root_cause: >
-    The design commits to blockhash(commitBlock + k) and lets the player (or anyone) call settle/reveal later.
-    blockhash returns 0 for the current block and for blocks older than 256. If the contract then accepts
-    zero, falls back to block.prevrandao/timestamp, or lets the user recommit to a new future block, the
-    player can choose between outcomes by choosing when (or whether) to settle.
+    The design commits to blockhash(commitBlock + k) and lets the player (or anyone) call settle/reveal
+    later. blockhash returns 0 for the current block and for blocks older than 256. If the contract then
+    accepts zero, falls back to block.prevrandao/timestamp, or lets the user recommit to a new future
+    block, the player can choose between outcomes by choosing when (or whether) to settle.
   preconditions:
   - Outcome derived from the blockhash of a block after the commitment.
   - Settlement/reveal is callable by the beneficiary with no deadline that voids the bet.
   - Expired/zero blockhash is accepted, replaced by fallback entropy, or answered with a free recommit.
   code_signals:
-  - 'blockhash(bet.blockNumber + n) == 0 ? keccak256(abi.encodePacked(block.prevrandao, betId, block.timestamp)) : ...'
-  - settle/reveal/callback without require(block.number <= target + 256) and without a "blockhash != 0" check
+  - >-
+    blockhash(bet.blockNumber + n) == 0 ? keccak256(abi.encodePacked(block.prevrandao, betId, block.timestamp))
+    : ...
+  - >-
+    settle/reveal/callback without require(block.number <= target + 256) and without a "blockhash != 0"
+    check
   - recommit()/retry() resetting the target block without cost or attempt limit
   - blockhash((block.number / 256) * 256) style slot hashes (current block at slot start returns 0)
   questions:
-  - 'What happens if settle/reveal is called in the target block itself or more than 256 blocks after it: revert, refund, loss, or fallback entropy?'
-  - Is every input of the fallback entropy known to the caller or a builder when the settlement transaction is submitted?
+  - >-
+    What happens if settle/reveal is called in the target block itself or more than 256 blocks after it:
+    revert, refund, loss, or fallback entropy?
+  - >-
+    Is every input of the fallback entropy known to the caller or a builder when the settlement transaction
+    is submitted?
   - Can the player recommit or re-request after expiry, and how many times?
   - Who is allowed to settle, and is there a keeper that settles before expiry regardless of outcome?
   invariant: >
@@ -203,12 +247,14 @@ variants:
   - The outcome is resolved by a trusted keeper/VRF that does not depend on the player's timing.
   exploit_scenario: >
     A blind box settles from blockhash(betBlock + 2) but the player calls settle. The attacker waits more
-    than 256 blocks, so blockhash returns 0 and the contract falls back to keccak256(prevrandao, betId, timestamp),
-    which the attacker evaluates for each upcoming block and submits only when it yields the top prize.
+    than 256 blocks, so blockhash returns 0 and the contract falls back to keccak256(prevrandao, betId,
+    timestamp), which the attacker evaluates for each upcoming block and submits only when it yields the
+    top prize.
   poc_recipe:
   - Place a bet, then vm.roll forward more than 256 blocks so the committed blockhash is 0.
   - Recompute the fallback expression for candidate blocks and roll to one that yields a win.
-  - Call settle and assert the win; also show that settle after expiry neither reverts nor voids the bet.
+  - >-
+    Call settle and assert the win; also show that settle after expiry neither reverts nor voids the bet.
   fix: >
     Require settlement within the 256-block window and treat expired or zero hashes as a void/loss, never
     fall back to block data; prefer VRF or commit-reveal with a house secret; use blockhash of a strictly
@@ -228,41 +274,55 @@ variants:
   - uid: defihacklabs:20260319:ATMBlindBox
     note: >-
       Players chose when to settle; after blockhash(betBlock + 2) expired, settlement fell back to keccak256(prevrandao,
-      betId, timestamp), which the attacker evaluated before submitting winning settlements (13M ATM, ~$99k).
+      betId, timestamp), which the attacker evaluated before submitting winning settlements (13M ATM,
+      ~$99k).
 - id: RND-04
   name: Single random seed reused across many outcomes or published before it is consumed
   severity: high
   root_cause: >
-    One VRF word (or seed) is fetched per sale period, round or batch and stored; every subsequent mint or
-    selection derives its outcome from that public seed plus predictable values (remaining supply, token
-    id, block number). Once the seed is on-chain, all later outcomes are computable, so users time their
-    transactions to grab rare items. Variants: deriving N winners from the same word without re-hashing,
+    One VRF word (or seed) is fetched per sale period, round or batch and stored; every subsequent mint
+    or selection derives its outcome from that public seed plus predictable values (remaining supply,
+    token id, block number). Once the seed is on-chain, all later outcomes are computable, so users time
+    their transactions to grab rare items. Variants: deriving N winners from the same word without re-hashing,
     or using the same bits for two decisions so they are correlated.
   preconditions:
   - The random word is stored in public storage (or emitted) before all outcomes that use it are fixed.
-  - Later outcomes depend on that word plus values the user can observe or influence (supply counter, order of calls).
+  - >-
+    Later outcomes depend on that word plus values the user can observe or influence (supply counter,
+    order of calls).
   code_signals:
   - _randomSeed / seed / randomness stored in storage and read in mint()
   - index = uint256(keccak256(abi.encode(seed, totalSupply))) % remaining
   - random % pods.length followed by random % operators.length (same word, two selections)
   - for (i < winners) { idx = randomNumber % n; } without hashing randomNumber with i
   questions:
-  - After the seed is written, which outcomes are still undecided, and can a user compute them from public data?
-  - Is a fresh random word requested per outcome, or is one word stretched across many outcomes without hashing in a unique index?
+  - >-
+    After the seed is written, which outcomes are still undecided, and can a user compute them from public
+    data?
+  - >-
+    Is a fresh random word requested per outcome, or is one word stretched across many outcomes without
+    hashing in a unique index?
   - Are two decisions taken from the same bits of one word (so they are correlated or biased)?
-  - Can the user choose the order or timing of their mint relative to others to land on a known favourable index?
+  - >-
+    Can the user choose the order or timing of their mint relative to others to land on a known favourable
+    index?
   invariant: >
-    Each value-bearing outcome depends on entropy that is unknown to the beneficiary at the time they commit,
-    and independent outcomes use independent (re-hashed) randomness.
+    Each value-bearing outcome depends on entropy that is unknown to the beneficiary at the time they
+    commit, and independent outcomes use independent (re-hashed) randomness.
   false_positive_guards:
-  - The seed is only revealed after every participant's allocation is fixed (e.g. reveal of a starting offset after mint-out).
-  - Each selection uses keccak256(word, i) and all selections are made in the same fulfilment transaction.
+  - >-
+    The seed is only revealed after every participant's allocation is fixed (e.g. reveal of a starting
+    offset after mint-out).
+  - >-
+    Each selection uses keccak256(word, i) and all selections are made in the same fulfilment transaction.
   exploit_scenario: >
     A sale requests one VRF word per sale period and assigns token ids by keccak(seed, remaining) % remaining.
     Users read the seed, compute which upcoming mint lands on a rare id, and front-run that slot.
   poc_recipe:
   - Fulfil a VRF request with a mock coordinator and read the stored seed.
-  - Compute the next N outcomes off-chain from public state and mint exactly at the step that yields a rare item.
+  - >-
+    Compute the next N outcomes off-chain from public state and mint exactly at the step that yields a
+    rare item.
   - Assert the predicted rare id is received.
   fix: >
     Request randomness per outcome (or batch outcomes into one fulfilment that resolves them all), derive
@@ -281,12 +341,14 @@ variants:
   name: Outcome-relevant inputs still mutable after randomness is requested
   severity: high
   root_cause: >
-    The contract requests randomness but keeps accepting entries, tickets, mints, stakes or reads live state
-    (pool sizes, spot prices, participant arrays) that the fulfilment uses to map the random word to a winner
-    or payout. Anyone who sees the fulfilment in the mempool (or knows the word) can front-run it to change
-    the mapping, or enter after the result is known.
+    The contract requests randomness but keeps accepting entries, tickets, mints, stakes or reads live
+    state (pool sizes, spot prices, participant arrays) that the fulfilment uses to map the random word
+    to a winner or payout. Anyone who sees the fulfilment in the mempool (or knows the word) can front-run
+    it to change the mapping, or enter after the result is known.
   preconditions:
-  - fulfillRandomWords/entropyCallback reads storage (entries length, bundle list, price, stake totals) that can change between request and fulfilment.
+  - >-
+    fulfillRandomWords/entropyCallback reads storage (entries length, bundle list, price, stake totals)
+    that can change between request and fulfilment.
   - Entry functions are not gated by a "drawing" state, or the gate checks only part of the state.
   code_signals:
   - fulfillRandomWords reading participants.length / bundles / totalStaked / getPrice() at callback time
@@ -294,9 +356,13 @@ variants:
   - a deadline comparison using < where <= is needed, letting entry and draw happen in the same second
   - winningTickets[round][0].length == 0 used as the only freeze check
   questions:
-  - Which storage values does the fulfilment read to turn the random word into an outcome, and which external functions can change them after the request?
+  - >-
+    Which storage values does the fulfilment read to turn the random word into an outcome, and which external
+    functions can change them after the request?
   - Is entry closed (state = drawing) atomically with the request, including at the boundary timestamp?
-  - Can a staker/LP join right before a known-losing game is settled to capture the profit (and leave before a win)?
+  - >-
+    Can a staker/LP join right before a known-losing game is settled to capture the profit (and leave
+    before a win)?
   - Does the fulfilment read a manipulable external price or balance?
   invariant: >
     Between the randomness request and its consumption, every input that affects the outcome mapping is
@@ -306,11 +372,15 @@ variants:
   - Late entries are only eligible for the next round and cannot affect the current mapping.
   exploit_scenario: >
     A lottery's executeDraw can be called at the last second of the ticket window. An attacker calls executeDraw,
-    the random number is fulfilled, and in the same block (cooldown 0) buys tickets with the now-known winning
-    combination and claims the jackpot.
+    the random number is fulfilled, and in the same block (cooldown 0) buys tickets with the now-known
+    winning combination and claims the jackpot.
   poc_recipe:
-  - Request randomness, then before fulfilment (or after it in the same window) perform an entry/stake/price move.
-  - Fulfil with a fixed mock word and assert the outcome differs from the one computed with request-time state.
+  - >-
+    Request randomness, then before fulfilment (or after it in the same window) perform an entry/stake/price
+    move.
+  - >-
+    Fulfil with a fixed mock word and assert the outcome differs from the one computed with request-time
+    state.
   - Show the attacker's late action converts a known word into a win or captures losses.
   fix: >
     Enter a drawing state that blocks all outcome-relevant mutations when requesting; snapshot participants,
@@ -331,13 +401,15 @@ variants:
   name: Randomness can be re-requested, retried or its source swapped, letting a party pick the outcome
   severity: high
   root_cause: >
-    A redraw/retry/force-request/swapSource path issues a new randomness request while an earlier one may
-    still be fulfilled, or lets the operator change the VRF coordinator/source. A VRF provider (or the operator
-    colluding with it, or with a host-funded subscription that is temporarily underfunded) can withhold the
-    unfavourable fulfilment until a new request yields a favourable word, or the admin can plug in a "VRF"
-    that returns chosen numbers.
+    A redraw/retry/force-request/swapSource path issues a new randomness request while an earlier one
+    may still be fulfilled, or lets the operator change the VRF coordinator/source. A VRF provider (or
+    the operator colluding with it, or with a host-funded subscription that is temporarily underfunded)
+    can withhold the unfavourable fulfilment until a new request yields a favourable word, or the admin
+    can plug in a "VRF" that returns chosen numbers.
   preconditions:
-  - A function can issue a new request for the same draw (redraw, retry, forceSearch, swapSource) before the old one is cancelled for good.
+  - >-
+    A function can issue a new request for the same draw (redraw, retry, forceSearch, swapSource) before
+    the old one is cancelled for good.
   - Or the coordinator/source address is changeable by a privileged role during an active game.
   code_signals:
   - redraw() / retry() / forceRequest / forceHoneyJarSearch calling requestRandomWords again
@@ -345,15 +417,22 @@ variants:
   - redraw cooldown shorter than the VRF fulfilment window (24h for Chainlink)
   - host-supplied subscriptionId (host can underfund to delay fulfilment)
   questions:
-  - Can more than one randomness request exist for the same draw, and which fulfilment wins if both arrive?
-  - Who can trigger a redraw/retry, and is the cooldown longer than the maximum time the provider can delay fulfilment?
-  - Can a privileged role replace the VRF coordinator or source while a request is pending or a game is open?
+  - >-
+    Can more than one randomness request exist for the same draw, and which fulfilment wins if both arrive?
+  - >-
+    Who can trigger a redraw/retry, and is the cooldown longer than the maximum time the provider can
+    delay fulfilment?
+  - >-
+    Can a privileged role replace the VRF coordinator or source while a request is pending or a game is
+    open?
   - Who funds the subscription, and can they make the first request stall to force a redraw?
   invariant: >
-    Each draw consumes exactly one randomness response, from a source fixed before entries closed, and no
-    party can discard a delivered or pending response.
+    Each draw consumes exactly one randomness response, from a source fixed before entries closed, and
+    no party can discard a delivered or pending response.
   false_positive_guards:
-  - Re-requests are only possible after the previous request is provably dead (e.g. > 24h and coordinator-level cancellation) and the stale fulfilment is rejected.
+  - >-
+    Re-requests are only possible after the previous request is provably dead (e.g. > 24h and coordinator-level
+    cancellation) and the stale fulfilment is rejected.
   - The source is immutable or changes only behind a timelock that cannot affect open draws.
   exploit_scenario: >
     A raffle host funds the VRF subscription with too little LINK so the request stalls, waits out a one-hour
@@ -362,11 +441,13 @@ variants:
   poc_recipe:
   - Use a VRF coordinator mock; create a draw and call request.
   - Trigger redraw/retry/swapSource while the first request is pending.
-  - Fulfil only the second request with a chosen word and assert the winner changed; assert the first request's fulfilment is still accepted or ignored inconsistently.
+  - >-
+    Fulfil only the second request with a chosen word and assert the winner changed; assert the first
+    request's fulfilment is still accepted or ignored inconsistently.
   fix: >
-    Never re-request for the same draw; if a fallback is unavoidable, require a delay longer than the provider's
-    maximum fulfilment window, invalidate the old request id, and make the source immutable or timelocked
-    outside active draws.
+    Never re-request for the same draw; if a fallback is unavoidable, require a delay longer than the
+    provider's maximum fulfilment window, invalidate the old request id, and make the source immutable
+    or timelocked outside active draws.
   protocol_types:
   - lottery
   - raffle
@@ -382,21 +463,24 @@ variants:
   root_cause: >
     The VRF request uses a small requestConfirmations (often the minimum 3) on a chain with frequent deep
     reorgs (Polygon, BSC), or an entropy provider reveals its seed before the request is final. When the
-    request transaction moves to another block, the VRF output changes, so a block producer, or a user paying
-    one, can re-roll outcomes, and ordinary reorgs silently change winners.
+    request transaction moves to another block, the VRF output changes, so a block producer, or a user
+    paying one, can re-roll outcomes, and ordinary reorgs silently change winners.
   preconditions:
   - requestConfirmations is hard-coded low or settable without a sane minimum.
-  - The deployment chain has observed reorg depths above that value, or the provider reveals before finality.
+  - >-
+    The deployment chain has observed reorg depths above that value, or the provider reveals before finality.
   code_signals:
   - REQUEST_CONFIRMATIONS = 3 (or 1) for Polygon/BSC/Avalanche deployments
   - setRequestConfirmations(uint16) with no lower bound
   - request and fulfilment in the same block
   questions:
-  - Which chains will this be deployed on, and what reorg depth has been observed there versus requestConfirmations?
+  - >-
+    Which chains will this be deployed on, and what reorg depth has been observed there versus requestConfirmations?
   - Can a privileged role lower requestConfirmations, and is it bounded?
   - For commit-reveal providers, is the reveal delayed until the commitment block is final?
   invariant: >
-    Randomness consumed by the contract is derived only from a request that is final on the chain it lives on.
+    Randomness consumed by the contract is derived only from a request that is final on the chain it lives
+    on.
   false_positive_guards:
   - The chain has single-slot or fast finality and the confirmation count exceeds it.
   - The outcome has no value worth reorganising for and the team documents it.
@@ -404,8 +488,12 @@ variants:
     A lootbox on Polygon requests VRF with 3 confirmations. A 5-block reorg moves the request into another
     block, generating a different word; the winner changes after users already saw the original result.
   poc_recipe:
-  - Read requestConfirmations from the deployed config and compare with documented reorg depths for the target chain.
-  - In a mock, fulfil the same request id with two different words (simulating pre/post reorg) and show the winner differs.
+  - >-
+    Read requestConfirmations from the deployed config and compare with documented reorg depths for the
+    target chain.
+  - >-
+    In a mock, fulfil the same request id with two different words (simulating pre/post reorg) and show
+    the winner differs.
   - Assert no minimum is enforced in the setter.
   fix: >
     Use a chain-appropriate requestConfirmations (e.g. tens of blocks on Polygon), enforce a lower bound
@@ -423,13 +511,15 @@ variants:
   name: Randomness callback can revert, run out of gas or never arrive, leaving the game stuck
   severity: medium
   root_cause: >
-    fulfillRandomWords/entropyCallback performs loops, NFT transfers or external calls whose cost grows with
-    user- or admin-controlled data, or that can revert. The coordinator does not retry failed callbacks,
+    fulfillRandomWords/entropyCallback performs loops, NFT transfers or external calls whose cost grows
+    with user- or admin-controlled data, or that can revert. The coordinator does not retry failed callbacks,
     so the request is lost and the game stays in a drawing state forever; the same happens if the provider
     never calls back and there is no timeout path. A try/catch that swallows the failure but has already
     removed items from the pool loses them permanently.
   preconditions:
-  - The callback does unbounded or failing work, or callbackGasLimit is fixed/admin-settable without a floor.
+  - >-
+    The callback does unbounded or failing work, or callbackGasLimit is fixed/admin-settable without a
+    floor.
   - No recovery path exists for a request that is never (successfully) fulfilled.
   code_signals:
   - fulfillRandomWords with for-loops over participants/cards/jars and safeTransferFrom/external calls
@@ -437,9 +527,15 @@ variants:
   - try this.sendNFTs(...) {} catch {} after the pool entry was deleted
   - drawing/inProgress flag set at request with no timeout-based reset
   questions:
-  - What is the worst-case gas of the callback as a function of storage the users or admin can grow, and does it fit callbackGasLimit?
-  - Can anything in the callback revert (transfer to a contract without onERC721Received, paused token, arithmetic)?
-  - If the callback never succeeds, which state is stuck (drawing flag, escrowed prize, pending counts) and how is it recovered without enabling a re-roll?
+  - >-
+    What is the worst-case gas of the callback as a function of storage the users or admin can grow, and
+    does it fit callbackGasLimit?
+  - >-
+    Can anything in the callback revert (transfer to a contract without onERC721Received, paused token,
+    arithmetic)?
+  - >-
+    If the callback never succeeds, which state is stuck (drawing flag, escrowed prize, pending counts)
+    and how is it recovered without enabling a re-roll?
   - On a caught failure, are the selected items and escrowed funds returned to the pool or the user?
   invariant: >
     Every randomness request eventually resolves the game into a terminal or retryable state, and a failed
@@ -449,15 +545,19 @@ variants:
   - A bounded loop is enforced at configuration time below the configured gas limit.
   exploit_scenario: >
     A pack-opening callback transfers every card of a bundle; an admin adds a 10-card bundle that exceeds
-    the 100k callbackGasLimit. Every open of that pack type fails in the coordinator, the packet stays frozen
-    and the user's packet is lost.
+    the 100k callbackGasLimit. Every open of that pack type fails in the coordinator, the packet stays
+    frozen and the user's packet is lost.
   poc_recipe:
   - Configure the game with the largest allowed set of items or a receiver that reverts.
-  - Call the coordinator mock's fulfil with the configured callbackGasLimit (e.g. VRFCoordinatorV2Mock.fulfillRandomWordsWithOverride).
-  - Assert the fulfilment fails and the game remains in the requested state with funds/NFTs stuck and no recovery path.
+  - >-
+    Call the coordinator mock's fulfil with the configured callbackGasLimit (e.g. VRFCoordinatorV2Mock.fulfillRandomWordsWithOverride).
+  - >-
+    Assert the fulfilment fails and the game remains in the requested state with funds/NFTs stuck and
+    no recovery path.
   fix: >
-    Store the random word in the callback and do the expensive/fallible work in a separate call; bound loops
-    at configuration time; set a callbackGasLimit floor; add a timeout that refunds rather than re-rolls.
+    Store the random word in the callback and do the expensive/fallible work in a separate call; bound
+    loops at configuration time; set a callbackGasLimit floor; add a timeout that refunds rather than
+    re-rolls.
   protocol_types:
   - gaming
   - lottery
@@ -477,8 +577,9 @@ variants:
   root_cause: >
     Randomness availability depends on a subscription or LINK balance and a correct keyHash/coordinator.
     Permissionless request functions let anyone burn the subscription balance, a privileged role can cancel
-    the subscription with no way to recreate it, users pay a flat fee below the per-request VRF cost, or the
-    keyHash/coordinator is for the wrong network, so draws stall (see RND-08) or are fundable only at a loss.
+    the subscription with no way to recreate it, users pay a flat fee below the per-request VRF cost,
+    or the keyHash/coordinator is for the wrong network, so draws stall (see RND-08) or are fundable only
+    at a loss.
   preconditions:
   - The contract requests randomness on behalf of users from a shared subscription or its own LINK.
   - Request cost or subscription lifecycle is not tied to who triggers the request.
@@ -487,23 +588,29 @@ variants:
   - cancelSubscription / removeConsumer callable while draws are pending; subscription id immutable
   - keyHash / coordinator constants copied from another network
   questions:
-  - Who pays for each randomness request, and can a user trigger requests that cost the protocol more than they pay?
-  - Can the subscription be cancelled or consumers removed while a draw is pending, and can a new subscription be set afterwards?
+  - >-
+    Who pays for each randomness request, and can a user trigger requests that cost the protocol more
+    than they pay?
+  - >-
+    Can the subscription be cancelled or consumers removed while a draw is pending, and can a new subscription
+    be set afterwards?
   - Do keyHash, coordinator and subscription id match the deployment network?
   invariant: >
-    Every randomness request is paid for by the party that benefits from it, and the randomness source cannot
-    be disabled while draws depend on it.
+    Every randomness request is paid for by the party that benefits from it, and the randomness source
+    cannot be disabled while draws depend on it.
   false_positive_guards:
   - Request fees are charged per request at or above the coordinator's cost, or requests are owner-only.
   - Subscription management is behind a timelock and checks for pending requests.
   exploit_scenario: >
-    A spin lottery charges users a low price and requests VRF from the protocol subscription for each spin.
-    An attacker spins with the cheapest options in a loop, draining the subscription so legitimate draws
-    stall.
+    A spin lottery charges users a low price and requests VRF from the protocol subscription for each
+    spin. An attacker spins with the cheapest options in a loop, draining the subscription so legitimate
+    draws stall.
   poc_recipe:
   - Fund a VRFCoordinatorV2Mock subscription with a known balance.
   - Call the permissionless request path repeatedly at minimum user cost.
-  - Assert the subscription balance is drained faster than the fees collected, and subsequent requests fail.
+  - >-
+    Assert the subscription balance is drained faster than the fees collected, and subsequent requests
+    fail.
   fix: >
     Charge each request its VRF cost (or use direct funding paid by the caller), restrict who can request,
     allow replacing the subscription, block cancellation while requests are pending, and validate network
@@ -523,11 +630,13 @@ variants:
   root_cause: >
     The callback does not check that requestId maps to a live pending request, does not mark it fulfilled,
     or the request function deletes or moves the user's item before randomness arrives without storing
-    enough to restore it. More requests than available items can be outstanding, so later fulfilments find
-    nothing to allocate. The result: duplicated or lost allocations, stale callbacks overwriting state,
-    or items lost on failure.
+    enough to restore it. More requests than available items can be outstanding, so later fulfilments
+    find nothing to allocate. The result: duplicated or lost allocations, stale callbacks overwriting
+    state, or items lost on failure.
   preconditions:
-  - Multiple requests can be in flight, or request and fulfilment are linked only through mutable global state.
+  - >-
+    Multiple requests can be in flight, or request and fulfilment are linked only through mutable global
+    state.
   code_signals:
   - fulfillRandomWords(requestId, words) that ignores requestId or uses a single latestRequestId
   - request struct not marked fulfilled / not deleted after use
@@ -535,13 +644,19 @@ variants:
   - no counter of pending requests versus available prizes/bundles
   questions:
   - Does the callback look up the request by id and reject unknown or already-fulfilled ids?
-  - Can the number of pending requests exceed the items available to satisfy them when they are fulfilled?
-  - If a request is cancelled or fails, is the user's item/stake restored from data stored at request time?
+  - >-
+    Can the number of pending requests exceed the items available to satisfy them when they are fulfilled?
+  - >-
+    If a request is cancelled or fails, is the user's item/stake restored from data stored at request
+    time?
   - Can a stale fulfilment arrive after the game moved on and overwrite current state?
-  invariant: >
-    Each pending request maps to exactly one reserved allocation and is consumed exactly once.
+  invariant: 'Each pending request maps to exactly one reserved allocation and is consumed exactly once.
+
+    '
   false_positive_guards:
-  - The VRF base contract already rejects unknown ids and the consumer keeps per-request structs that it deletes on use.
+  - >-
+    The VRF base contract already rejects unknown ids and the consumer keeps per-request structs that
+    it deletes on use.
   - Items are reserved (pending counter) at request time and released on cancellation.
   exploit_scenario: >
     A pack-opening request is accepted even when only one card bundle remains; ten users open packs, the
@@ -550,7 +665,9 @@ variants:
   poc_recipe:
   - Create more pending requests than available prizes/bundles.
   - Fulfil all of them with a coordinator mock.
-  - Assert some fulfilments revert or leave users with neither prize nor refund; or that a repeated/unknown id is processed.
+  - >-
+    Assert some fulfilments revert or leave users with neither prize nor refund; or that a repeated/unknown
+    id is processed.
   fix: >
     Reserve items at request time, cap pending requests, key every callback by request id with a fulfilled
     flag, and store enough data at request time to refund on failure.
@@ -569,36 +686,50 @@ variants:
   severity: high
   root_cause: >
     In commit-reveal games (player vs player, player vs house, or user+provider entropy) the last party
-    to reveal sees the other side's value first and can refuse to reveal when losing, the commitment is not
-    bound to the game/contract/user so a revealed secret can be replayed elsewhere, the user-side commitment
-    is replaced by a constant (leaving the provider in full control), or same-block/ordering rules let one
-    player make the other's reveal revert. Timeout paths that do not penalise non-reveal turn withholding
-    into a free option.
+    to reveal sees the other side's value first and can refuse to reveal when losing, the commitment is
+    not bound to the game/contract/user so a revealed secret can be replayed elsewhere, the user-side
+    commitment is replaced by a constant (leaving the provider in full control), or same-block/ordering
+    rules let one player make the other's reveal revert. Timeout paths that do not penalise non-reveal
+    turn withholding into a free option.
   preconditions:
-  - The outcome combines secrets from two or more parties revealed in separate transactions, or a provider's precommitted chain of values.
+  - >-
+    The outcome combines secrets from two or more parties revealed in separate transactions, or a provider's
+    precommitted chain of values.
   code_signals:
-  - commit(bytes32 hash) / reveal(uint256 number, bytes32 salt) with keccak256(number, salt) not including address(this), gameId, player
+  - >-
+    commit(bytes32 hash) / reveal(uint256 number, bytes32 salt) with keccak256(number, salt) not including
+    address(this), gameId, player
   - entropy.requestWithCallback(provider, constantUserRandom)
   - claimTimeout / cancel after deadline that refunds the non-revealer
   - require(block.number > lastActionBlock) between reveals
   questions:
   - Who reveals last, and what happens to their stake if they never reveal?
-  - Does the committed hash bind the game id, contract address and committer, or can a revealed secret be reused in another game?
-  - Is the user-supplied commitment actually random and supplied by the user, or a constant/predictable value?
+  - >-
+    Does the committed hash bind the game id, contract address and committer, or can a revealed secret
+    be reused in another game?
+  - >-
+    Is the user-supplied commitment actually random and supplied by the user, or a constant/predictable
+    value?
   - Can one party front-run the other's reveal to make it revert or land after a deadline?
   invariant: >
     No party can change the outcome distribution by choosing whether or when to reveal, and each commitment
     is usable for exactly one game.
   false_positive_guards:
   - A non-reveal forfeits the non-revealer's full stake to the counterparty.
-  - The house/provider reveals first and the player's secret is mixed in, with the player unable to see the combined result before committing.
+  - >-
+    The house/provider reveals first and the player's secret is mixed in, with the player unable to see
+    the combined result before committing.
   exploit_scenario: >
     A card game's house commits to keccak256(number, salt) without binding the game address. After a game
     reveals number and salt, the same hash is used to initialise another game, whose outcome is now known,
     and the attacker bets the maximum to win with certainty.
   poc_recipe:
-  - Create two games with the same commitment (or play to the reveal step with an attacker-controlled opponent).
-  - Reveal in game A and reuse the revealed values to predict game B, or skip the reveal when losing and trigger the timeout path.
+  - >-
+    Create two games with the same commitment (or play to the reveal step with an attacker-controlled
+    opponent).
+  - >-
+    Reveal in game A and reuse the revealed values to predict game B, or skip the reveal when losing and
+    trigger the timeout path.
   - Assert the attacker never loses and/or recovers their stake on non-reveal.
   fix: >
     Bind commitments to chainid, contract, game id and committer; enforce unique commitments; penalise
@@ -623,7 +754,9 @@ variants:
     few bits, or rejecting duplicates by looping (which can exhaust gas). Some participants get systematically
     better odds or a draw can fail.
   preconditions:
-  - The outcome range is derived from on-chain counts (entries, pods, prize ids) and selection uses % or truncation.
+  - >-
+    The outcome range is derived from on-chain counts (entries, pods, prize ids) and selection uses %
+    or truncation.
   code_signals:
   - uint256(word) % entries.length for large lengths; uint8(word) % n
   - same randomNumber reused in a loop of winners without keccak256(word, i)
@@ -640,13 +773,14 @@ variants:
   - Modulus is small relative to 2^256 and the bias is negligible (report as info).
   - Duplicates are allowed by design and priced in.
   exploit_scenario: >
-    A cup draws 10 winners from one VRF word with randomNumber % n each time, so all ten picks are the same
-    ticket; a participant with one ticket wins all prizes.
+    A cup draws 10 winners from one VRF word with randomNumber % n each time, so all ten picks are the
+    same ticket; a participant with one ticket wins all prizes.
   poc_recipe:
   - Fulfil the draw with fixed words via a coordinator mock.
   - Assert duplicate or correlated winners, or measure the distribution over many words to show bias.
   fix: >
-    Derive per-pick entropy with keccak256(word, i), use rejection sampling or a Fisher-Yates shuffle for unique picks, and bound loops.
+    Derive per-pick entropy with keccak256(word, i), use rejection sampling or a Fisher-Yates shuffle
+    for unique picks, and bound loops.
   protocol_types:
   - lottery
   - raffle
@@ -661,32 +795,40 @@ variants:
   name: Odds, payout multipliers or weights inconsistent with the actual probabilities
   severity: high
   root_cause: >
-    The mapping from random outcome to payout does not match the game's true odds: a pocket assigned to the
-    wrong color, a multiplier that ignores already-revealed cards, a player allowed to choose every remaining
-    outcome, or prize locking that ignores the configured rarity weights. The house (or the players) systematically
-    gain, and a player can construct a bet with positive expected value or a guaranteed win.
+    The mapping from random outcome to payout does not match the game's true odds: a pocket assigned to
+    the wrong color, a multiplier that ignores already-revealed cards, a player allowed to choose every
+    remaining outcome, or prize locking that ignores the configured rarity weights. The house (or the
+    players) systematically gain, and a player can construct a bet with positive expected value or a guaranteed
+    win.
   preconditions:
-  - Payout = stake * f(selected outcomes) where f is computed independently of the true probability of those outcomes.
+  - >-
+    Payout = stake * f(selected outcomes) where f is computed independently of the true probability of
+    those outcomes.
   code_signals:
   - 'roulette/dice mapping tables (number == 36 ? GREEN : ...), % 37 vs % 38'
   - getGuessRate / multiplier computed from user-chosen sets without excluding "all outcomes"
   - weights used for pricing but different counts used for prize locking
   questions:
-  - For each bet type, is payout * probability <= stake (house edge) and is it what the documentation says?
-  - Can a player choose a bet covering all remaining outcomes, or one whose probability changed since odds were computed?
+  - >-
+    For each bet type, is payout * probability <= stake (house edge) and is it what the documentation
+    says?
+  - >-
+    Can a player choose a bet covering all remaining outcomes, or one whose probability changed since
+    odds were computed?
   - Do the weights used to price entries match the weights used to allocate prizes?
   invariant: >
-    For every allowed bet, the expected payout equals stake times the documented return-to-player, and no
-    bet wins with certainty.
+    For every allowed bet, the expected payout equals stake times the documented return-to-player, and
+    no bet wins with certainty.
   false_positive_guards:
   - The asymmetry is the documented house edge and players cannot select a certain-win bet.
   exploit_scenario: >
     A card guessing game lets the player select all 13 ranks; the multiplier is computed as remaining/selected
-    remaining cards which equals 1 but still pays out with fees credited, so the player reveals cards for free
-    and learns the deck without risk.
+    remaining cards which equals 1 but still pays out with fees credited, so the player reveals cards
+    for free and learns the deck without risk.
   poc_recipe:
   - Enumerate the outcome table in a test and compute expected value per bet type.
-  - Place the best bet (or the all-outcomes bet) many times with fixed mock randomness covering all outcomes.
+  - >-
+    Place the best bet (or the all-outcomes bet) many times with fixed mock randomness covering all outcomes.
   - Assert the player's or house's balance drift exceeds the documented edge.
   fix: >
     Derive multipliers from the exact outcome probabilities, reject degenerate bets, keep mapping tables
@@ -718,13 +860,15 @@ variants:
   - fee deducted from payout but never transferred to treasury; winning bet remainder never released
   - uint96(prizeSize) downcast
   questions:
-  - For each settlement branch, does sum(winner payouts + fees + rake + refunds) equal the escrowed amount for that game?
+  - >-
+    For each settlement branch, does sum(winner payouts + fees + rake + refunds) equal the escrowed amount
+    for that game?
   - Are accumulators (fees, reserves) per player/per draw, or carried across iterations/draws?
   - Is each recorded prize backed by a transfer into the contract at creation time?
   - Is any portion of the stake neither paid out nor accounted (locked forever)?
   invariant: >
-    For every game/round, total paid out plus fees plus retained house share equals the funds escrowed for
-    it, and every recorded prize is fully funded.
+    For every game/round, total paid out plus fees plus retained house share equals the funds escrowed
+    for it, and every recorded prize is fully funded.
   false_positive_guards:
   - The protocol explicitly tops up a shared house pool and solvency is checked before each payout.
   exploit_scenario: >
@@ -735,8 +879,8 @@ variants:
   - Settle the game and sum balances, fees and contract holdings.
   - Assert sum of credits exceeds escrow (or residue is unwithdrawable).
   fix: >
-    Compute per-player fees locally, credit net winnings consistently, pull prize funding at creation (amount
-    * numWinners), assert payouts <= escrow per game, and route every fee to a withdrawable destination.
+    Compute per-player fees locally, credit net winnings consistently, pull prize funding at creation
+    (amount * numWinners), assert payouts <= escrow per game, and route every fee to a withdrawable destination.
   protocol_types:
   - gaming
   - lottery
@@ -757,9 +901,10 @@ variants:
   severity: high
   root_cause: >
     Settlement, cancellation, timeout and refund paths do not check and write the game status correctly:
-    cancel/refund does not mark the game finished (callable repeatedly), timeout pays a "win" when no opponent
-    joined, an inverted comparison skips every player, a modifier misses one game-over condition, anyone
-    can cancel a raffle before it starts or at the threshold, or a dependency swap strands pending games.
+    cancel/refund does not mark the game finished (callable repeatedly), timeout pays a "win" when no
+    opponent joined, an inverted comparison skips every player, a modifier misses one game-over condition,
+    anyone can cancel a raffle before it starts or at the threshold, or a dependency swap strands pending
+    games.
   preconditions:
   - The game has multiple terminal paths (win, lose, cancel, timeout, refund, early end).
   code_signals:
@@ -769,14 +914,17 @@ variants:
   - cancelRaffle() public with condition based on ticket counts or "not started"
   - setStakingContract / setToken while games are pending
   questions:
-  - For each external function, which status values does it accept, which does it write, and can it be called twice on the same game?
+  - >-
+    For each external function, which status values does it accept, which does it write, and can it be
+    called twice on the same game?
   - Does every terminal path (including timeout with no opponent) pay only what that path entitles?
   - Can an unprivileged user move a game/raffle into cancelled or another terminal state prematurely?
-  - If a dependency (staking, token, prize manager) is changed, can pending games still settle or refund?
+  - >-
+    If a dependency (staking, token, prize manager) is changed, can pending games still settle or refund?
   - Do all "game over" checks include every end condition (deadline, winner set, domination)?
   invariant: >
-    Each game reaches exactly one terminal state through an allowed transition, and funds move only on that
-    transition.
+    Each game reaches exactly one terminal state through an allowed transition, and funds move only on
+    that transition.
   false_positive_guards:
   - The function is guarded by a status check and writes the terminal status before transferring.
   - Cancellation is intended to be permissionless and costs the canceller nothing that matters.
@@ -789,8 +937,9 @@ variants:
   - Call the terminal function twice or call a conflicting terminal function.
   - Assert the second call succeeds and pays again, or that the game can never reach a terminal state.
   fix: >
-    Model the game as an explicit enum state machine; every external function requires the exact source state
-    and writes the destination state before transfers; restrict cancellation; record dependencies per game.
+    Model the game as an explicit enum state machine; every external function requires the exact source
+    state and writes the destination state before transfers; restrict cancellation; record dependencies
+    per game.
   protocol_types:
   - gaming
   - raffle
@@ -811,35 +960,44 @@ variants:
   severity: medium
   root_cause: >
     The raffle host, game admin or owner keeps powers that change the result or take the escrow mid-game:
-    granting itself mint/ticket roles, timing a draw, replacing the VRF source, changing max counts or prices
-    during a game, reclaiming the prize before the winner's claim window, or rescuing jackpot tokens after
-    killing the game. Users cannot detect or escape this before the outcome.
+    granting itself mint/ticket roles, timing a draw, replacing the VRF source, changing max counts or
+    prices during a game, reclaiming the prize before the winner's claim window, or rescuing jackpot tokens
+    after killing the game. Users cannot detect or escape this before the outcome.
   preconditions:
-  - A privileged role can call configuration or rescue functions while a game/raffle is active or has an unclaimed winner.
+  - >-
+    A privileged role can call configuration or rescue functions while a game/raffle is active or has
+    an unclaimed winner.
   code_signals:
-  - lastResortTimelockOwnerClaimNFT / rescueTokens / withdrawPrize without checking claim window or game status
+  - >-
+    lastResortTimelockOwnerClaimNFT / rescueTokens / withdrawPrize without checking claim window or game
+    status
   - setRole/grantRole on the ticket contract allowing free tickets
   - setMaxPrizeCount / setPrice / setVRFConfig callable mid-game
   - kill() followed by draw()/claimWinnings by owner
   questions:
-  - Which privileged functions can change odds, participants, prices, or the randomness source while a game is active?
-  - Can a privileged role withdraw escrowed prizes or jackpot before every winner's claim window has passed?
+  - >-
+    Which privileged functions can change odds, participants, prices, or the randomness source while a
+    game is active?
+  - >-
+    Can a privileged role withdraw escrowed prizes or jackpot before every winner's claim window has passed?
   - Do timelocks start from the right event (fulfilment, not request)?
   invariant: >
     Once entries open, no privileged action can change a participant's winning probability or reduce the
     escrow owed to winners.
   false_positive_guards:
-  - The admin is a timelocked multisig and functions are blocked during active games (document as centralization only).
+  - >-
+    The admin is a timelocked multisig and functions are blocked during active games (document as centralization
+    only).
   exploit_scenario: >
-    A raffle host's recovery timelock is counted from draw start rather than from the winner selection; the
-    host reclaims the NFT immediately after the winner is drawn, before the winner can claim.
+    A raffle host's recovery timelock is counted from draw start rather than from the winner selection;
+    the host reclaims the NFT immediately after the winner is drawn, before the winner can claim.
   poc_recipe:
   - Start a game/raffle and let users enter; draw a winner with a mock.
   - As the admin, call the rescue/config function and then attempt the winner's claim.
   - Assert the winner receives nothing or the odds changed after entries.
   fix: >
-    Lock configuration while games are active, compute rescue deadlines from fulfilment plus the claim window,
-    exclude escrowed prizes from rescue, and make the randomness source immutable per game.
+    Lock configuration while games are active, compute rescue deadlines from fulfilment plus the claim
+    window, exclude escrowed prizes from rescue, and make the randomness source immutable per game.
   protocol_types:
   - raffle
   - lottery
@@ -856,21 +1014,27 @@ variants:
   severity: medium
   root_cause: >
     The path that delivers prizes or unlocks escrow fails for the winner: an unvalidated cross-chain propagation
-    call consumes the one-time state transition with wrong destination parameters, iteration over all of a
-    winner's tickets or all winners runs out of gas, a zero-sized tier makes batch claims revert, refunds
-    do not decrement locked balances, or a fixed per-iteration gas stipend is too low.
+    call consumes the one-time state transition with wrong destination parameters, iteration over all
+    of a winner's tickets or all winners runs out of gas, a zero-sized tier makes batch claims revert,
+    refunds do not decrement locked balances, or a fixed per-iteration gas stipend is too low.
   preconditions:
-  - Prize delivery depends on a function with unbounded loops, caller-supplied routing, or locked-balance bookkeeping.
+  - >-
+    Prize delivery depends on a function with unbounded loops, caller-supplied routing, or locked-balance
+    bookkeeping.
   code_signals:
-  - propagateRaffleWinner(prizeManager, chainSelector, ...) external with no validation and a state change
+  - >-
+    propagateRaffleWinner(prizeManager, chainSelector, ...) external with no validation and a state change
   - loops over tickets/participants/winners on claim or draw
   - refundPlayers() not updating _lockedETH / totalLocked
   - claimPrizes reverting when getTierPrizeSize(...) == 0
   - 'call{gas: 50000} inside a draw loop'
   questions:
-  - Can anyone call the propagation/claim function with parameters that consume the state transition without delivering the prize?
+  - >-
+    Can anyone call the propagation/claim function with parameters that consume the state transition without
+    delivering the prize?
   - Does any claim or draw loop scale with a quantity users control (tickets bought, participants)?
-  - Are locked/escrowed counters updated on every refund and payout path so remaining funds stay withdrawable?
+  - >-
+    Are locked/escrowed counters updated on every refund and payout path so remaining funds stay withdrawable?
   - Does a batch claim revert entirely if one tier/prize is zero or one transfer fails?
   invariant: >
     Every winner can always claim exactly their prize, and every refund or payout updates locked balances
@@ -878,10 +1042,13 @@ variants:
   false_positive_guards:
   - Routing parameters are hard-coded or validated against an allowlist, and claim loops are bounded.
   exploit_scenario: >
-    After a raffle draws its winner, an attacker calls the public propagate function with a wrong chain selector;
-    the raffle is marked propagated, the message never reaches the prize manager, and the prize stays locked.
+    After a raffle draws its winner, an attacker calls the public propagate function with a wrong chain
+    selector; the raffle is marked propagated, the message never reaches the prize manager, and the prize
+    stays locked.
   poc_recipe:
-  - Draw a winner with a mock, then call the propagation/claim function with invalid routing or an oversized ticket set.
+  - >-
+    Draw a winner with a mock, then call the propagation/claim function with invalid routing or an oversized
+    ticket set.
   - Assert the state transition is consumed or the call runs out of gas.
   - Assert the winner can no longer obtain the prize.
   fix: >
@@ -928,12 +1095,14 @@ variants:
     firstPrizeId when the first id is selected; the moved prize becomes unreachable and the range shrinks
     twice, so subsequent spins revert or award a deleted slot.
   poc_recipe:
-  - Populate a pool with a few prizes and fulfil draws with words that select the edge positions (first, last).
+  - >-
+    Populate a pool with a few prizes and fulfil draws with words that select the edge positions (first,
+    last).
   - After each draw, enumerate the pool and index maps.
   - Assert a prize is lost/duplicated or a later draw reverts.
   fix: >
-    Update index maps for the moved element and delete the removed one, adjust only one bound, remove in
-    descending index order, and compute reservations from protocol-controlled values.
+    Update index maps for the moved element and delete the removed one, adjust only one bound, remove
+    in descending index order, and compute reservations from protocol-controlled values.
   protocol_types:
   - lootbox
   - lottery

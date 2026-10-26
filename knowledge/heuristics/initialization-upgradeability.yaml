@@ -216,6 +216,10 @@ variants:
   - >-
     wallet fallback: if (msg.data.length > 0) _walletLibrary.delegatecall(msg.data) forwarding every selector,
     including initWallet/initMultiowned that lack an only_uninitialized check
+  - >-
+    vesting/distribution proxy with a public init(token, periods, interval) that assigns the caller as
+    owner or beneficiary and has no initializer guard, next to withdraw(otherToken, amount, receiver)
+    gated only by that role
   questions:
   - >-
     What storage read makes the second call to the initializer revert, and is it written unconditionally
@@ -240,6 +244,9 @@ variants:
   - >-
     Does a catch-all delegatecall fallback expose library initialisers, and do those initialisers check
     that the wallet is not already initialised?
+  - >-
+    Can init() be called again on a live, funded vesting contract to replace the owner or token and then
+    withdraw any token it holds?
   invariant: >
     After the first successful initialization, no call can change the values set by the initializer except
     via the dedicated access-controlled setters.
@@ -283,6 +290,7 @@ variants:
   - defihacklabs:20250215:unverified_d4f1
   - defihacklabs:20210308:DODO
   - defihacklabs:20170719:Parity Multisig
+  - defihacklabs:20240210:FILX DN404
   incidents:
   - uid: defihacklabs:20260916:Startale
     note: >-
@@ -305,6 +313,10 @@ variants:
     note: >-
       Parity multisig wallets forwarded any call to the library, whose initWallet could be re-run on live
       wallets to replace the owners; the attacker took ~153k ETH.
+  - uid: defihacklabs:20240210:FILX DN404
+    note: >-
+      The FLIX DN404 vesting proxy left init() callable after deployment, so the attacker re-initialised
+      it to become the owner and withdrew all held FLIX, then sold it (~$200K).
 - id: UPG-03
   name: Unprotected reinitializer or migration entry point
   severity: high
@@ -881,6 +893,9 @@ variants:
   - >-
     upgraded vault implementation inserted a new state variable before existing ones (or changed inheritance
     order), so maxDeposit/assetsPerShare-related slots read stale values
+  - >-
+    upgrade (often an emergency patch) that adds or reorders state variables ahead of the inherited Initializable/_initialized
+    slot or the UUPS owner slot
   questions:
   - >-
     Running forge inspect <Old> storageLayout and <New> storageLayout, do any existing labels change slot/offset/type?
@@ -890,6 +905,9 @@ variants:
   - >-
     Has forge inspect storageLayout been diffed between the live and the new implementation, including
     inherited contracts?
+  - >-
+    After the upgrade, does the `initialized` flag and the owner still read their old values from proxy
+    storage, or can initialize() be called again?
   invariant: >
     For every variable present in both versions, its slot, offset and type are identical, and newly used
     slots are zero on the live proxy.
@@ -898,6 +916,9 @@ variants:
     Variables are only appended at the end (or inside ERC-7201 namespaces) and gap sizes were reduced
     correspondingly.
   - The change is in a contract with no deployed instance yet.
+  - >-
+    A storage-layout diff (forge inspect storageLayout / OZ upgrades validate) between the old and new
+    implementation is clean and initialize() reverts on the upgraded proxy in a fork test.
   exploit_scenario: >
     A diamond's AddressStore struct gains two address fields before the accessControl mapping. After the
     upgrade, hasRole computes keys from the new slot and all existing roles read false; admin, keeper
@@ -921,11 +942,16 @@ variants:
   - sherlock:2024-08-perennial-v2-update-3-judging:0:16:M-10
   - sherlock:2024-05-elfi-protocol-judging:0:50:M-18
   - defihacklabs:20230224:- EFVault
+  - defihacklabs:20240430:PikeFinance
   incidents:
   - uid: defihacklabs:20230224:- EFVault
     note: >-
       ENF's EFVault upgrade shifted storage, so a variable used in redeem/withdraw read a colliding slot.
       The attacker redeemed shares for far more assets than they backed (~$5.1M).
+  - uid: defihacklabs:20240430:PikeFinance
+    note: >-
+      Pike Finance (Ethereum, Apr 2024) shipped an upgrade whose storage layout shifted the initialized
+      flag, so anyone re-initialized the proxy, took ownership and upgraded it to drain ~$1.4M.
 - id: UPG-13
   name: Custom or namespaced storage slot miscomputed or colliding with proxy storage
   severity: high
