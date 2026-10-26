@@ -161,3 +161,19 @@ def test_zip_submodules_use_the_linked_repos_pins(tmp_path, monkeypatch):
     clone = next(c for c in calls if c[:2] == ["git", "clone"])
     assert clone[clone.index("-b") + 1] == "main"
     assert ["git", "ls-tree", "-r", "dated"] in calls
+
+
+def test_upload_skips_generated_folders_and_their_size(tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest, "MAX_UPLOAD_BYTES", 100)
+    monkeypatch.setattr(ingest, "prepare", lambda target: None)
+    archive = _zip(tmp_path, {
+        "proj/foundry.toml": "[profile.default]\n",
+        "proj/src/A.sol": "contract A {}",
+        "proj/deployments/mainnet/A.json": "x" * 5000,      # would blow the limit if counted
+        "proj/node_modules/pkg/index.js": "y" * 5000,
+    })
+    target = ingest.from_upload(archive, name="proj")
+    root = ingest.Path(target.root)
+    assert (root / "src" / "A.sol").exists()
+    assert not (root / "deployments").exists() and not (root / "node_modules").exists()
+    assert any("skipped generated folders" in n and "deployments" in n for n in target.notes)

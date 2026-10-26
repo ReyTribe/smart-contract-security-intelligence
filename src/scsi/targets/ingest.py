@@ -322,6 +322,11 @@ def proxy_implementation(address: str, chain: str) -> str | None:
 # Upload -----------------------------------------------------------------
 
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+# Generated or re-fetchable folders: not extracted and not counted toward the size limit
+# (Fluid's zip was 912 MB, 902 MB of it deployment records; dependencies come back via
+# submodule repair or npm install, and builds are redone).
+UPLOAD_SKIP_DIRS = {"node_modules", ".git", "deployments", "out", "cache", "cache_forge", "artifacts", "broadcast",
+                    "typechain", "typechain-types", "coverage", "crytic-export", ".deps"}
 
 
 def from_upload(zip_path: str | Path, name: str = "upload", target_id: str | None = None) -> Target:
@@ -330,7 +335,8 @@ def from_upload(zip_path: str | Path, name: str = "upload", target_id: str | Non
     src = base / "src"
     src.mkdir()
     with zipfile.ZipFile(zip_path) as archive:
-        total = 0
+        total, skipped_bytes, kept = 0, 0, []
+        skipped_dirs: set[str] = set()
         # GitHub's "Download ZIP" stamps every file with the last commit's date.
         newest = max((m.date_time for m in archive.infolist()), default=None)
         for member in archive.infolist():
@@ -338,12 +344,22 @@ def from_upload(zip_path: str | Path, name: str = "upload", target_id: str | Non
             # Untrusted archive: no absolute paths, no "..", no symlinks.
             if path.is_absolute() or ".." in path.parts or (member.external_attr >> 16) & 0o170000 == 0o120000:
                 raise TargetError(f"unsafe path in archive: {member.filename}")
+            skip = next((part for part in path.parts[:-1] if part in UPLOAD_SKIP_DIRS), None)
+            if skip:
+                skipped_bytes += member.file_size
+                skipped_dirs.add(skip)
+                continue
             total += member.file_size
             if total > MAX_UPLOAD_BYTES:
-                raise TargetError("archive too large when extracted")
-        archive.extractall(src)
+                raise TargetError(f"archive too large when extracted (over {MAX_UPLOAD_BYTES // 2**20} MB of source "
+                                  f"after skipping {', '.join(sorted(UPLOAD_SKIP_DIRS))})")
+            kept.append(member)
+        archive.extractall(src, members=kept)
     root = find_project_root(src)
     target = Target(id=base.name, kind="upload", origin=f"{name}.zip" if name != "upload" else zip_path.name, root=str(root), created_at=_now())
+    if skipped_dirs:
+        target.notes.append(f"skipped generated folders in the zip ({', '.join(sorted(skipped_dirs))}; "
+                            f"{skipped_bytes / 2**20:.0f} MB)")
     # GitHub's "Download ZIP" leaves submodules (lib/forge-std, ...) as empty
     # folders. With no git history the pinned commits are unknown, so each
     # library is taken as it was on the zip's newest file date.
