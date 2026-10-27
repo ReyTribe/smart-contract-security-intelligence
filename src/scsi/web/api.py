@@ -357,10 +357,20 @@ def run_audit(target_id: str) -> dict:
             job.log(f"funds at risk: {impact.usd(measured.total_usd)} held by {target.origin}")
         _headless_audit(job, f"/scsi-audit {target.root}", target)
         _require_report(target)
+        _warn_if_unverified(job, target)
         return _audit_summary(target)
 
     job = jobs.start("audit", {}, work, target_id=target_id)
     return {"job_id": job.id}
+
+
+def _warn_if_unverified(job: jobs.Job, target: ingest.Target) -> None:
+    """A run on a project that builds should have fuzzed and tried PoCs; say so loudly when it did neither."""
+    audit_dir = _audit_dir(target)
+    tried = any((audit_dir / name).is_dir() and any((audit_dir / name).iterdir()) for name in ("pocs", "fuzz"))
+    if target.build_ok and not tried:
+        job.log("WARNING: the report is TEXT-ONLY: the project builds, but this run produced no fuzz results and no "
+                "PoC attempts, so nothing could be Confirmed. Check context.md for the reason, fix it and re-run.")
 
 
 def _require_report(target: ingest.Target) -> None:

@@ -68,6 +68,12 @@ to re-audit a change (a fix review, a new release), do not start over:
 1. `SCSI kb stats` must show findings > 0. `SCSI kb heuristics validate` lists
    the families with cards.
 2. `forge --version` must work (recon AST, fuzzing and PoCs need it).
+3. When resuming an earlier run, re-test the toolchain in THIS session before trusting any "build failed"
+   or "text-only" note in context.md: run `forge build --root <AUDIT>/workspace` (a single command, no
+   `cd` and no `&&`). If it now builds, delete the stale note and run fuzzing and PoCs normally; if it still
+   fails, update the note with today's exact error. Never skip Phases 5 and 8 on the strength of an old note.
+4. Run every forge command as ONE command with `--root <AUDIT>/workspace` (and `--match-path`), never
+   `cd ... && forge ...`: headless runs refuse compound commands, so a `cd` prefix silently blocks PoCs.
 
 ## Phase 1: recon
 

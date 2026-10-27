@@ -389,3 +389,20 @@ def test_report_is_refreshed_when_pocs_finish_after_it(tmp_path, monkeypatch):
     (audit / "report.md").write_text("newest")  # now newer than every result: left alone
     web_api._refresh_report(job, target)
     assert (audit / "report.md").read_text() == "newest" and logged == []
+
+
+def test_unverified_run_on_a_building_project_is_flagged(tmp_path):
+    from scsi.web import api as web_api
+
+    root = tmp_path / "proj"
+    (root / ".scsi-audit").mkdir(parents=True)
+    target = ingest.Target(id="t", kind="upload", origin="x.zip", root=str(root), created_at="", build_ok=True)
+    logged = []
+    job = type("J", (), {"log": lambda self, m: logged.append(m)})()
+    web_api._warn_if_unverified(job, target)
+    assert logged and "TEXT-ONLY" in logged[0]
+    logged.clear()
+    (root / ".scsi-audit" / "pocs").mkdir()
+    (root / ".scsi-audit" / "pocs" / "X-H1.json").write_text("{}")
+    web_api._warn_if_unverified(job, target)
+    assert logged == []
