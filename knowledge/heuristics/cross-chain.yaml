@@ -1351,3 +1351,64 @@ variants:
     note: >-
       The first Chainswap incident exploited the same receive() verification: distinct but unregistered
       signatories satisfied the minimum-signatures check, letting the attacker mint bridged tokens (~$0.8M).
+- id: XCH-21
+  name: Key or validator-set rotation mis-handles assets and in-flight operations bound to the previous key (no overlap/pin window)
+  severity: high
+  root_cause: >
+    A bridge or external vault rotates its signing identity every epoch (an aggregate key, a validator/relayer
+    set, a committee pubkey). Coins and in-flight operations stay bound to the key that created them, so the
+    rotation window needs the previous and current identity handled distinctly. A recurring defect is that code
+    recognises both identities when matching but then records or acts under a single fixed one: a predicate
+    accepts a deposit or change output paying either the previous or the current vault address, yet the record
+    is stamped with the current key regardless of which actually matched, so an asset locked to the previous key
+    is accounted as current. The forged record then poisons later batches: selection spends real vault coins
+    into a transaction that commits to the wrong script and is signed with the wrong key, so it can never
+    confirm, and the abort path neither restores the consumed coins nor re-queues the obligations. Related
+    shapes: rotating a seated key with no pin/overlap window invalidates in-flight attested proofs, and
+    rotation with no active-set guard lets a stale or re-seated key act.
+  preconditions:
+  - The protocol rotates a signing key or validator/relayer set on an epoch or event, with a window where previous and current both exist.
+  - Assets or in-flight messages are bound to the identity at creation time and must be spent/verified under that same identity.
+  - A permissionless actor can create an asset or operation bound to the previous identity (e.g. a deposit or payment to the previous vault address).
+  code_signals:
+  - "a predicate that matches previous-or-current (key, set, address) but passes a fixed current value to the record/spend (the matched branch is discarded)"
+  - "change/deposit recorded with a hardcoded current key or salt rather than the key that actually matched the output"
+  - "key/set rotation (updateKey, rotate, new epoch) with no overlap window, active-set guard, or in-flight pin"
+  - "an abort/failure path that handles only some message types and does not restore consumed inputs or re-queue obligations"
+  questions:
+  - During a rotation window, is an asset or proof bound to the previous identity recorded and later spent/verified under that same identity, or is a fixed current one substituted?
+  - When a predicate accepts either the previous or current identity, is the branch that actually matched the one used downstream?
+  - Can a permissionless deposit or payment to a previous-epoch address be injected into the current accounting as if it were current?
+  - If a batch built from mis-recorded inputs fails, are the consumed vault coins restored and the user obligations re-queued, or are they lost?
+  - Is there a bounded window after which assets bound to a retired key become unspendable through the normal path?
+  invariant: >
+    An asset or operation created under one key or validator set is always recorded, selected, signed and
+    verified under that same identity for its whole lifetime, across any rotation.
+  false_positive_guards:
+  - The record carries the exact key/address that matched, and spending re-derives the script from it.
+  - Rotation keeps an overlap/pin window and an active-set guard so in-flight operations complete under their original identity.
+  - A failed outbound batch restores its inputs to the spendable set and re-queues the obligations it served.
+  exploit_scenario: >
+    A cross-chain vault's change hook accepts an output paying either the previous or the current aggregate key
+    but always tags it with the current key. Anyone sends a dust payment to the previous-epoch vault address; it
+    is recorded as a current-key coin, selected first into the next outbound batch, and drags real vault UTXOs
+    into a transaction whose commitment and signatures are for the wrong key. The batch can never be mined, the
+    consumed coins are not restored, and every outbound transfer halts network-wide until a migration re-derives
+    the set.
+  poc_recipe:
+  - Seed the real rotation state so previous and current identities differ (distinct epoch keys / sets).
+  - As an unprivileged actor, create an asset or operation bound to the previous identity (a payment to the previous vault address) and run the real recording hook.
+  - Assert the record is stamped with the wrong (current) identity, and that the next real selection/build consumes genuine funds into an output that cannot be validly signed.
+  fix: >
+    Record and spend each asset under the identity that actually created or matched it (carry the matched key,
+    not a fixed current one); keep an explicit overlap/pin window with an active-set guard across rotations;
+    and give the failure path a route that restores consumed inputs and re-queues in-flight obligations.
+  protocol_types:
+  - bridge
+  - cross-chain
+  - app-chain
+  references:
+  - "https://gist.github.com/blessingblockchain/f7cae8b15858ac8c46dbaa1be10e0e41"
+  examples:
+  - cyfrin:reports_md/2026-09-29-cyfrin-highway-evm-v2.1.md:0:3:M-03
+  - cyfrin:reports_md/2026-09-29-cyfrin-highway-substrate-v2.1.md:0:27:L-22

@@ -963,3 +963,67 @@ variants:
   - x23:x23:845:5:ctrlchar-markdown-injection-in-rendersigntransaction-rendersignalltransactions
   - x23:x23:757:18:malicious-asset-injects-javascript
   - code4rena:2023-12-revolutionprotocol-findings:0:2:H-03
+- id: NODE-17
+  name: Resource or gas charged after the expensive operation, through an accounting primitive that cannot abort
+  severity: high
+  root_cause: >
+    A VM host function, precompile or decoder does the heavy work first (allocating, cloning, shifting,
+    exponentiating, iterating a caller-sized structure) and only then records its cost, and the cost is
+    recorded with a metering primitive that overdraws rather than rejecting: it adds to gas-used and returns,
+    with no remaining-gas check and no error. Because the work has already completed, and because the charge
+    cannot stop the loop or unwind the allocation, a caller who buys far less gas than the operation needs
+    still forces every validating node to perform the full work before the transaction is recognised as
+    out-of-gas. A bounded input amplifies into large host-side allocation and CPU: a single shift count, or a
+    short vector of repeated handles to one large buffer, each cloned per entry. The safe siblings in the same
+    codebase show the intended shape: they compute the result size up front and charge it through a bounded
+    primitive that returns "not enough gas" before the expensive call runs.
+  preconditions:
+  - A host function / precompile / decoder performs work proportional to a caller-controlled size or count.
+  - Its cost is charged after the work, and/or through a primitive that records usage without checking the remaining budget.
+  - The caller can reach the path cheaply (a deployed contract calling the import; a decoded argument vector) and need not pre-pay the true cost.
+  code_signals:
+  - "an allocation/clone/shift/exp/loop immediately followed by the gas charge, not preceded by it"
+  - "a metering call that only records (use-and-trace / use-gas) where the bounded variant (use-gas-bounded returning an error) exists and is used elsewhere"
+  - "a decoder that clones one buffer per vector entry (get-bytes in a loop) before charging, so repeated handles to one buffer amplify"
+  - "the same bytes charged twice (once in the decoder, once in the caller hook) - a tell that metering was bolted on, not designed in"
+  questions:
+  - For each expensive host operation, is the cost charged before or after the work, and can the charge reject the call before any allocation happens?
+  - Does the metering primitive return an out-of-gas error that halts the loop, or does it only record usage and continue (overdraw)?
+  - Can a bounded on-chain input (one large buffer plus many repeated handles, or one huge shift/exponent) expand into large host allocation before the charge?
+  - Does a sibling operation in the same module charge up front via a bounded primitive, showing the intended pattern this one skips?
+  - Is the hook interruptible by the execution timeout, or does it run inline to completion so the timeout only fires after the work is done?
+  invariant: >
+    The cost of an operation is charged, and found affordable, before the operation runs; an operation the
+    caller cannot pay for does no work and allocates nothing.
+  false_positive_guards:
+  - The size is computed and charged through a bounded primitive that returns an error before the expensive call.
+  - The work is hard-capped by a protocol constant (max shift, max vector length, max buffer size) enforced before execution.
+  - The operation is O(1) or its cost is independent of any caller-controlled value.
+  exploit_scenario: >
+    A big-integer left-shift host function allocates and computes the shifted value, then charges for the
+    result size with a primitive that only records usage; a caller passes a near-maximal shift count so every
+    node allocates hundreds of megabytes before the out-of-gas result is returned. A log or multi-transfer
+    decoder clones the referenced buffer once per vector entry; the caller stores one large buffer and a vector
+    of many repeated handles to it, so a small on-chain input expands into large per-node clone traffic before
+    any charge can stop it.
+  poc_recipe:
+  - In a host/VM test (real metering, not a mock), provide far less gas than the operation needs.
+  - Drive the operation with a bounded input that implies large work (a large shift/exponent; a short vector of repeated handles to one large buffer).
+  - Assert that gas-used ends up far above gas-provided (overdraw) and that the allocation/clone happened, i.e. the work completed before the charge rejected it.
+  fix: >
+    Compute the result size first and charge it through a bounded, error-returning primitive before doing the
+    work; cap caller-controlled sizes and vector lengths with protocol constants; charge each byte once; and
+    for decoders, bound the aggregate decoded size up front rather than per already-cloned item.
+  protocol_types:
+  - wasm-vm
+  - app-chain
+  - node-client
+  references:
+  - "https://github.com/klever-io/klever-go/security/advisories/GHSA-r2gq-244g-h8p2"
+  - "https://github.com/klever-io/klever-go/security/advisories/GHSA-qqr9-92pp-89p7"
+  - "https://github.com/klever-io/klever-go/security/advisories/GHSA-3xw3-gjh2-5j94"
+  examples:
+  - sherlock:2024-12-seda-protocol-judging:0:22:M-4
+  - sherlock:2024-12-seda-protocol-judging:0:33:M-15
+  - sherlock:2024-12-seda-protocol-judging:0:14:H-15
+  - pashov:team/md/Hydration-security-review-October.md:0:3:M-03
