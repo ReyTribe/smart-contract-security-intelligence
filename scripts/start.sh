@@ -4,6 +4,21 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# Non-login shells (nohup, IDE tasks, launchd) often lack the user's tool dirs on PATH;
+# audits need claude, forge and npm, so add the usual install locations.
+for d in "$HOME/.local/bin" "$HOME/.foundry/bin" /opt/homebrew/bin /usr/local/bin; do
+  [ -d "$d" ] && case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac
+done
+if ! command -v npm >/dev/null 2>&1; then
+  for d in "$HOME"/.nvm/versions/node/*/bin; do
+    [ -x "$d/npm" ] && { PATH="$d:$PATH"; break; }
+  done
+fi
+export PATH
+for t in npm claude forge; do
+  command -v $t >/dev/null 2>&1 || { echo "$t not found on PATH: audits will fail" >&2; [ $t = npm ] && exit 1; }
+done
+
 for port in 8000 3000; do
   pids=$(lsof -tiTCP:$port -sTCP:LISTEN 2>/dev/null || true)
   [ -n "$pids" ] && { echo "Stopping old server on :$port"; kill $pids 2>/dev/null || true; }
