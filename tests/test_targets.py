@@ -285,3 +285,22 @@ def test_soldeer_dependencies_are_installed_when_missing(tmp_path, monkeypatch):
     calls.clear()
     ingest.install_soldeer_dependencies(root, target)
     assert calls == []
+
+
+def test_libraries_imported_by_package_name_are_found(tmp_path):
+    """A project can import a library its remappings never mention (Index Fun: contracts-upgradeable)."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Vault.sol").write_text(
+        'import {ReentrancyGuardUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";\n'
+        'import "@openzeppelin/contracts/token/ERC20/IERC20.sol";\nimport {X} from "./X.sol";\n')
+    (tmp_path / "lib" / "other").mkdir(parents=True)
+    (tmp_path / "lib" / "other" / "A.sol").write_text('import "solmate/tokens/ERC20.sol";\n')  # a library's own imports
+    assert ingest.imported_libraries(tmp_path) == {"lib/openzeppelin-contracts-upgradeable", "lib/openzeppelin-contracts"}
+
+
+def test_every_usage_limit_wording_is_recognised():
+    from scsi.web import api
+
+    for text in ["You've hit your 5-hour limit · resets 11:10am", "Claude AI usage limit reached", "session limit"]:
+        assert api.LIMIT_RE.search(text), text
+    assert not api.LIMIT_RE.search("rate limited by the RPC, retrying")

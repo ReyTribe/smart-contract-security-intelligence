@@ -327,6 +327,32 @@ KNOWN_LIBRARIES = {
     "chainlink-brownie-contracts": "https://github.com/smartcontractkit/chainlink-brownie-contracts",
 }
 LIB_REFERENCE_RE = re.compile(r"""(?:^|[=\s"'])(lib/[\w.-]+)""", re.MULTILINE)
+# Import prefixes of well-known packages -> their lib/ folder, for projects whose remappings never name a
+# library they import (Index Fun imported @openzeppelin/contracts-upgradeable with no remapping for it).
+IMPORT_PACKAGES = {
+    "@openzeppelin/contracts-upgradeable/": "openzeppelin-contracts-upgradeable",
+    "@openzeppelin/contracts/": "openzeppelin-contracts",
+    "@openzeppelin/foundry-upgrades/": "openzeppelin-foundry-upgrades",
+    "forge-std/": "forge-std", "ds-test/": "ds-test", "solmate/": "solmate", "solady/": "solady",
+    "permit2/": "permit2", "@uniswap/v2-core/": "v2-core", "@uniswap/v3-core/": "v3-core",
+    "@uniswap/v3-periphery/": "v3-periphery", "@uniswap/v4-core/": "v4-core", "v4-core/": "v4-core",
+    "@uniswap/v4-periphery/": "v4-periphery", "v4-periphery/": "v4-periphery", "@prb/math/": "prb-math",
+    "@chainlink/contracts/": "chainlink-brownie-contracts",
+}
+IMPORT_RE = re.compile(r"""^\s*import\s[^;]*?["']([^"']+)["']""", re.MULTILINE)
+
+
+def imported_libraries(project: Path) -> set[str]:
+    """lib/<name> for every well-known package the project's own sources import."""
+    found: set[str] = set()
+    for source in project.rglob("*.sol"):
+        if {"lib", "node_modules", "dependencies", "out", "cache"} & set(source.relative_to(project).parts):
+            continue
+        for target in IMPORT_RE.findall(source.read_text(errors="replace")):
+            name = next((lib for prefix, lib in IMPORT_PACKAGES.items() if target.startswith(prefix)), None)
+            if name:
+                found.add(f"lib/{name}")
+    return found
 
 
 def fetch_known_libraries(project: Path, before: str | None, pins: dict[str, str] | None = None) -> list[str]:
@@ -338,6 +364,8 @@ def fetch_known_libraries(project: Path, before: str | None, pins: dict[str, str
             referenced |= set(LIB_REFERENCE_RE.findall((project / config).read_text(errors="replace")))
     if (project / "lib").is_dir():
         referenced |= {f"lib/{d.name}" for d in (project / "lib").iterdir() if d.is_dir()}
+    if not (project / "node_modules").is_dir():  # npm-installed packages already provide these imports
+        referenced |= imported_libraries(project)
     fetched = []
     for path in sorted(referenced):
         url = KNOWN_LIBRARIES.get(path.split("/", 1)[1])
@@ -345,9 +373,29 @@ def fetch_known_libraries(project: Path, before: str | None, pins: dict[str, str
         if url is None or (folder.exists() and any(p.name != ".git" for p in folder.iterdir())):
             continue
         shutil.rmtree(folder, ignore_errors=True)
-        if _clone_at_pinned_commit(project, path, url, folder, before, (pins or {}).get(path)):
+        pin = (pins or {}).get(path) or _companion_release(project, path)
+        if _clone_at_pinned_commit(project, path, url, folder, before, pin):
             fetched.append(path)
     return fetched
+
+
+# Libraries released in lockstep: one must be at the same release as the other. A date guess can land
+# between releases (contracts-upgradeable's main had dropped ReentrancyGuardUpgradeable before 5.5).
+COMPANIONS = {"lib/openzeppelin-contracts-upgradeable": "lib/openzeppelin-contracts",
+              "lib/openzeppelin-contracts": "lib/openzeppelin-contracts-upgradeable"}
+
+
+def _companion_release(project: Path, path: str) -> str | None:
+    """The release tag (v5.4.0) of the companion library already in the project, if any."""
+    companion = COMPANIONS.get(path)
+    manifest = project / companion / "package.json" if companion else None
+    if manifest is None or not manifest.is_file():
+        return None
+    try:
+        version = json.loads(manifest.read_text()).get("version", "")
+    except ValueError:
+        return None
+    return f"v{version}" if re.fullmatch(r"\d+\.\d+\.\d+(-[\w.]+)?", version) else None
 
 
 def upstream_pins(root: Path, folder_name: str, before: str | None, workdir: Path) -> tuple[str, dict[str, str]] | None:

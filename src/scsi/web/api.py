@@ -496,7 +496,7 @@ def _headless_audit(job: jobs.Job, prompt: str, target: ingest.Target) -> None:
                 summary = ""
             if summary:
                 job.log(summary)
-            if '"type":"result"' in line and ("session limit" in line or "usage limit" in line.lower()):
+            if '"type":"result"' in line and LIMIT_RE.search(line):
                 limit = _limit_message(line)
         code = process.wait()
     finally:
@@ -531,9 +531,11 @@ def _refresh_report(job: jobs.Job, target: ingest.Target) -> None:
     job.log(f"report refreshed with results that finished after it ({len(merged)} findings)")
 
 
-def _limit_message(line: str) -> str:
-    import re
+# Claude's wording varies: "session limit", "usage limit", "You've hit your 5-hour limit · resets 11:10am".
+LIMIT_RE = re.compile(r"session limit|usage limit|hit your [\w-]+ limit|limit\W+resets", re.IGNORECASE)
 
+
+def _limit_message(line: str) -> str:
     match = re.search(r"resets ([^\"\\]+?)(?:\\n|\"|$)", line)
     when = f" (resets {match.group(1).strip()})" if match else ""
     return (f"Claude usage limit reached{when}. Artifacts written so far stay in the audit folder; "
