@@ -88,6 +88,16 @@ def _real(path: Path) -> Path:
         return path
 
 
+def _ensure_caches() -> None:
+    """Create the writable cache folders up front: inside the sandbox a tool may write in ~/go/pkg but not
+    create ~/go itself. Only for toolchains that are installed (a cache of an absent tool is left alone)."""
+    owners = {HOME / "go" / "pkg": "go", HOME / ".npm" / "_cacache": "npm", HOME / ".foundry" / "cache": "forge",
+              HOME / ".cargo" / "registry": "cargo", HOME / ".cargo" / "git": "cargo"}
+    for path, tool in owners.items():
+        if not path.exists() and shutil.which(tool):
+            path.mkdir(parents=True, exist_ok=True)
+
+
 def profile(writable: list[Path], network: bool = True) -> str:
     lines = ["(version 1)", "(allow default)", "(deny file-write*)"]
     allowed = [*writable, *TEMP_PATHS, *CACHE_PATHS]
@@ -127,6 +137,7 @@ def run(command: list[str], cwd: Path, writable: list[Path] | None = None, netwo
         timeout: int | None = None, env: dict | None = None, **kwargs) -> subprocess.CompletedProcess:
     """subprocess.run inside the sandbox; cwd is always writable."""
     folders = [Path(cwd), *(writable or [])]
+    _ensure_caches()
     return subprocess.run(wrap(command, folders, network), cwd=cwd, timeout=timeout,
                           env=scrubbed_env(env), **kwargs)
 
@@ -159,6 +170,7 @@ def shim_dir(writable: list[Path], network: bool | None = None, root: Path | Non
 
     folder = root or (ingest.SCSI_HOME / "sandbox" / "shims")
     folder.mkdir(parents=True, exist_ok=True)
+    _ensure_caches()
     profile_path = folder / "profile.sb"
     profile_path.write_text(profile(writable, default_network() if network is None else network))
     shim_parent = str(folder.resolve())
