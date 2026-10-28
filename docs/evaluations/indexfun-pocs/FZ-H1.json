@@ -1,0 +1,1 @@
+{"id": "FZ-H1", "status": "confirmed", "test": "test/scsi/FZ-H1.t.sol", "notes": "Both tests pass. Swap: Alice pays 600 (no fee), Bob receives 594 (pays Alice's 1% fee instead of his own 0.1%), treasury +6. Single order: the user-seller receives 594 while the matcher (token buyer) pays 600."}

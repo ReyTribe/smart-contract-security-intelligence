@@ -1,0 +1,1 @@
+{"id": "FZ-H2", "status": "confirmed", "test": "test/scsi/FZ-H2.t.sol", "notes": "Passes. After emergencyResolveMarket (NO wins) the market stays open; the matcher fills Bob's sell-YES against Alice's resting buy-YES on the resolved condition; Bob claims 1000 NO at once and ends with 1600 USDC, Alice with 400 plus worthless YES."}

@@ -178,5 +178,20 @@
   "section": "## 2026-10-28: Sherlock 2026-01 Fluid DEX v2",
   "report": "2026-01-fluid-dex-v2-report.md",
   "summary": "47,630 lines. The High (uncapped withdraw) was found by four hunters and PoC-confirmed, two of three Mediums reported. The miss was the top-paid finding ($11,041): full liquidation always reverts because zero debt gives HF = max. The invariant ledger named it, but the fuzzer only tried small liquidations and still reported 'holds'; liveness fuzzing rules, cards LIQ-21 and WDR-17 followed."
+ },
+ {
+  "slug": "2025-10-index-fun",
+  "title": "Index Fun: prediction-market order book with EIP-712 orders and ERC-1155 outcome tokens",
+  "contest": "2025-10-index-fun-order-book-contest",
+  "platform": "Sherlock",
+  "date": "2026-10-28",
+  "official_total": 7,
+  "found_any": 4,
+  "found_reported": 0,
+  "reported": 0,
+  "confirmed": 1,
+  "section": "## 2026-10-28: Sherlock 2025-10 Index Fun order book",
+  "report": "2025-10-index-fun-report.md",
+  "summary": "Found 4 of 7 valid issues (the High through both a hunter and the fuzzer) but graded every one Low or Info, so none was reported. The three misses held $6,212 of the $7,047 in payouts, $5,492 of it in one rarely found fee-path issue. Led to skeptic calibration rules, cards FEE-20 and WDR-18, and a fix that lets hunters read their cards again."
  }
 ]

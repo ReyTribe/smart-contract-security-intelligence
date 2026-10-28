@@ -1168,3 +1168,53 @@ variants:
   examples:
   - x23:x23:3228:32:2022-06-yieldy_M-23
   - pashov:team/md/GainsNetwork-security-review_2025-05-26.md:0:1:H-01
+- id: WDR-18
+  name: No void, refund or invalidation path when the settlement event never resolves
+  severity: medium
+  root_cause: >
+    Funds are released only after an outcome is settled (a market resolves, a raise succeeds, an
+    oracle reports), but nothing handles the event being cancelled, tied, invalid or never reported.
+    Without a void outcome, a refund-at-cost path or a deadline after which users can exit, collateral
+    stays locked forever; an emergency path that exists but resolves the wrong period or needs a
+    single winner does not cover it either.
+  preconditions:
+  - User funds are locked until an external event is settled.
+  - Claim/redeem paths require a settled outcome with a winner.
+  code_signals:
+  - claimWinnings / redeemPositions require isResolved(conditionId) with no alternative exit
+  - resolution accepts only a single-winner root or payout vector; no VOID/INVALID outcome
+  - no deadline or timeout after which positions can be refunded or merged back
+  - emergencyResolve resolves only the current period or requires a winning outcome
+  questions:
+  - >-
+    If the underlying event is cancelled, tied or never reported, which function returns each user's
+    collateral, and who can call it?
+  - Can a market be resolved as void (equal or pro-rata payout) without paying the locked collateral out twice?
+  - Is there a deadline after which users can withdraw without a resolution?
+  - Does the emergency path resolve the period the tokens were minted for?
+  invariant: >
+    For every locked position there is a reachable path that returns collateral to its holders whatever the
+    external outcome (including none).
+  false_positive_guards:
+  - The resolver supports a void outcome or payout vector, or complete sets can always be merged back to collateral.
+  - A timeout lets users reclaim funds when no resolution arrives.
+  exploit_scenario: >
+    A football match is cancelled. The prediction market's resolver accepts only a Merkle root with one winning
+    outcome, claims require a resolved condition, and there is no refund path, so every trader's collateral is
+    stuck.
+  poc_recipe:
+  - Create a market, trade both sides, then warp past the end without resolving (or try to resolve as void).
+  - Show that every exit (claim, redeem, withdraw, merge) reverts for both sides.
+  - Assert the vault still holds the collateral and no user can retrieve it.
+  fix: >
+    Add a void outcome with pro-rata or at-cost refunds, allow merging complete sets back to collateral at any
+    time, and add a resolution deadline after which users can exit.
+  protocol_types:
+  - prediction-market
+  - escrow
+  - launchpad
+  - options
+  examples:
+  - x23:x23:1898:10:shares-cannot-be-claimed-in-unresolvable-market
+  - cyfrin:reports_md/2026-03-13-cyfrin-myriad-clob-v2.0.md:0:0:H-01
+  - cyfrin:reports_md/2026-03-13-cyfrin-myriad-clob-v2.0.md:0:17:I-08

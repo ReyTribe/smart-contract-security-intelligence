@@ -87,7 +87,7 @@ FAMILIES_FILE = PROJECT_ROOT / "knowledge" / "families" / "families.yaml"
 # path arguments to its working folders: the repo (cwd, read-only, see AUDIT_DENY) and the one target
 # folder added per job (audit_permissions), so an injected instruction cannot reach ~/.ssh or other targets.
 AUDIT_TOOLS = ["Glob", "Grep", "Agent", "Bash(forge:*)",
-               "Bash(.venv/bin/scsi:*)", "Bash(python3 -m json.tool:*)", "Bash(rsync -a:*)", "Bash(ls:*)",
+               "Bash(scsi:*)", "Bash(.venv/bin/scsi:*)", "Bash(python3 -m json.tool:*)", "Bash(rsync -a:*)", "Bash(ls:*)",
                "Bash(mkdir:*)", "Bash(cp:*)",
                # read-only inspection, so agents (skeptics especially) are not left without a shell
                "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)", "Bash(diff:*)"]
@@ -97,11 +97,29 @@ AUDIT_DENY = ["Edit(./**)", "Read(./data/eval/*/grading/**)", "Read(~/.ssh/**)",
               "Read(~/.config/**)", "Read(~/.claude/**)", "Read(~/.scsi/settings.json)", "Read(~/.scsi/programs/**)"]
 
 
-def audit_permissions(target_folder: Path) -> list[str]:
-    """Per-job CLI flags: the target folder is the only place agents may read outside the repo or write."""
+def audit_permissions(target_folder: Path, knowledge: Path | None = None) -> list[str]:
+    """Per-job CLI flags: the target folder is the only place agents may write; `knowledge` (the mirror)
+    is readable but not writable."""
     folder = str(target_folder.resolve())
-    return ["--add-dir", folder, "--allowedTools", *AUDIT_TOOLS, f"Read(/{folder}/**)", f"Edit(/{folder}/**)",
-            "--disallowedTools", *AUDIT_DENY]
+    read_only = [] if knowledge is None else [str(knowledge.resolve())]
+    return ["--add-dir", folder, *[x for path in read_only for x in ("--add-dir", path)],
+            "--allowedTools", *AUDIT_TOOLS, f"Read(/{folder}/**)", f"Edit(/{folder}/**)",
+            *[f"Read(/{path}/**)" for path in read_only],
+            "--disallowedTools", *AUDIT_DENY, *[f"Edit(/{path}/**)" for path in read_only]]
+
+
+def knowledge_mirror() -> Path:
+    """A copy of knowledge/ and docs/design/ at a path without spaces. Claude Code refuses file reads
+    under any path with a space before a "/" ("suspicious Windows path pattern"), which this repo's
+    folder ("engineering excel /") has, and no allow rule overrides that in a headless run, so without
+    the copy hunters could not read their heuristic cards. Refreshed before every audit."""
+    mirror = ingest.SCSI_HOME / "kb-mirror"
+    for name in ("knowledge", "docs/design"):
+        source, dest = PROJECT_ROOT / name, mirror / name
+        if source.is_dir():
+            shutil.rmtree(dest, ignore_errors=True)
+            shutil.copytree(source, dest, ignore=shutil.ignore_patterns("*.db", "__pycache__"))
+    return mirror
 
 
 # Knowledge bank -----------------------------------------------------------
@@ -472,13 +490,19 @@ def _headless_audit(job: jobs.Job, prompt: str, target: ingest.Target) -> None:
     target_folder = Path(target.root).resolve()
     while target_folder.parent != ingest.TARGETS_ROOT.resolve() and target_folder.parent != target_folder:
         target_folder = target_folder.parent  # the whole target folder (source, audit, workspace)
-    command = ["claude", "-p", prompt, "--permission-mode", "acceptEdits", *audit_permissions(target_folder),
+    mirror = knowledge_mirror()
+    prompt += (f"\n\nPaths for this run: KNOWLEDGE={mirror}/knowledge and DOCS={mirror}/docs (read-only copies; "
+               "read heuristic cards and specs there, not under the repo path). Run the CLI as `scsi ...`.")
+    command = ["claude", "-p", prompt, "--permission-mode", "acceptEdits", *audit_permissions(target_folder, mirror),
                "--output-format", "stream-json", "--verbose"]
     job.log("$ claude -p " + prompt.splitlines()[0])
     # Print mode otherwise stops background subagents (hunters, the fuzzer) 10 minutes after the
     # orchestrator's last turn, which ends the audit before the report.
     env = os.environ | {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "0"}
     shims = sandbox.shim_dir([target_folder], root=ingest.SCSI_HOME / "sandbox" / job.id)
+    # `scsi` on PATH at a path without spaces: agents' Bash rules match `scsi ...`, not the quoted repo path.
+    (shims / "scsi").unlink(missing_ok=True)
+    (shims / "scsi").symlink_to(PROJECT_ROOT / ".venv" / "bin" / "scsi")
     env["PATH"] = f"{shims}{os.pathsep}{env.get('PATH', '')}"
     job.log("sandbox: " + ("tools run in macOS Seatbelt, writes limited to the target folder"
                            if sandbox.available() else "unavailable, tools run unsandboxed"))

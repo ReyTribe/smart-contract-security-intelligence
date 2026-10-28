@@ -72,6 +72,12 @@
    "external_id": "2026-01-fluid-dex-v2-judging",
    "repo": "sherlock-audit/2026-01-fluid-dex-v2",
    "before": "2026-01-15"
+  },
+  {
+   "source": "sherlock",
+   "external_id": "2025-10-index-fun-order-book-contest-judging",
+   "repo": "sherlock-audit/2025-10-index-fun-order-book-contest",
+   "before": "2025-10-13"
   }
  ]
 }

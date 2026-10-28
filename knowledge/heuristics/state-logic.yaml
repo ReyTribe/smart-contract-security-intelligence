@@ -427,6 +427,8 @@ variants:
   - reserve0 = tokenAmount; reserve1 = ethAmount when reserve0 is ETH elsewhere
   - require(allowance >= returnVar) where returnVar is not yet assigned
   - check against params.premint while the curve uses parameter p
+  - an emergency or fallback resolution that resolves getCurrentEpoch()/currentRound while the period that needs
+    resolving (the one tokens were minted in) has already ended
   questions:
   - >-
     For every indexed access, what is the index's base (0 or 1) and which collection was it derived from;

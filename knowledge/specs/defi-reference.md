@@ -820,6 +820,32 @@ succeeds and returns nothing. `nodelegatecall` guards compare
 
 ---
 
+## 13. Prediction markets and conditional tokens (Gnosis CTF, Polymarket-style order books)
+
+Model: collateral C mints one complete set (one token of each outcome); a resolved winning token redeems
+for its payout share of C. Check every item; each line is a past contest finding.
+
+- **Complete-set backing.** Sum over outcomes of supply == locked collateral (in collateral units) per
+  condition, after every mint, swap, merge and claim. Rounding in `amount * price / 10000` must not let a
+  buyer receive tokens for 0 collateral (enforce a minimum fill or round the buyer's payment up).
+- **Fee basis is route-independent (FEE-20).** Selling outcome A at p must cost the same fee as buying the
+  complement at 1 - p and redeeming. A fee on collateral notional breaks this; charge on outcome volume.
+- **Who pays.** The fee is charged to the party the docs name (taker or buyer), on top of their payment,
+  never deducted from the counterparty's proceeds, in every settlement mode (swap, mint, against a maker).
+- **Orders commit to the market instance.** Signed orders include the condition/epoch/round they are for,
+  or expire before the next one opens; an expiry equal to the period end must not fill in the next period.
+- **Trading stops at resolution.** No match, mint or swap on a condition whose outcome is known or posted.
+- **Resolution covers the right period.** Emergency or fallback resolution resolves the period whose tokens
+  exist (not the current one), and a resolution root/payout vector cannot pay more than the locked collateral.
+- **Void path (WDR-18).** A cancelled, tied or never-reported event refunds collateral (void outcome, merge
+  back, or a deadline exit); a single-winner-only resolver with no refund locks funds.
+- **Oracle identity in ids.** If the oracle address is hashed into conditionId, rotating the oracle must not
+  orphan open conditions.
+- **Roles.** Matchers/operators only match; fee changes, pauses and resolution are owner/oracle-only as
+  documented (CEN-10).
+- **ERC-1155 metadata.** If `supportsInterface` advertises ERC1155Metadata_URI, `uri(id)` must return a URI
+  to the metadata JSON (not an empty string).
+
 ## Sources
 
 RareSkills articles read for this checklist (ideas restated in our own words;

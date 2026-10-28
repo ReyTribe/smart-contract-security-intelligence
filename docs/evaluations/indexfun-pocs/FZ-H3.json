@@ -1,0 +1,1 @@
+{"id": "FZ-H3", "status": "confirmed", "test": "test/scsi/FZ-H3.t.sol", "notes": "Both tests pass. Split fill (9999 + 3210 at 2812 bp) costs the buyer 3750 vs 3751 in one shot. Ten 1-unit fills at 9999 bp give the buyer 10 YES for 0 USDC while the seller locks 10. Dust-level."}

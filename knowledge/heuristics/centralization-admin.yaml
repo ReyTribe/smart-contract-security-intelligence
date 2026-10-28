@@ -607,6 +607,8 @@ variants:
   - manager can add_manager / set operator who can mint
   - platform owner can change a per-user account's function registry / module
   - proposals can call Timelock.setPendingAdmin
+  - fee setters or pause guarded by an operational role (onlyAuthorizedMatcher, onlyKeeper, onlyOperator) while
+    the NatSpec says "Only callable by contract owner"
   questions:
   - >-
     For each role, list every function it can reach (including inherited AccessControl/Ownable functions);

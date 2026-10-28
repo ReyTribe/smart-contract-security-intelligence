@@ -207,6 +207,8 @@ def pipeline(run: Run, job_status: str | None = None) -> list[dict]:
         status = "done" if done else ("skipped" if later_done else "pending")
         if run.build_ok is False and key == "ingest":
             status = "failed"
+        elif not done and key in PARALLEL_STAGES and job_status in {"running", "queued"}:
+            status = "in_progress"  # the fuzzer runs beside the hunters and often finishes after the PoCs
         elif status == "pending" and not running_marked and job_status in {"running", "queued", "failed", "cancelled",
                                                                  "interrupted"}:
             status = {"running": "in_progress", "queued": "in_progress"}.get(job_status, job_status)
@@ -215,6 +217,9 @@ def pipeline(run: Run, job_status: str | None = None) -> list[dict]:
                        "detail": detail})
     return result
 
+
+# Stages that run alongside the others, so missing output while later stages are done is not "skipped".
+PARALLEL_STAGES = {"fuzz"}
 
 ARTIFACTS = ["audit-map.json", "context.md", "invariants.json", "merged.json", "report.md", "triage.json",
              "usage.json", "diff.json", "impact.json", "map", "hypotheses", "coverage", "fuzz", "formal", "verdicts", "pocs",

@@ -14,7 +14,11 @@ explains why the pipeline looks like this.
 
 All commands run from the SCSI repo root:
 `/Users/ifureemmanueludo/Downloads/engineering excel /smart_contract_security_intelligence_v0`
-(quote the path; it contains a space). Below, `SCSI` means `.venv/bin/scsi`.
+(quote the path; it contains a space). Below, `SCSI` means `scsi` when it is on PATH (runs started
+from the app put it there) and `.venv/bin/scsi` otherwise. `{KNOWLEDGE}` and `{DOCS}` are the
+knowledge and docs folders: the prompt of an app run names read-only copies under `~/.scsi/kb-mirror/`
+(Claude Code refuses file reads under the repo path because of the space before "/"); otherwise
+`knowledge/` and `docs/` in the repo. Give every subagent these paths, never the repo ones.
 
 Cost accounting: whenever an agent finishes, record it with
 `SCSI audit usage "AUDIT" --add <stage> <agent-label> <tokens> <duration_ms>`
@@ -78,7 +82,7 @@ to re-audit a change (a fix review, a new release), do not start over:
 4. Run every forge command as ONE command with `--root <AUDIT>/workspace` (and `--match-path`), never
    `cd ... && forge ...`: headless runs refuse compound commands, so a `cd` prefix silently blocks PoCs.
    The same holds for every Bash call by every agent: it must START with the program (`forge`, `ls`,
-   `grep`, `cat`, `.venv/bin/scsi` ...), with absolute paths written out. No `A=/path; ...` variable
+   `grep`, `cat`, `scsi` ...), with absolute paths written out. No `A=/path; ...` variable
    prefix, no `;`/`&&` chains, no `$(...)`: the Fluid run lost two PoC writers to exactly that. Paste
    this paragraph into every subagent prompt that runs commands (fuzzer, PoC writers).
 
@@ -151,8 +155,10 @@ every in-scope entry point is explained.
 
 ## Phase 3: context and invariant ledger (you, not a subagent)
 
-Read PROJECT's README/docs, `AUDIT/system-map.md` and the mappers' surprises,
-then the hot code yourself. Write `AUDIT/context.md` with:
+Read PROJECT's README/docs AND every README in the folders above PROJECT up to the target folder (a
+contest repo keeps its Q&A, trust and severity rules in the top README, e.g. `../README.md` above
+`orderbook-solidity/`), `AUDIT/system-map.md` and the mappers' surprises, then the hot code yourself.
+Write `AUDIT/context.md` with:
 
 - **Purpose**: what the protocol does, in 3-6 sentences.
 - **Actors and trust**: every role and whether it is trusted (default: admin
@@ -167,13 +173,23 @@ then the hot code yourself. Write `AUDIT/context.md` with:
   behaviours: fee-on-transfer? rebasing?).
 - **Hot spots**: the 5-10 functions where value moves or state is most
   intricate, with file:line.
-- **Specialists**: your final family list and why (see Phase 4).
+- **Severity rules**: every severity statement the READMEs make, quoted ("violating MUST statements of
+  these EIPs is Medium", invariants that must hold "even if breaking them has low impact"). Skeptics
+  apply them as written.
+- **Role scope**: for each semi-trusted role (matcher, keeper, operator, resolver), its documented job
+  and every function it can call that goes beyond that job or that the NatSpec reserves for another
+  role. Each mismatch is a lead for the centralization-admin hunter (CEN-07, CEN-10), not background.
+- **Specialists**: your final family list and why (see Phase 4). Always include centralization-admin
+  when the docs give roles limits or name more than one privileged role.
 
 And `AUDIT/invariants.json`: a JSON list of at least 10 protocol properties,
 merged from the docs, the mappers' per-function invariants and your reading:
 `{"id": "INV-01", "statement", "kind" (accounting|solvency|access|liveness|pricing|state-machine|other),
 "functions": ["path:name", ...] (every function that could break it), "testable": true|false}`
-(testable = checkable by a Foundry invariant test with a handler). Include
+(testable = checkable by a Foundry invariant test with a handler). Mark `testable: false` only when no
+on-chain state can express the property; properties about time, epochs or rounds ("an order signed
+for epoch n never fills in epoch n+1", "no trading after resolution") are testable with handlers
+that `vm.warp` across boundaries, so write them that way. Include
 properties about how operations compose, not only about single calls: the
 second override/update/migration builds on the first (not on the original), a
 sequence of partial actions equals one whole action, repeating an operation is
@@ -200,14 +216,14 @@ and drop ones that clearly do not apply. Add the gap hunters:
 - `gap-consistency`: pairs of code that must agree on the same data:
   encoder vs decoder, check vs execute, cached vs source value, raw vs
   scaled amounts, sibling functions or contracts that should behave alike
-  (see docs/design/grego-lessons.md).
+  (see {DOCS}/design/grego-lessons.md).
 - `gap-lifecycle`: every state transition (creation, fill/cancel, expiry,
   parameter changes, role rotation, pause, migration/upgrade): which stored
   values are not resynced, which checks become stale, and which admin or
   lifecycle calls a permissionless user can make revert first (front-running a
   setter, a dust donation that blocks remove/unregister: DOS-17).
-- `gap-spec`: spec and reference conformance. Reads `knowledge/specs/conformance.md`
-  (and `knowledge/specs/defi-reference.md` for AMM, lending, vault, proxy and staking math) and checks every function against what it is promised to do: its interface
+- `gap-spec`: spec and reference conformance. Reads `{KNOWLEDGE}/specs/conformance.md`
+  (and `{KNOWLEDGE}/specs/defi-reference.md` for AMM, lending, vault, proxy, staking and prediction-market math) and checks every function against what it is promised to do: its interface
   NatSpec (read the interface files), README security properties, the standards
   it claims (ERC-4337, ERC-1271, ERC-4626, ERC-7540, EIP-712, ...) and any reference
   implementation it ports (Curve StableSwap, Uniswap V2). Start from the map's
@@ -222,7 +238,7 @@ of starting new ones.
 Hunter prompt (fill the placeholders):
 
 > You are the **{FAMILY}** specialist in an automated smart-contract audit.
-> Repo root (for commands): `{SCSI_ROOT}`; run `.venv/bin/scsi ...` from there.
+> CLI: run `{SCSI} ...` (one command, nothing before it). Knowledge folder: `{KNOWLEDGE}`.
 > Target codebase: `{PROJECT}`. Audit directory: `{AUDIT}`.
 > {EVAL_NOTE or nothing}
 >
@@ -233,10 +249,10 @@ Hunter prompt (fill the placeholders):
 >    deterministic detector hits. Check every high/medium one against the code; a
 >    detector hit becomes a hypothesis only with a concrete attack path, and most are
 >    noise or intended behaviour. Mention the ones you dismissed and why in your reply.
-> 3. Read your knowledge: `knowledge/heuristics/{FAMILY}.yaml` (variants with
+> 3. Read your knowledge: `{KNOWLEDGE}/heuristics/{FAMILY}.yaml` (variants with
 >    code signals, questions, false-positive guards, PoC recipe and real
 >    `incidents`). Gap hunters: no file; use the invariants (`gap-spec` reads
->    `knowledge/specs/conformance.md` and `knowledge/specs/defi-reference.md` instead).
+>    `{KNOWLEDGE}/specs/conformance.md` and `{KNOWLEDGE}/specs/defi-reference.md` instead).
 > 4. Read every in-scope function relevant to your family (start with the
 >    trigger hits, the hot spots and functions whose notes touch your family's
 >    concerns, then follow calls).
@@ -253,11 +269,12 @@ Hunter prompt (fill the placeholders):
 >    especially upper bounds after a full repay/liquidation. Where an amount is
 >    capped or converted, check that every later use takes the capped value.
 >    Search for analogous
->    past bugs when useful: `.venv/bin/scsi kb search "<terms>" -n 8` (findings
+>    past bugs when useful: `{SCSI} kb search "<terms>" -n 8` (findings
 >    and exploits) and cite matching uids in related_findings.
 > 6. Report a hypothesis only with a concrete attack path an attacker could
 >    execute under realistic assumptions. Do not report: centralization risks
->    of trusted roles (unless docs promise limits), best-practice/gas items,
+>    of trusted roles (unless docs promise limits, or a role can do more than its
+>    documented job: a matcher that sets fees or pauses, CEN-10), best-practice/gas items,
 >    issues requiring a trusted admin to act maliciously, or anything you
 >    could not tie to specific lines.
 > 7. One root cause per hypothesis. A second, distinct problem you notice is
@@ -403,6 +420,21 @@ For each batch launch a skeptic with:
 > normal preview prevents the loss; when the only impact is a temporary freeze
 > caused by a documented rate limiter or cooldown working as designed; or when the
 > attack needs a hash collision or brute force costing around 2^80 work or more.
+> Severity statements in the contest or protocol README (`context.md` "Severity rules": "violating a
+> MUST of EIP-X is Medium", listed invariants) are binding; a MUST in the EIP's own interface NatSpec
+> is part of the EIP, and "the extension is optional" does not apply once the code advertises it. A
+> trusted role calling a function honestly as documented (an emergency resolution after the scheduled
+> time, a matcher matching valid orders) that hits a code bug is the code's fault, not an operator
+> mistake. An operational role (matcher, keeper, operator) that can do what the NatSpec or README
+> reserves for the owner (set fees, pause, resolve, change parameters) is Medium (CEN-10). When README
+> examples contradict each other or copy the code, the stated policy (who pays which fee, on what base)
+> decides: a fee taken from the wrong party on every normal trade is High. Rounding that hands over
+> tokens or value for zero payment, or breaks a README-listed invariant, is Medium when users choose
+> the amounts, however small each unit. No way to recover funds when the underlying event is
+> cancelled or never resolves (no void, invalidation or refund path) is Medium. Two paths to the same
+> economic position that pay different fees (sell an outcome at p vs buy its complement at 1-p and
+> redeem) are fee avoidance: Medium. A fuzzer counterexample with a passing test on a README invariant
+> is not graded below Medium without code showing that invariant is not intended.
 > Grade on reachability, attacker control, likelihood and impact, and state each.
 > If a hypothesis you reject (or grade down) contains a SECONDARY claim with a
 > different root cause that you could not refute, add it to

@@ -563,6 +563,58 @@ to avoid the reverts the property names, a deterministic boundary test per liven
 consumer of a sentinel return value and every later use of a capped amount; every agent's Bash call starts
 with the program name, PoC writers `--skip` other agents' broken files.
 
+## 2026-10-28: Sherlock 2025-10 Index Fun order book (1 High, 6 Medium) - found 4, graded all of them too low
+
+A prediction-market order book on Sonic: EIP-712 signed orders matched by a trusted matcher, settlement by
+token swap or just-in-time minting of complete ERC-1155 outcome sets, epoch-based markets resolved by a
+Merkle root; 11 files, 1,227 lines. Uploaded as a zip. The first build failed (the sources import
+`@openzeppelin/contracts-upgradeable`, which no remapping or submodule named; fixed in ingest), the first run
+hit the usage limit, and the second run built, fuzzed and finished. Official results came from the
+contest page the user pasted (valid groups and per-finder payouts). Nothing from this contest is in the
+knowledge bank; results were public before the model's training cutoff.
+
+| Metric | Value |
+|---|---|
+| Discovery recall | 4 / 7 (1/1 High, 3/6 Medium) |
+| Reported recall (Medium or above) | 0 / 7: all four were graded Low or Info |
+| Reported Medium or above | 0 (the only PoC-confirmed finding, stale-epoch order fills, was graded Low and is not on the list) |
+| Fuzzing | 14 invariants: 8 hold, 4 broken (INV-05/06 = the High, INV-07, INV-14 = a Medium), 1 partial, 1 skipped |
+| Cost recorded | 24 agents, 2.6M tokens, 1.25 agent-hours |
+
+| Official group | Paid per finder | Our run |
+|---|---|---|
+| High: swap fee at the buyer's rate taken from the seller's proceeds | $2 (about 60 finders) | FEE-H1 + fuzzer FZ-H1 (INV-05/06 broken, test passes), graded **Low** ("README examples match the code") |
+| Medium: EIP-1155 `uri()` empty while the metadata extension is advertised | $720 | TKN-H1, graded **Low** ("the extension is optional"), although the contest README says MUST violations are Medium |
+| Medium: emergency resolve resolves the current epoch, not the ended one | $70 | LOG-H2, graded **Low** ("operator mistake") |
+| Medium: per-fill rounding gives tokens for 0 payment | $43 | MTH-H1 + fuzzer FZ-H3 (INV-14 broken), graded **Info** ("dust") |
+| Medium: fee on collateral notional, so selling A and buying its complement pay different fees | **$5,492** (one finder) | missed |
+| Medium: no void/cancel path when the event is cancelled | $720 | missed (GBL-H1 multi-winner roots was a different root cause) |
+| Medium: the matcher role can set fees and pause | $0 | the fact was in context.md ("fee setters are onlyAuthorizedMatcher while NatSpec says owner") but no hunter reported it; centralization-admin was never selected |
+
+A report with all seven would have paid about $7,047; the four we found were worth about $835 and the
+three misses $6,212. As in Fluid, the most valuable finding was the one almost nobody else found.
+
+- **Why the found ones were not reported**: skeptics graded them down with arguments the judges rejected:
+  "the README examples match the code" (the stated fee policy, not a copied snippet, decides), "the
+  metadata extension is optional" (the code advertises it and the contest README makes MUST violations
+  Medium), "operator mistake" (an honest emergency call after the epoch ends is the expected use), "dust"
+  (users pick the amounts; tokens for 0 payment breaks the README invariant).
+- **Pipeline bug that weakened the run**: after the 2026-10-28 permission tightening, hunters could not
+  read their heuristic cards or run `kb search`. Claude Code refuses file reads under any path with a
+  space before "/" ("suspicious Windows path pattern"), which the repo path has, and the earlier blanket
+  Read rule had hidden it. Fixed: a read-only copy at `~/.scsi/kb-mirror/` and a `scsi` command on the
+  agents' PATH, both verified in a headless run.
+- **"Fuzz invariants: skipped" in the UI** was wrong: the fuzzer runs beside the hunters and finished last,
+  so the stage showed "skipped" while it was running. It now shows "in progress".
+
+Changes (post hoc): skeptic rules for README severity statements, honest use of trusted roles, roles
+beyond their documented job (CEN-10), stated fee policy over copied examples, zero-payment rounding,
+missing void path, route-dependent fees, and fuzzer breaks of README invariants; context.md now records
+severity rules from every README up to the contest root and each semi-trusted role's scope, and
+centralization-admin always runs when roles have documented limits; cards FEE-20 (route-dependent fees)
+and WDR-18 (no void/refund path), signals added to CEN-10 and LOG-06, and a prediction-market section in
+`knowledge/specs/defi-reference.md`; time and epoch invariants may not be marked untestable.
+
 ## Cross-contest review of misses (2026-10-26)
 
 Across the 10 contests with official findings (Covenant had none), counting findings eligible for

@@ -484,3 +484,26 @@ def test_submission_layout_follows_the_platform():
     assert platforms.readiness("code4rena", "medium", "confirmed")[0].startswith("Code4rena bounty pays high")
     assert "requires a runnable PoC" in platforms.readiness("immunefi", "low", None, "x")[0]
     assert platforms.suggest_impact("high", "funds frozen until admin acts") == "Temporary freezing of funds"
+
+
+def test_auditors_read_knowledge_from_a_mirror_without_spaces(tmp_path, monkeypatch):
+    """Claude Code refuses reads under a path with a space before "/", which the repo path has."""
+    monkeypatch.setattr(ingest, "SCSI_HOME", tmp_path / "home")
+    mirror = api.knowledge_mirror()
+    assert (mirror / "knowledge" / "heuristics" / "fees.yaml").is_file() and " /" not in str(mirror)
+    flags = api.audit_permissions(tmp_path / "target", mirror)
+    assert f"Read(/{mirror.resolve()}/**)" in flags and f"Edit(/{mirror.resolve()}/**)" in flags
+    assert flags.index(f"Edit(/{mirror.resolve()}/**)") > flags.index("--disallowedTools")  # read-only
+    assert "Bash(scsi:*)" in flags and "Read" not in flags and "Edit" not in flags      # never unscoped
+
+
+def test_parallel_fuzz_stage_is_in_progress_not_skipped(tmp_path):
+    from scsi.web import runs
+
+    audit = tmp_path / "proj" / ".scsi-audit"
+    (audit / "verdicts").mkdir(parents=True)
+    (audit / "verdicts" / "batch-1.json").write_text("[]")
+    run = runs.Run(id="r", kind="target", label="r", origin="x.zip", root=str(tmp_path / "proj"), created_at="",
+                   ecosystem="evm", build_ok=True, verification=[])
+    fuzz = lambda status: next(s for s in runs.pipeline(run, status) if s["key"] == "fuzz")["status"]  # noqa: E731
+    assert fuzz("running") == "in_progress" and fuzz("done") == "skipped"
