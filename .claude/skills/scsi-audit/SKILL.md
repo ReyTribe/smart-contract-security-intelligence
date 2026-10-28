@@ -92,6 +92,10 @@ to re-audit a change (a fix review, a new release), do not start over:
 contracts, entry points, modifiers, structural signals, suggested
 specialists). Read `audit-map.md`. If the build failed, recon is text-only:
 fix the build (missing `forge install`, remappings) and rerun.
+If PROJECT is a git checkout with history, run `SCSI audit history "AUDIT" --since "6 months ago"`.
+It writes `AUDIT/history.md`: the project's recent security fixes (files, functions, themes, tickets)
+and the fork/feature gates they added. In a codebase that is being patched, the unfixed siblings of
+those fixes are the richest leads; the fixed bugs themselves are duplicates.
 Then make the fuzz/PoC workspace once:
 `rsync -a --exclude .scsi-audit "PROJECT/" "AUDIT/workspace/"` and check
 `forge build` passes there. Then run the deterministic analyzers on that copy:
@@ -155,6 +159,10 @@ every in-scope entry point is explained.
 
 ## Phase 3: context and invariant ledger (you, not a subagent)
 
+Read PROJECT's SECURITY.md, threat model (`.oss-scanner/threat_model.md`, `docs/*threat*`, audit reports
+in the repo) and `AUDIT/history.md` if present. A project's own security policy defines what counts
+(who is an attacker, what is out of scope, the reproducer it requires): copy it into context.md
+**Severity rules** and **Scope** and follow it over generic contest norms.
 Read PROJECT's README/docs AND every README in the folders above PROJECT up to the target folder (a
 contest repo keeps its Q&A, trust and severity rules in the top README, e.g. `../README.md` above
 `orderbook-solidity/`), `AUDIT/system-map.md` and the mappers' surprises, then the hot code yourself.
@@ -256,6 +264,11 @@ Hunter prompt (fill the placeholders):
 > 4. Read every in-scope function relevant to your family (start with the
 >    trigger hits, the hot spots and functions whose notes touch your family's
 >    concerns, then follow calls).
+> 4b. If `{AUDIT}/history.md` exists, read the fixes in your family's themes. For each: open the
+>    diff (`{AUDIT}/history/<commit>.diff`), state the mistake in one line, then look for the SAME
+>    mistake in every sibling the fix did not touch (other builtins, hooks, handlers, settlement modes,
+>    the legacy and managed variants of an API) and check the fix covers every path. A sibling that is
+>    still wrong is a hypothesis (cite the fix commit in related_findings); the fixed bug is not.
 > 5. For each variant: decide whether its preconditions exist; if so, answer
 >    every question against the code with file:line evidence; apply each
 >    false-positive guard. For each assumption in the map that touches your

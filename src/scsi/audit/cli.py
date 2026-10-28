@@ -52,6 +52,12 @@ def add_commands(sub) -> None:
     diff_cmd.add_argument("--head", default="HEAD")
     diff_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
 
+    history_cmd = audit_sub.add_parser("history", help="Security fixes in the project's git history -> history.md "
+                                                       "(variants, incomplete/gated fixes, known issues)")
+    history_cmd.add_argument("audit_dir")
+    history_cmd.add_argument("--since", default="6 months ago", help="git --since value (default: 6 months ago)")
+    history_cmd.add_argument("--limit", type=int, default=300, help="Most fix commits to record")
+
     verify_cmd = audit_sub.add_parser("verify", help="Run Halmos/Echidna properties in AUDIT/workspace -> "
                                                      "formal/results.json")
     verify_cmd.add_argument("audit_dir")
@@ -181,6 +187,15 @@ def run(args) -> int:
         diff.write(audit_dir, scope)
         print(f"{len(scope.changed_functions)} changed functions, {len(scope.affected_entry_points)} entry points "
               f"to re-check, {len(scope.unmapped_changes)} changes outside functions; wrote {audit_dir / 'diff.md'}")
+        return 0
+
+    if args.audit_cmd == "history":
+        from scsi.audit import history
+        audit_dir = Path(args.audit_dir)
+        found = history.compute(audit_dir.resolve().parent, args.since, args.limit)
+        history.write(audit_dir, found)
+        print(f"{len(found.fixes)} fix commits of {found.commits_scanned} since {found.since}; "
+              f"wrote {audit_dir / 'history.md'}")
         return 0
 
     if args.audit_cmd == "verify":

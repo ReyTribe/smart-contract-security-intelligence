@@ -507,3 +507,14 @@ def test_parallel_fuzz_stage_is_in_progress_not_skipped(tmp_path):
                    ecosystem="evm", build_ok=True, verification=[])
     fuzz = lambda status: next(s for s in runs.pipeline(run, status) if s["key"] == "fuzz")["status"]  # noqa: E731
     assert fuzz("running") == "in_progress" and fuzz("done") == "skipped"
+
+
+def test_audit_scope_is_validated_and_passed_to_the_orchestrator():
+    from fastapi import HTTPException
+
+    assert api._scope_note(None) == "" and api._scope_note(api.AuditRequest()) == ""
+    note = api._scope_note(api.AuditRequest(scope=["kvm/vmhost", "kvm/executor"], focus="gas metering"))
+    assert "kvm/vmhost, kvm/executor" in note and "Focus: gas metering" in note
+    for bad in (["../etc"], ["kvm; rm -rf /"], ["/abs/path"]):
+        with pytest.raises(HTTPException):
+            api._scope_note(api.AuditRequest(scope=bad))

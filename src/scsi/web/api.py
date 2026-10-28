@@ -433,9 +433,29 @@ def _target_busy(target_id: str, audit: bool = False):
     return conflict
 
 
+class AuditRequest(BaseModel):
+    scope: list[str] = []   # path prefixes for this run (a large codebase is audited in parts)
+    focus: str = ""         # one sentence for the orchestrator, e.g. "KVM host hooks and gas metering"
+
+
+SCOPE_RE = re.compile(r"^\w[\w./-]{0,199}$")  # relative: no leading "/", "-" or "."
+
+
+def _scope_note(request: AuditRequest | None) -> str:
+    if request is None or not (request.scope or request.focus.strip()):
+        return ""
+    if not all(SCOPE_RE.match(p) and ".." not in p for p in request.scope) or len(request.focus) > 300:
+        raise HTTPException(400, "scope entries are relative path prefixes; focus is one short sentence")
+    note = "\n\nScope for this run (a part of a larger codebase): "
+    note += (", ".join(request.scope) + ". Map, hunt and fuzz only there; read other code only to follow calls."
+             if request.scope else "the whole project.")
+    return note + (f" Focus: {request.focus.strip()}" if request.focus.strip() else "")
+
+
 @app.post("/api/targets/{target_id}/audit")
-def run_audit(target_id: str) -> dict:
+def run_audit(target_id: str, request: AuditRequest | None = None) -> dict:
     target = _target_or_404(target_id)
+    scope_note = _scope_note(request)
     if not shutil.which("claude"):
         raise HTTPException(503, "Claude Code CLI not found; install it and log in to run audits")
     price_funds = settings.load()["auto_price_funds"]
@@ -449,12 +469,13 @@ def run_audit(target_id: str) -> dict:
             measured = impact.measure(target.chain, [target.origin])
             impact.write(audit_dir, measured)
             job.log(f"funds at risk: {impact.usd(measured.total_usd)} held by {target.origin}")
-        _headless_audit(job, f"/scsi-audit {target.root}", target)
+        _headless_audit(job, f"/scsi-audit {target.root}{scope_note}", target)
         _require_report(target, started)
         _warn_if_unverified(job, target, started)
         return _audit_summary(target)
 
-    job = jobs.start("audit", {}, work, target_id=target_id, conflict=_target_busy(target_id, audit=True))
+    params = request.model_dump() if request is not None else {}
+    job = jobs.start("audit", params, work, target_id=target_id, conflict=_target_busy(target_id, audit=True))
     return {"job_id": job.id}
 
 
