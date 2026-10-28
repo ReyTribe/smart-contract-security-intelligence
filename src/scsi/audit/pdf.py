@@ -40,10 +40,15 @@ class PdfUnavailable(RuntimeError):
     pass
 
 
+# Chrome renders the page from a file:// URL: it may load nothing (no local files, no remote beacons).
+CSP = """<meta http-equiv='Content-Security-Policy' content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">"""
+
+
 def to_html(markdown: str, title: str, subtitle: str = "") -> str:
-    body = MarkdownIt("commonmark").enable("table").render(markdown)
+    # Report text quotes untrusted code and agent output: raw HTML is shown as text, never rendered.
+    body = MarkdownIt("commonmark", {"html": False}).enable("table").render(markdown)
     meta = f'<div class="meta">{escape(subtitle)}</div>' if subtitle else ""
-    return (f"<!doctype html><html><head><meta charset='utf-8'><title>{escape(title)}</title>"
+    return (f"<!doctype html><html><head><meta charset='utf-8'>{CSP}<title>{escape(title)}</title>"
             f"<style>{PRINT_CSS}</style></head><body>{meta}{body}</body></html>")
 
 

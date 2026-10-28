@@ -165,7 +165,7 @@ def _distinctive_terms(rows: list[Row], labels: np.ndarray, k: int, top: int = 8
     # Each "document" is a whole cluster, so no min_df: a term found in only
     # one cluster is the most distinctive kind.
     vectorizer = CountVectorizer(stop_words="english", ngram_range=(1, 2),
-                                 token_pattern=r"(?u)\b[a-zA-Z_][a-zA-Z0-9_]{2,}\b")
+                                 token_pattern=r"(?u)\b[a-zA-Z_][a-zA-Z0-9_]{2,}\b")  # noqa: S106 - a regex, not a password
     counts = vectorizer.fit_transform(documents).astype(np.float64)
     tf = counts.multiply(1.0 / np.maximum(counts.sum(axis=1), 1)).tocsr()
     idf = np.log(1 + k / np.maximum((counts > 0).sum(axis=0).A1, 1))

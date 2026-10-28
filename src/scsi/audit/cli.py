@@ -3,7 +3,7 @@ from pathlib import Path
 import json
 from dataclasses import asdict
 
-from scsi.audit.hypotheses import build_report, load_hypotheses, merge
+from scsi.audit.hypotheses import load_hypotheses, merge
 from scsi.audit.recon import recon, to_json, to_markdown
 
 

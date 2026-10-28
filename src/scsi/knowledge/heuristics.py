@@ -74,7 +74,7 @@ def load(family: str) -> dict:
     stamp = (stat.st_mtime_ns, stat.st_size)
     hit = _LOADED.get(family)
     if not hit or hit[0] != stamp:
-        hit = (stamp, yaml.load(path.read_text(encoding="utf-8"), Loader=_LOADER))
+        hit = (stamp, yaml.load(path.read_text(encoding="utf-8"), Loader=_LOADER))  # noqa: S506 - a SafeLoader
         _LOADED[family] = hit
     return copy.deepcopy(hit[1])
 

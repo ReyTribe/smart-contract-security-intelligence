@@ -15,7 +15,7 @@ import { useApi } from "@/lib/use-api";
 import { apiErrorMessage } from "@/lib/use-job";
 
 const CHAINS = ["mainnet", "optimism", "arbitrum", "base", "polygon", "bsc", "avalanche", "gnosis", "celo"];
-const INPUT = "mt-1.5 block w-full rounded-md border border-line-strong bg-bg px-3 py-2 text-sm placeholder:text-faint focus-visible:border-accent";
+const INPUT = "mt-1.5 block w-full rounded-md border border-field bg-bg px-3 py-2 text-sm placeholder:text-faint focus-visible:border-accent";
 const LABEL = "block text-sm font-medium";
 
 export default function ProgramsPage() {

@@ -92,6 +92,13 @@ export const IconPulse = (p: IconProps) => (
     <path d="M1.5 8h3l1.5-4 3 8 1.5-4h4" />
   </Icon>
 );
+export const IconSearch = (p: IconProps) => (
+  <Icon {...p}>
+    <circle cx="7" cy="7" r="4.5" />
+    <path d="m10.5 10.5 3 3" />
+  </Icon>
+);
+
 export const IconMenu = (p: IconProps) => (
   <Icon {...p}>
     <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />

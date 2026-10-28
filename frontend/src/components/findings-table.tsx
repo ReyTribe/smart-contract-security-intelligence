@@ -115,7 +115,7 @@ export function FindingsTable({
                   {f.title}
                 </Link>
                 <span className="font-mono text-xs text-faint">{f.id}</span>
-                {f.contested && <span className="ml-2 text-xs text-medium">contested</span>}
+                {f.contested && <span className="ml-2 text-xs text-medium-fg">contested</span>}
                 {compact && (
                   <div className="mt-0.5 truncate font-mono text-xs text-faint" title={f.locations.join("\n")}>
                     {f.family}/{f.variant}

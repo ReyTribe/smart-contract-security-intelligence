@@ -80,7 +80,7 @@ function CodeLines({ text, start, end, whole, language }: { text: string; start:
   const outOfRange = start > lines.length;
   return (
     <div className="max-h-[28rem] overflow-auto bg-[var(--code-bg)]">
-      {outOfRange && <p className="px-3 py-2 text-xs text-medium">Line {start} is past the end of this file ({lines.length} lines); the file may have changed since the audit.</p>}
+      {outOfRange && <p className="px-3 py-2 text-xs text-medium-fg">Line {start} is past the end of this file ({lines.length} lines); the file may have changed since the audit.</p>}
       <table className="w-full border-collapse font-mono leading-[1.6]">
         <tbody>
           {lines.slice(from - 1, to).map((line, i) => {
@@ -129,9 +129,9 @@ function highlight(line: string, language: string): ReactNode {
     const [token, comment, str, num, word] = m;
     if (comment && (language !== "sol" || !comment.startsWith("#"))) out.push(<span key={m.index} className="text-faint italic">{token}</span>);
     else if (str) out.push(<span key={m.index} className="text-ok-fg">{token}</span>);
-    else if (num) out.push(<span key={m.index} className="text-medium">{token}</span>);
+    else if (num) out.push(<span key={m.index} className="text-medium-fg">{token}</span>);
     else if (word && keywords.has(word)) out.push(<span key={m.index} className="text-accent-text">{token}</span>);
-    else if (word && TYPES.test(word)) out.push(<span key={m.index} className="text-low">{token}</span>);
+    else if (word && TYPES.test(word)) out.push(<span key={m.index} className="text-low-fg">{token}</span>);
     else out.push(token);
     last = m.index + token.length;
   }

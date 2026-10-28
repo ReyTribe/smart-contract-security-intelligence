@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from scsi.config import PROJECT_ROOT
+from scsi.fileio import write_json
 
 
 # Fetched targets live outside the repo (SCSI_HOME, default ~/.scsi): headless audits write
@@ -35,7 +36,7 @@ TARGETS_ROOT = SCSI_HOME / "targets"
 LEGACY_TARGETS_ROOT = PROJECT_ROOT / "data" / "targets"
 ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 GITHUB_RE = re.compile(r"^https://(github\.com|gitlab\.com|bitbucket\.org)/[\w.-]+/[\w.-]+?(\.git)?/?$")
-REF_RE = re.compile(r"^[\w./-]{1,100}$")
+REF_RE = re.compile(r"^\w[\w./-]{0,99}$")  # never starts with "-" (git would read an option) or "."
 ZERO_ADDRESS = "0x" + "0" * 40
 
 # Public RPCs used only to read a proxy's implementation slot. Override with
@@ -74,12 +75,31 @@ class Target:
     notes: list[str] = field(default_factory=list)
 
     def save(self) -> None:
-        (_folder(self.id) / "target.json").write_text(json.dumps(asdict(self), indent=1))
+        # Write then rename: the API lists targets while ingest jobs are still saving them.
+        write_json(_folder(self.id) / "target.json", asdict(self))
+
+
+# Every git call on untrusted repositories: symlinks are checked out as plain files (a link to ~/.zshrc
+# could otherwise be written through), no `ext::` transport, no `file://` submodules (a submodule could
+# otherwise pull local repositories in), no implicitly discovered bare repository.
+GIT_SAFE = ["-c", "core.symlinks=false", "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=user",
+            "-c", "safe.bareRepository=explicit"]
+
+
+def _drop_shipped_audits(src: Path) -> None:
+    """A repository or zip may ship its own .scsi-audit folder; ours must start empty."""
+    for found in sorted(src.rglob(".scsi-audit*"), reverse=True):
+        if found.is_dir() and not found.is_symlink():
+            shutil.rmtree(found, ignore_errors=True)
+        else:
+            found.unlink(missing_ok=True)
 
 
 def _run(command: list[str], cwd: Path | None = None, timeout: int = 900,
          sandboxed: bool = False) -> subprocess.CompletedProcess:
     """`sandboxed` for anything that executes the project's code (builds, installs): see scsi.sandbox."""
+    if command[0] == "git":
+        command = ["git", *GIT_SAFE, *command[1:]]
     try:
         if sandboxed and cwd is not None:
             from scsi import sandbox
@@ -129,6 +149,7 @@ def from_github(url: str, ref: str | None = None, target_id: str | None = None) 
             raise TargetError(f"git checkout {ref} failed: {checkout.stderr[-500:]}")
         _run(["git", "submodule", "update", "--init", "--recursive"], cwd=src, timeout=1800)
     commit = _run(["git", "rev-parse", "HEAD"], cwd=src).stdout.strip() or None
+    _drop_shipped_audits(src)
     failed: list[str] = []
     repaired = repair_empty_submodules(src, failed=failed)
 
@@ -384,7 +405,8 @@ def from_chain(address: str, chain: str = "mainnet", target_id: str | None = Non
 def _forge_clone(address: str, chain: str, dest: Path, target: Target) -> None:
     key = os.environ.get("ETHERSCAN_API_KEY")
     command = ["forge", "clone", address, str(dest), "--chain", chain, "--no-git", "--keep-directory-structure"]
-    command += ["--etherscan-api-key", key] if key else ["--source", "sourcify"]
+    if not key:
+        command += ["--source", "sourcify"]  # with a key, forge reads ETHERSCAN_API_KEY (not visible in `ps`)
     result = _run(command, timeout=600)
     # forge clone compiles after downloading; a compile failure (often missing
     # remappings) still leaves usable sources, which prepare() can repair.
@@ -436,6 +458,10 @@ def from_upload(zip_path: str | Path, name: str = "upload", target_id: str | Non
             if path.is_absolute() or ".." in path.parts or (member.external_attr >> 16) & 0o170000 == 0o120000:
                 raise TargetError(f"unsafe path in archive: {member.filename}")
             skip = next((part for part in path.parts[:-1] if part in UPLOAD_SKIP_DIRS), None)
+            if skip is None and path.name == ".git":
+                skip = ".git"  # a gitdir file would point git at attacker-chosen config
+            if skip is None and any(part.startswith(".scsi-audit") for part in path.parts):
+                skip = ".scsi-audit"  # never import someone else's audit results
             if skip:
                 skipped_bytes += member.file_size
                 skipped_dirs.add(skip)
@@ -629,7 +655,7 @@ def _folder(target_id: str) -> Path:
 
 
 def load(target_id: str) -> Target:
-    if not re.fullmatch(r"[\w.-]+", target_id):
+    if not re.fullmatch(r"\w[\w.-]*", target_id):  # no "..", no hidden names
         raise FileNotFoundError(target_id)
     data = json.loads((_folder(target_id) / "target.json").read_text())
     return Target(**data)
@@ -637,4 +663,10 @@ def load(target_id: str) -> Target:
 
 def list_targets() -> list[Target]:
     paths = [p for root in (TARGETS_ROOT, LEGACY_TARGETS_ROOT) if root.exists() for p in root.glob("*/target.json")]
-    return [load(path.parent.name) for path in sorted(paths, key=lambda p: p.parent.name)]
+    targets = []
+    for path in sorted(paths, key=lambda p: p.parent.name):
+        try:
+            targets.append(load(path.parent.name))
+        except (OSError, ValueError, TypeError):
+            continue  # unreadable or older-schema target.json: skip it rather than fail the whole list
+    return targets

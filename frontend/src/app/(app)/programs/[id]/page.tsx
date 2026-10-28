@@ -15,7 +15,7 @@ import { downloadFile, formatDateTime, plural } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
 import { apiErrorMessage } from "@/lib/use-job";
 
-const INPUT = "block w-full rounded-md border border-line-strong bg-bg px-3 py-2 text-sm placeholder:text-faint focus-visible:border-accent";
+const INPUT = "block w-full rounded-md border border-field bg-bg px-3 py-2 text-sm placeholder:text-faint focus-visible:border-accent";
 
 export default function Page() {
   return (
@@ -100,7 +100,7 @@ function ProgramPage() {
             )}
             {confirmDelete ? (
               <>
-                <Button size="sm" variant="secondary" className="text-critical" onClick={remove}>Delete program and its submissions</Button>
+                <Button size="sm" variant="secondary" className="text-critical-fg" onClick={remove}>Delete program and its submissions</Button>
                 <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>Keep</Button>
               </>
             ) : (
@@ -198,8 +198,13 @@ function Scope({ program, onChange }: { program: Program; onChange: () => void }
   }
 
   async function remove(asset: ProgramAsset) {
-    await api(`/api/programs/${program.id}/assets/${asset.id}`, { method: "DELETE" }).catch(() => null);
-    onChange();
+    if (!window.confirm(`Remove ${asset.value} from this program's scope?`)) return;
+    try {
+      await api(`/api/programs/${program.id}/assets/${asset.id}`, { method: "DELETE" });
+      onChange();
+    } catch (e) {
+      setError(apiErrorMessage(e as Error));
+    }
   }
 
   return (
@@ -227,7 +232,7 @@ function Scope({ program, onChange }: { program: Program; onChange: () => void }
             <Button size="sm" onClick={add} disabled={!value.trim()}>Add</Button>
             <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>Cancel</Button>
           </div>
-          {error && <p className="text-xs text-critical">{error}</p>}
+          {error && <p className="text-xs text-critical-fg">{error}</p>}
         </div>
       )}
       {program.assets.length === 0 ? (
@@ -365,7 +370,7 @@ function SubmissionPanel({ program, submission, onChange, onClose }: { program: 
           {NEXT_STATUS[submission.status].length === 0 && <span className="text-xs text-faint">Final state.</span>}
           {note.trim() && <Button size="sm" variant="ghost" onClick={() => send({ note })} disabled={busy}>Add note</Button>}
         </div>
-        {error && <p className="text-xs text-critical">{error}</p>}
+        {error && <p className="text-xs text-critical-fg">{error}</p>}
       </div>
 
       <div className="border-t border-line pt-4">

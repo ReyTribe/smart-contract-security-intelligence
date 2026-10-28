@@ -8,7 +8,7 @@ from scsi.knowledge.markdown import (
     parse_report_meta,
     parse_sherlock_findings,
 )
-from scsi.knowledge.sources.base import DocRef, ParsedDocument
+from scsi.knowledge.sources.base import DocRef
 from scsi.knowledge.sources.checklists import CyfrinChecklistSource
 from scsi.knowledge.sources.contests import Code4renaSource
 from scsi.knowledge.sources.incidents import DeFiHackLabsSource

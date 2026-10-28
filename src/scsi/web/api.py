@@ -12,17 +12,20 @@ everything else is local Python.
 import asyncio
 import json
 import os
+import re
 from contextlib import asynccontextmanager
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import asdict
 from pathlib import Path
 
 import yaml
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import PlainTextResponse, Response, StreamingResponse
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel
 
 from scsi import bounty, monitor
@@ -40,25 +43,64 @@ from scsi.web import jobs, runs, settings
 async def _lifespan(_: FastAPI):
     jobs.mark_interrupted()  # threads from a previous server process are gone
     yield
+    jobs.stop_all()  # an audit must not keep writing after the server that owns its job is gone
 
 
 app = FastAPI(title="SCSI", version="0.2.0", lifespan=_lifespan)
+
+
+@app.exception_handler(jobs.JobConflict)
+def _job_conflict(_: Request, exc: jobs.JobConflict) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=409)
 # Browser origins allowed to call the API: any local origin (localhost, 127.0.0.1,
 # any port) plus the comma-separated SCSI_CORS_ORIGINS for a deployed frontend.
 CORS_ORIGINS = [o.strip() for o in os.environ.get("SCSI_CORS_ORIGINS", "").split(",") if o.strip()]
 LOCAL_ORIGIN_RE = r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$"
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_origin_regex=LOCAL_ORIGIN_RE,
                    allow_methods=["*"], allow_headers=["*"])
+# CORS only hides responses; it does not stop a page on another site from POSTing a form here (CSRF),
+# and a rebound DNS name would talk to us as if it were same-origin. So: answer only to local Host
+# names, and refuse state-changing requests whose Origin is not a local (or configured) UI.
+ALLOWED_HOSTS = ["localhost", "127.0.0.1", "::1",
+                 *[h.strip() for h in os.environ.get("SCSI_ALLOWED_HOSTS", "").split(",") if h.strip()]]
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _trusted_origin(origin: str) -> bool:
+    return origin in CORS_ORIGINS or re.match(LOCAL_ORIGIN_RE, origin) is not None
+
+
+@app.middleware("http")
+async def _refuse_cross_site_writes(request: Request, call_next):
+    if request.method not in SAFE_METHODS:
+        origin = request.headers.get("origin")
+        cross_site = request.headers.get("sec-fetch-site") == "cross-site"
+        if (origin is not None and not _trusted_origin(origin)) or (origin is None and cross_site):
+            return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
+    return await call_next(request)
 
 FAMILIES_FILE = PROJECT_ROOT / "knowledge" / "families" / "families.yaml"
-# Tools the headless auditor may use. No arbitrary shell: only the build,
-# the SCSI CLI, JSON checks and copying the workspace.
-AUDIT_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Agent", "Bash(forge:*)",
-               "Bash(.venv/bin/scsi:*)", "Bash(python3 -m json.tool:*)", "Bash(rsync:*)", "Bash(ls:*)",
+# Tools the headless auditor may use. No arbitrary shell: only the build, the SCSI CLI, JSON checks,
+# copying the workspace and read-only inspection. Claude Code confines file tools and these commands'
+# path arguments to its working folders: the repo (cwd, read-only, see AUDIT_DENY) and the one target
+# folder added per job (audit_permissions), so an injected instruction cannot reach ~/.ssh or other targets.
+AUDIT_TOOLS = ["Glob", "Grep", "Agent", "Bash(forge:*)",
+               "Bash(.venv/bin/scsi:*)", "Bash(python3 -m json.tool:*)", "Bash(rsync -a:*)", "Bash(ls:*)",
                "Bash(mkdir:*)", "Bash(cp:*)",
                # read-only inspection, so agents (skeptics especially) are not left without a shell
-               "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)", "Bash(find:*)",
-               "Bash(diff:*)"]
+               "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)", "Bash(diff:*)"]
+# The repo is the working directory (the skill and the knowledge bank live there) but never writable,
+# and sealed evaluation answers are never readable.
+AUDIT_DENY = ["Edit(./**)", "Read(./data/eval/*/grading/**)", "Read(~/.ssh/**)", "Read(~/.aws/**)",
+              "Read(~/.config/**)", "Read(~/.claude/**)", "Read(~/.scsi/settings.json)", "Read(~/.scsi/programs/**)"]
+
+
+def audit_permissions(target_folder: Path) -> list[str]:
+    """Per-job CLI flags: the target folder is the only place agents may read outside the repo or write."""
+    folder = str(target_folder.resolve())
+    return ["--add-dir", folder, "--allowedTools", *AUDIT_TOOLS, f"Read(/{folder}/**)", f"Edit(/{folder}/**)",
+            "--disallowedTools", *AUDIT_DENY]
 
 
 # Knowledge bank -----------------------------------------------------------
@@ -73,7 +115,14 @@ _CACHE: dict[str, tuple[tuple, object]] = {}
 
 def _cached(key: str, sources: list[Path], compute):
     """Memoize a slow read until any of its source files changes (mtime and size)."""
-    stamp = tuple((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in sources if p.exists())
+    stamp = []
+    for path in sources:
+        try:
+            info = path.stat()  # one stat: SQLite deletes the -wal file when its last connection closes
+        except FileNotFoundError:
+            continue
+        stamp.append((str(path), info.st_mtime_ns, info.st_size))
+    stamp = tuple(stamp)
     hit = _CACHE.get(key)
     if hit and hit[0] == stamp:
         return hit[1]
@@ -256,13 +305,24 @@ def create_target(request: TargetRequest) -> dict:
     return {"job_id": job.id}
 
 
+MAX_ZIP_BYTES = 2 * 1024**3  # the archive itself; extraction has its own source-size limit (ingest)
+
+
 @app.post("/api/targets/upload")
-async def upload_target(file: UploadFile = File(...)) -> dict:
+def upload_target(file: UploadFile = File(...)) -> dict:
     if not (file.filename or "").endswith(".zip"):
         raise HTTPException(400, "upload a .zip of the project")
     staging = Path(tempfile.mkdtemp(prefix="scsi-upload-"))
     path = staging / "project.zip"
-    path.write_bytes(await file.read())
+    written = 0
+    with path.open("wb") as out:  # stream to disk instead of holding the whole archive in memory
+        while chunk := file.file.read(1 << 20):
+            written += len(chunk)
+            if written > MAX_ZIP_BYTES:
+                out.close()
+                shutil.rmtree(staging, ignore_errors=True)
+                raise HTTPException(413, f"archive larger than {MAX_ZIP_BYTES // 2**30} GB")
+            out.write(chunk)
     name = Path(file.filename).stem
 
     def work(job: jobs.Job) -> dict:
@@ -328,26 +388,41 @@ def run_recon(target_id: str) -> dict:
         job.log(f"{len(audit_map.sources)} files, {audit_map.lines_of_code} LOC, compiled={audit_map.compiled}")
         return {"specialists": [plan.family for plan in audit_map.plan]}
 
-    job = jobs.start("recon", {}, work, target_id=target_id)
+    job = jobs.start("recon", {}, work, target_id=target_id, conflict=_target_busy(target_id))
     return {"job_id": job.id}
 
 
-def _check_audit_capacity() -> None:
-    limit = settings.load()["max_concurrent_audits"]
-    running = sum(job.kind == "audit" and job.status in {"queued", "running"} for job in jobs.list_jobs())
-    if running >= limit:
-        raise HTTPException(409, f"{running} audit(s) already running; the limit is {limit} (Settings)")
+# Jobs that write into a target's folder; two of them at once corrupt each other's artifacts.
+TARGET_WRITERS = {"audit", "recon", "verify", "impact"}
+
+
+def _target_busy(target_id: str, audit: bool = False):
+    """A `jobs.start(conflict=...)` check: refuse while another writer runs on this target and,
+    for audits, when the configured number of audits is already running."""
+    limit = settings.load()["max_concurrent_audits"] if audit else None
+
+    def conflict(active: list[jobs.Job]) -> str | None:
+        same = [j for j in active if j.target_id == target_id and j.kind in TARGET_WRITERS]
+        if same:
+            return f"a {same[0].kind} job ({same[0].id}) is still running on this target; wait or cancel it"
+        if limit is not None:
+            running = sum(j.kind == "audit" for j in active)
+            if running >= limit:
+                return f"{running} audit(s) already running; the limit is {limit} (Settings)"
+        return None
+
+    return conflict
 
 
 @app.post("/api/targets/{target_id}/audit")
 def run_audit(target_id: str) -> dict:
     target = _target_or_404(target_id)
     if not shutil.which("claude"):
-        raise HTTPException(400, "Claude Code CLI not found; install it and log in to run audits")
-    _check_audit_capacity()
+        raise HTTPException(503, "Claude Code CLI not found; install it and log in to run audits")
     price_funds = settings.load()["auto_price_funds"]
 
     def work(job: jobs.Job) -> dict:
+        started = time.time()
         if price_funds and target.kind == "chain" and target.chain:  # funds at risk, from the contract's holdings
             from scsi.audit import impact
             audit_dir = Path(target.root) / ".scsi-audit"
@@ -356,64 +431,77 @@ def run_audit(target_id: str) -> dict:
             impact.write(audit_dir, measured)
             job.log(f"funds at risk: {impact.usd(measured.total_usd)} held by {target.origin}")
         _headless_audit(job, f"/scsi-audit {target.root}", target)
-        _require_report(target)
-        _warn_if_unverified(job, target)
+        _require_report(target, started)
+        _warn_if_unverified(job, target, started)
         return _audit_summary(target)
 
-    job = jobs.start("audit", {}, work, target_id=target_id)
+    job = jobs.start("audit", {}, work, target_id=target_id, conflict=_target_busy(target_id, audit=True))
     return {"job_id": job.id}
 
 
-def _warn_if_unverified(job: jobs.Job, target: ingest.Target) -> None:
-    """A run on a project that builds should have fuzzed and tried PoCs; say so loudly when it did neither."""
+def _newer(folder: Path, since: float) -> bool:
+    return folder.is_dir() and any(path.stat().st_mtime >= since for path in folder.iterdir())
+
+
+def _warn_if_unverified(job: jobs.Job, target: ingest.Target, since: float) -> None:
+    """A run on a project that builds should have fuzzed and tried PoCs; say so loudly when it did neither.
+    Only files written by this run count: an earlier run's PoCs must not hide a text-only re-run."""
     audit_dir = _audit_dir(target)
-    tried = any((audit_dir / name).is_dir() and any((audit_dir / name).iterdir()) for name in ("pocs", "fuzz"))
+    tried = any(_newer(audit_dir / name, since) for name in ("pocs", "fuzz"))
     if target.build_ok and not tried:
         job.log("WARNING: the report is TEXT-ONLY: the project builds, but this run produced no fuzz results and no "
                 "PoC attempts, so nothing could be Confirmed. Check context.md for the reason, fix it and re-run.")
 
 
-def _require_report(target: ingest.Target) -> None:
-    """A headless run can exit cleanly without finishing; only a written report counts as done."""
-    if not (_audit_dir(target) / "report.md").exists():
+def _require_report(target: ingest.Target, since: float) -> None:
+    """A headless run can exit cleanly without finishing; only a report written by THIS run counts as done
+    (a re-run that stops early would otherwise show the previous run's report as its result)."""
+    report = _audit_dir(target) / "report.md"
+    if not report.exists() or report.stat().st_mtime < since:
         raise RuntimeError("The auditor stopped before writing the report. Artifacts written so far stay in the audit "
                            "folder; run the audit again to continue.")
 
 
-def _headless_audit(job: jobs.Job, prompt: str, target: ingest.Target | None = None) -> None:
+def _headless_audit(job: jobs.Job, prompt: str, target: ingest.Target) -> None:
     """Run the /scsi-audit skill in headless Claude Code, streaming a summary into the job log.
     The agents' forge, cast, anvil, echidna, halmos, slither, cargo, go, ... resolve to sandboxed
     wrappers (scsi.sandbox) that may only write inside the target's folder."""
     from scsi import sandbox
 
-    command = ["claude", "-p", prompt, "--permission-mode", "acceptEdits", "--add-dir", str(ingest.TARGETS_ROOT),
-               "--allowedTools", *AUDIT_TOOLS, "--output-format", "stream-json", "--verbose"]
+    target_folder = Path(target.root).resolve()
+    while target_folder.parent != ingest.TARGETS_ROOT.resolve() and target_folder.parent != target_folder:
+        target_folder = target_folder.parent  # the whole target folder (source, audit, workspace)
+    command = ["claude", "-p", prompt, "--permission-mode", "acceptEdits", *audit_permissions(target_folder),
+               "--output-format", "stream-json", "--verbose"]
     job.log("$ claude -p " + prompt.splitlines()[0])
     # Print mode otherwise stops background subagents (hunters, the fuzzer) 10 minutes after the
     # orchestrator's last turn, which ends the audit before the report.
     env = os.environ | {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "0"}
-    if target is not None:
-        target_folder = Path(target.root).resolve()
-        while target_folder.parent != ingest.TARGETS_ROOT.resolve() and target_folder.parent != target_folder:
-            target_folder = target_folder.parent  # the whole target folder (source, audit, workspace)
-        shims = sandbox.shim_dir([target_folder], root=ingest.SCSI_HOME / "sandbox" / job.id)
-        env["PATH"] = f"{shims}{os.pathsep}{env.get('PATH', '')}"
-        job.log("sandbox: " + ("tools run in macOS Seatbelt, writes limited to the target folder"
-                               if sandbox.available() else "unavailable, tools run unsandboxed"))
+    shims = sandbox.shim_dir([target_folder], root=ingest.SCSI_HOME / "sandbox" / job.id)
+    env["PATH"] = f"{shims}{os.pathsep}{env.get('PATH', '')}"
+    job.log("sandbox: " + ("tools run in macOS Seatbelt, writes limited to the target folder"
+                           if sandbox.available() else "unavailable, tools run unsandboxed"))
+    # Own process group, so cancelling reaches the subagents and sandboxed tools it starts.
     process = subprocess.Popen(command, cwd=PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               text=True, env=env)
+                               text=True, env=env, start_new_session=True)
     jobs.register_process(job.id, process)
     assert process.stdout is not None
     limit = None
-    for line in process.stdout:
-        summary = _summarize_stream_line(line)
-        if summary:
-            job.log(summary)
-        if '"type":"result"' in line and ("session limit" in line or "usage limit" in line.lower()):
-            limit = _limit_message(line)
-    code = process.wait()
-    if target is not None:
-        _refresh_report(job, target)
+    try:
+        for line in process.stdout:
+            try:
+                summary = _summarize_stream_line(line)
+            except Exception:  # an unexpected event shape must not end the audit
+                summary = ""
+            if summary:
+                job.log(summary)
+            if '"type":"result"' in line and ("session limit" in line or "usage limit" in line.lower()):
+                limit = _limit_message(line)
+        code = process.wait()
+    finally:
+        jobs.stop_process(process, grace=5)  # no-op when it already exited
+    shutil.rmtree(ingest.SCSI_HOME / "sandbox" / job.id, ignore_errors=True)
+    _refresh_report(job, target)
     if code != 0:
         if limit:
             raise RuntimeError(limit)
@@ -469,12 +557,14 @@ def reaudit(target_id: str, request: ReauditRequest) -> dict:
     if ref and not ingest.REF_RE.match(ref):
         raise HTTPException(400, "invalid ref")
     if not shutil.which("claude"):
-        raise HTTPException(400, "Claude Code CLI not found; install it and log in to run audits")
-    _check_audit_capacity()
+        raise HTTPException(503, "Claude Code CLI not found; install it and log in to run audits")
 
     def work(job: jobs.Job) -> dict:
+        started = time.time()
         root = Path(target.root)
         old = target.commit or ingest.git_head(root)
+        if not old:
+            raise RuntimeError("could not read the audited commit of this checkout; fetch the new version as a new target")
         new = ingest.move_checkout(root, ref)
         if new == old:
             raise RuntimeError(f"already at {old[:12]}: nothing changed to re-audit")
@@ -489,10 +579,12 @@ def reaudit(target_id: str, request: ReauditRequest) -> dict:
                              f"the project is now at {new}. The previous audit folder is kept at {keep}. "
                              "Follow the skill's re-audit mode, including the fix review of every earlier finding.",
                        target)
-        _require_report(target)
+        _require_report(target, started)
+        _warn_if_unverified(job, target, started)
         return {"base": old, "head": new} | _audit_summary(target)
 
-    job = jobs.start("audit", {"reaudit": True, "ref": ref}, work, target_id=target_id)
+    job = jobs.start("audit", {"reaudit": True, "ref": ref}, work, target_id=target_id,
+                     conflict=_target_busy(target_id, audit=True))
     return {"job_id": job.id}
 
 
@@ -728,7 +820,8 @@ def run_verify(run_id: str, request: VerifyRequest) -> dict:
             counts[result.status] = counts.get(result.status, 0) + 1
         return {"results": len(results), "by_status": counts}
 
-    return {"job_id": jobs.start("verify", {"tools": list(tools)}, work, target_id=run.id).id}
+    return {"job_id": jobs.start("verify", {"tools": list(tools)}, work, target_id=run.id,
+                                 conflict=_target_busy(run.id)).id}
 
 
 class ImpactRequest(BaseModel):
@@ -755,7 +848,8 @@ def run_impact(run_id: str, request: ImpactRequest) -> dict:
         job.log(f"funds at risk: {impact.usd(measured.total_usd)} across {len(addresses)} contract(s)")
         return {"total_usd": measured.total_usd}
 
-    return {"job_id": jobs.start("impact", request.model_dump(), work, target_id=run.id).id}
+    return {"job_id": jobs.start("impact", request.model_dump(), work, target_id=run.id,
+                                 conflict=_target_busy(run.id)).id}
 
 
 @app.get("/api/estimate")
@@ -952,7 +1046,7 @@ def get_settings() -> dict:
                       + [{"name": name, "test_command": command} for name, _, _, command in native.ECOSYSTEMS],
         "tools": tools,
         "sandbox": sandbox.status(),
-        "execution": {"tools": AUDIT_TOOLS, "permission_mode": "acceptEdits", "waits_for_background_agents": True,
+        "execution": {"tools": AUDIT_TOOLS, "denied": AUDIT_DENY, "permission_mode": "acceptEdits", "waits_for_background_agents": True,
                       "max_upload_mb": ingest.MAX_UPLOAD_BYTES // (1024 * 1024)},
     }
 

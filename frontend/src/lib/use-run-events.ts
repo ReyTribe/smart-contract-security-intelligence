@@ -18,7 +18,12 @@ export function useRunEvents(runId: string) {
     if (typeof EventSource === "undefined") return;
     const source = new EventSource(`${API_BASE}/api/runs/${encodeURIComponent(runId)}/events`);
     source.addEventListener("state", (event) => {
-      const data = JSON.parse((event as MessageEvent).data) as RunState;
+      let data: RunState;
+      try {
+        data = JSON.parse((event as MessageEvent).data) as RunState;
+      } catch {
+        return; // a malformed event is skipped; the next one carries the full state again
+      }
       setState({ version: `${data.fingerprint}-${data.job_status ?? "none"}-${data.log_size}`, live: true });
     });
     source.onerror = () => setState((prev) => ({ ...prev, live: false }));

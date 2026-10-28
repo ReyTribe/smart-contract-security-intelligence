@@ -16,7 +16,7 @@ const STAGE_TITLE: Record<string, string> = { ...PIPELINE_STAGE_TITLE, map: "Sys
 import { apiErrorMessage, useJob } from "@/lib/use-job";
 
 const INPUT =
-  "h-8 w-full rounded-md border border-line bg-surface px-2.5 text-sm placeholder:text-faint focus:border-accent focus:outline-none";
+  "h-8 w-full rounded-md border border-field bg-surface px-2.5 text-sm placeholder:text-faint focus:border-accent focus:outline-none";
 
 /** Tone for a fuzz/Halmos/Echidna outcome: green when it held, red when it broke, amber otherwise. */
 export function resultTone(status: string): Tone {
@@ -238,7 +238,7 @@ export function CoverageTab({ data }: { data: Assurance }) {
           <div className="h-full rounded-full bg-fg/50" style={{ width: `${pct}%` }} />
         </div>
         {gaps > 0 && (
-          <button type="button" onClick={() => { setOnlyGaps(true); setHunter(null); }} className="mt-2 text-xs text-medium hover:underline">
+          <button type="button" onClick={() => { setOnlyGaps(true); setHunter(null); }} className="mt-2 text-xs text-medium-fg hover:underline">
             {plural(gaps, "entry point")} not examined: show them
           </button>
         )}
@@ -462,7 +462,7 @@ export function ImpactPanel({ runId, impact, onDone }: { runId: string; impact: 
               ))}
             </ul>
           )}
-          {impact.errors.length > 0 && <p className="mt-1 text-xs text-medium">{impact.errors.join("; ")}</p>}
+          {impact.errors.length > 0 && <p className="mt-1 text-xs text-medium-fg">{impact.errors.join("; ")}</p>}
         </div>
       ) : (
         <p className="text-xs leading-relaxed text-muted">
@@ -541,7 +541,7 @@ export function ReauditForm({ targetId, onStarted }: { targetId: string; onStart
         <input className={INPUT} placeholder="branch, tag or commit (blank = latest)" value={ref} onChange={(e) => setRef(e.target.value)} aria-label="Ref to re-audit" />
         <Button size="sm" onClick={start} disabled={busy}>{busy ? "Starting…" : "Re-audit"}</Button>
       </div>
-      {error && <p className="text-xs text-critical">{error}</p>}
+      {error && <p className="text-xs text-critical-fg">{error}</p>}
     </div>
   );
 }
@@ -554,7 +554,7 @@ function JobOutput({ job }: { job: ReturnType<typeof useJob> }) {
       <p className="flex items-center gap-2 text-xs text-muted">
         <span className="font-mono">{job.job.kind}</span>
         <Badge tone={job.job.status === "done" ? "ok" : job.job.status === "failed" ? "critical" : "accent-soft"}>{job.job.status}</Badge>
-        {job.job.error && <span className="text-critical">{job.job.error}</span>}
+        {job.job.error && <span className="text-critical-fg">{job.job.error}</span>}
       </p>
       {job.job.log && <LogBlock className="max-h-40">{job.job.log}</LogBlock>}
     </div>

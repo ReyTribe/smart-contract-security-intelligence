@@ -34,13 +34,13 @@ export function KbRefresh({ onDone }: { onDone?: () => void }) {
           <IconRefresh size={14} className={job.running ? "animate-spin" : ""} /> {job.running ? "Refreshing…" : "Refresh now"}
         </Button>
       </div>
-      {job.error && <p className="mt-2 text-xs text-critical">{job.error}</p>}
+      {job.error && <p className="mt-2 text-xs text-critical-fg">{job.error}</p>}
       {last && (job.job || last.status !== "done") && (
         <div className="mt-3 space-y-1">
           <p className="flex items-center gap-2 text-xs text-muted">
             <Badge tone={last.status === "done" ? "ok" : last.status === "failed" ? "critical" : "accent-soft"}>{last.status}</Badge>
             started {formatDateTime(last.created_at)}
-            {last.error && <span className="text-critical">{last.error}</span>}
+            {last.error && <span className="text-critical-fg">{last.error}</span>}
           </p>
           {last.log && <LogBlock className="max-h-40">{last.log}</LogBlock>}
         </div>

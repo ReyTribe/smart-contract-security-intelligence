@@ -33,6 +33,17 @@ export function Markdown({ children }: { children: string }) {
               {inner}
             </a>
           ),
+          // Reports quote untrusted code and agent output: a remote image would load (and tell its
+          // host the audit ran) just by opening the page, so images are shown as a link instead.
+          img: ({ src, alt }) =>
+            typeof src === "string" && src.startsWith("data:image/") ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={src} alt={alt ?? ""} />
+            ) : (
+              <a href={typeof src === "string" ? src : undefined} target="_blank" rel="noreferrer">
+                [image: {alt || "untitled"}]
+              </a>
+            ),
         }}
       >
         {children}

@@ -19,3 +19,11 @@ def test_missing_browser_is_reported(monkeypatch):
 def test_pdf_is_produced():
     data = pdf.to_pdf(pdf.to_html("# Report\n\nBody", "t"))
     assert data.startswith(b"%PDF")
+
+
+def test_report_html_never_renders_raw_html_or_loads_files():
+    from scsi.audit import pdf
+
+    html = pdf.to_html('<iframe src="file:///etc/passwd"></iframe>\n\n![x](https://evil.example/b.png)', "R")
+    assert "<iframe" not in html and "&lt;iframe" in html
+    assert "default-src 'none'" in html   # the remote image is blocked by the CSP

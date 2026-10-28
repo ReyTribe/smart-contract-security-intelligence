@@ -8,6 +8,8 @@ interrupted on load).
 """
 
 import json
+import os
+import signal
 import subprocess
 import threading
 import traceback
@@ -62,28 +64,81 @@ _processes: dict[str, subprocess.Popen] = {}
 _cancelled: set[str] = set()
 
 
+class JobConflict(Exception):
+    """A job cannot start now (capacity reached, or the target is busy); the message says why."""
+
+
 def register_process(job_id: str, process: subprocess.Popen) -> None:
-    _processes[job_id] = process
+    """Start the process with start_new_session=True so stop_process reaches its whole tree."""
+    with _lock:
+        _processes[job_id] = process
+
+
+def stop_process(process: subprocess.Popen, grace: float = 10) -> None:
+    """SIGTERM the process group (subagents, sandboxed forge/echidna), then SIGKILL what is left."""
+    if process.poll() is not None:
+        return
+    try:
+        group = os.getpgid(process.pid)
+    except ProcessLookupError:
+        return
+    own_group = group == os.getpgid(0)  # never signal the server's own group
+
+    def send(sig: int) -> None:
+        try:
+            if own_group:
+                process.send_signal(sig)
+            else:
+                os.killpg(group, sig)
+        except ProcessLookupError:
+            pass
+
+    send(signal.SIGTERM)
+    try:
+        process.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        send(signal.SIGKILL)
+        process.wait()
 
 
 def cancel(job_id: str) -> bool:
-    """Terminate a running job's subprocess. False if there is nothing to cancel."""
-    process = _processes.get(job_id)
-    if process is None or process.poll() is not None:
-        return False
-    _cancelled.add(job_id)
-    process.terminate()
+    """Stop a running job's subprocess tree. False if there is nothing to cancel."""
+    with _lock:
+        process = _processes.get(job_id)
+        if process is None or process.poll() is not None:
+            return False
+        _cancelled.add(job_id)
+    threading.Thread(target=stop_process, args=(process,), daemon=True).start()
     return True
+
+
+def stop_all() -> None:
+    """Server shutdown: no audit may keep writing after its job is marked interrupted."""
+    with _lock:
+        running = list(_processes.values())
+    for process in running:
+        stop_process(process, grace=5)
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def start(kind: str, params: dict, work: Callable[[Job], dict], target_id: str | None = None) -> Job:
+BUSY = {"queued", "running"}
+
+
+def start(kind: str, params: dict, work: Callable[[Job], dict], target_id: str | None = None,
+          conflict: Callable[[list[Job]], str | None] | None = None) -> Job:
+    """Run `work` in a thread. `conflict` sees the queued/running jobs and returns a reason to refuse;
+    the check and the new job's first save happen under one lock, so two quick clicks cannot both pass."""
     job = Job(id=f"{kind}-{uuid.uuid4().hex[:10]}", kind=kind, status="queued", created_at=_now(),
               params=params, target_id=target_id)
-    job.save()
+    with _lock:
+        if conflict is not None:
+            reason = conflict([j for j in list_jobs() if j.status in BUSY])
+            if reason:
+                raise JobConflict(reason)
+        job.save()
 
     def run() -> None:
         job.status = "running"
@@ -100,7 +155,11 @@ def start(kind: str, params: dict, work: Callable[[Job], dict], target_id: str |
                 job.error = str(exc)
                 job.log(traceback.format_exc())
         finally:
-            _processes.pop(job.id, None)
+            with _lock:
+                process = _processes.pop(job.id, None)
+                _cancelled.discard(job.id)
+            if process is not None:
+                stop_process(process, grace=5)  # work() failed while its process was still alive
         job.finished_at = _now()
         with _lock:
             job.save()
@@ -113,13 +172,21 @@ def load(job_id: str) -> Job | None:
     path = JOBS_ROOT / f"{job_id}.json"
     if not path.exists():
         return None
-    return Job(**json.loads(path.read_text()))
+    return _read(path)
+
+
+def _read(path: Path) -> Job | None:
+    """None for a file that is unreadable or from an older schema, so one bad file cannot break every list."""
+    try:
+        return Job(**json.loads(path.read_text()))
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 def list_jobs(target_id: str | None = None) -> list[Job]:
     if not JOBS_ROOT.exists():
         return []
-    jobs = [Job(**json.loads(p.read_text())) for p in JOBS_ROOT.glob("*.json")]
+    jobs = [job for job in map(_read, JOBS_ROOT.glob("*.json")) if job is not None]
     if target_id:
         jobs = [job for job in jobs if job.target_id == target_id]
     return sorted(jobs, key=lambda job: job.created_at, reverse=True)

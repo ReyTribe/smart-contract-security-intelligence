@@ -15,7 +15,7 @@ type Alert = { at: string; watch: string; label: string; kind: string; severity:
 type MonitorView = { chains: string[]; watchlist: WatchRow[]; alerts: Alert[] };
 
 const INPUT =
-  "mt-1.5 block w-full rounded-md border border-line-strong bg-surface px-3 py-2 text-sm text-fg placeholder:text-faint focus-visible:border-accent";
+  "mt-1.5 block w-full rounded-md border border-field bg-surface px-3 py-2 text-sm text-fg placeholder:text-faint focus-visible:border-accent";
 const SEVERITY_TONE: Record<string, Tone> = { critical: "critical", high: "high", medium: "medium", info: "muted" };
 
 function short(address: string | null | undefined) {
@@ -99,7 +99,7 @@ export default function MonitorPage() {
                 {busy === "add" ? "Adding…" : "Add"}
               </Button>
             </form>
-            {error && <p className="mt-2 text-sm text-critical" role="alert">{error}</p>}
+            {error && <p className="mt-2 text-sm text-critical-fg" role="alert">{error}</p>}
           </section>
 
           <Loadable state={view} skeleton={<SkeletonRows rows={4} />} errorTitle="Could not load the monitor">
@@ -136,7 +136,7 @@ export default function MonitorPage() {
                               <td className={TABLE.td}>{w.state?.values.paused ?? "-"}</td>
                               <td className={`${TABLE.td} text-xs text-muted`}>{w.state ? formatDateTime(w.state.at) : <Badge tone="muted">no baseline</Badge>}</td>
                               <td className={`${TABLE.td} text-right`}>
-                                <button type="button" className="text-sm text-muted hover:text-critical" onClick={() => remove(w.key)} disabled={!!busy}>
+                                <button type="button" className="text-sm text-muted hover:text-critical-fg" onClick={() => window.confirm(`Stop watching ${w.address}? Its baseline is deleted.`) && remove(w.key)} disabled={!!busy}>
                                   Remove
                                 </button>
                               </td>

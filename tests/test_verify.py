@@ -142,7 +142,7 @@ def test_real_halmos_proves_and_finds_counterexamples(tmp_path):
 
 
 def test_relative_audit_dir_is_resolved(tmp_path, monkeypatch):
-    audit = _workspace(tmp_path)
+    _workspace(tmp_path)
     monkeypatch.setattr(verify, "_tool", lambda name: f"/bin/{name}")
     seen = []
 

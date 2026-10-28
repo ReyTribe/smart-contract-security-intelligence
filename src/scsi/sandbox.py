@@ -34,11 +34,27 @@ SECRET_PATHS = [
     HOME / "Library" / "Application Support" / "Firefox", HOME / "Library" / "Safari",
     HOME / ".claude", HOME / ".claude.json", HOME / ".zsh_history", HOME / ".bash_history",
     HOME / ".scsi" / "settings.json", HOME / ".scsi" / "programs",
+    # wallets and chain CLIs, other credentials, shell start-up files (they often export keys), more browsers
+    HOME / ".foundry" / "keystores", HOME / ".ethereum", HOME / ".sui", HOME / ".aptos", HOME / ".config",
+    HOME / ".git-credentials", HOME / ".zshrc", HOME / ".zprofile", HOME / ".bashrc", HOME / ".bash_profile",
+    HOME / "Library" / "Application Support" / "Microsoft Edge", HOME / "Library" / "Application Support" / "Arc",
+    HOME / "Library" / "Application Support" / "Chromium",
 ]
 SECRET_PATTERNS = [str(PROJECT_ROOT / "data" / "eval") + "/[^/]+/grading"]  # sealed evaluation answers
 # Writable besides the caller's folders: temp space and toolchain caches (solc downloads, crates, modules).
-CACHE_PATHS = [HOME / ".foundry", HOME / ".svm", HOME / ".cargo", HOME / ".rustup", HOME / "go", HOME / "Library" / "Caches",
-               HOME / ".cache", HOME / ".npm", HOME / ".echidna", HOME / ".halmos"]
+# Only cache folders: never a bin/ folder or a file that runs outside the sandbox later (forge itself,
+# ~/.cargo/env sourced by shells), or a sandboxed build could plant code the user's shell runs.
+CACHE_PATHS = [HOME / ".foundry" / "cache", HOME / ".svm", HOME / ".cargo" / "registry", HOME / ".cargo" / "git",
+               HOME / ".rustup" / "toolchains", HOME / ".rustup" / "downloads", HOME / ".rustup" / "tmp",
+               HOME / "go" / "pkg", HOME / "Library" / "Caches", HOME / ".cache", HOME / ".npm" / "_cacache",
+               HOME / ".echidna", HOME / ".halmos"]
+# Ways out of a Seatbelt profile that starts from (allow default): ask launchd/LaunchServices or another
+# app to run something on our behalf. And the local API/UI, which must not be driven from inside.
+ESCAPE_DENIES = ['(deny process-exec (literal "/usr/bin/open") (literal "/usr/bin/osascript") '
+                 '(literal "/bin/launchctl") (literal "/usr/bin/osacompile"))',
+                 "(deny appleevent-send)",
+                 '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd"))']
+LOCAL_SERVICES = ["localhost:8000", "localhost:3000"]
 # Environment passed through; everything else (API keys, webhooks, tokens) is dropped.
 TEMP_PATHS = [Path("/private/tmp"), Path("/private/var/folders"), Path("/dev")]
 ENV_KEEP = {"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL",
@@ -82,6 +98,8 @@ def profile(writable: list[Path], network: bool = True) -> str:
         # Outbound denied except Unix sockets and localhost (a local anvil fork stays reachable).
         lines += ["(deny network-outbound)", "(allow network-outbound (remote unix-socket))",
                   '(allow network-outbound (remote ip "localhost:*"))']
+    lines += ESCAPE_DENIES  # last, so they win over the allows above
+    lines += [f'(deny network-outbound (remote ip "{service}"))' for service in LOCAL_SERVICES]
     return "\n".join(lines) + "\n"
 
 

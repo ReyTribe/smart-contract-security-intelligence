@@ -30,10 +30,12 @@ const SOURCES: { value: Source; label: string; hint: string }[] = [
 ];
 const CHAINS = ["mainnet", "optimism", "arbitrum", "base", "polygon", "bsc", "avalanche", "gnosis", "celo"];
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
-const MAX_ZIP_MB = 200;
+// The archive itself (server: MAX_ZIP_BYTES). Generated folders inside it are skipped and the remaining
+// source is limited separately, so a large zip of a small project is fine.
+const MAX_ZIP_MB = 2000;
 
 const INPUT =
-  "mt-1.5 block w-full rounded-md border border-line-strong bg-bg px-3 py-2 text-sm text-fg placeholder:text-faint focus-visible:border-accent";
+  "mt-1.5 block w-full rounded-md border border-field bg-bg px-3 py-2 text-sm text-fg placeholder:text-faint focus-visible:border-accent";
 const LABEL = "block text-sm font-medium";
 const HINT = "mt-1.5 text-xs text-faint";
 
@@ -204,7 +206,7 @@ function NewAudit() {
                             aria-invalid={address.trim() !== "" && !addressValid}
                             aria-describedby="address-hint"
                           />
-                          <p id="address-hint" className={`${HINT} ${address.trim() && !addressValid ? "text-critical" : ""}`}>
+                          <p id="address-hint" className={`${HINT} ${address.trim() && !addressValid ? "text-critical-fg" : ""}`}>
                             {address.trim() && !addressValid
                               ? "An address is 0x followed by 40 hex characters."
                               : "For a proxy, give the proxy address: it holds the funds, and the implementation is followed below."}
@@ -256,8 +258,8 @@ function NewAudit() {
             )}
 
             {working && job && (
-              <section aria-live="polite" className="space-y-2">
-                <p className="flex items-center gap-2 text-xs text-muted">
+              <section className="space-y-2">
+                <p role="status" className="flex items-center gap-2 text-xs text-muted">
                   <span className="font-mono">{job.kind}</span>
                   <StatusBadge status={job.status} />
                 </p>
@@ -309,7 +311,7 @@ function Steps({ phase, failed }: { phase: Phase; failed: boolean }) {
           <li key={s.key} className="flex items-center gap-2" aria-current={active ? "step" : undefined}>
             <span
               className={`flex h-5 w-5 items-center justify-center rounded-full border font-mono text-[0.625rem] ${
-                done ? "border-ok text-ok" : active ? (failed ? "border-critical text-critical" : "border-accent text-accent-text") : "border-line-strong text-faint"
+                done ? "border-ok text-ok-fg" : active ? (failed ? "border-critical text-critical-fg" : "border-accent text-accent-text") : "border-line-strong text-faint"
               }`}
             >
               {done ? <IconCheck size={10} /> : active && failed ? <IconX size={10} /> : i + 1}
@@ -326,12 +328,16 @@ function Steps({ phase, failed }: { phase: Phase; failed: boolean }) {
 function DropZone({ file, onFile }: { file: File | null; onFile: (f: File | null) => void }) {
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
+  const [rejected, setRejected] = useState<string | null>(null);
   const tooBig = !!file && file.size > MAX_ZIP_MB * 1e6;
   function drop(e: DragEvent) {
     e.preventDefault();
     setOver(false);
     const f = e.dataTransfer.files?.[0];
-    if (f) onFile(f.name.toLowerCase().endsWith(".zip") ? f : null);
+    if (!f) return;
+    const isZip = f.name.toLowerCase().endsWith(".zip");
+    setRejected(isZip ? null : f.name);
+    onFile(isZip ? f : null);
   }
   return (
     <div>
@@ -346,13 +352,13 @@ function DropZone({ file, onFile }: { file: File | null; onFile: (f: File | null
         onDragLeave={() => setOver(false)}
         onDrop={drop}
         className={`mt-1.5 flex min-h-32 cursor-pointer flex-col items-center justify-center gap-1 rounded-md border border-dashed px-4 py-6 text-center transition-colors ${
-          over ? "border-accent bg-accent-soft" : "border-line-strong bg-bg hover:border-faint"
+          over ? "border-accent bg-accent-soft" : "border-field bg-bg hover:border-faint"
         }`}
       >
         {file ? (
           <>
             <span className="font-mono text-sm break-all">{file.name}</span>
-            <span className={`num text-xs ${tooBig ? "text-critical" : "text-faint"}`}>
+            <span className={`num text-xs ${tooBig ? "text-critical-fg" : "text-faint"}`}>
               {(file.size / 1e6).toFixed(1)} MB{tooBig ? ` · larger than ${MAX_ZIP_MB} MB` : " · click to replace"}
             </span>
           </>
@@ -363,7 +369,12 @@ function DropZone({ file, onFile }: { file: File | null; onFile: (f: File | null
           </>
         )}
       </div>
-      <input ref={input} type="file" accept=".zip" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(e) => onFile(e.target.files?.[0] ?? null)} />
+      <input ref={input} type="file" accept=".zip" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(e) => { setRejected(null); onFile(e.target.files?.[0] ?? null); }} />
+      {rejected && (
+        <p role="alert" className="mt-1.5 text-xs text-critical-fg">
+          <span className="font-mono">{rejected}</span> is not a .zip: zip the project folder and drop that.
+        </p>
+      )}
     </div>
   );
 }
@@ -414,7 +425,7 @@ function Review({ target, estimate, starting, onStart, onReset }: { target: Targ
             {target.framework && <Badge tone="muted">{target.framework}</Badge>}
           </p>
           {target.build_ok === false && (
-            <p className="mt-2 text-xs leading-relaxed text-medium">
+            <p className="mt-2 text-xs leading-relaxed text-medium-fg">
               The audit can still read the code, but proofs of concept and fuzzing need a build. Fix the project and fetch it again for full verification.
             </p>
           )}
@@ -429,7 +440,7 @@ function Review({ target, estimate, starting, onStart, onReset }: { target: Targ
               <ul className="mt-2 space-y-1.5">
                 {buildErrors(target.build_log).map((e, i) => (
                   <li key={i} className="break-words font-mono text-[11px] leading-relaxed">
-                    <span className="text-critical">{e.message}</span>
+                    <span className="text-critical-fg">{e.message}</span>
                     {e.where && <span className="block text-faint">{e.where}</span>}
                   </li>
                 ))}

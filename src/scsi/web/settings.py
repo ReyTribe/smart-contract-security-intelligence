@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from scsi.targets import ingest
+from scsi.fileio import write_json
 
 DEFAULTS = {
     "default_chain": "mainnet",        # preselected on New audit
@@ -48,6 +49,5 @@ def update(changes: dict) -> dict:
             if not low <= value <= high:
                 raise ValueError(f"{key} must be between {low} and {high}")
         current[key] = value
-    path().parent.mkdir(parents=True, exist_ok=True)
-    path().write_text(json.dumps(current, indent=1))
+    write_json(path(), current)
     return current

@@ -68,7 +68,7 @@ export function SubmitToProgram({ finding }: { finding: FindingRow }) {
         <div className="space-y-2 text-sm">
           <p>Draft created.</p>
           {created.warnings && created.warnings.length > 0 && (
-            <ul className="list-disc space-y-1 pl-5 text-xs text-medium">
+            <ul className="list-disc space-y-1 pl-5 text-xs text-medium-fg">
               {created.warnings.map((w, i) => <li key={i}>{w}</li>)}
             </ul>
           )}
@@ -95,7 +95,7 @@ export function SubmitToProgram({ finding }: { finding: FindingRow }) {
           )}
           <Button size="sm" onClick={draft} disabled={!program || busy || (!linked && !assetId)}>{busy ? "Drafting…" : "Draft submission"}</Button>
           {finding.tier !== "confirmed" && <p className="text-xs text-faint">No passing PoC yet: most programs require one for High and Critical.</p>}
-          {error && <p className="text-xs text-critical">{error}</p>}
+          {error && <p className="text-xs text-critical-fg">{error}</p>}
         </div>
       )}
     </section>

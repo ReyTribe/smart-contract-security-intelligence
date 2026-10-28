@@ -36,6 +36,7 @@ from pathlib import Path
 
 from scsi.config import PROJECT_ROOT
 from scsi.targets.ingest import PUBLIC_RPC
+from scsi.fileio import write_json
 
 
 MONITOR_ROOT = PROJECT_ROOT / "data" / "monitor"
@@ -270,8 +271,7 @@ class Monitor:
             return default
 
     def _write(self, name: str, data) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
-        (self.root / name).write_text(json.dumps(data, indent=1))
+        write_json(self.root / name, data)
 
     def watchlist(self) -> list[Watch]:
         return [Watch(**item) for item in self._read("watchlist.json", [])]

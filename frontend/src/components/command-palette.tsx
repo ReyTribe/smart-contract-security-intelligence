@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { IconSearch } from "@/components/icons";
 import { api, type FamilySummary, type FindingRow, type Run } from "@/lib/api";
 
 type Item = { group: string; label: string; hint?: string; href: string; keywords: string };
@@ -148,7 +149,7 @@ export function CommandPalette() {
           role="combobox"
           aria-expanded="true"
           aria-controls="palette-list"
-          aria-activedescendant={`palette-${active}`}
+          aria-activedescendant={shown.length > 0 ? `palette-${active}` : undefined}
         />
         <ul ref={list} id="palette-list" role="listbox" className="max-h-[50vh] overflow-y-auto py-1">
           {!data && <li className="px-4 py-3 text-sm text-faint">Loading…</li>}
@@ -188,15 +189,27 @@ export function CommandPalette() {
 
 /** Header button that opens the palette. */
 export function PaletteButton() {
+  const open = () => window.dispatchEvent(new Event("scsi:palette"));
   return (
-    <button
-      type="button"
-      onClick={() => window.dispatchEvent(new Event("scsi:palette"))}
-      className="hidden h-8 items-center gap-2 rounded-md border border-line bg-surface px-2.5 text-xs text-faint transition-colors hover:border-line-strong hover:text-fg md:inline-flex"
-      aria-label="Search (Command K)"
-    >
-      Search…
-      <kbd className="rounded border border-line px-1 font-mono text-[0.625rem]">⌘K</kbd>
-    </button>
+    <>
+      {/* Phones have no ⌘K or "/" key: an icon button opens the same search. */}
+      <button
+        type="button"
+        onClick={open}
+        className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted hover:bg-raised hover:text-fg md:hidden"
+        aria-label="Search"
+      >
+        <IconSearch size={16} />
+      </button>
+      <button
+        type="button"
+        onClick={open}
+        className="hidden h-8 items-center gap-2 rounded-md border border-line bg-surface px-2.5 text-xs text-faint transition-colors hover:border-line-strong hover:text-fg md:inline-flex"
+        aria-label="Search (Command K)"
+      >
+        Search…
+        <kbd className="rounded border border-line px-1 font-mono text-[0.625rem]">⌘K</kbd>
+      </button>
+    </>
   );
 }

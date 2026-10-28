@@ -17,6 +17,7 @@ from pathlib import Path
 
 from scsi.knowledge.dedup import jaccard, normalize_title, trigrams
 from scsi.targets import ingest
+from scsi.fileio import write_json
 
 PLATFORMS = ["immunefi", "cantina", "code4rena", "sherlock", "hackenproof", "hats", "private", "other"]
 PROGRAM_STATUSES = ["active", "paused", "closed"]
@@ -108,8 +109,7 @@ def load(program_id: str) -> Program:
 
 
 def save(program: Program) -> Program:
-    root().mkdir(parents=True, exist_ok=True)
-    _path(program.id).write_text(json.dumps(asdict(program), indent=1))
+    write_json(_path(program.id), asdict(program))
     return program
 
 

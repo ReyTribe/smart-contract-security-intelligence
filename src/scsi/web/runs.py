@@ -11,6 +11,7 @@ unfinished stage, "failed" when the job failed there, otherwise "pending".
 
 import json
 import os
+import threading
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,7 @@ from pathlib import Path
 from scsi.audit.hypotheses import Hypothesis, build_report
 from scsi.config import PROJECT_ROOT
 from scsi.targets import ingest
+from scsi.fileio import write_json
 
 
 EVAL_ROOT = PROJECT_ROOT / "data" / "eval"
@@ -243,6 +245,7 @@ def _verification_state(h: Hypothesis) -> str:
     return "unreviewed"
 
 
+_TRIAGE_LOCK = threading.Lock()
 TRIAGE_STATUSES = ("open", "acknowledged", "fixed", "accepted-risk", "false-positive")
 
 
@@ -251,22 +254,25 @@ def load_triage(run: Run) -> dict[str, dict]:
     path = run.audit_dir / "triage.json"
     try:
         data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         return {}
+    except (OSError, json.JSONDecodeError) as exc:
+        # Never treat a damaged file as empty: the next save would erase every earlier decision.
+        raise ValueError(f"triage.json is unreadable ({exc}); fix or remove it before triaging") from exc
     return data if isinstance(data, dict) else {}
 
 
 def set_triage(run: Run, finding_id: str, status: str, note: str = "") -> dict:
     if status not in TRIAGE_STATUSES:
         raise ValueError(f"status must be one of {TRIAGE_STATUSES}")
-    triage = load_triage(run)
-    now = datetime.now(timezone.utc).isoformat()
-    entry = triage.get(finding_id, {"history": []})
-    entry["history"] = entry.get("history", []) + [{"status": status, "note": note, "at": now}]
-    entry.update({"status": status, "note": note, "updated_at": now})
-    triage[finding_id] = entry
-    run.audit_dir.mkdir(parents=True, exist_ok=True)
-    (run.audit_dir / "triage.json").write_text(json.dumps(triage, indent=1))
+    with _TRIAGE_LOCK:  # read-modify-write: two quick saves must not lose one
+        triage = load_triage(run)
+        now = datetime.now(timezone.utc).isoformat()
+        entry = triage.get(finding_id, {"history": []})
+        entry["history"] = entry.get("history", []) + [{"status": status, "note": note, "at": now}]
+        entry.update({"status": status, "note": note, "updated_at": now})
+        triage[finding_id] = entry
+        write_json(run.audit_dir / "triage.json", triage)
     return entry
 
 

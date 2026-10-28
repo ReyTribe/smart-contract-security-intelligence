@@ -12,7 +12,7 @@ import { EmptyState, Loadable, SkeletonRows, SkeletonTiles } from "@/components/
 import { kbItemHref, type FamilySummary, type KbStats, type SearchHit } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 
-const FIELD = "h-9 rounded-md border border-line-strong bg-surface px-3 text-sm text-fg placeholder:text-faint focus-visible:border-accent";
+const FIELD = "h-9 rounded-md border border-field bg-surface px-3 text-sm text-fg placeholder:text-faint focus-visible:border-accent";
 const KINDS = [
   { value: "finding", label: "Audit findings" },
   { value: "exploit", label: "Exploits" },

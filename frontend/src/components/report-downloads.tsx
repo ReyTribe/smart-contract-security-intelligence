@@ -21,7 +21,7 @@ export function ReportDownloads({ runId }: { runId: string }) {
       <Button variant="secondary" size="sm" onClick={() => get("pdf")} title="Printed by a local headless Chrome">
         <IconDownload size={13} /> .pdf
       </Button>
-      {error && <span className="text-xs text-critical">{error}</span>}
+      {error && <span className="text-xs text-critical-fg">{error}</span>}
     </span>
   );
 }

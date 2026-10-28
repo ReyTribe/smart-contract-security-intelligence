@@ -180,10 +180,10 @@ export default function OverviewPage() {
               {(s) => (
                 <dl className="grid grid-cols-2 gap-4 rounded-lg border border-line bg-surface p-4">
                   <Field label="Foundry (forge)" mono>
-                    {s.tools.forge ?? <span className="text-critical">not found: PoCs and fuzzing unavailable</span>}
+                    {s.tools.forge ?? <span className="text-critical-fg">not found: PoCs and fuzzing unavailable</span>}
                   </Field>
                   <Field label="Claude Code" mono>
-                    {s.tools.claude ?? <span className="text-critical">not found: audits cannot run</span>}
+                    {s.tools.claude ?? <span className="text-critical-fg">not found: audits cannot run</span>}
                   </Field>
                   <Field label="Heuristic cards">
                     <span className="num">{s.cards.families} families · {s.cards.variants} variants</span>

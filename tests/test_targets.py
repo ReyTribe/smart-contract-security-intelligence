@@ -1,6 +1,4 @@
-import io
 import json
-import shutil
 import zipfile
 
 import pytest

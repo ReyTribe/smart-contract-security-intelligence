@@ -60,6 +60,8 @@ function Workspace() {
   const [showToolCalls, setShowToolCalls] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  // Cancelling or re-running throws away hours of agent work: both ask once more.
+  const [confirming, setConfirming] = useState<"cancel" | "rerun" | null>(null);
 
   const firstTarget = useApi<TargetDetail>(isTarget ? `/api/targets/${enc}` : null);
   const defaultJob =
@@ -173,14 +175,35 @@ function Workspace() {
               <Button variant="secondary" size="sm" onClick={() => start("recon")} disabled={busy}>
                 {t?.audit.recon ? "Re-run recon" : "Run recon"}
               </Button>
-              <Button size="sm" onClick={() => start("audit")} disabled={busy || !t?.audit.recon} title={!t?.audit.recon ? "Run recon first" : undefined}>
-                {t?.audit.report ? "Re-run audit" : "Run audit"}
-              </Button>
-              {busy && (
-                <Button variant="secondary" size="sm" onClick={cancel} disabled={cancelling} className="text-critical">
-                  <IconStop size={12} /> {cancelling ? "Cancelling…" : "Cancel job"}
+              {confirming === "rerun" ? (
+                <>
+                  <Button size="sm" onClick={() => { setConfirming(null); start("audit"); }}>Start a new audit run</Button>
+                  <Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>Keep current report</Button>
+                </>
+              ) : (
+                <Button
+                  size="sm"
+                  onClick={() => (t?.audit.report ? setConfirming("rerun") : start("audit"))}
+                  disabled={busy || !t?.audit.recon}
+                  title={!t?.audit.recon ? "Run recon first" : undefined}
+                >
+                  {t?.audit.report ? "Re-run audit" : "Run audit"}
                 </Button>
               )}
+              {busy &&
+                (confirming === "cancel" ? (
+                  <>
+                    <Button variant="secondary" size="sm" className="text-critical-fg" disabled={cancelling}
+                      onClick={() => { setConfirming(null); cancel(); }}>
+                      <IconStop size={12} /> Stop the job now
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => setConfirming(null)}>Keep running</Button>
+                  </>
+                ) : (
+                  <Button variant="secondary" size="sm" onClick={() => setConfirming("cancel")} disabled={cancelling} className="text-critical-fg">
+                    <IconStop size={12} /> {cancelling ? "Cancelling…" : "Cancel job"}
+                  </Button>
+                ))}
             </>
           ) : undefined
         }
@@ -227,11 +250,11 @@ function Workspace() {
               ) : functionsMapped === 0 ? (
                 <p className="text-muted">No per-function system map was written for this run, so entry points cannot be checked.</p>
               ) : r.unexplained_entry_points.length === 0 ? (
-                <p className="text-ok">All mapped entry points are explained.</p>
+                <p className="text-ok-fg">All mapped entry points are explained.</p>
               ) : (
                 <ul className="space-y-1 font-mono text-xs">
                   {r.unexplained_entry_points.map((e) => (
-                    <li key={e} className="break-all text-medium">{e}</li>
+                    <li key={e} className="break-all text-medium-fg">{e}</li>
                   ))}
                 </ul>
               )}
@@ -284,9 +307,15 @@ function Workspace() {
             <section>
               <SectionTitle
                 title="Job"
-                hint={jobActive ? "Polling every 2.5 s while the job runs" : job.data ? `Finished ${formatDateTime(job.data.finished_at)}` : undefined}
+                hint={
+                  jobActive
+                    ? events.live ? "Live updates while the job runs" : "Checking every 2.5 s while the job runs"
+                    : job.data ? `Finished ${formatDateTime(job.data.finished_at)}` : undefined
+                }
                 actions={job.data && <StatusBadge status={job.data.status} />}
               />
+              {/* Announces status changes only; the growing log itself is not read out. */}
+              <p role="status" className="sr-only">{job.data ? `${job.data.kind} job ${job.data.status}` : ""}</p>
               {actionError && <div className="mb-3"><ErrorState title="Action failed" error={actionError} /></div>}
               {!jobId ? (
                 <p className="rounded-lg border border-line bg-surface px-4 py-4 text-sm text-muted">No job has run for this target yet. Start with recon.</p>
@@ -300,7 +329,7 @@ function Workspace() {
                     <span className="font-medium text-fg">{job.data.kind}</span>
                     <span className="font-mono">{job.data.id}</span>
                     <span>started {formatDateTime(job.data.created_at)}</span>
-                    {job.data.error && <span className="text-critical">{job.data.error}</span>}
+                    {job.data.error && <span className="text-critical-fg">{job.data.error}</span>}
                     <label className="ml-auto flex cursor-pointer items-center gap-1.5">
                       <input type="checkbox" checked={showToolCalls} onChange={(e) => setShowToolCalls(e.target.checked)} />
                       Tool calls

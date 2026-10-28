@@ -15,7 +15,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(ingest, "TARGETS_ROOT", tmp_path / "targets")
     monkeypatch.setattr(ingest, "LEGACY_TARGETS_ROOT", tmp_path / "legacy-targets")
     monkeypatch.setattr(jobs, "JOBS_ROOT", tmp_path / "jobs")
-    return TestClient(api.app)
+    return TestClient(api.app, base_url="http://127.0.0.1")
 
 
 def _wait(client, job_id, timeout=300):
@@ -154,6 +154,35 @@ def test_cancel_terminates_a_running_process(tmp_path, monkeypatch):
     while jobs.load(job.id).status in {"queued", "running"} and time.time() < deadline + 5:
         time.sleep(0.05)
     assert jobs.load(job.id).status == "cancelled"
+
+
+def test_cancel_stops_the_whole_process_group(tmp_path, monkeypatch):
+    """Subagents and sandboxed tools are children of claude: cancelling must not orphan them."""
+    import os
+    import subprocess
+
+    monkeypatch.setattr(jobs, "JOBS_ROOT", tmp_path / "jobs")
+    child_pid = tmp_path / "child.pid"
+
+    def work(job):
+        process = subprocess.Popen(["sh", "-c", f"sleep 30 & echo $! > '{child_pid}'; wait"], start_new_session=True)
+        jobs.register_process(job.id, process)
+        if process.wait() != 0:
+            raise RuntimeError("exited")
+        return {}
+
+    job = jobs.start("audit", {}, work)
+    deadline = time.time() + 5
+    while not child_pid.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    assert jobs.cancel(job.id)
+    while jobs.load(job.id).status in {"queued", "running"} and time.time() < deadline + 10:
+        time.sleep(0.05)
+    assert jobs.load(job.id).status == "cancelled"
+    pid = int(child_pid.read_text())
+    time.sleep(0.2)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)  # the grandchild is gone too
 
 
 def test_triage_status_is_recorded_with_history(client, tmp_path, monkeypatch):
@@ -320,10 +349,14 @@ def test_settings_validate_persist_and_limit_audits(client, tmp_path, monkeypatc
     busy = jobs.Job(id="audit-busy", kind="audit", status="running", created_at="2026-01-01T00:00:00", params={},
                     target_id="x")
     (jobs.JOBS_ROOT / "audit-busy.json").write_text(json.dumps(busy.__dict__))
-    from fastapi import HTTPException
-    with pytest.raises(HTTPException) as refused:
-        api._check_audit_capacity()
-    assert refused.value.status_code == 409
+    active = [busy]
+    assert "limit is 1" in api._target_busy("other", audit=True)(active)       # capacity reached
+    assert "still running on this target" in api._target_busy("x")(active)     # same target, any writer
+    assert api._target_busy("other")(active) is None                           # recon elsewhere is fine
+    with pytest.raises(jobs.JobConflict):
+        jobs.start("recon", {}, lambda job: {}, target_id="x", conflict=api._target_busy("x"))
+    (jobs.JOBS_ROOT / "broken.json").write_text("{not json")                   # one bad file never breaks lists
+    assert [j.id for j in jobs.list_jobs()] == ["audit-busy"]
 
 
 def test_bounty_program_scope_submission_lifecycle(client, tmp_path, monkeypatch):
@@ -399,10 +432,26 @@ def test_unverified_run_on_a_building_project_is_flagged(tmp_path):
     target = ingest.Target(id="t", kind="upload", origin="x.zip", root=str(root), created_at="", build_ok=True)
     logged = []
     job = type("J", (), {"log": lambda self, m: logged.append(m)})()
-    web_api._warn_if_unverified(job, target)
+    web_api._warn_if_unverified(job, target, 0)
     assert logged and "TEXT-ONLY" in logged[0]
     logged.clear()
     (root / ".scsi-audit" / "pocs").mkdir()
     (root / ".scsi-audit" / "pocs" / "X-H1.json").write_text("{}")
-    web_api._warn_if_unverified(job, target)
+    web_api._warn_if_unverified(job, target, 0)
     assert logged == []
+    web_api._warn_if_unverified(job, target, time.time() + 60)   # an earlier run's PoCs do not count
+    assert logged and "TEXT-ONLY" in logged[0]
+    with pytest.raises(RuntimeError):                            # nor does an earlier run's report
+        (root / ".scsi-audit" / "report.md").write_text("old")
+        web_api._require_report(target, time.time() + 60)
+
+
+def test_other_sites_cannot_drive_the_local_api(client):
+    """CSRF from any web page and DNS rebinding: only local hosts and the local UI may change state."""
+    url = "/api/jobs/nope/cancel"
+    assert client.post(url, headers={"Origin": "https://evil.example"}).status_code == 403
+    assert client.post(url, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403   # form post, no Origin
+    assert client.post(url, headers={"Origin": "http://localhost:3000"}).status_code == 404  # the UI passes
+    assert client.post(url).status_code == 404                                             # curl / CLI pass
+    assert client.get("/api/health", headers={"Host": "rebound.evil.example"}).status_code == 400
+    assert client.get("/api/health", headers={"Host": "127.0.0.1:8000"}).status_code == 200

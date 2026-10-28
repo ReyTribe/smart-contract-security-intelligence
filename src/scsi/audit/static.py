@@ -57,13 +57,12 @@ FAMILY_OF_DETECTOR = {
     "arbitrary-transfer-from": "external-calls", "contract-locks-ether": "native-eth",
     "eth-send-unchecked-address": "native-eth", "centralization-risk": "centralization-admin",
     "unprotected-initializer": "initialization-upgradeability", "weak-randomness": "gaming-randomness",
-    "delegate-call-in-loop": "native-eth", "unchecked-send": "native-eth", "unchecked-return": "token-integration",
+    "delegate-call-in-loop": "native-eth", "unchecked-return": "token-integration",
     "unsafe-erc20-functions": "token-integration", "unsafe-casting": "arithmetic-precision",
     "signature-malleability": "signatures-and-proofs", "abi-encode-packed-hash-collision": "signatures-and-proofs",
     "send-ether-no-checks": "native-eth", "dangerous-unary-operator": "state-logic",
     "tx-origin-used-for-auth": "access-control", "reentrancy-state-change": "reentrancy",
-    "costly-loop": "dos-griefing", "block-timestamp-deadline": "slippage-swaps",
-    "divide-before-multiply": "arithmetic-precision", "incorrect-shift": "arithmetic-precision",
+    "block-timestamp-deadline": "slippage-swaps", "incorrect-shift": "arithmetic-precision",
 }
 NON_SCOPE_PARTS = {"lib", "node_modules", "test", "tests", "mocks", "mock", "script", ".scsi-audit"}
 

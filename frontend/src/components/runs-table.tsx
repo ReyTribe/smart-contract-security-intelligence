@@ -6,7 +6,7 @@ import { STAGE_TITLE, formatDateTime, formatRelative } from "@/lib/format";
 import { isActive } from "@/lib/runs";
 
 const TIER_SHORT: [Tier, string, string][] = [
-  ["confirmed", "confirmed", "text-ok"],
+  ["confirmed", "confirmed", "text-ok-fg"],
   ["likely", "likely", "text-fg"],
   ["informational", "info", "text-muted"],
   ["rejected", "rejected", "text-faint"],

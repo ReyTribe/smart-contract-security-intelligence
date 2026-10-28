@@ -11,7 +11,7 @@ import type { FindingRow } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 
 const FIELD =
-  "h-8 min-w-0 rounded-md border border-line-strong bg-surface px-2 text-sm text-fg placeholder:text-faint focus-visible:border-accent";
+  "h-8 min-w-0 rounded-md border border-field bg-surface px-2 text-sm text-fg placeholder:text-faint focus-visible:border-accent";
 
 type FilterKey = "severity" | "tier" | "family" | "verification" | "run" | "poc" | "source" | "triage";
 const FILTER_KEYS: FilterKey[] = ["severity", "tier", "family", "verification", "run", "poc", "source", "triage"];

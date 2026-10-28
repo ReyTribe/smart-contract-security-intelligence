@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { Button } from "@/components/button";
-import { API_BASE, type FindingRow, type Triage } from "@/lib/api";
+import { api, type FindingRow, type Triage } from "@/lib/api";
+import { apiErrorMessage } from "@/lib/use-job";
 
 export const TRIAGE_LABEL: Record<Triage["status"], string> = {
   open: "Open",
@@ -19,21 +20,22 @@ export function TriagePanel({ finding, onSaved }: { finding: FindingRow; onSaved
   const [note, setNote] = useState(current.note ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
 
   async function save() {
     setSaving(true);
     setError(null);
+    setSaved(false);
     try {
-      const url = `${API_BASE}/api/runs/${encodeURIComponent(finding.run_id)}/findings/${encodeURIComponent(finding.id)}/triage`;
-      const response = await fetch(url, {
+      await api(`/api/runs/${encodeURIComponent(finding.run_id)}/findings/${encodeURIComponent(finding.id)}/triage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status, note }),
       });
-      if (!response.ok) throw new Error(`${response.status}: ${(await response.text()).slice(0, 200)}`);
+      setSaved(true);
       onSaved();
     } catch (e) {
-      setError((e as Error).message);
+      setError(apiErrorMessage(e as Error));
     } finally {
       setSaving(false);
     }
@@ -47,7 +49,7 @@ export function TriagePanel({ finding, onSaved }: { finding: FindingRow; onSaved
         id="triage-status"
         value={status}
         onChange={(e) => setStatus(e.target.value as Triage["status"])}
-        className="mt-1 w-full rounded-md border border-line bg-raised px-2 py-1.5"
+        className="mt-1 w-full rounded-md border border-field bg-raised px-2 py-1.5"
       >
         {Object.entries(TRIAGE_LABEL).map(([value, label]) => (
           <option key={value} value={value}>{label}</option>
@@ -60,11 +62,12 @@ export function TriagePanel({ finding, onSaved }: { finding: FindingRow; onSaved
         onChange={(e) => setNote(e.target.value)}
         rows={3}
         placeholder="Why, fix commit, owner…"
-        className="mt-1 w-full rounded-md border border-line bg-raised px-2 py-1.5"
+        className="mt-1 w-full rounded-md border border-field bg-raised px-2 py-1.5"
       />
       <div className="mt-3 flex items-center gap-3">
         <Button size="sm" onClick={save} disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
-        {error && <span className="text-xs text-critical">{error}</span>}
+        {error && <span role="alert" className="text-xs text-critical-fg">{error}</span>}
+        {saved && !error && <span role="status" className="text-xs text-ok-fg">Saved</span>}
       </div>
       {current.history.length > 0 && (
         <ol className="mt-4 space-y-1 border-t border-line pt-3 text-xs text-muted">

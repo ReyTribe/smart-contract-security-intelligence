@@ -17,6 +17,8 @@
   --faint: #7f858f;
   --line: #22252a;
   --line-strong: #31353c;
+  --field: #6b7079;
+  --focus: #c6f432;
   --accent: #c6f432;
   --accent-hover: #b4e21f;
   --accent-fg: #0a0b0d;
@@ -54,6 +56,8 @@
     --faint: #656b74;
     --line: #e2e2dd;
     --line-strong: #cdcdc6;
+    --field: #8a8f97;
+    --focus: #3f6212;
     --accent: #c6f432;
     --accent-hover: #b4e21f;
     --accent-fg: #0a0b0d;
@@ -91,6 +95,8 @@
   --faint: #656b74;
   --line: #e2e2dd;
   --line-strong: #cdcdc6;
+  --field: #8a8f97;
+  --focus: #3f6212;
   --accent: #c6f432;
   --accent-hover: #b4e21f;
   --accent-fg: #0a0b0d;
@@ -128,6 +134,7 @@
   --color-faint: var(--faint);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
+  --color-field: var(--field);
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
   --color-accent-fg: var(--accent-fg);
@@ -142,6 +149,11 @@
   --color-info: var(--sev-info);
   --color-ok: var(--ok);
   --color-ok-fg: var(--ok-fg);
+  --color-critical-fg: var(--sev-critical-fg);
+  --color-high-fg: var(--sev-high-fg);
+  --color-medium-fg: var(--sev-medium-fg);
+  --color-low-fg: var(--sev-low-fg);
+  --color-info-fg: var(--sev-info-fg);
 }
 
 html {
@@ -156,7 +168,7 @@ body {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
   border-radius: 4px;
 }

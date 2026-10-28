@@ -247,6 +247,9 @@ def apply_results(audit_dir: Path, hypotheses: list[Hypothesis]) -> list[str]:
                 errors.append(f"{folder}/{path.name}: invalid JSON: {exc}")
                 continue
             for item in items if isinstance(items, list) else [items]:
+                if not isinstance(item, dict):
+                    errors.append(f"{folder}/{path.name}: entries must be JSON objects")
+                    continue
                 hid = str(item.get("id"))
                 if item.get(key) not in allowed:
                     errors.append(f"{folder}/{path.name}: {hid}: {key} must be one of {sorted(allowed)}")

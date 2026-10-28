@@ -74,7 +74,7 @@ export function PipelineStepper({ stages, onSelect }: { stages: PipelineStage[];
                 </span>
               </div>
               {details.length > 0 && <p className="mt-0.5 text-xs text-muted num">{details.join(" · ")}</p>}
-              {gap && <p className="mt-0.5 text-xs text-medium">Output artifact missing, although later stages have output.</p>}
+              {gap && <p className="mt-0.5 text-xs text-medium-fg">Output artifact missing, although later stages have output.</p>}
             </div>
           </li>
         );

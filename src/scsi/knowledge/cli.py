@@ -227,7 +227,7 @@ def _heuristics(conn, args) -> int:
             print(f"{variant['id']:8} {variant['severity']:8} {family:28} {variant['name']}")
         return 0
 
-    for family, variant in heuristics.iter_variants():
+    for _family, variant in heuristics.iter_variants():
         if variant["id"] == args.target:
             import yaml
             print(yaml.safe_dump(variant, sort_keys=False, allow_unicode=True, width=110))

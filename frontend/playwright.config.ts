@@ -15,7 +15,7 @@ export default defineConfig({
   retries: 0,
   reporter: [["list"]],
   use: {
-    baseURL: "http://localhost:3000",
+    baseURL: "http://127.0.0.1:3000",
     channel: "chrome",
     colorScheme: "dark",
     trace: "retain-on-failure",
@@ -27,10 +27,10 @@ export default defineConfig({
   webServer: [
     {
       command: "cd .. && .venv/bin/uvicorn scsi.web.api:app --port 8000",
-      url: "http://localhost:8000/api/health",
+      url: "http://127.0.0.1:8000/api/health",
       reuseExistingServer: true,
       timeout: 60_000,
     },
-    { command: "npm run dev", url: "http://localhost:3000", reuseExistingServer: true, timeout: 120_000 },
+    { command: "npm run dev", url: "http://127.0.0.1:3000", reuseExistingServer: true, timeout: 120_000 },
   ],
 });
