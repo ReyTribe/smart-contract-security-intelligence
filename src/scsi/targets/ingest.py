@@ -69,6 +69,8 @@ class Target:
     commit: str | None = None
     chain: str | None = None
     implementation: str | None = None
+    fork_block: int | None = None      # chain targets: block pinned for fork PoCs (onchain.py)
+    source: str | None = None          # chain targets: "verified" or "bytecode" (no verified source anywhere)
     framework: str | None = None
     build_ok: bool | None = None
     build_log: str | None = None
@@ -384,22 +386,73 @@ def from_chain(address: str, chain: str = "mainnet", target_id: str | None = Non
         raise TargetError("expected a 0x-prefixed 20-byte address")
     if not re.fullmatch(r"[a-z0-9-]{2,30}", chain):
         raise TargetError("invalid chain name")
+    from scsi.targets import onchain
+
     base = _new_dir(target_id or _target_id(chain, address[:10]))
     target = Target(id=base.name, kind="chain", origin=address, chain=chain, root=str(base / "contract"),
                     created_at=_now())
+    target.fork_block = onchain.pin_block(chain)
 
     implementation = proxy_implementation(address, chain) if follow_proxy else None
+    addresses = {"TARGET": address}
     if implementation:
         target.implementation = implementation
+        addresses["IMPLEMENTATION"] = implementation
         target.notes.append(f"{address} is an EIP-1967 proxy; implementation {implementation} cloned too")
-        _forge_clone(implementation, chain, base / "implementation", target)
-        _forge_clone(address, chain, base / "proxy", target)
-        target.root = str(base / "implementation")
+        audited, main_dir = implementation, base / "implementation"
+        _clone_or_bytecode(address, chain, base / "proxy", target, base)
     else:
-        _forge_clone(address, chain, base / "contract", target)
-
-    prepare(target)
+        audited, main_dir = address, base / "contract"
+    verified = _clone_or_bytecode(audited, chain, main_dir, target, base)
+    target.source = "verified" if verified else "bytecode"
+    if verified:
+        target.root = str(main_dir)
+        prepare(target)
+    interfaces = onchain.interfaces_from_artifacts(main_dir) if verified else {}
+    for name in (base / "fork-poc" / "src" / "interfaces").glob("*.sol") if not verified else []:
+        interfaces[name.name] = name.read_text()  # recovered from bytecode by _clone_or_bytecode
+    harness = onchain.write_fork_harness(base, chain, target.fork_block, addresses, interfaces)
+    if not verified:
+        target.root = str(harness)  # the harness, with the bytecode dump inside, is the project to audit
+        prepare(target)
+    ok, log = onchain.check_harness(harness)
+    if not ok:
+        target.notes.append(f"fork harness fork-poc/: smoke test FAILED, so PoCs need a working {chain} RPC: {log[-300:]}")
+    elif onchain.archive_rpc(chain):
+        target.notes.append(f"fork harness fork-poc/: smoke test passed; PoCs fork {chain} at block {target.fork_block}")
+    else:
+        target.notes.append(f"fork harness fork-poc/: smoke test passed; PoCs fork the latest {chain} block (public RPCs "
+                            f"keep no history: set {onchain.rpc_env(chain)} to an archive RPC to pin block "
+                            f"{target.fork_block})")
+    target.save()
     return target
+
+
+def _clone_or_bytecode(address: str, chain: str, dest: Path, target: Target, base: Path) -> bool:
+    """Verified source when Sourcify/Etherscan has it; otherwise the bytecode dump. True if verified."""
+    from scsi.targets import onchain
+
+    try:
+        _forge_clone(address, chain, dest, target)
+        return True
+    except TargetError as exc:
+        reason = str(exc)[-200:]
+    name = "TARGET" if address.lower() == target.origin.lower() else "IMPLEMENTATION"
+    dump = base / "fork-poc" / "bytecode" / address.lower()
+    try:
+        info = onchain.bytecode_dump(address, chain, dump)
+    except RuntimeError as exc:
+        raise TargetError(f"{address}: no verified source ({reason}) and the bytecode could not be read: {exc}") from exc
+    (base / "fork-poc" / "src" / "interfaces").mkdir(parents=True, exist_ok=True)
+    interface = f"I{name.title()}{address[2:8]}"
+    (base / "fork-poc" / "src" / "interfaces" / f"{interface}.sol").write_text(
+        onchain.interface_from_selectors(interface, info["rows"]))
+    decompiler = ("decompiled with heimdall" if info["decompiled"] else
+                  "no decompiler installed: install heimdall-rs for readable pseudo-code")
+    target.notes.append(f"{address} has no verified source: auditing its bytecode ({info['bytes']} bytes, "
+                        f"{info['selectors']} functions, {info['resolved']} with known names; {decompiler}), "
+                        "in fork-poc/bytecode/")
+    return False
 
 
 def _forge_clone(address: str, chain: str, dest: Path, target: Target) -> None:

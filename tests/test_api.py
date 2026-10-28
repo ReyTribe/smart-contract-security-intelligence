@@ -386,12 +386,22 @@ def test_bounty_program_scope_submission_lifecycle(client, tmp_path, monkeypatch
     url = f"/api/programs/{pid}/submissions/{sub['id']}"
     assert client.patch(url, json={"status": "paid"}).status_code == 400            # draft -> paid is not a move
     assert client.patch(url, json={"severity": "critical"}).json()["severity"] == "critical"
+    assert client.patch(url, json={"impact": "Hacked the planet"}).status_code == 400  # not a v2.3 impact
+    theft = "Direct theft of any user funds, whether at-rest or in-motion, other than unclaimed yield"
+    assert client.patch(url, json={"impact": theft}).json()["impact"] == theft
+    check = client.get(f"{url}/check").json()
+    assert check["blockers"] == [] and check["platform"] == "Immunefi" and theft in check["impacts"]["critical"]
+    assert any("fork" in rule for rule in check["rules"])
+    assert client.patch(url, json={"severity": "high"}).status_code == 200            # theft is Critical on v2.3
+    assert any("is critical on the v2.3 scale" in b for b in client.get(f"{url}/check").json()["blockers"])
+    client.patch(url, json={"severity": "critical"})
     assert client.patch(url, json={"status": "submitted", "platform_ref": "IMM-123", "note": "sent"}).json()["status"] == "submitted"
     assert client.patch(url, json={"severity": "low"}).status_code == 400          # frozen after submission
     final = client.patch(url, json={"status": "accepted", "note": "triaged"}).json()
     assert [h["status"] for h in final["history"]] == ["draft", "submitted", "accepted"]
     text = client.get(f"{url}/report.md").text
     assert text.startswith("# Inflation") and "**Severity:** Critical" in text and "test/scsi/VLT-H1.t.sol" in text
+    assert f"**Impact:** {theft}" in text and "## Brief/Intro" in text and "## Proof of Concept" in text
     found = client.get("/api/submissions", params={"run_id": run_id, "finding_id": "VLT-H1"}).json()
     assert [(f["program_name"], f["status"]) for f in found] == [("Demo bounty", "accepted")]
     assert client.patch(f"/api/programs/{pid}", json={"status": "closed"}).json()["status"] == "closed"
@@ -455,3 +465,22 @@ def test_other_sites_cannot_drive_the_local_api(client):
     assert client.post(url).status_code == 404                                             # curl / CLI pass
     assert client.get("/api/health", headers={"Host": "rebound.evil.example"}).status_code == 400
     assert client.get("/api/health", headers={"Host": "127.0.0.1:8000"}).status_code == 200
+
+
+def test_submission_layout_follows_the_platform():
+    from scsi import bounty, platforms
+
+    finding = {"description": "First paragraph.\n\nMore detail.", "impact": "Attacker drains the vault",
+               "attack_path": ["deposit 1 wei", "donate"], "preconditions": ["empty vault"],
+               "locations": ["src/Vault.sol:10"], "poc": {"status": "confirmed", "test": "test/scsi/X.t.sol"}}
+    submission = bounty.Submission(id="s", run_id="r", finding_id="X", title="T", severity="high", status="draft",
+                                   created_at="", snapshot=finding)
+    for platform, heading in [("sherlock", "## Root Cause"), ("cantina", "## Likelihood Explanation"),
+                              ("hackenproof", "### Steps to reproduce"), ("hats", "## Attack path")]:
+        program = bounty.Program(id="p", name="P", platform=platform, url="", status="active", authorized=True,
+                                 authorization_note="", created_at="")
+        text = bounty.render_submission(program, submission, poc_source="contract X {}")
+        assert heading in text and "contract X {}" in text and "forge test --match-path test/scsi/X.t.sol" in text
+    assert platforms.readiness("code4rena", "medium", "confirmed")[0].startswith("Code4rena bounty pays high")
+    assert "requires a runnable PoC" in platforms.readiness("immunefi", "low", None, "x")[0]
+    assert platforms.suggest_impact("high", "funds frozen until admin acts") == "Temporary freezing of funds"

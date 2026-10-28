@@ -10,7 +10,7 @@ import { Button, buttonClass } from "@/components/button";
 import { IconExternal, IconX } from "@/components/icons";
 import { Markdown } from "@/components/markdown";
 import { EmptyState, ErrorState, Skeleton, SkeletonRows } from "@/components/states";
-import { API_BASE, api, type Program, type ProgramAsset, type Run, type Submission } from "@/lib/api";
+import { API_BASE, api, type Program, type ProgramAsset, type Run, type Submission, type SubmissionCheck } from "@/lib/api";
 import { downloadFile, formatDateTime, plural } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
 import { apiErrorMessage } from "@/lib/use-job";
@@ -284,12 +284,17 @@ function SubmissionPanel({ program, submission, onChange, onClose }: { program: 
   const [reward, setReward] = useState(submission.reward);
   const [title, setTitle] = useState(submission.title);
   const [severity, setSeverity] = useState(submission.severity);
+  const [impact, setImpact] = useState(submission.impact ?? "");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [markdown, setMarkdown] = useState<string | null>(null);
   const draft = submission.status === "draft";
   const reportUrl = `/api/programs/${program.id}/submissions/${submission.id}/report.md`;
+  const check = useApi<SubmissionCheck>(
+    `/api/programs/${program.id}/submissions/${submission.id}/check?v=${submission.severity}-${encodeURIComponent(submission.impact ?? "")}-${submission.status}`,
+  );
+  const impacts = check.data?.impacts ?? {};
 
   useEffect(() => {
     let cancelled = false;
@@ -300,7 +305,7 @@ function SubmissionPanel({ program, submission, onChange, onClose }: { program: 
     return () => {
       cancelled = true;
     };
-  }, [reportUrl, submission.title, submission.severity]);
+  }, [reportUrl, submission.title, submission.severity, submission.impact]);
 
   async function send(body: Record<string, unknown>) {
     setBusy(true);
@@ -318,8 +323,11 @@ function SubmissionPanel({ program, submission, onChange, onClose }: { program: 
     }
   }
 
-  const details = { platform_ref: platformRef, reward, ...(draft ? { title, severity } : {}) };
-  const dirty = platformRef !== submission.platform_ref || reward !== submission.reward || (draft && (title !== submission.title || severity !== submission.severity));
+  const details = { platform_ref: platformRef, reward, ...(draft ? { title, severity, impact } : {}) };
+  const dirty =
+    platformRef !== submission.platform_ref ||
+    reward !== submission.reward ||
+    (draft && (title !== submission.title || severity !== submission.severity || impact !== (submission.impact ?? "")));
 
   return (
     <section className="min-w-0 space-y-4 rounded-lg border border-line bg-surface p-4" aria-label="Submission">
@@ -347,6 +355,18 @@ function SubmissionPanel({ program, submission, onChange, onClose }: { program: 
                 {["critical", "high", "medium", "low", "info"].map((s) => <option key={s}>{s}</option>)}
               </select>
             </label>
+            {Object.keys(impacts).length > 0 && (
+              <label className="text-xs text-faint sm:col-span-2">Impact ({check.data?.scale})
+                <select className={`${INPUT} mt-1`} value={impact} onChange={(e) => setImpact(e.target.value)}>
+                  <option value="">Choose the impact the PoC demonstrates…</option>
+                  {Object.entries(impacts).map(([level, list]) => (
+                    <optgroup key={level} label={level}>
+                      {list.map((i) => <option key={i} value={i}>{i}</option>)}
+                    </optgroup>
+                  ))}
+                </select>
+              </label>
+            )}
           </>
         )}
         <label className="text-xs text-faint">Platform report id or link
@@ -357,6 +377,30 @@ function SubmissionPanel({ program, submission, onChange, onClose }: { program: 
         </label>
       </div>
       {dirty && <Button size="sm" variant="secondary" onClick={() => send(details)} disabled={busy}>Save details</Button>}
+
+      {check.data && (
+        <div className="space-y-2 border-t border-line pt-4 text-xs">
+          {check.data.blockers.length > 0 ? (
+            <div role="status" className="rounded-md border border-medium/40 bg-medium/10 px-3 py-2">
+              <p className="font-medium text-medium-fg">Before you submit to {check.data.platform}</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted">
+                {check.data.blockers.map((b) => <li key={b}>{b}</li>)}
+              </ul>
+            </div>
+          ) : (
+            <p role="status" className="text-ok-fg">Meets {check.data.platform}&apos;s known requirements. Read the program&apos;s own rules too.</p>
+          )}
+          <details>
+            <summary className="cursor-pointer text-faint hover:text-fg">{check.data.platform} rules ({check.data.rules.length})</summary>
+            <ul className="mt-2 list-disc space-y-1 pl-4 text-muted">
+              {check.data.rules.map((r) => <li key={r}>{r}</li>)}
+            </ul>
+            {check.data.source && (
+              <a href={check.data.source} target="_blank" rel="noreferrer" className="mt-2 inline-block text-accent-text hover:underline">Platform rules page</a>
+            )}
+          </details>
+        </div>
+      )}
 
       <div className="space-y-2 border-t border-line pt-4">
         <label htmlFor="sub-note" className="text-xs text-faint">Note for the history (optional)</label>

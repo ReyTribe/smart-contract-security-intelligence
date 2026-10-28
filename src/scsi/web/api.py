@@ -36,6 +36,7 @@ from scsi.config import PROJECT_ROOT, kb_path
 from scsi.knowledge import heuristics, query
 from scsi.knowledge.store import connect
 from scsi.targets import ingest
+from scsi import platforms
 from scsi.web import jobs, runs, settings
 
 
@@ -1183,11 +1184,38 @@ def update_submission(program_id: str, submission_id: str, payload: Payload) -> 
 
 @app.get("/api/programs/{program_id}/submissions/{submission_id}/report.md", response_class=PlainTextResponse)
 def submission_markdown(program_id: str, submission_id: str) -> str:
+    program, submission = _submission_or_404(program_id, submission_id)
+    return bounty.render_submission(program, submission, _poc_source(submission))
+
+
+def _submission_or_404(program_id: str, submission_id: str) -> tuple[bounty.Program, bounty.Submission]:
     program = _program_or_404(program_id)
     submission = next((s for s in program.submissions if s.id == submission_id), None)
     if submission is None:
         raise HTTPException(404, "submission not found")
-    return bounty.render_submission(program, submission)
+    return program, submission
+
+
+def _poc_source(submission: bounty.Submission) -> str | None:
+    """The PoC test the audit kept for this finding (pocs/<id>.t.sol), to paste into the report."""
+    run = runs.get_run(submission.run_id)
+    if run is None:
+        return None
+    path = run.audit_dir / "pocs" / f"{submission.finding_id}.t.sol"
+    if not re.fullmatch(r"[\w.-]+", submission.finding_id) or not path.is_file():
+        return None
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+@app.get("/api/programs/{program_id}/submissions/{submission_id}/check")
+def submission_check(program_id: str, submission_id: str) -> dict:
+    """What the platform requires and what still blocks this submission."""
+    program, submission = _submission_or_404(program_id, submission_id)
+    profile = platforms.profile(program.platform)
+    return {"blockers": bounty.readiness(program, submission), "platform": profile.name,
+            "min_severity": profile.min_severity, "poc_required": profile.poc_required, "scale": profile.scale,
+            "rules": profile.rules, "source": profile.source,
+            "impacts": platforms.IMMUNEFI_IMPACTS if program.platform == "immunefi" else {}}
 
 
 @app.get("/api/submissions")

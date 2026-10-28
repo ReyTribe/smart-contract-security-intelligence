@@ -17,6 +17,7 @@ from pathlib import Path
 
 from scsi.knowledge.dedup import jaccard, normalize_title, trigrams
 from scsi.targets import ingest
+from scsi import platforms
 from scsi.fileio import write_json
 
 PLATFORMS = ["immunefi", "cantina", "code4rena", "sherlock", "hackenproof", "hats", "private", "other"]
@@ -68,6 +69,7 @@ class Submission:
     snapshot: dict  # the finding as it was when the submission was drafted
     platform_ref: str = ""
     reward: str = ""
+    impact: str = ""  # the platform's impact category (Immunefi v2.3), chosen while drafting
     history: list[dict] = field(default_factory=list)
 
 
@@ -239,11 +241,13 @@ def draft_submission(program: Program, finding: dict, allow_unlinked: bool = Fal
         created_at=_now(), snapshot={k: finding.get(k) for k in keep},
         history=[{"status": "draft", "note": "drafted from the audit finding", "at": _now()}],
     )
+    if program.platform == "immunefi":
+        submission.impact = platforms.suggest_impact(submission.severity, str(finding.get("impact") or ""))
     warnings = [f"looks like {s.id} ({s.status}): {s.title}" for s in similar_submissions(program, submission.title)]
     if finding.get("tier") not in {"confirmed", "likely"}:
         warnings.append(f"the finding is in the {finding.get('tier')} tier, not a reported one")
-    if finding.get("tier") != "confirmed":
-        warnings.append("no passing proof of concept: most programs require one for High and Critical reports")
+    poc = (finding.get("poc") or {}).get("status")
+    warnings += platforms.readiness(program.platform, submission.severity, poc, submission.impact)
     program.submissions.append(submission)
     save(program)
     return submission, warnings
@@ -261,8 +265,13 @@ def update_submission(program: Program, submission_id: str, data: dict) -> Submi
             if data["severity"] not in SEVERITIES:
                 raise BountyError(f"severity must be one of {', '.join(SEVERITIES)}")
             submission.severity = data["severity"]
-    elif {"title", "severity"} & data.keys():
-        raise BountyError("title and severity can only change while the submission is a draft")
+        if "impact" in data:
+            impact = _text(data["impact"], "impact", 200)
+            if program.platform == "immunefi" and impact and platforms.impact_severity(impact) is None:
+                raise BountyError("impact must be one of the Immunefi v2.3 smart-contract impacts")
+            submission.impact = impact
+    elif {"title", "severity", "impact"} & data.keys():
+        raise BountyError("title, severity and impact can only change while the submission is a draft")
     for key, limit in (("platform_ref", 300), ("reward", 200)):
         if key in data:
             setattr(submission, key, _text(data[key], key, limit))
@@ -279,28 +288,69 @@ def update_submission(program: Program, submission_id: str, data: dict) -> Submi
     return submission
 
 
-def render_submission(program: Program, submission: Submission) -> str:
-    """Platform-ready write-up from the finding snapshot. Says plainly what is and is not proven."""
+def readiness(program: Program, submission: Submission) -> list[str]:
+    poc = (submission.snapshot.get("poc") or {}).get("status")
+    return platforms.readiness(program.platform, submission.severity, poc, submission.impact)
+
+
+def _poc_section(submission: Submission, poc_source: str | None) -> list[str]:
+    """The PoC as triagers need it: the test itself, how to run it, and the fork it ran on."""
+    poc = submission.snapshot.get("poc") or {}
+    if poc.get("status") != "confirmed":
+        return ["Not yet demonstrated by an executable test. Write and run a PoC before submitting."]
+    test = str(poc.get("test") or "")
+    lines = ["A Foundry test reproduces the impact on the unmodified deployed code"
+             + (" (a local fork; nothing was sent to a live network)." if "fork" in test or poc.get("fork_block") else ".")]
+    if poc.get("fork_block"):
+        lines += ["", f"Fork: {poc.get('chain', 'mainnet')} at block {poc['fork_block']} (archive RPC needed)."]
+    if poc_source:
+        lines += ["", "```solidity", poc_source.rstrip(), "```"]
+    if test:
+        lines += ["", "Run:", "", "```bash", f"forge test --match-path {test} -vvv", "```"]
+    if poc.get("notes"):
+        lines += ["", str(poc["notes"])]
+    return lines
+
+
+def render_submission(program: Program, submission: Submission, poc_source: str | None = None) -> str:
+    """Platform-ready write-up in the layout the platform's triagers expect. Says plainly what is and is not proven."""
     f = submission.snapshot
-    lines = [f"# {submission.title}", "", f"**Severity:** {submission.severity.capitalize()}  ",
-             f"**Program:** {program.name} ({program.platform})  "]
-    if f.get("locations"):
-        lines.append("**Affected code:** " + ", ".join(f"`{loc}`" for loc in f["locations"]))
-    lines += ["", "## Summary", "", str(f.get("description") or "")]
-    if f.get("preconditions"):
-        lines += ["", "## Preconditions", ""] + [f"- {p}" for p in f["preconditions"]]
-    if f.get("attack_path"):
-        lines += ["", "## Attack path", ""] + [f"{i}. {step}" for i, step in enumerate(f["attack_path"], 1)]
-    lines += ["", "## Impact", "", str(f.get("impact") or "")]
-    poc = f.get("poc") or {}
-    lines += ["", "## Proof of concept", ""]
-    if poc.get("status") == "confirmed":
-        lines.append(f"A Foundry test reproduces the impact on the unmodified code: `{poc.get('test', '')}`.")
-        if poc.get("notes"):
-            lines += ["", str(poc["notes"])]
-        lines += ["", "Attach the test file from the audit workspace when submitting."]
+    p = platforms.profile(program.platform)
+    locations = ", ".join(f"`{loc}`" for loc in f.get("locations") or [])
+    steps = [f"{i}. {step}" for i, step in enumerate(f.get("attack_path") or [], 1)]
+    pre = [f"- {item}" for item in f.get("preconditions") or []]
+    description, impact = str(f.get("description") or ""), str(f.get("impact") or "")
+    recommendation = str(f.get("recommendation") or "")
+    poc = _poc_section(submission, poc_source)
+    head = [f"# {submission.title}", "", f"**Severity:** {submission.severity.capitalize()}  ",
+            f"**Program:** {program.name} ({p.name})  "]
+    if p.layout == "immunefi":
+        head += [f"**Impact:** {submission.impact or '(choose a v2.3 impact)'}  "]
+        body = ["## Brief/Intro", "", description.split("\n\n")[0], "",
+                "## Vulnerability Details", "", description, *([""] + steps if steps else []), "",
+                "## Impact Details", "", impact, "",
+                "## References", "", f"Affected code: {locations}" if locations else "-", "",
+                "## Proof of Concept", "", *poc]
+    elif p.layout == "sherlock":
+        body = ["## Summary", "", description.split("\n\n")[0], "", "## Root Cause", "", description,
+                f"\nIn {locations}" if locations else "", "", "## Internal Pre-conditions", "", *(pre or ["None"]), "",
+                "## External Pre-conditions", "", "None beyond the internal ones.", "", "## Attack Path", "",
+                *(steps or ["-"]), "", "## Impact", "", impact, "", "## PoC", "", *poc]
+    elif p.layout == "cantina":
+        body = ["## Summary", "", description.split("\n\n")[0], "", "## Finding Description", "", description,
+                f"\nAffected code: {locations}" if locations else "", "", "## Impact Explanation", "", impact, "",
+                "## Likelihood Explanation", "", *(pre or ["No special preconditions."]), "",
+                "## Proof of Concept", "", *(steps + [""] if steps else []), *poc]
+    elif p.layout == "hackenproof":
+        body = ["## Overview", "", description.split("\n\n")[0], "", "## Description", "", description,
+                f"\nAffected code: {locations}" if locations else "", "", "### Steps to reproduce", "",
+                *(steps or ["-"]), "", "## Impact", "", impact, "", "## Proof of concept", "", *poc]
     else:
-        lines.append("Not yet demonstrated by an executable test. Write and run a PoC before submitting.")
-    if f.get("recommendation"):
-        lines += ["", "## Recommendation", "", str(f["recommendation"])]
-    return "\n".join(lines) + "\n"
+        body = ["## Summary", "", description, *(["", "## Preconditions", ""] + pre if pre else []),
+                *(["", "## Attack path", ""] + steps if steps else []), "", "## Impact", "", impact, "",
+                "## Proof of concept", "", *poc]
+        if locations:
+            head.append(f"**Affected code:** {locations}")
+    if recommendation:
+        body += ["", "## Recommendation", "", recommendation]
+    return "\n".join(head + [""] + body) + "\n"

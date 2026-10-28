@@ -341,8 +341,20 @@ export type Submission = {
   snapshot: Partial<FindingRow> & { run_label?: string };
   platform_ref: string;
   reward: string;
+  impact: string;
   history: { status: SubmissionStatus; note: string; at: string }[];
   warnings?: string[];
+};
+/** What the program's platform requires and what still blocks a submission. */
+export type SubmissionCheck = {
+  blockers: string[];
+  platform: string;
+  min_severity: string;
+  poc_required: "all" | "high+" | "recommended";
+  scale: string;
+  rules: string[];
+  source: string;
+  impacts: Record<string, string[]>;
 };
 export type Program = {
   id: string;

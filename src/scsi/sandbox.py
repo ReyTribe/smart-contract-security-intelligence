@@ -59,7 +59,7 @@ LOCAL_SERVICES = ["localhost:8000", "localhost:3000"]
 TEMP_PATHS = [Path("/private/tmp"), Path("/private/var/folders"), Path("/dev")]
 ENV_KEEP = {"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL",
             "FOUNDRY_PROFILE", "FOUNDRY_TEST", "FOUNDRY_OFFLINE", "RUSTUP_HOME", "CARGO_HOME", "GOPATH", "GOFLAGS",
-            "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"}
+            "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "SCSI_FORK_BLOCK"}
 ENV_KEEP_PREFIXES = ("SCSI_RPC_", "ETH_RPC_URL")
 
 

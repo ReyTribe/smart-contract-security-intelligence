@@ -35,6 +35,9 @@ prints the totals; report them with the results.
   move any discussion archives out of PROJECT (e.g. `discord-export/`, chat
   logs) into the evaluation's sealed grading folder: they can contain
   post-contest results (Merkl's export listed the final H/M counts).
+- `TARGET_FOLDER`: for targets fetched by the app, the folder under `~/.scsi/targets/` that holds
+  `target.json` (PROJECT or one of its parents). Deployed (`kind: "chain"`) targets have their fork
+  harness in `TARGET_FOLDER/fork-poc/`.
 - `AUDIT` = `PROJECT/.scsi-audit` (created by recon). Tell the user it is
   safe to delete and that it should not be committed.
 
@@ -464,6 +467,28 @@ corrected severity is medium or higher, and every **contested** one
 > Write `{AUDIT}/pocs/{ID}.json`: `{"id", "status": confirmed|failed|error,
 > "test": "test/scsi/{ID}.t.sol", "notes"}` (confirmed only if the test
 > passes AND asserts the impact). Copy the test file to `{AUDIT}/pocs/{ID}.t.sol`.
+
+**Deployed targets (target.json `kind: "chain"`; bug-bounty work).** Every bounty platform bans
+testing on mainnet or a public testnet and pays only for a runnable PoC on a local fork, so for these
+targets the PoC is a fork test of the real deployed state, not a local deployment. Add to the prompt:
+
+> This is a deployed contract. Write the PoC in `{TARGET_FOLDER}/fork-poc/test/{ID}.t.sol` (not the
+> workspace): `import {ScsiForkBase} from "./ScsiForkBase.sol";`, inherit it and call
+> `super.setUp()` first. It forks the chain (see `fork-poc/fork.json`) and defines `TARGET` (and
+> `IMPLEMENTATION` for a proxy); call the contracts through `src/interfaces/` at those addresses.
+> Act as the attacker with `vm.prank`/`vm.startPrank` and fund it with `deal`/`vm.deal`; never use a
+> private key, `vm.broadcast`, `--broadcast` or anything that sends a transaction. Assert the impact on
+> real balances or state (attacker gain, victim loss, funds stuck), with a control case. Run
+> `forge test --root {TARGET_FOLDER}/fork-poc --match-path test/{ID}.t.sol -vvv`; it logs
+> `fork block`: put that number in `pocs/{ID}.json` as `"fork_block"` with `"chain"`, and use
+> `"test": "test/{ID}.t.sol"`.
+
+**Bytecode-only targets** (target.json `source: "bytecode"`): the project is `fork-poc/` and the code is
+in `fork-poc/bytecode/<address>/` (`decompiled/` when heimdall is installed, `selectors.txt` with
+resolved signatures, `disassembly.txt`, `storage.txt`). Tell hunters to cite selectors and offsets
+instead of source lines, to treat recovered names as guesses (collisions are listed), and that a
+hypothesis about bytecode is only Medium-or-above with a passing fork PoC. Skeptics reject claims the
+bytecode does not show.
 
 ## Phase 9: report
 
