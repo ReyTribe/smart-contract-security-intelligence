@@ -249,6 +249,11 @@ def limitations_section(audit_dir: Path, hypotheses: list[Hypothesis], info: dic
     not_fuzzed = [i.get("id") for i in invariants if isinstance(i, dict) and i.get("testable") and i.get("id") not in fuzzed]
     if not_fuzzed:
         items.append(f"Testable invariants with no recorded fuzzing result: {', '.join(not_fuzzed)}.")
+    partial = [r.get("invariant") for r in _json(audit_dir / "fuzz" / "results.json", [])
+               if isinstance(r, dict) and r.get("status") == "partial"]
+    if partial:
+        items.append("Invariants fuzzed only in part (a case the property names, such as clearing the whole "
+                     f"position, was not exercised): {', '.join(partial)}.")
     unproven = [h for h in hypotheses if h.tier == "likely" and h.final_severity in {"critical", "high", "medium"}]
     if unproven:
         labels = finding_labels(hypotheses)

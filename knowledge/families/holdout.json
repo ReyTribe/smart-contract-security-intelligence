@@ -66,6 +66,12 @@
    "external_id": "2025-10-sequence",
    "repo": "code-423n4/2025-10-sequence",
    "before": "2025-10-07"
+  },
+  {
+   "source": "sherlock",
+   "external_id": "2026-01-fluid-dex-v2-judging",
+   "repo": "sherlock-audit/2026-01-fluid-dex-v2",
+   "before": "2026-01-15"
   }
  ]
 }

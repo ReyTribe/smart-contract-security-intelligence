@@ -163,5 +163,20 @@
   "section": "## 2026-10-26: Code4rena 2025-10 Sequence",
   "report": "2025-10-sequence-report.md",
   "summary": "First audit started from the web app (zip upload). Both Highs found and PoC-confirmed (one graded Medium); 4 of 6 found, 3 of 6 reported, 3 of 4 reported Medium+ on the official list. The two misses were spec-conformance bugs the system map had described but no hunter compared with the interface or ERC-4337, which led to the new gap-spec hunter."
+ },
+ {
+  "slug": "2026-01-fluid-dex-v2",
+  "title": "Fluid DEX v2: concentrated-liquidity DEX and NFT money market on a shared liquidity layer",
+  "contest": "2026-01-fluid-dex-v2",
+  "platform": "Sherlock",
+  "date": "2026-10-28",
+  "official_total": 4,
+  "found_any": 3,
+  "found_reported": 3,
+  "reported": 5,
+  "confirmed": 4,
+  "section": "## 2026-10-28: Sherlock 2026-01 Fluid DEX v2",
+  "report": "2026-01-fluid-dex-v2-report.md",
+  "summary": "47,630 lines. The High (uncapped withdraw) was found by four hunters and PoC-confirmed, two of three Mediums reported. The miss was the top-paid finding ($11,041): full liquidation always reverts because zero debt gives HF = max. The invariant ledger named it, but the fuzzer only tried small liquidations and still reported 'holds'; liveness fuzzing rules, cards LIQ-21 and WDR-17 followed."
  }
 ]

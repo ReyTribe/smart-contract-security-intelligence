@@ -27,7 +27,7 @@ NOTE_FIELDS = {
 }
 INVARIANT_FIELDS = {"id": str, "statement": str, "kind": str, "functions": list, "testable": bool}
 INVARIANT_KINDS = {"accounting", "solvency", "access", "liveness", "pricing", "state-machine", "other"}
-FUZZ_STATUS = {"holds", "broken", "error", "skipped"}
+FUZZ_STATUS = {"holds", "partial", "broken", "error", "skipped"}
 INVARIANT_ID_RE = re.compile(r"^INV-\d{2,3}$")
 
 

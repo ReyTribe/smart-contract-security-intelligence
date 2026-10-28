@@ -372,7 +372,8 @@ def _invariant_section(audit_dir: Path) -> str:
     formal = by_invariant(audit_dir)
     lines = ["", "## Appendix: invariants", "",
              "Properties the protocol must keep, from the docs and the code. `holds` means a Foundry "
-             "invariant campaign did not break it (evidence, not proof)."
+             "invariant campaign did not break it (evidence, not proof); `partial` means the campaign left out a "
+             "case the property names."
              + (" `halmos proved` means a symbolic check held for all inputs within its bounds." if formal else ""),
              "", "| Id | Invariant | Fuzzing |" + (" Symbolic / Echidna |" if formal else ""),
              "|---|---|---|" + ("---|" if formal else "")]

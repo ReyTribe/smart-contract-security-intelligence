@@ -1109,3 +1109,62 @@ variants:
   - sherlock:2022-10-union-finance-judging:0:8:M-3
   - sherlock:2024-02-rio-network-core-protocol-judging:0:7:H-8
   - x23:x23:683:0:c01-denial-of-service-vulnerability
+- id: WDR-17
+  name: Amount clamped for the bookkeeping but the unclamped request is executed
+  severity: critical
+  root_cause: >
+    A function caps a caller-chosen amount to what is available (position balance, supply, collateral)
+    but applies the cap to only one of the two quantities derived from the request: the internal debit,
+    burn or accounting entry uses the clamped value while the transfer, external withdraw, burn or
+    request to another contract still uses the original argument (or the reverse). With amounts in two
+    units (raw vs token, shares vs assets) the clamp is often applied to the converted value and the
+    original is passed on. The caller withdraws more than is debited from his position and the excess
+    comes out of a pooled balance that holds other users' funds.
+  preconditions:
+  - >-
+    A user-supplied amount is converted or capped into a second variable (raw/shares/available) and both
+    the original and the derived variable stay live afterwards.
+  - The external payout draws on a pooled balance (shared liquidity layer, vault, strategy) that does not know per-user limits.
+  code_signals:
+  - if (amountRaw > balanceRaw) amountRaw = balanceRaw; ... LIQUIDITY.operate(token, amount, ...) with the original amount
+  - amountToRequest = min(balance, _amount); external.requestWithdrawal(_amount)
+  - comments such as "added this check for safety" next to a silent clamp
+  - only the max-sentinel branch (type(int256).min / type(uint256).max) recomputes the outgoing amount
+  - amounts sent and amounts recorded computed in different branches (sent = available, recorded = full)
+  questions:
+  - >-
+    After a cap or min() on an amount, list every later use of both the capped and the original variable:
+    does the transfer or external call use the same one as the storage debit?
+  - >-
+    If the caller asks for more than his balance, does the function revert, or clamp silently? If it
+    clamps, is the outgoing amount recomputed from the clamped value?
+  - >-
+    Does the external contract that pays out (liquidity layer, vault, bridge) check this user's balance,
+    or only the integrating protocol's aggregate balance?
+  invariant: >
+    Value leaving the protocol for a user equals the value debited from that user's position, for every
+    requested amount (including amounts above the balance).
+  false_positive_guards:
+  - The clamp is followed by recomputing the outgoing amount from the clamped value, or the function reverts instead of clamping.
+  - The external payer enforces the same per-user balance (the call would revert on the excess).
+  exploit_scenario: >
+    A money market converts a withdraw request into raw units, caps the raw amount at the position's raw
+    supply and debits that, then asks the shared liquidity layer to send the original token amount. A
+    user with a 10 USDC position requests 1,000,000 USDC: the position is debited 10 USDC and deleted,
+    the health check passes because there is no debt, and the liquidity layer pays 1,000,000 USDC from
+    the money market's pooled supply.
+  poc_recipe:
+  - Have a victim deposit a large amount and the attacker deposit a small amount through the same protocol.
+  - Withdraw from the attacker's position with an amount far above its balance.
+  - Assert the attacker received more than he deposited and the protocol's pooled balance no longer covers the victim's recorded position.
+  fix: >
+    Revert when the request exceeds the balance, or recompute every downstream amount (transfer, external
+    call, events) from the clamped value, rounding against the user.
+  protocol_types:
+  - lending
+  - vault
+  - yield
+  - perps
+  examples:
+  - x23:x23:3228:32:2022-06-yieldy_M-23
+  - pashov:team/md/GainsNetwork-security-review_2025-05-26.md:0:1:H-01

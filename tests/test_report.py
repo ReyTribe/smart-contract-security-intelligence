@@ -58,3 +58,17 @@ def test_limitations_only_count_mapped_entry_points(tmp_path):
     (audit / "coverage" / "x.json").write_text(json.dumps(["src/A.sol:f"]))
     lines = "\n".join(report.limitations_section(audit, [], {"compiled": True}))
     assert "1 of 2 in-scope entry points" in lines and "src/A.sol:g" in lines and "Faucet" not in lines
+
+
+def test_limitations_name_partially_fuzzed_invariants(tmp_path):
+    audit = tmp_path / "proj" / ".scsi-audit"
+    (audit / "fuzz").mkdir(parents=True)
+    (audit / "invariants.json").write_text(json.dumps([
+        {"id": "INV-01", "statement": "s", "kind": "liveness", "functions": [], "testable": True},
+        {"id": "INV-02", "statement": "s", "kind": "solvency", "functions": [], "testable": True}]))
+    (audit / "fuzz" / "results.json").write_text(json.dumps([
+        {"invariant": "INV-01", "status": "partial", "test": "t", "runs": 256, "notes": "full liquidation not tried"},
+        {"invariant": "INV-02", "status": "holds", "test": "t", "runs": 256, "notes": ""}]))
+    lines = "\n".join(report.limitations_section(audit, [], {"compiled": True}))
+    assert "fuzzed only in part" in lines and "INV-01" in lines and "INV-02" not in lines
+    assert "no recorded fuzzing result" not in lines

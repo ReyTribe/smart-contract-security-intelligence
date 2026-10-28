@@ -502,6 +502,67 @@ model-level familiarity cannot be excluded. Against memorisation: four hunters r
 routes, and the two misses were the simplest bugs in the contest. The contest zip's V12 pre-scan
 mentions `recoverSapientSignature` only for a different issue, and the job log shows no web access.
 
+## 2026-10-28: Sherlock 2026-01 Fluid DEX v2 (1 High, 3 Medium) - large codebase, results pasted by the user
+
+Fluid DEX v2 and its Money Market: a Uniswap-v3-style concentrated-liquidity DEX (D3 smart collateral, D4
+smart debt) on top of Fluid's shared Liquidity layer, and an NFT-based money market whose positions can be
+normal supply/borrow or D3/D4 LP positions; 473 files, 47,630 lines. Uploaded as a zip in the web app. The
+first run (2026-10-26) could not compile, so it was text-only; the zip-ingest fixes of 2026-10-26/27
+(foundry.lock pins, Uniswap 0.8 branch, submodules above the project folder) made the second run build,
+fuzz and prove. 1,205 submissions; official result 1 High and 3 Medium. Leak check: nothing from this
+contest is in the knowledge bank and the job had no web tools; the results were published in March 2026,
+before the model's training cutoff, so model-level familiarity cannot be excluded.
+
+| Metric | Value |
+|---|---|
+| Discovery recall | 3 / 4 (1/1 High, 2/3 Medium) |
+| Reported recall (Medium or above) | 3 / 4 |
+| Reported precision at Medium or above vs official list | 3 / 5 |
+| PoCs | 5 attempted, 4 pass (High, two unlisted Mediums, IOU Medium); 1 not run (writer's Bash denied) |
+| Fuzzing | 18 invariants; INV-01 and INV-02 broken (both by the High); INV-17 reported "holds" but see below |
+| Cost recorded | 42 agents, 6.61M tokens, 3.89 agent-hours |
+
+Official findings and what they paid (top payout in each duplicate group, as shown on the results page):
+
+| Official | Payout | Result |
+|---|---|---|
+| High #610: partial withdraw caps the raw debit but sends the uncapped amount to Liquidity | $34 (many duplicates) | Found by 4 hunters, reported Critical (Sherlock has no Critical: High), PoC + fuzzer counterexample |
+| Medium #1183: full liquidation always reverts (zero debt makes HF = type(uint256).max > hfLimit) | **$11,041** (top) | **Missed** |
+| Medium #1114: D3 liquidation penalty weighted by the manipulable pool price | $2,516 | Found by 2 agents, reported Medium, unproven (PoC writer blocked) |
+| Medium #1111: Liquidity-failure IOU credited to `to_` but claimable only by msg.sender | $160 | Found, reported Medium, PoC confirmed |
+
+The listing also showed "no maximum cap on the dynamic fee override (up to 65%)" with no severity or payout;
+it is a trusted-Controller setting and was not raised.
+
+- **Why the top-paid bug was missed.** The invariant ledger had it word for word (INV-17: "an unhealthy
+  position can always be liquidated ... including the final step that clears all remaining debt"). The
+  fuzzer's handler, to avoid reverts it considered by design, only tried liquidations of at most a fifth of
+  the debt (`amount_ * 5 <= debt_`), wrote "full-debt-clearance final step not specifically targeted" in
+  its notes and still reported `holds`. Hunters read the `hf > hfLimit_` check (liquidateModule/main.sol:626)
+  and the swap-and-pop on full repayment (L-02, L-05) without asking what `_getHfInfo` returns for zero debt.
+  A post-hoc boundary test (`fluid-pocs/POSTHOC-LIQ-H2.t.sol`, written after seeing the results) confirms
+  it in the sandbox: both `type(uint256).max` and the exact debt revert with `LiquidateModule__HfLimitExceeded`,
+  a partial liquidation of the same position succeeds.
+- **Duplicates set the payout, not severity.** The High paid $34 per submitter because most of the 1,205
+  submissions found it; the Medium nobody tested paid $11,041. Liveness bugs on the final step of an exit
+  path are cheap to check and rarely duplicated.
+- **Unmatched reported**: M-01 (stale nftConfig write-back restores the seller as NFT owner after a native
+  ETH withdraw; PoC confirmed but limited by the 50k gas cap on native transfers, the writer itself suggested
+  Low/Medium) and M-02 (liquidation at a range edge removes zero liquidity, liquidator gets nothing; PoC
+  confirmed, ~1e-12 price window). Neither is on the official list.
+- **Pipeline problems**: two PoC writers were denied every Bash call because their commands began with a
+  shell variable (`A=/path; ...`), which the headless allowlist does not match; one writer's broken test
+  file stopped other agents' builds in the shared workspace.
+
+Changes (post hoc, to be validated on a fresh contest): card LIQ-21 (post-liquidation bound rejects the
+step that clears the debt), card WDR-17 (amount clamped for bookkeeping but the unclamped request is
+executed; the High had been labelled "novel"), LIQ-02 sharpened with the LP-collateral-at-spot-price signal;
+skill: a liveness invariant for the full amount of every exit path, fuzzer may not narrow a liveness handler
+to avoid the reverts the property names, a deterministic boundary test per liveness invariant and a new
+`partial` status (shown as inconclusive, listed under limitations in the report); hunters check every
+consumer of a sentinel return value and every later use of a capped amount; every agent's Bash call starts
+with the program name, PoC writers `--skip` other agents' broken files.
+
 ## Cross-contest review of misses (2026-10-26)
 
 Across the 10 contests with official findings (Covenant had none), counting findings eligible for

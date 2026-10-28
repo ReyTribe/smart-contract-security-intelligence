@@ -74,6 +74,10 @@ to re-audit a change (a fix review, a new release), do not start over:
    fails, update the note with today's exact error. Never skip Phases 5 and 8 on the strength of an old note.
 4. Run every forge command as ONE command with `--root <AUDIT>/workspace` (and `--match-path`), never
    `cd ... && forge ...`: headless runs refuse compound commands, so a `cd` prefix silently blocks PoCs.
+   The same holds for every Bash call by every agent: it must START with the program (`forge`, `ls`,
+   `grep`, `cat`, `.venv/bin/scsi` ...), with absolute paths written out. No `A=/path; ...` variable
+   prefix, no `;`/`&&` chains, no `$(...)`: the Fluid run lost two PoC writers to exactly that. Paste
+   this paragraph into every subagent prompt that runs commands (fuzzer, PoC writers).
 
 ## Phase 1: recon
 
@@ -170,7 +174,10 @@ merged from the docs, the mappers' per-function invariants and your reading:
 properties about how operations compose, not only about single calls: the
 second override/update/migration builds on the first (not on the original), a
 sequence of partial actions equals one whole action, repeating an operation is
-idempotent where it should be. Add the ids
+idempotent where it should be. For every exit or close path (withdraw all,
+repay all, liquidate the whole debt, close a position, claim everything) add a
+`liveness` invariant that the full amount succeeds, by both the max-uint
+sentinel and the exact amount, whenever the normal preconditions hold. Add the ids
 to the notes' `invariants` where they apply and rerun `SCSI audit map` (it
 checks the references).
 
@@ -237,7 +244,12 @@ Hunter prompt (fill the placeholders):
 >    plain fact that contradicts a promise (a function "returns a constant" whose
 >    `spec` says it returns a hash, a factory that "reverts if already deployed"
 >    under a standard that says return the address), that fact is a lead, not
->    background: follow it to whoever consumes the result. Search for analogous
+>    background: follow it to whoever consumes the result. Where a helper returns
+>    a special value for an edge case (type(uint256).max health when debt is 0, 0
+>    price, empty position deleted), check every comparison that consumes it,
+>    especially upper bounds after a full repay/liquidation. Where an amount is
+>    capped or converted, check that every later use takes the capped value.
+>    Search for analogous
 >    past bugs when useful: `.venv/bin/scsi kb search "<terms>" -n 8` (findings
 >    and exploits) and cite matching uids in related_findings.
 > 6. Report a hypothesis only with a concrete attack path an attacker could
@@ -275,11 +287,20 @@ Invariant fuzzer prompt:
 > realistic inputs and several actors (including an attacker that can donate
 > tokens and call anything permissionless), track ghost variables, and
 > assert the property in `invariant_*` functions. Run
-> `forge test --match-path 'test/scsi/invariants/*' -vv` (raise runs/depth in
+> `forge test --root {AUDIT}/workspace --match-path 'test/scsi/invariants/*' -vv`
+> (one command starting with `forge`, absolute paths, no `VAR=` prefix or chains; raise runs/depth in
 > the `[invariant]` section of foundry.toml if it is fast). Fix test bugs until
 > failures are real: a failure that needs an unrealistic handler (admin
 > misuse, impossible inputs) is a test bug. Never modify protocol code.
-> Write `{AUDIT}/fuzz/results.json`: `[{"invariant": "INV-01", "status": holds|broken|error|skipped,
+> Liveness invariants: never narrow the handler to avoid reverts the property
+> names. If the statement covers the full amount, the final step or the max-uint
+> sentinel, the handler must try exactly that (whole debt, exact balance,
+> `type(uint256).max`) as well as random partial amounts, and every revert in an
+> eligible state is a counterexample to explain from the code (by design only if
+> the docs or an explicit check say so). Also write a deterministic boundary test
+> per liveness invariant (full repay / full liquidation / full withdraw). Status
+> `partial` (not `holds`) when any case the statement names was not exercised.
+> Write `{AUDIT}/fuzz/results.json`: `[{"invariant": "INV-01", "status": holds|partial|broken|error|skipped,
 > "test": "...", "runs": N, "notes"}]`. For each REAL break, turn the shrunk
 > counterexample into a deterministic test `test/scsi/FZ-H{n}.t.sol` that
 > asserts the impact, add a hypothesis (schema as the hunters, id "FZ-H{n}",
@@ -430,7 +451,11 @@ corrected severity is medium or higher, and every **contested** one
 > executes the attack path, then asserts the IMPACT (attacker profit, victim
 > loss, broken invariant, permanent DoS), not just that a call succeeds.
 > Include a control case that shows the expected behaviour without the attack.
-> Run `forge test --match-path test/scsi/{ID}.t.sol -vvv` from the workspace.
+> Run `forge test --root {AUDIT}/workspace --match-path test/scsi/{ID}.t.sol -vvv`
+> as one command: every Bash call starts with the program name and spells out
+> absolute paths (no `VAR=...;` prefix, no `cd`, `&&`, `;` or `$(...)`), or it is denied.
+> If compilation fails in a file that is not yours (another agent's test), add
+> `--skip <that file's glob>`; never edit or delete another agent's file.
 > Iterate on the TEST up to 6 times to fix compile errors or setup mistakes.
 > Never modify the protocol's contracts: if the attack only works by changing
 > protocol code, it is not proven; a revert in protocol code is evidence

@@ -152,7 +152,14 @@ variants:
   - debtData[] / assetData[] arrays with no uniqueness or ordering check
   - >-
     collateral percentage computed against private/pure collateral while payout includes normal collateral
+  - >-
+    LP-position collateral split into token amounts at the pool's spot price (AT_POOL_PRICE, slot0.sqrtPriceX96)
+    to weight per-token penalties or bonuses, while health uses an oracle-derived price
   questions:
+  - >-
+    When a concentrated-liquidity position is collateral, which price splits it into token amounts for the
+    penalty/bonus weighting, and can the liquidator move that price (chained swaps, flash loan) in the same
+    transaction before liquidating?
   - >-
     When a position has multiple debts, is the fraction of collateral seized equal to value repaid / total
     debt value, or to the fraction of one debt token repaid?
@@ -1187,3 +1194,63 @@ variants:
   - sherlock:2025-05-lend-audit-contest-judging:0:9:H-10
   - x23:x23:1367:17:liquidator-can-bid-with-insufficient-cash
   - code4rena:2023-03-polynomial-findings:0:0:H-01
+- id: LIQ-21
+  name: Post-liquidation bound check rejects the final step that clears the debt
+  severity: medium
+  root_cause: >
+    After the payback, liquidation re-checks the position against a bound meant to stop over-liquidation
+    (health factor must not exceed a limit, repay must not exceed a close factor, remaining debt must
+    stay above a minimum). The check is evaluated on a value that degenerates when the debt reaches zero:
+    the health helper returns a sentinel such as type(uint256).max (or 0) for "no debt", the close factor
+    is applied to a stale principal, or the minimum-debt rule forbids zero. The degenerate value always
+    fails the bound, so every liquidation that would clear the debt (max-uint payback, exact debt, or a
+    partial amount that rounds to the whole debt) reverts. Liquidators can only take partial bites and
+    a dust debt is left that only the borrower can clear.
+  preconditions:
+  - Liquidation ends with a check on the position's post-state (HF upper limit, close factor, min debt).
+  - >-
+    The value checked has a special case for zero debt (division guarded by returning max/0) or the bound
+    has no "debt fully repaid" exemption.
+  code_signals:
+  - if (debtValue == 0) hf = type(uint256).max; ... if (hf > hfLimit) revert
+  - post-liquidation `require(healthFactorAfter <= maxHealthFactor)` / `TARGET_HEALTH` / `hfLimit`
+  - require(repayAmount <= closeFactor * borrowBalance.amount) using principal without accrued interest
+  - paybackAmount == type(uint256).max resolved to the full debt, followed by a post-state check
+  - position deleted (swap-and-pop) when debt reaches zero, then health recomputed for the NFT/account
+  questions:
+  - >-
+    What does the health/solvency helper return when the account has no debt, and does every comparison
+    that consumes it (especially `>` upper bounds) treat that value as "fully repaid" rather than "too healthy"?
+  - >-
+    Trace a liquidation with payback = type(uint256).max and with payback = exact debt: does any post-check,
+    minimum-debt rule or close-factor cap revert when the remaining debt is 0?
+  - >-
+    Can a partial liquidation amount round up to the whole debt (exchange-price rounding, +1 in raw
+    conversions) and so hit the same revert?
+  - After the largest allowed partial liquidation, can the remainder ever be liquidated, or is dust stuck?
+  invariant: >
+    For any liquidatable position, liquidating the entire remaining debt (max-uint or exact amount) succeeds
+    when the seized collateral covers payback plus penalty.
+  false_positive_guards:
+  - The post-check is skipped or passes when debt is zero (`debtValue > 0 &&` guard, or HF limit only applied to partial liquidations).
+  - Full liquidation is explicitly out of design and documented, and the remaining dust is cleared by another path (bad-debt write-off, keeper sweep).
+  exploit_scenario: >
+    A lending market caps liquidations so the borrower's HF ends at most 1.25. With 1 ETH collateral and
+    2,600 USDC debt after a price drop (HF 0.92), a liquidator repays the whole debt; the debt position is
+    deleted, the HF helper returns type(uint256).max for zero debt, max > 1.25 and the call reverts. The same
+    happens with the exact debt amount. Only partial liquidations work, each leaving dust debt behind.
+  poc_recipe:
+  - Open a borrow, move the oracle price until the position is liquidatable.
+  - Call liquidate with payback = type(uint256).max and again with payback = the exact debt; expect revert with the bound error.
+  - Show a partial liquidation of the same position succeeds, so the revert comes from the post-check, not eligibility.
+  fix: >
+    Exempt fully repaid positions from the post-liquidation bound (check only when debt > 0), and make the
+    close-factor and minimum-debt rules allow repaying the full current debt.
+  protocol_types:
+  - lending
+  - margin
+  - cdp
+  examples:
+  - sherlock:2025-05-lend-audit-contest-judging:0:38:M-11
+  - x23:x23:1038:4:denial-of-service-on-repayments-and-liquidations
+  - x23:x23:814:16:liquidation-prevented-due-to-strict-liquidation-bonus
