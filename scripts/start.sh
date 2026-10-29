@@ -6,7 +6,7 @@ cd "$ROOT"
 
 # Non-login shells (nohup, IDE tasks, launchd) often lack the user's tool dirs on PATH;
 # audits need claude, forge and npm, so add the usual install locations.
-for d in "$HOME/.local/bin" "$HOME/.foundry/bin" /opt/homebrew/bin /usr/local/bin; do
+for d in "$HOME/.local/bin" "$HOME/.foundry/bin" "$HOME/go/bin" "$HOME/.cargo/bin" /opt/homebrew/bin /usr/local/bin; do
   [ -d "$d" ] && case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac
 done
 if ! command -v npm >/dev/null 2>&1; then

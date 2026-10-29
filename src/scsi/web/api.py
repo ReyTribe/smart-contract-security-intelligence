@@ -90,18 +90,37 @@ AUDIT_TOOLS = ["Glob", "Grep", "Agent", "Bash(forge:*)",
                "Bash(scsi:*)", "Bash(.venv/bin/scsi:*)", "Bash(python3 -m json.tool:*)", "Bash(rsync -a:*)", "Bash(ls:*)",
                "Bash(mkdir:*)", "Bash(cp:*)",
                # read-only inspection, so agents (skeptics especially) are not left without a shell
-               "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)", "Bash(diff:*)"]
+               "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)", "Bash(diff:*)",
+               # non-EVM toolchains: on the agents' PATH these names are the sandboxed wrappers (scsi.sandbox)
+               "Bash(go:*)", "Bash(cargo:*)", "Bash(anchor:*)", "Bash(scarb:*)", "Bash(snforge:*)", "Bash(sui:*)",
+               "Bash(aptos:*)"]
 # The repo is the working directory (the skill and the knowledge bank live there) but never writable,
 # and sealed evaluation answers are never readable.
 AUDIT_DENY = ["Edit(./**)", "Read(./data/eval/*/grading/**)", "Read(~/.ssh/**)", "Read(~/.aws/**)",
               "Read(~/.config/**)", "Read(~/.claude/**)", "Read(~/.scsi/settings.json)", "Read(~/.scsi/programs/**)"]
 
 
-def audit_permissions(target_folder: Path, knowledge: Path | None = None) -> list[str]:
+def dependency_sources() -> list[Path]:
+    """Toolchain and dependency sources hunters must read to follow a call out of the project (the Go
+    standard library, the Go module cache, Rust crates). Read-only, and none of them holds secrets."""
+    found = []
+    go = shutil.which("go") or next((g for g in ("/opt/homebrew/bin/go", "/usr/local/go/bin/go") if Path(g).exists()), None)
+    if go:
+        for key in ("GOROOT", "GOMODCACHE"):
+            out = subprocess.run([go, "env", key], capture_output=True, text=True, timeout=30).stdout.strip()
+            if out and Path(out).is_dir():
+                found.append(Path(out))
+    crates = Path.home() / ".cargo" / "registry" / "src"
+    if crates.is_dir():
+        found.append(crates)
+    return found
+
+
+def audit_permissions(target_folder: Path, knowledge: Path | None = None, extra_read: list[Path] | None = None) -> list[str]:
     """Per-job CLI flags: the target folder is the only place agents may write; `knowledge` (the mirror)
-    is readable but not writable."""
+    and `extra_read` (dependency sources) are readable but not writable."""
     folder = str(target_folder.resolve())
-    read_only = [] if knowledge is None else [str(knowledge.resolve())]
+    read_only = ([] if knowledge is None else [str(knowledge.resolve())]) + [str(p.resolve()) for p in extra_read or []]
     return ["--add-dir", folder, *[x for path in read_only for x in ("--add-dir", path)],
             "--allowedTools", *AUDIT_TOOLS, f"Read(/{folder}/**)", f"Edit(/{folder}/**)",
             *[f"Read(/{path}/**)" for path in read_only],
@@ -452,9 +471,20 @@ def _scope_note(request: AuditRequest | None) -> str:
     return note + (f" Focus: {request.focus.strip()}" if request.focus.strip() else "")
 
 
+def _previous_scope(target_id: str) -> AuditRequest | None:
+    """The scope of this target's last scoped audit: re-running from the UI (no body) continues that part
+    of a large codebase instead of widening to the whole project."""
+    for job in jobs.list_jobs(target_id):  # newest first
+        if job.kind == "audit" and (job.params.get("scope") or job.params.get("focus")):
+            return AuditRequest(scope=job.params.get("scope") or [], focus=job.params.get("focus") or "")
+    return None
+
+
 @app.post("/api/targets/{target_id}/audit")
 def run_audit(target_id: str, request: AuditRequest | None = None) -> dict:
     target = _target_or_404(target_id)
+    reused = request is None and _previous_scope(target_id) is not None
+    request = request if request is not None else _previous_scope(target_id)
     scope_note = _scope_note(request)
     if not shutil.which("claude"):
         raise HTTPException(503, "Claude Code CLI not found; install it and log in to run audits")
@@ -462,6 +492,8 @@ def run_audit(target_id: str, request: AuditRequest | None = None) -> dict:
 
     def work(job: jobs.Job) -> dict:
         started = time.time()
+        if reused and request is not None:
+            job.log(f"re-run keeps the previous scope: {', '.join(request.scope) or 'whole project'}")
         if price_funds and target.kind == "chain" and target.chain:  # funds at risk, from the contract's holdings
             from scsi.audit import impact
             audit_dir = Path(target.root) / ".scsi-audit"
@@ -514,7 +546,8 @@ def _headless_audit(job: jobs.Job, prompt: str, target: ingest.Target) -> None:
     mirror = knowledge_mirror()
     prompt += (f"\n\nPaths for this run: KNOWLEDGE={mirror}/knowledge and DOCS={mirror}/docs (read-only copies; "
                "read heuristic cards and specs there, not under the repo path). Run the CLI as `scsi ...`.")
-    command = ["claude", "-p", prompt, "--permission-mode", "acceptEdits", *audit_permissions(target_folder, mirror),
+    command = ["claude", "-p", prompt, "--permission-mode", "acceptEdits",
+               *audit_permissions(target_folder, mirror, dependency_sources()),
                "--output-format", "stream-json", "--verbose"]
     job.log("$ claude -p " + prompt.splitlines()[0])
     # Print mode otherwise stops background subagents (hunters, the fuzzer) 10 minutes after the

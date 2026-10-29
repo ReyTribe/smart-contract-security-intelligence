@@ -518,3 +518,22 @@ def test_audit_scope_is_validated_and_passed_to_the_orchestrator():
     for bad in (["../etc"], ["kvm; rm -rf /"], ["/abs/path"]):
         with pytest.raises(HTTPException):
             api._scope_note(api.AuditRequest(scope=bad))
+
+
+def test_toolchains_and_dependency_sources_are_available_to_auditors(tmp_path):
+    deps = tmp_path / "gomod"
+    deps.mkdir()
+    flags = api.audit_permissions(tmp_path / "target", None, [deps])
+    assert "Bash(go:*)" in flags and "Bash(cargo:*)" in flags
+    assert f"Read(/{deps.resolve()}/**)" in flags and f"Edit(/{deps.resolve()}/**)" in flags[flags.index("--disallowedTools"):]
+
+
+def test_rerun_without_body_keeps_the_previous_scope(client):
+    jobs.JOBS_ROOT.mkdir(parents=True, exist_ok=True)
+    old = jobs.Job(id="audit-old", kind="audit", status="failed", created_at="2026-01-01T00:00:00",
+                   params={"scope": ["kvm/vmhost"], "focus": "gas"}, target_id="t1")
+    old.save()
+    again = api._previous_scope("t1")
+    assert again.scope == ["kvm/vmhost"] and again.focus == "gas" and api._previous_scope("other") is None
+    route = next(r for r in api.app.routes if getattr(r, "path", "") == "/api/targets/{target_id}/audit")
+    assert route.endpoint is api.run_audit

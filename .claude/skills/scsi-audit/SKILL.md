@@ -115,7 +115,17 @@ for Rust, `go vet` and `gosec` for Go); Move and Cairo have none yet. Build the
 workspace with the ecosystem's tool instead of forge, and use its test runner
 (`test_command` in the audit map) for invariant tests (proptest / `cargo fuzz`,
 Go native fuzzing, Move unit tests) and for PoCs: `pocs/{ID}.json` records the
-command that ran. Tell hunters the ecosystem: account/signer validation, PDA and
+command that ran. Run toolchains as one command with a directory flag, never `cd`: Go
+`go -C {AUDIT}/workspace test -count=1 -run '^TestSCSI_{ID}' ./<package>/` (put the PoC in
+the package it exercises as `scsi_{id}_test.go`, same `package` name, so it can reach internal
+functions; reuse the package's own test helpers), Go fuzzing `go -C {AUDIT}/workspace test
+-run '^$' -fuzz '^FuzzSCSI_' -fuzztime 120s ./<package>/`, Rust `cargo test --manifest-path
+{AUDIT}/workspace/Cargo.toml ...`. Go tests that load native libraries (cgo) build and run
+inside the sandbox like any other command. When the project's policy asks for a reproducer
+that FAILS on the affected version (klever-go's SECURITY.md does), write the test as an assertion
+of the correct behaviour, so it fails while the bug exists, state that in the notes, and record
+the exact command and the failing output; `pocs/{ID}.json` is `confirmed` when it fails for the
+claimed reason. Tell hunters the ecosystem: account/signer validation, PDA and
 owner checks (Solana), message-variant authorization (CosmWasm), non-determinism,
 unbounded loops in block hooks and panics that halt the chain (Cosmos), object
 ownership and capabilities (Move), and felt arithmetic and storage-address

@@ -325,6 +325,9 @@ def to_json(audit_map: AuditMap) -> str:
     return json.dumps(data, indent=1)
 
 
+COMPACT_OVER = 150  # above this many contracts, audit-map.md lists one line per contract
+
+
 def to_markdown(audit_map: AuditMap) -> str:
     lines = [
         f"# Audit map: {Path(audit_map.project).name}",
@@ -343,9 +346,16 @@ def to_markdown(audit_map: AuditMap) -> str:
         flag = "" if plan.has_heuristics else " (no heuristics file yet: use family scope only)"
         lines.append(f"- **{plan.family}** score {plan.score}: {'; '.join(plan.reasons)}{flag}")
     lines += ["", "## Contracts", ""]
-    for contract in audit_map.contracts:
-        if contract.kind == "interface":
-            continue
+    concrete = [c for c in audit_map.contracts if c.kind != "interface"]
+    if len(concrete) > COMPACT_OVER:
+        # A node or monorepo (klever-go: 911 files) would make this file too large for an agent to read;
+        # one line per file here, functions in audit-map.json.
+        lines.append(f"{len(concrete)} contracts/modules: one line each; functions, modifiers and calls are in "
+                     "audit-map.json (or `SCSI audit map` notes for the in-scope part).")
+        lines.append("")
+        lines += [f"- {c.name} ({c.kind}) - {c.path}: {len(c.entry_points)} entry points" for c in concrete]
+        return "\n".join(lines)
+    for contract in concrete:
         lines.append(f"### {contract.name} ({contract.kind}{', abstract' if contract.abstract else ''}) - {contract.path}")
         if contract.bases:
             lines.append(f"inherits: {', '.join(contract.bases)}")
