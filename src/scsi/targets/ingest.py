@@ -88,9 +88,19 @@ GIT_SAFE = ["-c", "core.symlinks=false", "-c", "protocol.ext.allow=never", "-c",
             "-c", "safe.bareRepository=explicit"]
 
 
+# Never imported from a target: someone else's audit results, and agent configuration (skills, agents,
+# commands, MCP servers) that Claude Code would load from the audited folder as instructions.
+# CLAUDE.md / AGENTS.md stay: they are project documentation the auditor reads as data.
+SHIPPED_DROP = (".scsi-audit*", ".claude", ".mcp.json")
+
+
+def _shipped_drop(name: str) -> bool:
+    return name.startswith(".scsi-audit") or name in {".claude", ".mcp.json"}
+
+
 def _drop_shipped_audits(src: Path) -> None:
-    """A repository or zip may ship its own .scsi-audit folder; ours must start empty."""
-    for found in sorted(src.rglob(".scsi-audit*"), reverse=True):
+    """A repository or zip may ship its own .scsi-audit folder or agent configuration; ours must start clean."""
+    for found in sorted((f for pattern in SHIPPED_DROP for f in src.rglob(pattern)), reverse=True):
         if found.is_dir() and not found.is_symlink():
             shutil.rmtree(found, ignore_errors=True)
         else:
@@ -561,8 +571,8 @@ def from_upload(zip_path: str | Path, name: str = "upload", target_id: str | Non
             skip = next((part for part in path.parts[:-1] if part in UPLOAD_SKIP_DIRS), None)
             if skip is None and path.name == ".git":
                 skip = ".git"  # a gitdir file would point git at attacker-chosen config
-            if skip is None and any(part.startswith(".scsi-audit") for part in path.parts):
-                skip = ".scsi-audit"  # never import someone else's audit results
+            if skip is None:
+                skip = next((part for part in path.parts if _shipped_drop(part)), None)
             if skip:
                 skipped_bytes += member.file_size
                 skipped_dirs.add(skip)
@@ -648,6 +658,17 @@ def write_foundry_config(root: Path) -> None:
 
 
 def prepare(target: Target, install: bool = True) -> Target:
+    # Every ingest path ends here; libraries fetched since the clone (submodules, companions, installs)
+    # can ship agent configuration too.
+    folder = _folder(target.id)
+    _drop_shipped_audits(folder if folder.is_dir() else Path(target.root))
+    try:
+        return _prepare(target, install)
+    finally:
+        _drop_shipped_audits(folder if folder.is_dir() else Path(target.root))
+
+
+def _prepare(target: Target, install: bool) -> Target:
     root = Path(target.root)
     if not any(p for p in root.rglob("*.sol") if "node_modules" not in p.parts) and not any(root.rglob("*.vy")):
         from scsi.audit.native import detect

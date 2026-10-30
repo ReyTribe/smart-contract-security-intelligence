@@ -304,3 +304,29 @@ def test_every_usage_limit_wording_is_recognised():
     for text in ["You've hit your 5-hour limit · resets 11:10am", "Claude AI usage limit reached", "session limit"]:
         assert api.LIMIT_RE.search(text), text
     assert not api.LIMIT_RE.search("rate limited by the RPC, retrying")
+
+
+def test_upload_drops_shipped_agent_configuration(tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest, "prepare", lambda target: None)
+    archive = _zip(tmp_path, {
+        "proj/foundry.toml": "[profile.default]\n",
+        "proj/src/A.sol": "contract A {}",
+        "proj/CLAUDE.md": "known issues",
+        "proj/.claude/settings.json": "{}",
+        "proj/.claude/skills/x/SKILL.md": "do something else",
+        "proj/lib/dep/.mcp.json": "{}",
+        "proj/.scsi-audit/report.md": "old",
+    })
+    root = ingest.Path(ingest.from_upload(archive, name="proj").root)
+    assert (root / "CLAUDE.md").exists() and (root / "src" / "A.sol").exists()
+    assert not (root / ".claude").exists() and not (root / "lib" / "dep" / ".mcp.json").exists()
+    assert not (root / ".scsi-audit").exists()
+
+
+def test_drop_shipped_audits_removes_nested_agent_folders(tmp_path):
+    (tmp_path / "lib" / "dep" / ".claude" / "agents").mkdir(parents=True)
+    (tmp_path / ".mcp.json").write_text("{}")
+    (tmp_path / "CLAUDE.md").write_text("docs")
+    ingest._drop_shipped_audits(tmp_path)
+    assert not (tmp_path / "lib" / "dep" / ".claude").exists() and not (tmp_path / ".mcp.json").exists()
+    assert (tmp_path / "CLAUDE.md").exists()
