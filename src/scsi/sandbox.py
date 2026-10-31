@@ -20,7 +20,9 @@ import os
 import shutil
 import stat
 import subprocess
+import threading
 from pathlib import Path
+from typing import Callable
 
 from scsi.config import PROJECT_ROOT
 
@@ -130,7 +132,25 @@ def default_network() -> bool:
 def wrap(command: list[str], writable: list[Path], network: bool | None = None) -> list[str]:
     if not available():
         return command
-    return ["sandbox-exec", "-p", profile(writable, default_network() if network is None else network), *command]
+    return ["sandbox-exec", "-p", profile(writable, default_network() if network is None else network),
+            _real_program(command[0]), *command[1:]]
+
+
+def _real_program(name: str) -> str:
+    """A bare tool name resolved past the agents' wrapper folders (shim_dir; they hold profile.sb). In a
+    headless audit `forge` on PATH is a wrapper that starts sandbox-exec itself, and sandbox-exec inside
+    sandbox-exec fails (`sandbox_apply: Operation not permitted`): every recon build failed that way."""
+    if os.sep in name:
+        return name
+    search = os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep)
+                             if p and not (Path(p) / "profile.sb").exists())
+    return shutil.which(name, path=search) or name
+
+
+# Per thread: the web app's job runner sets on_spawn in each job thread, and run() hands it every process it
+# starts, so cancelling a job can stop the tool it is waiting on. Those processes get their own session, so
+# the whole tool tree can be signalled. Other threads (the CLI, tests) keep plain subprocess.run.
+spawns = threading.local()
 
 
 def run(command: list[str], cwd: Path, writable: list[Path] | None = None, network: bool | None = None,
@@ -138,8 +158,33 @@ def run(command: list[str], cwd: Path, writable: list[Path] | None = None, netwo
     """subprocess.run inside the sandbox; cwd is always writable."""
     folders = [Path(cwd), *(writable or [])]
     _ensure_caches()
-    return subprocess.run(wrap(command, folders, network), cwd=cwd, timeout=timeout,
-                          env=scrubbed_env(env), **kwargs)
+    on_spawn = getattr(spawns, "on_spawn", None)
+    if on_spawn is None:
+        return subprocess.run(wrap(command, folders, network), cwd=cwd, timeout=timeout,
+                              env=scrubbed_env(env), **kwargs)
+    return _run_reported(wrap(command, folders, network), on_spawn, cwd=cwd, timeout=timeout,
+                         env=scrubbed_env(env), **kwargs)
+
+
+def _run_reported(args: list[str], on_spawn: Callable[[subprocess.Popen], None], timeout: int | None = None,
+                  input=None, check: bool = False, capture_output: bool = False, **kwargs) -> subprocess.CompletedProcess:
+    """subprocess.run's semantics, with the process handed to on_spawn before waiting on it."""
+    if capture_output:
+        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if input is not None:
+        kwargs["stdin"] = subprocess.PIPE
+    with subprocess.Popen(args, start_new_session=True, **kwargs) as process:
+        on_spawn(process)
+        try:
+            stdout, stderr = process.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+    result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+    if check:
+        result.check_returncode()
+    return result
 
 
 SHIMMED = ["forge", "cast", "anvil", "echidna", "halmos", "slither", "aderyn", "cargo", "go", "npx", "node",

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BrandLink } from "@/components/brand";
 import { buttonClass } from "@/components/button";
 import { CommandPalette, PaletteButton } from "@/components/command-palette";
@@ -23,6 +23,7 @@ import {
   IconSystem,
 } from "@/components/icons";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { useFocusTrap } from "@/lib/use-focus-trap";
 
 type NavItem = { href: string; label: string; icon: (p: { size?: number }) => ReactNode; match?: (p: string) => boolean };
 
@@ -147,7 +148,9 @@ function Sidebar({ pathname, onNavigate }: { pathname: string; onNavigate?: () =
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  const drawer = useRef<HTMLDivElement>(null);
   const crumbs = breadcrumbs(pathname);
+  useFocusTrap(drawer, open);
 
   useEffect(() => {
     if (!open) return;
@@ -162,7 +165,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Sidebar pathname={pathname} />
       </aside>
       {open && (
-        <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation">
+        <div ref={drawer} className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation">
           <button type="button" aria-label="Close navigation" className="absolute inset-0 bg-black/50" onClick={() => setOpen(false)} />
           <aside className="absolute inset-y-0 left-0 w-64 border-r border-line bg-surface">
             <Sidebar pathname={pathname} onNavigate={() => setOpen(false)} />

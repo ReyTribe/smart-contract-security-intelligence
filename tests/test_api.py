@@ -1,5 +1,6 @@
 import json
 import io
+import threading
 import time
 import zipfile
 
@@ -537,3 +538,62 @@ def test_rerun_without_body_keeps_the_previous_scope(client):
     assert again.scope == ["kvm/vmhost"] and again.focus == "gas" and api._previous_scope("other") is None
     route = next(r for r in api.app.routes if getattr(r, "path", "") == "/api/targets/{target_id}/audit")
     assert route.endpoint is api.run_audit
+
+
+def test_cancel_stops_a_job_that_runs_sandboxed_tools_one_after_another(tmp_path, monkeypatch):
+    """Verify runs Halmos then Echidna and survives a failing tool: a cancel must stop the current tool,
+    stop the next one as it starts, and end the job as cancelled."""
+    from scsi import sandbox
+
+    monkeypatch.setattr(jobs, "JOBS_ROOT", tmp_path / "jobs")
+    monkeypatch.setenv("SCSI_SANDBOX", "off")
+    started = []
+
+    def work(job):
+        for _ in range(2):
+            started.append(time.time())
+            sandbox.run(["sleep", "30"], cwd=tmp_path)  # a killed tool returns a signal code, like a failed run
+        return {}
+
+    job = jobs.start("verify", {}, work, cancellable=True)
+    deadline = time.time() + 5
+    while not started and time.time() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.2)
+    assert jobs.cancel(job.id)
+    while jobs.load(job.id).status in {"queued", "running"} and time.time() < deadline + 10:
+        time.sleep(0.05)
+    assert jobs.load(job.id).status == "cancelled"
+    assert len(started) == 2 and time.time() - started[0] < 15
+
+
+def test_a_job_without_a_process_is_only_cancellable_when_it_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "JOBS_ROOT", tmp_path / "jobs")
+    release = threading.Event()
+
+    def work(job):
+        while not release.is_set() and not jobs.cancelled(job.id):
+            time.sleep(0.02)
+        return {}
+
+    plain = jobs.start("impact", {}, work)
+    polite = jobs.start("monitor", {}, work, cancellable=True)
+    time.sleep(0.1)
+    assert not jobs.cancel(plain.id)
+    assert jobs.cancel(polite.id)
+    release.set()
+    deadline = time.time() + 5
+    while {jobs.load(plain.id).status, jobs.load(polite.id).status} & {"queued", "running"} and time.time() < deadline:
+        time.sleep(0.05)
+    assert (jobs.load(plain.id).status, jobs.load(polite.id).status) == ("done", "cancelled")
+
+
+def test_job_starts_answer_202_with_where_to_poll(client, tmp_path, monkeypatch):
+    from scsi import monitor
+
+    monkeypatch.setattr(monitor.Monitor, "check", lambda self, call=None, stop=None: [])  # no RPC in tests
+    response = client.post("/api/monitor/check")
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    assert response.headers["location"] == f"/api/jobs/{job_id}"
+    assert _wait(client, job_id)["status"] == "done"

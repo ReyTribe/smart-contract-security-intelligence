@@ -78,6 +78,12 @@
    "external_id": "2025-10-index-fun-order-book-contest-judging",
    "repo": "sherlock-audit/2025-10-index-fun-order-book-contest",
    "before": "2025-10-13"
+  },
+  {
+   "source": "sherlock",
+   "external_id": "2026-07-tare-judging",
+   "repo": "sherlock-audit/2026-07-tare",
+   "before": "2026-07-18"
   }
  ]
 }

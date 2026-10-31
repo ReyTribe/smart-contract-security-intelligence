@@ -11,7 +11,7 @@ platform, and its report link and outcome are recorded here by hand.
 import json
 import re
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -87,6 +87,9 @@ class Program:
     out_of_scope: list[str] = field(default_factory=list)
     assets: list[Asset] = field(default_factory=list)
     submissions: list[Submission] = field(default_factory=list)
+    impacts: list[dict] = field(default_factory=list)  # in-scope impacts from the program page: {severity, impact}
+    poc_required: bool | None = None                    # the program's own PoC rule, when its page states one
+    primacy: str | None = None                          # Immunefi "impact" | "rules"
 
 
 def root() -> Path:
@@ -99,10 +102,16 @@ def _path(program_id: str) -> Path:
     return root() / f"{program_id}.json"
 
 
+def _known(cls, data: dict) -> dict:
+    """Only the fields this version knows: a program saved by a newer version still loads."""
+    names = {f.name for f in fields(cls)}
+    return {k: v for k, v in data.items() if k in names}
+
+
 def _from_dict(data: dict) -> Program:
-    data = dict(data)
-    data["assets"] = [Asset(**a) for a in data.get("assets", [])]
-    data["submissions"] = [Submission(**s) for s in data.get("submissions", [])]
+    data = _known(Program, data)
+    data["assets"] = [Asset(**_known(Asset, a)) for a in data.get("assets", [])]
+    data["submissions"] = [Submission(**_known(Submission, s)) for s in data.get("submissions", [])]
     return Program(**data)
 
 
@@ -202,6 +211,45 @@ def remove_asset(program: Program, asset_id: str) -> None:
     save(program)
 
 
+def apply_scope(program: Program, data: dict) -> dict:
+    """Save a reviewed scope import (scope_import.parse, edited by the user): add the included assets that
+    are not in scope yet, merge out-of-scope rules, and set impacts, rewards and the PoC rule when given.
+    Returns what changed; nothing is saved if any included asset is invalid."""
+    added, skipped = [], []
+    existing = {(a.kind, a.value.lower(), a.chain) for a in program.assets}
+    for item in data.get("assets") or []:
+        if not item.get("include", True):
+            continue
+        asset = _asset({"kind": item.get("kind"), "value": item.get("value"), "chain": item.get("chain"),
+                        "notes": " - ".join(x for x in (str(item.get("label") or "").strip(), str(item.get("type") or "").strip()) if x)})
+        key = (asset.kind, asset.value.lower(), asset.chain)
+        if key in existing:
+            skipped.append(asset.value)
+            continue
+        existing.add(key)
+        added.append(asset)
+    if len(program.assets) + len(added) > 100:
+        raise BountyError("a program holds at most 100 assets")
+    program.assets += added
+    rules = [_text(x, "out-of-scope rule", 300) for x in data.get("out_of_scope") or [] if str(x).strip()]
+    program.out_of_scope = list(dict.fromkeys(program.out_of_scope + rules))[:50]
+    if data.get("impacts"):
+        impacts = []
+        for item in data["impacts"][:60]:
+            severity = item.get("severity") if item.get("severity") in SEVERITIES else None
+            impacts.append({"severity": severity, "impact": _text(item.get("impact"), "impact", 200, required=True)})
+        program.impacts = impacts
+    if data.get("rewards"):
+        program.rewards = _text(data["rewards"], "rewards", 2000)
+    if isinstance(data.get("poc_required"), bool):
+        program.poc_required = data["poc_required"]
+    if data.get("primacy") in {"impact", "rules"}:
+        program.primacy = data["primacy"]
+    save(program)
+    return {"added": [asdict(a) for a in added], "already_in_scope": skipped, "out_of_scope": len(program.out_of_scope),
+            "impacts": len(program.impacts)}
+
+
 def link_run(program: Program, asset_id: str, run_id: str) -> Asset:
     asset = next((a for a in program.assets if a.id == asset_id), None)
     if asset is None:
@@ -247,7 +295,7 @@ def draft_submission(program: Program, finding: dict, allow_unlinked: bool = Fal
     if finding.get("tier") not in {"confirmed", "likely"}:
         warnings.append(f"the finding is in the {finding.get('tier')} tier, not a reported one")
     poc = (finding.get("poc") or {}).get("status")
-    warnings += platforms.readiness(program.platform, submission.severity, poc, submission.impact)
+    warnings += readiness(program, submission)
     program.submissions.append(submission)
     save(program)
     return submission, warnings
@@ -290,7 +338,14 @@ def update_submission(program: Program, submission_id: str, data: dict) -> Submi
 
 def readiness(program: Program, submission: Submission) -> list[str]:
     poc = (submission.snapshot.get("poc") or {}).get("status")
-    return platforms.readiness(program.platform, submission.severity, poc, submission.impact)
+    blockers = platforms.readiness(program.platform, submission.severity, poc, submission.impact)
+    # The program's own page overrides the platform default.
+    if program.poc_required and poc != "confirmed" and not any("PoC" in b for b in blockers):
+        blockers.append("this program requires a PoC and none has passed yet")
+    scoped = {i["impact"] for i in program.impacts}
+    if scoped and submission.impact and submission.impact not in scoped:
+        blockers.append(f"'{submission.impact}' is not among the program's in-scope impacts")
+    return blockers
 
 
 def _poc_section(submission: Submission, poc_source: str | None) -> list[str]:

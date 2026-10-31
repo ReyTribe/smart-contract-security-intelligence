@@ -58,6 +58,7 @@ export default function SystemPage() {
                         ["Claude Code", "running the /scsi-audit agents", s.tools.claude, false],
                         ["Halmos", "symbolic checks of arithmetic and invariant properties", s.tools.halmos ?? null, true],
                         ["Echidna", "second, coverage-guided invariant fuzzer", s.tools.echidna ?? null, true],
+                        ["heimdall-rs", "decompiling contracts that have no verified source (approximate code + control-flow graph)", s.tools.heimdall ?? null, true],
                       ].map(([name, use, version, optional]) => (
                         <tr key={name as string} className={TABLE.tr}>
                           <td className={`${TABLE.td} font-medium`}>{name as string}</td>

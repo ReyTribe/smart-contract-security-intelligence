@@ -101,6 +101,9 @@ families:
   cairo-starknet:
     name: "Cairo and Starknet contracts"
     scope: "felt252 arithmetic and casting, storage address collisions, components and embedded ABIs, library_call/class-hash upgrades, account abstraction and __validate__, signature verification, L1<->L2 messaging, native multicall, caller checks (get_caller_address of 0)."
+  cosmos-cosmwasm:
+    name: "Cosmos SDK modules and CosmWasm contracts"
+    scope: "info.funds reconciliation, balances that change without the contract running (bank sends, tokenfactory force transfer/burn, slashing, auto-unbond, reward auto-withdraw), denom identity (native, IBC, tokenfactory), submessages and reply, contract-dispatched messages bypassing AnteHandler/authz rules, address validation, migrate/admin lifecycle, staking and distribution semantics, IBC packet handling, chain-invoked code (sudo, block hooks), msg server validation and authority, module accounts and supply invariants."
   zk-circuits:
     name: "Zero-knowledge circuits and verifiers"
     scope: "Under-constrained signals (<-- vs <==), missing range and alias checks, unconstrained public inputs, nullifier and commitment design, Fiat-Shamir transcript gaps, field overflow, verifier contracts (Groth16/PLONK) and trusted setup handling."

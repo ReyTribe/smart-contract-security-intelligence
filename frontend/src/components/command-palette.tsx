@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { IconSearch } from "@/components/icons";
 import { api, type FamilySummary, type FindingRow, type Run } from "@/lib/api";
+import { useFocusTrap } from "@/lib/use-focus-trap";
 
 type Item = { group: string; label: string; hint?: string; href: string; keywords: string };
 
@@ -37,6 +38,7 @@ function rank(items: Item[], query: string) {
 export function CommandPalette() {
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  const dialog = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [data, setData] = useState<Loaded | null>(null);
@@ -115,6 +117,8 @@ export function CommandPalette() {
     list.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
   }, [active]);
 
+  useFocusTrap(dialog, open);
+
   if (!open) return null;
 
   function go(item: Item | undefined) {
@@ -124,7 +128,7 @@ export function CommandPalette() {
   }
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-start justify-center px-4 pt-[12vh]" role="dialog" aria-modal="true" aria-label="Command palette">
+    <div ref={dialog} className="fixed inset-0 z-[60] flex items-start justify-center px-4 pt-[12vh]" role="dialog" aria-modal="true" aria-label="Command palette">
       <button type="button" aria-label="Close" className="absolute inset-0 bg-black/50" onClick={() => setOpen(false)} />
       <div className="relative w-full max-w-xl overflow-hidden rounded-xl border border-line bg-surface shadow-2xl">
         <input

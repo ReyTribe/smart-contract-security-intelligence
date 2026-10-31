@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from scsi import sandbox
 from scsi.config import PROJECT_ROOT
 
 
@@ -62,6 +63,10 @@ _lock = threading.Lock()
 # Subprocesses of running jobs (audits), so they can be cancelled.
 _processes: dict[str, subprocess.Popen] = {}
 _cancelled: set[str] = set()
+# Jobs without one long process (verify runs tool after tool, monitor checks contract after contract) that
+# can still be cancelled: their tools are stopped as they start, and the work polls cancelled().
+_cooperative: set[str] = set()
+_current = threading.local()  # the job a worker thread is running, for sandboxed tools it starts
 
 
 class JobConflict(Exception):
@@ -105,11 +110,32 @@ def cancel(job_id: str) -> bool:
     """Stop a running job's subprocess tree. False if there is nothing to cancel."""
     with _lock:
         process = _processes.get(job_id)
-        if process is None or process.poll() is not None:
+        alive = process is not None and process.poll() is None
+        if not alive and job_id not in _cooperative:
             return False
         _cancelled.add(job_id)
-    threading.Thread(target=stop_process, args=(process,), daemon=True).start()
+    if alive:
+        threading.Thread(target=stop_process, args=(process,), daemon=True).start()
     return True
+
+
+def cancelled(job_id: str) -> bool:
+    return job_id in _cancelled
+
+
+def _adopt(process: subprocess.Popen) -> None:
+    """sandbox.spawns.on_spawn: a tool started by a job's thread belongs to that job; a cancelled job's next tool is
+    stopped at once, so a job that runs tools one after another cannot carry on past a cancel."""
+    job_id = getattr(_current, "job_id", None)
+    if job_id is None:
+        return
+    with _lock:  # never displace a live process registered by the job itself (the headless auditor)
+        current = _processes.get(job_id)
+        if current is None or current.poll() is not None:
+            _processes[job_id] = process
+    if job_id in _cancelled:
+        threading.Thread(target=stop_process, args=(process, 2), daemon=True).start()
+
 
 
 def stop_all() -> None:
@@ -128,9 +154,10 @@ BUSY = {"queued", "running"}
 
 
 def start(kind: str, params: dict, work: Callable[[Job], dict], target_id: str | None = None,
-          conflict: Callable[[list[Job]], str | None] | None = None) -> Job:
+          conflict: Callable[[list[Job]], str | None] | None = None, cancellable: bool = False) -> Job:
     """Run `work` in a thread. `conflict` sees the queued/running jobs and returns a reason to refuse;
-    the check and the new job's first save happen under one lock, so two quick clicks cannot both pass."""
+    the check and the new job's first save happen under one lock, so two quick clicks cannot both pass.
+    `cancellable` jobs can be cancelled between their tools; their work should stop when cancelled(id)."""
     job = Job(id=f"{kind}-{uuid.uuid4().hex[:10]}", kind=kind, status="queued", created_at=_now(),
               params=params, target_id=target_id)
     with _lock:
@@ -139,13 +166,20 @@ def start(kind: str, params: dict, work: Callable[[Job], dict], target_id: str |
             if reason:
                 raise JobConflict(reason)
         job.save()
+        if cancellable:
+            _cooperative.add(job.id)
 
     def run() -> None:
+        _current.job_id = job.id
+        sandbox.spawns.on_spawn = _adopt
         job.status = "running"
         job.save()
         try:
             job.result = work(job) or {}
             job.status = "done"
+            if job.id in _cancelled:  # the work noticed the cancel (or its tools were stopped) and returned
+                job.status = "cancelled"
+                job.log("cancelled by user")
         except Exception as exc:  # the job records it; the server keeps running
             if job.id in _cancelled:
                 job.status = "cancelled"
@@ -158,6 +192,7 @@ def start(kind: str, params: dict, work: Callable[[Job], dict], target_id: str |
             with _lock:
                 process = _processes.pop(job.id, None)
                 _cancelled.discard(job.id)
+                _cooperative.discard(job.id)
             if process is not None:
                 stop_process(process, grace=5)  # work() failed while its process was still alive
         job.finished_at = _now()

@@ -10,6 +10,7 @@ import { ErrorState, Loadable, SkeletonRows } from "@/components/states";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { api } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
+import { radioGroupKeys, radioTabIndex } from "@/lib/radio-group";
 import { apiErrorMessage } from "@/lib/use-job";
 
 type Settings = { default_chain: string; follow_proxy: boolean; max_concurrent_audits: number; auto_price_funds: boolean; sandbox_network: boolean };
@@ -102,6 +103,7 @@ function Defaults({ data, onSaved }: { data: SettingsView; onSaved: () => void }
   const dirty = (Object.keys(draft) as (keyof Settings)[]).some((k) => draft[k] !== data.settings[k]);
   const atDefaults = (Object.keys(draft) as (keyof Settings)[]).every((k) => draft[k] === data.defaults[k]);
   const [low, high] = data.limits.max_concurrent_audits ?? [1, 4];
+  const counts = Array.from({ length: high - low + 1 }, (_, i) => low + i);
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => {
     setDraft((d) => ({ ...d, [key]: value }));
     setSaved(false);
@@ -145,13 +147,19 @@ function Defaults({ data, onSaved }: { data: SettingsView; onSaved: () => void }
           <Switch checked={draft.sandbox_network} onChange={(v) => set("sandbox_network", v)} label="Sandbox network" />
         </Row>
         <Row label="Concurrent audits" hint="Further audits are refused while this many run; each audit uses many agents against your Claude usage limit">
-          <div role="radiogroup" aria-label="Concurrent audits" className="inline-flex rounded-md border border-line-strong">
-            {Array.from({ length: high - low + 1 }, (_, i) => low + i).map((n) => (
+          <div
+            role="radiogroup"
+            aria-label="Concurrent audits"
+            className="inline-flex rounded-md border border-line-strong"
+            {...radioGroupKeys(counts, draft.max_concurrent_audits, (n) => set("max_concurrent_audits", n))}
+          >
+            {counts.map((n) => (
               <button
                 key={n}
                 type="button"
                 role="radio"
                 aria-checked={draft.max_concurrent_audits === n}
+                tabIndex={radioTabIndex(counts, draft.max_concurrent_audits, n)}
                 onClick={() => set("max_concurrent_audits", n)}
                 className={`num h-8 w-9 text-sm first:rounded-l-md last:rounded-r-md ${
                   draft.max_concurrent_audits === n ? "bg-accent text-accent-fg" : "text-muted hover:bg-raised hover:text-fg"

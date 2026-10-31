@@ -15,7 +15,9 @@ want to be told about between audits:
   RoleGranted/RoleRevoked, Paused/Unpaused), so a change that was reverted
   before the next check is still reported,
 - large ERC-20 outflows (one token leaving at >= 25% of what the contract held),
-- for Chainlink-style feeds, price moves over 10% and staleness over 24 hours.
+- for Chainlink-style feeds, price moves over 10% and staleness over 24 hours,
+- early warnings (scsi.early_warning): exploit contracts deployed against the
+  watched address, flash-loan funded interactions and reverted probing calls.
 
 The first check records a baseline; later checks compare with it and append
 an alert to `data/monitor/alerts.jsonl` for every change. RPC endpoints come
@@ -34,6 +36,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from scsi import early_warning
 from scsi.config import PROJECT_ROOT
 from scsi.targets.ingest import PUBLIC_RPC
 from scsi.fileio import write_json
@@ -89,7 +92,8 @@ class Alert:
     at: str
     watch: str
     label: str
-    kind: str  # code | implementation | admin | beacon | owner | paused | balance | error
+    kind: str  # code | implementation | admin | beacon | owner | paused | balance | event | outflow | oracle
+    # | deploy | flashloan | probe | early-warning | error
     severity: str  # critical | high | medium | info
     before: str | None
     after: str | None
@@ -210,8 +214,9 @@ def compare(watch: Watch, before: Snapshot | None, after: Snapshot) -> list[Aler
     return alerts
 
 
-def events(watch: Watch, before: Snapshot | None, after: Snapshot, call=_rpc) -> list[Alert]:
-    """Alerts for admin events emitted since the previous check (at most MAX_LOG_BLOCKS back)."""
+def events(watch: Watch, before: Snapshot | None, after: Snapshot, call=_rpc, blocks: dict | None = None) -> list[Alert]:
+    """Alerts for admin events, large outflows and early warnings since the previous check (at most
+    MAX_LOG_BLOCKS back). `blocks` caches fetched blocks for the other watches on the same chain."""
     if not before or before.block is None or after.block is None or after.block <= before.block:
         return []
     url = rpc_url(watch.chain)
@@ -223,6 +228,8 @@ def events(watch: Watch, before: Snapshot | None, after: Snapshot, call=_rpc) ->
         return [Alert(after.at, watch.key, watch.label, "error", "info", None, None,
                       f"event scan {start}-{after.block} failed: {type(exc).__name__}")]
     alerts = outflows(watch, start, after, url, call)
+    alerts += early_warning.scan(watch, start, after.block, url, call,
+                                 lambda *fields: Alert(after.at, watch.key, watch.label, *fields), blocks)
     for log in logs:
         name, severity = EVENTS.get((log.get("topics") or [""])[0], ("?", "info"))
         args = [_address_word(t) or t for t in (log.get("topics") or [])[1:]]
@@ -305,14 +312,18 @@ class Monitor:
         lines = path.read_text().splitlines()[-limit:]
         return [json.loads(line) for line in reversed(lines) if line.strip()]
 
-    def check(self, call=_rpc) -> list[Alert]:
+    def check(self, call=_rpc, stop=None) -> list[Alert]:
+        """Check every watch; `stop()` returning True ends the check after the current contract."""
         state = self.state()
         alerts: list[Alert] = []
+        blocks: dict = {}
         for watch in self.watchlist():
+            if stop is not None and stop():
+                break
             after = snapshot(watch, call)
             alerts += compare(watch, state.get(watch.key), after)
             if not after.errors:
-                alerts += events(watch, state.get(watch.key), after, call)
+                alerts += events(watch, state.get(watch.key), after, call, blocks)
             if not after.errors:  # keep the last good baseline when a check fails
                 state[watch.key] = after
         self._write("state.json", {key: asdict(snap) for key, snap in state.items()})

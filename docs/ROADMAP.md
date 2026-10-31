@@ -50,8 +50,16 @@ get a PoC-backed report. Status as of 2026-10-25.
 2. ~~Run Halmos and Echidna on a real audit~~: done 2026-10-21 on Monetrix (results in
    the report's invariant appendix; Halmos 0.1.13 with z3 is weak on nonlinear 256-bit math).
 3. ~~Non-EVM end to end~~: done 2026-10-25 on Code4rena 2024-11 Mantra DEX (CosmWasm):
-   19/31 found, 14/31 reported, 13/18 precision, 26 Rust PoCs pass. Next: StableSwap heuristics
-   (compare against the Curve reference) for the 12 misses.
+   19/31 found, 14/31 reported, 13/18 precision, 26 Rust PoCs pass. StableSwap heuristics done
+   2026-10-31: cards SWP-22 (invariant solver vs Curve: all n balances, Ann/A_PRECISION,
+   convergence, intermediate width), SWP-23 (normalisation, decimals and rates), SWP-24
+   (liquidity paths: imbalance fee, two-sided slippage, first deposit, one-coin and proportional
+   exits, kill semantics), SWP-25 (amplification ramping); SWP-05/08/20 sharpened (spread after
+   fees, withdraw minimums, 3-4 asset pools on two-token math, reverse quotes round up);
+   `defi-reference.md` section 1 gained calc_token_amount, stored vs live balances, kill
+   semantics, a function-by-function comparison sheet and a differential-test recipe. Next:
+   re-run a StableSwap port (not Mantra, which the cards were written to generalise from) to
+   measure the effect.
 4. ~~Monitoring depth~~: done 2026-10-21 (state checks, admin events, large ERC-20
    outflows, oracle deviation and staleness, webhook notifications).
 5. ~~Funds at risk~~: done 2026-10-21 (`scsi audit impact`: on-chain holdings priced with
@@ -74,8 +82,14 @@ get a PoC-backed report. Status as of 2026-10-25.
    claimed standards, signed-intent integrity and permissionless blocking of admin/setup actions
    (the SukukFi and Mantra proposals are now encoded). Next: validate all of it on a contest
    published after the model's training cutoff, so model familiarity is ruled out too.
-9. **Chain-specific knowledge** for non-EVM targets (e.g. Cosmos tokenfactory force transfers,
-   Mantra H-09): not started.
+9. **Chain-specific knowledge** for non-EVM targets: done 2026-10-31 for Cosmos. New family
+   `cosmos-cosmwasm` (COS-01..12: info.funds, balances that change without the contract running
+   incl. tokenfactory force transfer/burn, denom identity, submessage/reply semantics, messages
+   that bypass AnteHandler/authz, addresses, migrate/admin lifecycle, staking/distribution, IBC,
+   chain-invoked code, msg server validation, module accounts), run by default for `cosmwasm`
+   and `cosmos-sdk` targets; `knowledge/specs/chains.md` (CosmWasm, Cosmos SDK, Sui and Aptos
+   Move, pointers for Solana/Cairo) read by every hunter and mapper on non-EVM targets. Next:
+   Move pattern cards once the knowledge bank has enough Move findings (few today).
 
 ## Principles
 

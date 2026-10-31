@@ -12,6 +12,8 @@ import { useApi } from "@/lib/use-api";
 type Snapshot = { at: string; code_hash: string | null; values: Record<string, string | null>; balance_wei: number | null; errors: string[] };
 type WatchRow = { key: string; chain: string; address: string; label: string; added_at: string; state: Snapshot | null };
 type Alert = { at: string; watch: string; label: string; kind: string; severity: string; before: string | null; after: string | null; message: string };
+// Alert kinds that signal an attack being prepared or under way (scsi.early_warning).
+const EARLY_WARNING = new Set(["deploy", "flashloan", "probe"]);
 type MonitorView = { chains: string[]; watchlist: WatchRow[]; alerts: Alert[] };
 
 const INPUT =
@@ -61,7 +63,7 @@ export default function MonitorPage() {
     <>
       <AppHeader
         title="Monitor"
-        description="Deployed contracts watched between audits: code changes, proxy upgrades, owner and pause changes, and sharp drops in native balance. The first check records a baseline; later checks alert on any change."
+        description="Deployed contracts watched between audits: code changes, proxy upgrades, owner and pause changes, large outflows, oracle moves, and early warnings of an attack being prepared (an exploit contract deployed against the address, flash-loan funded calls, reverted probing). The first check records a baseline; later checks alert on any change."
         actions={
           <Button size="sm" onClick={check} disabled={!!busy || !view.data?.watchlist.length}>
             {busy === "check" ? "Checking…" : "Check now"}
@@ -158,6 +160,7 @@ export default function MonitorPage() {
                         <li key={`${a.at}-${a.watch}-${a.kind}-${i}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-3 text-sm">
                           <Badge tone={SEVERITY_TONE[a.severity] ?? "muted"}>{a.severity}</Badge>
                           <span className="font-medium">{a.label || a.watch}</span>
+                          {EARLY_WARNING.has(a.kind) && <Badge tone="muted">early warning</Badge>}
                           <span className="min-w-0 flex-1 break-words">{a.message}</span>
                           <span className="text-xs text-faint">{formatDateTime(a.at)}</span>
                         </li>

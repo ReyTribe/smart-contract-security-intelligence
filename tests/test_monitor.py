@@ -1,4 +1,4 @@
-from scsi import monitor
+from scsi import early_warning, monitor
 
 IMPL_A = "0x" + "0" * 24 + "a" * 40
 IMPL_B = "0x" + "0" * 24 + "b" * 40
@@ -9,7 +9,13 @@ def fake_chain(state):
     def call(url, method, params):
         if method == "eth_blockNumber":
             return hex(state.get("block", 100))
+        if method == "eth_getBlockByNumber":
+            return state.get("blocks", {}).get(int(params[0], 16), {"transactions": []})
+        if method == "eth_getTransactionReceipt":
+            return state.get("receipts", {}).get(params[0], {})
         if method == "eth_getLogs":
+            if "topics" not in params[0]:  # early warning: every event the contract emitted
+                return state.get("emitted", [])
             if params[0]["topics"][0] == monitor.TRANSFER_TOPIC:
                 return state.get("transfers", [])
             state["log_query"] = params[0]
@@ -119,3 +125,45 @@ def test_large_outflows_and_oracle_moves(tmp_path, monkeypatch):
     assert [(a.kind, a.severity) for a in mon.check(fake_chain(chain))] == [("oracle", "medium")]
     chain.update(block=40)
     assert mon.check(fake_chain(chain)) == []  # stale alert fires once
+
+
+def test_early_warning_flags_exploit_deploy_flash_loan_and_probing(tmp_path):
+    vault = "0x" + "1" * 40
+    attacker, other = "0x" + "a" * 40, "0x" + "e" * 40
+    mon = monitor.Monitor(tmp_path)
+    mon.add("avalanche", vault, "USDC pool")
+    chain = {"code": "0x6080", "balance": 0, "impl": "0x0", "block": 100}
+    mon.check(fake_chain(chain))
+
+    deploy = {"hash": "0xd1", "from": attacker, "to": None, "nonce": "0x1", "input": "0x6080" + "00" * 12 + "1" * 40}
+    unrelated = {"hash": "0xd2", "from": other, "to": None, "nonce": "0x50", "input": "0x6080deadbeef"}
+    probes = [{"hash": f"0xb{i}", "from": attacker, "to": vault, "nonce": hex(2 + i), "input": "0x"} for i in range(3)]
+    flash_log = {"topics": [next(iter(early_warning.FLASH_LOANS))]}
+    chain.update(block=110, blocks={105: {"transactions": [deploy, unrelated]}, 107: {"transactions": probes}},
+                 emitted=[{"transactionHash": "0xf1"}],
+                 receipts={"0xf1": {"from": attacker, "to": "0x" + "c" * 40, "status": "0x1", "logs": [flash_log]},
+                           **{p["hash"]: {"from": attacker, "to": vault, "status": "0x0", "logs": []} for p in probes}})
+    alerts = mon.check(fake_chain(chain))
+    found = {(a.kind, a.severity) for a in alerts}
+    assert found == {("deploy", "high"), ("flashloan", "high"), ("probe", "medium")}
+    flash = next(a for a in alerts if a.kind == "flashloan")
+    assert "Aave V3" in flash.message and "through contract 0x" + "c" * 40 in flash.message
+
+
+def test_early_warning_scan_is_bounded(tmp_path):
+    vault = "0x" + "1" * 40
+    mon = monitor.Monitor(tmp_path)
+    mon.add("mainnet", vault)
+    chain = {"code": "0x6080", "balance": 0, "impl": "0x0", "block": 100}
+    mon.check(fake_chain(chain))
+    asked = []
+
+    def counting(url, method, params):
+        if method == "eth_getBlockByNumber":
+            asked.append(int(params[0], 16))
+        return fake_chain(chain)(url, method, params)
+
+    chain["block"] = 100 + early_warning.MAX_SCAN_BLOCKS + 50
+    alerts = mon.check(counting)
+    assert len(asked) == early_warning.MAX_SCAN_BLOCKS and min(asked) == 151
+    assert [a.kind for a in alerts] == ["early-warning"]

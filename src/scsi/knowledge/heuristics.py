@@ -32,7 +32,7 @@ PREFIX = {
     "native-eth": "ETH", "cross-chain": "XCH", "arithmetic-precision": "MTH", "fees": "FEE",
     "time-locks-vesting": "TIM", "withdrawals-fund-flows": "WDR", "external-calls": "EXT",
     "account-abstraction": "AA", "state-logic": "LOG", "node-client-offchain": "NODE",
-    "solana-programs": "SOL", "cairo-starknet": "CAI", "zk-circuits": "ZK",
+    "solana-programs": "SOL", "cairo-starknet": "CAI", "zk-circuits": "ZK", "cosmos-cosmwasm": "COS",
 }
 SEVERITIES = {"critical", "high", "medium", "low"}
 

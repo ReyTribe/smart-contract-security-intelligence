@@ -5,8 +5,12 @@ Three ways in, mirroring how auditors actually receive code:
 
     github   clone a repo at a branch/tag/commit (the usual audit handoff)
     chain    pull verified source for a deployed address with `forge clone`
-             (Sourcify by default, no key; Etherscan v2 when ETHERSCAN_API_KEY
-             is set), and follow EIP-1967 proxies to their implementation
+             (Sourcify full or partial match, no key; Etherscan v2 first when
+             ETHERSCAN_API_KEY is set; Routescan, keyless, for Avalanche and
+             mainnet), and follow EIP-1967 proxies to their implementation.
+             Without verified source anywhere, the bytecode (onchain.py).
+    scope    several addresses of one bug-bounty program on one chain, with
+             one fork harness for all of them (from_scope)
     upload   a zip of the project (extracted defensively)
 
 Every target lands in data/targets/<id>/ with a target.json describing its
@@ -18,6 +22,8 @@ import os
 import re
 import shutil
 import subprocess
+import urllib.error
+import urllib.request
 import zipfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -486,8 +492,96 @@ def from_chain(address: str, chain: str = "mainnet", target_id: str | None = Non
     return target
 
 
-def _clone_or_bytecode(address: str, chain: str, dest: Path, target: Target, base: Path) -> bool:
-    """Verified source when Sourcify/Etherscan has it; otherwise the bytecode dump. True if verified."""
+MAX_SCOPE_CONTRACTS = 25
+
+
+def from_scope(contracts: list[tuple[str, str]], chain: str, name: str = "scope", target_id: str | None = None,
+               follow_proxy: bool = True, context: str = "") -> Target:
+    """
+    Several deployed contracts of one program as one target: `contracts` is (address, label) pairs on
+    `chain`. Each is cloned (or dumped from bytecode) under contracts/<address>/, verified sources are
+    copied into the harness as fork-poc/src/<Name>/ (context remappings keep their imports apart), and
+    fork-poc/ gets a constant and an interface per contract so one PoC can call all of them. The harness
+    is the project to audit; `context` (the program's scope rules) goes into its README.
+    """
+    from scsi.targets import onchain
+
+    if not re.fullmatch(r"[a-z0-9-]{2,30}", chain):
+        raise TargetError("invalid chain name")
+    unique: dict[str, str] = {}
+    for address, label in contracts:
+        if not ADDRESS_RE.match(address or ""):
+            raise TargetError(f"not an address: {address!r}")
+        unique.setdefault(address.lower(), label or "")
+    if not unique:
+        raise TargetError("no contract addresses to fetch")
+    if len(unique) > MAX_SCOPE_CONTRACTS:
+        raise TargetError(f"at most {MAX_SCOPE_CONTRACTS} contracts per scope target")
+
+    base = _new_dir(target_id or _target_id("scope", name))
+    harness = base / "fork-poc"
+    target = Target(id=base.name, kind="chain", origin=",".join(unique), chain=chain, root=str(harness),
+                    created_at=_now())
+    target.fork_block = onchain.pin_block(chain)
+    constants: dict[str, str] = {}
+    interfaces: dict[str, str] = {}
+    remappings: list[str] = []
+    entries: list[dict] = []
+    for address, label in unique.items():
+        implementation = proxy_implementation(address, chain) if follow_proxy else None
+        audited = implementation or address
+        clone = base / "contracts" / audited
+        provisional = onchain.constant_name(label or f"C_{address[2:8]}", set(constants))
+        interface = "I" + onchain.pascal_name(provisional)
+        verified = _clone_or_bytecode(audited, chain, clone, target, base, interface=interface)
+        contract_name = onchain.clone_contract_name(clone) if verified else None
+        constant = onchain.constant_name(label or contract_name or f"C_{address[2:8]}", set(constants))
+        constants[constant] = address
+        if implementation:
+            constants[onchain.constant_name(f"{constant}_IMPL", set(constants))] = implementation
+            target.notes.append(f"{address} is an EIP-1967 proxy; implementation {implementation} audited")
+        entry = {"constant": constant, "address": address, "implementation": implementation, "label": label,
+                 "contract": contract_name, "source": "verified" if verified else "bytecode"}
+        if verified:
+            folder = onchain.pascal_name(constant)
+            remappings += onchain.merge_clone(clone, harness, folder)
+            entry["sources"] = f"src/{folder}/"
+            found = onchain.clone_interface(clone, contract_name, "I" + folder)
+            if found:
+                interfaces[f"I{folder}.sol"] = found
+                entry["interface"] = f"src/interfaces/I{folder}.sol"
+            else:
+                target.notes.append(f"{address}: no ABI from the verified build, so no interface (call by selector)")
+        else:
+            dump = harness / "bytecode" / audited
+            entry["bytecode"] = f"bytecode/{audited}/"
+            entry["decompiled"] = (dump / "decompiled" / "decompiled.sol").exists()
+            entry["interface"] = f"src/interfaces/{interface}.sol"
+            interfaces[f"{interface}.sol"] = (harness / "src" / "interfaces" / f"{interface}.sol").read_text()
+        entries.append(entry)
+
+    sources = {e["source"] for e in entries}
+    target.source = sources.pop() if len(sources) == 1 else "mixed"
+    onchain.write_fork_harness(base, chain, target.fork_block, constants, interfaces)
+    if remappings:
+        with (harness / "remappings.txt").open("a") as out:
+            out.write("".join(line + "\n" for line in remappings))
+    (harness / "scope.json").write_text(json.dumps({"chain": chain, "contracts": entries}, indent=1) + "\n")
+    (harness / "README.md").write_text(onchain.scope_readme(name, chain, entries, context))
+    prepare(target)
+    ok, log = onchain.check_harness(harness)
+    target.notes.append(f"scope target: {len(unique)} contracts on {chain} in one fork harness "
+                        f"({sum(e['source'] == 'verified' for e in entries)} verified, "
+                        f"{sum(e['source'] == 'bytecode' for e in entries)} bytecode-only); see fork-poc/README.md")
+    target.notes.append("fork harness fork-poc/: smoke test " + ("passed" if ok else f"FAILED: {log[-300:]}"))
+    target.save()
+    return target
+
+
+def _clone_or_bytecode(address: str, chain: str, dest: Path, target: Target, base: Path,
+                       interface: str | None = None) -> bool:
+    """Verified source when Sourcify/Etherscan/Routescan has it; otherwise the bytecode dump, with a
+    selector interface named `interface` in fork-poc/src/interfaces. True if verified."""
     from scsi.targets import onchain
 
     try:
@@ -495,6 +589,12 @@ def _clone_or_bytecode(address: str, chain: str, dest: Path, target: Target, bas
         return True
     except TargetError as exc:
         reason = str(exc)[-200:]
+    try:
+        _explorer_clone(address, chain, dest, target)
+        return True
+    except TargetError as exc:
+        reason += f"; {str(exc)[-150:]}"
+    shutil.rmtree(dest, ignore_errors=True)
     name = "TARGET" if address.lower() == target.origin.lower() else "IMPLEMENTATION"
     dump = base / "fork-poc" / "bytecode" / address.lower()
     try:
@@ -502,11 +602,12 @@ def _clone_or_bytecode(address: str, chain: str, dest: Path, target: Target, bas
     except RuntimeError as exc:
         raise TargetError(f"{address}: no verified source ({reason}) and the bytecode could not be read: {exc}") from exc
     (base / "fork-poc" / "src" / "interfaces").mkdir(parents=True, exist_ok=True)
-    interface = f"I{name.title()}{address[2:8]}"
+    interface = interface or f"I{name.title()}{address[2:8]}"
     (base / "fork-poc" / "src" / "interfaces" / f"{interface}.sol").write_text(
         onchain.interface_from_selectors(interface, info["rows"]))
-    decompiler = ("decompiled with heimdall" if info["decompiled"] else
-                  "no decompiler installed: install heimdall-rs for readable pseudo-code")
+    decompiler = ("decompiled with heimdall-rs into fork-poc/bytecode/" + address.lower() + "/decompiled/ (approximate "
+                  "code: confirm against the disassembly and with fork tests)" if info["decompiled"] else
+                  "not decompiled: install heimdall-rs for readable pseudo-code")
     target.notes.append(f"{address} has no verified source: auditing its bytecode ({info['bytes']} bytes, "
                         f"{info['selectors']} functions, {info['resolved']} with known names; {decompiler}), "
                         "in fork-poc/bytecode/")
@@ -514,22 +615,108 @@ def _clone_or_bytecode(address: str, chain: str, dest: Path, target: Target, bas
 
 
 def _forge_clone(address: str, chain: str, dest: Path, target: Target) -> None:
+    """Etherscan v2 (when ETHERSCAN_API_KEY is set), then Sourcify (full and partial matches)."""
     key = os.environ.get("ETHERSCAN_API_KEY")
-    command = ["forge", "clone", address, str(dest), "--chain", chain, "--no-git", "--keep-directory-structure"]
-    if not key:
-        command += ["--source", "sourcify"]  # with a key, forge reads ETHERSCAN_API_KEY (not visible in `ps`)
-    result = _run(command, timeout=600)
-    # forge clone compiles after downloading; a compile failure (often missing
-    # remappings) still leaves usable sources, which prepare() can repair.
-    downloaded = dest.exists() and any(dest.rglob("*.sol"))
-    if result.returncode != 0 and downloaded:
-        target.notes.append(f"forge clone of {address} downloaded sources but did not compile; repairing")
-        return
-    if result.returncode != 0:
-        source = "Etherscan" if key else "Sourcify"
-        hint = "" if key else " Set ETHERSCAN_API_KEY to try Etherscan if Sourcify has no verified source."
-        raise TargetError(f"forge clone via {source} failed for {address}: {result.stderr[-600:]}{hint}")
-    target.notes.append(f"cloned {address} via {'etherscan' if key else 'sourcify'}")
+    errors = []
+    for source in (["etherscan", "sourcify"] if key else ["sourcify"]):
+        shutil.rmtree(dest, ignore_errors=True)
+        command = ["forge", "clone", address, str(dest), "--chain", chain, "--no-git", "--keep-directory-structure",
+                   "--source", source]  # with a key, forge reads ETHERSCAN_API_KEY (not visible in `ps`)
+        result = _run(command, timeout=600)
+        # forge clone compiles after downloading; a compile failure (often missing
+        # remappings) still leaves usable sources, which prepare() can repair.
+        downloaded = dest.exists() and any(dest.rglob("*.sol"))
+        if result.returncode != 0 and downloaded:
+            target.notes.append(f"forge clone of {address} downloaded sources but did not compile; repairing")
+            return
+        if result.returncode == 0:
+            target.notes.append(f"cloned {address} via {source}")
+            return
+        errors.append(f"{source.title()}: {result.stderr.strip()[-300:]}")
+    hint = "" if key else " Set ETHERSCAN_API_KEY to try Etherscan too."
+    raise TargetError(f"forge clone failed for {address}: {' | '.join(errors)}{hint}")
+
+
+# Etherscan-compatible explorers that answer without an API key. Routescan serves Snowtrace (Avalanche)
+# and Ethereum; Etherscan v2's free tier stopped covering Avalanche, so this is how its verified code is
+# reached without a paid key. Chain names as in PUBLIC_RPC.
+KEYLESS_EXPLORERS = {
+    "avalanche": "https://api.routescan.io/v2/network/mainnet/evm/43114/etherscan/api",
+    "mainnet": "https://api.routescan.io/v2/network/mainnet/evm/1/etherscan/api",
+}
+
+
+def explorer_sources(source_code: str, contract_name: str) -> dict[str, str]:
+    """Files of an Etherscan-style `getsourcecode` answer: standard JSON input (wrapped in {{ }}), a
+    {path: {content}} map, or one flattened file."""
+    text = source_code.strip()
+    if text.startswith("{{") and text.endswith("}}"):
+        text = text[1:-1]
+    if text.startswith("{"):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            files = data.get("sources", data)
+            found = {path: entry.get("content", "") for path, entry in files.items()
+                     if isinstance(entry, dict) and isinstance(entry.get("content"), str)}
+            if found:
+                return found
+    name = contract_name if re.fullmatch(r"[A-Za-z_]\w{0,80}", contract_name or "") else "Contract"
+    return {f"{name}.sol": source_code}
+
+
+def _safe_relative(path: str) -> Path | None:
+    """A source path from an explorer, kept inside the destination (no absolute paths, no "..")."""
+    parts = [p for p in path.replace("\\", "/").split("/") if p not in {"", "."}]
+    if not parts or any(p == ".." or p.startswith("-") for p in parts) or ":" in parts[0]:
+        return None
+    return Path(*parts)
+
+
+def _explorer_clone(address: str, chain: str, dest: Path, target: Target) -> None:
+    """Verified source from a keyless Etherscan-compatible explorer, laid out like `forge clone`:
+    src/<original paths>, a remapping per top-level folder, the compiler settings in foundry.toml."""
+    api = KEYLESS_EXPLORERS.get(chain)
+    if api is None:
+        raise TargetError(f"no keyless explorer for {chain}")
+    url = f"{api}?module=contract&action=getsourcecode&address={address}"
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "scsi-ingest"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            data = json.loads(response.read(50 * 1024 * 1024))
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        raise TargetError(f"Routescan: {exc}") from exc
+    entry = (data.get("result") or [{}])[0] if isinstance(data.get("result"), list) else {}
+    if not entry.get("SourceCode"):
+        raise TargetError("Routescan: not verified")
+    files = explorer_sources(entry["SourceCode"], entry.get("ContractName", ""))
+    shutil.rmtree(dest, ignore_errors=True)
+    tops = set()
+    for path, content in files.items():
+        relative = _safe_relative(path)
+        if relative is None:
+            continue
+        (dest / "src" / relative).parent.mkdir(parents=True, exist_ok=True)
+        (dest / "src" / relative).write_text(content)
+        if len(relative.parts) > 1:
+            tops.add(relative.parts[0])
+    version = re.search(r"\d+\.\d+\.\d+", entry.get("CompilerVersion", ""))
+    lines = ["# Verified source from Routescan, cloned by SCSI.", "[profile.default]", 'src = "src"', 'out = "out"',
+             'libs = ["lib"]', "auto_detect_remappings = false"]
+    if version:
+        lines.append(f'solc_version = "{version.group(0)}"')
+    if entry.get("OptimizationUsed") == "1":
+        lines += ["optimizer = true", f"optimizer_runs = {int(entry.get('Runs') or 200)}"]
+    evm = str(entry.get("EVMVersion") or "").lower()
+    if re.fullmatch(r"[a-z]+", evm) and evm != "default":
+        lines.append(f'evm_version = "{evm}"')
+    (dest / "foundry.toml").write_text("\n".join(lines) + "\n")
+    (dest / "remappings.txt").write_text("".join(f"{top}/=src/{top}/\n" for top in sorted(tops)))
+    (dest / ".clone.meta").write_text(json.dumps({"address": address.lower(), "targetContract": entry.get("ContractName"),
+                                                  "source": "routescan", "chain": chain}))
+    target.notes.append(f"cloned {address} via Routescan (keyless explorer)")
 
 
 def proxy_implementation(address: str, chain: str) -> str | None:

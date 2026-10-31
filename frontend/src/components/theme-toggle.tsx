@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { radioGroupKeys, radioTabIndex } from "@/lib/radio-group";
 
 export type ThemeChoice = "light" | "dark" | "system";
 
@@ -78,11 +79,17 @@ const OPTIONS: { value: ThemeChoice; label: string; icon: React.ReactNode }[] = 
     ),
   },
 ];
+const THEMES = OPTIONS.map((option) => option.value);
 
 export function ThemeToggle() {
   const theme = useSyncExternalStore(subscribe, getSnapshot, () => "system" as ThemeChoice);
   return (
-    <div role="radiogroup" aria-label="Color theme" className="inline-flex rounded-full border border-line bg-surface p-0.5">
+    <div
+      role="radiogroup"
+      aria-label="Color theme"
+      className="inline-flex rounded-full border border-line bg-surface p-0.5"
+      {...radioGroupKeys(THEMES, theme, setTheme)}
+    >
       {OPTIONS.map((option) => {
         const active = theme === option.value;
         return (
@@ -91,6 +98,7 @@ export function ThemeToggle() {
             type="button"
             role="radio"
             aria-checked={active}
+            tabIndex={radioTabIndex(THEMES, theme, option.value)}
             aria-label={option.label}
             title={option.label}
             onClick={() => setTheme(option.value)}

@@ -1,0 +1,812 @@
+family: cosmos-cosmwasm
+version: 1
+summary: >
+  Bugs that come from the Cosmos execution model rather than from the protocol's math: CosmWasm contracts
+  (Rust, cosmwasm-std, cw-multi-test) and Cosmos SDK application modules (Go keepers, msg servers, block hooks,
+  IBC apps and middleware). Native coins arrive as message funds that the contract must reconcile itself, a
+  contract's bank balance can change without the contract running (plain bank sends, tokenfactory denom admins
+  force-transferring or burning, slashing, automatic unbonding and reward withdrawals), denoms are strings whose
+  origin (native, tokenfactory, IBC path) decides what they are worth, messages a contract returns run after it
+  as submessages with their own success/failure and reply rules, and modules or contracts invoked by the chain
+  itself (sudo, BeginBlock/EndBlock, IBC callbacks) run with chain-level consequences. EVM intuitions (msg.value,
+  balanceOf as truth, revert semantics, address checksums) do not carry over one to one.
+specialist_brief: >
+  First fix the ecosystem: CosmWasm contract (entry points instantiate / execute / query / migrate / sudo / reply,
+  ibc_* handlers), Cosmos SDK module (msg server methods, keeper hooks, BeginBlocker / EndBlocker / PreBlocker,
+  IBC module callbacks, AnteHandler decorators), or both. Read knowledge/specs/chains.md (Cosmos and CosmWasm
+  sections) before the code. Then build four maps. (1) Funds: for every ExecuteMsg variant, what info.funds it
+  accepts (none, exactly one denom, several), how the credited amount is derived (from funds or from a message
+  field), and where excess or unexpected coins go. (2) Balance sources: every place the code reads its own balance
+  (deps.querier.query_balance / query_all_balances, bank keeper GetBalance / GetAllBalances) versus internally
+  tracked totals, and every way that balance can change without the contract or module executing (bank sends,
+  tokenfactory force transfer / burn by the denom admin, IBC receives, slashing, auto-unbond on validator removal,
+  distribution auto-withdraw on delegation changes). (3) Message flow: every CosmosMsg / SubMsg the code returns,
+  its ReplyOn mode, gas limit and reply handler, and which state is committed before a submessage that may fail;
+  plus every message type a contract can dispatch that the chain's AnteHandler or authz rules would block if sent
+  directly. (4) Chain-invoked code: sudo handlers, contracts or loops run from block hooks, IBC callbacks; what
+  bounds their gas and what happens when they error or panic. Then check denoms (pinned at configuration, validated,
+  never changed while value is outstanding, IBC and tokenfactory denoms treated as distinct assets), addresses
+  (addr_validate, canonical comparison), migrate and admin lifecycle, staking/distribution semantics and IBC packet
+  handling. Chain-wide halts from unbounded block-hook work or non-determinism are node-client-offchain (NODE-03,
+  NODE-04, NODE-05); Uint128 / Decimal overflow and panics are arithmetic-precision (MTH-13, MTH-15); generic
+  business logic in Rust or Go belongs to its own family. Hunt the Cosmos-specific angle here.
+triggers:
+- cosmwasm_std
+- cosmwasm-std
+- info.funds
+- must_pay
+- nonpayable
+- BankMsg::Send
+- BankMsg::Burn
+- query_balance
+- query_all_balances
+- tokenfactory
+- MsgForceTransfer
+- MsgBurn
+- MsgSetDenomMetadata
+- SubMsg::reply_on
+- "ReplyOn::"
+- fn reply(
+- fn sudo(
+- fn migrate(
+- set_contract_version
+- CosmosMsg::Stargate
+- CosmosMsg::Any
+- "StakingMsg::"
+- "DistributionMsg::"
+- IbcMsg::Transfer
+- ibc_packet_receive
+- OnRecvPacket
+- OnAcknowledgementPacket
+- OnTimeoutPacket
+- BeginBlocker
+- EndBlocker
+- GetAllBalances
+- SendCoinsFromModuleToAccount
+- BlockedAddr
+- addr_validate
+- Addr::unchecked
+- instantiate2
+- GetAuthority
+- ValidateBasic
+variants:
+- id: COS-01
+  name: Native funds attached to a message not reconciled with what the message claims
+  severity: high
+  root_cause: >
+    In CosmWasm, native coins arrive in info.funds alongside the message, and nothing checks them unless the
+    contract does. Contracts credit an `amount` field from the message instead of the funds actually sent, accept
+    any denom or several coins and count only the first, ignore funds sent to variants that should be
+    non-payable (the coins stay in the contract with nobody credited), or require a fee in one denom while the
+    deposit is in another and mix the two. The same class exists in Cosmos SDK msg servers that trust a Coins
+    field without moving the coins in the same handler.
+  preconditions:
+  - An execute variant (or msg server method) credits balances, shares, bids or fees from native coins.
+  - The credited amount or denom is not derived from (or checked exactly against) info.funds.
+  code_signals:
+  - 'ExecuteMsg::Deposit { amount } with `amount` used for accounting and info.funds only checked for denom'
+  - 'info.funds[0] / info.funds.first() without checking funds.len() == 1'
+  - 'no cw_utils::must_pay / one_coin / nonpayable on variants that should or should not take funds'
+  - 'fee and deposit expected in the same message with funds summed or split by position'
+  - 'refund of excess funds missing, or computed from the message field'
+  questions:
+  - >-
+    For each payable variant, is the credited amount taken from info.funds (one coin, the expected denom) rather
+    than from a message field, and does it reject extra coins or extra denoms?
+  - >-
+    For each variant that should not take funds, does it reject them (nonpayable), or do coins sent by mistake
+    become unaccounted contract balance that a later sweep or share price picks up?
+  - >-
+    When a message carries several coins (deposit plus fee, multi-asset liquidity), is each coin matched to its
+    role by denom, and is every coin either used or refunded?
+  - >-
+    In a Cosmos SDK msg server, are the coins moved by the bank keeper in the same handler that credits them, and
+    is the Coins value validated (positive, sorted, no duplicates)?
+  invariant: >
+    For every message, the value credited to the sender equals the value of the coins that actually arrived with
+    it, per denom; coins not used are refunded or rejected.
+  false_positive_guards:
+  - >-
+    cw_utils::must_pay (or an equivalent exact check) is applied and its result, not the message field, feeds the
+    accounting.
+  - >-
+    The amount field is only an upper bound or slippage parameter and the real credit is the funds amount.
+  exploit_scenario: >
+    A launchpad's Deposit { amount } checks that the attached coin has the raising denom but credits `amount` from
+    the message. An attacker sends 1 unit and declares a huge amount, receiving almost the whole sale allocation.
+  poc_recipe:
+  - >-
+    In cw-multi-test, fund an attacker with a small amount of the expected denom (and a second denom).
+  - >-
+    Execute the payable variant with funds that differ from the message field (less, wrong denom, two coins, or
+    funds on a non-payable variant).
+  - >-
+    Assert the attacker is credited more than they paid, or that coins remain in the contract with no owner in its
+    accounting.
+  fix: >
+    Derive credits from info.funds with must_pay / one_coin (or an exact per-denom match), reject unexpected denoms
+    and funds on non-payable variants, and refund or reject leftovers.
+  protocol_types:
+  - any
+  examples:
+  - 'zellic:DojoSwap - Zellic Audit Report.pdf:0:0:C-01'
+  - x23:x23:2909:2:mastercontractv3_onft-batchsend-mastercontractv3_proxy-batchsend-lack-of-a-check-of-the-native-coin-amount-sent
+  - x23:x23:2671:16:xmqutils-mintnft-excess-native-token-not-refunded
+  - x23:x23:1567:11:native-assets-lost-when-pool-has-no-native-currencies
+- id: COS-02
+  name: Contract or module balance changes without the contract running (bank sends, denom-admin force transfer or burn, slashing, auto-unbond)
+  severity: high
+  root_cause: >
+    On Cosmos chains a bank balance can change without any call into the contract: anyone can bank-send native
+    coins to it (no receive hook runs), a tokenfactory denom's admin can force-transfer coins out of any account or
+    burn from it (MsgForceTransfer, MsgBurn with burn_from_address, where the chain enables it), slashing reduces
+    unbonding entries, a validator leaving the active set auto-unbonds its delegations and the coins arrive later,
+    and the distribution module pays pending rewards automatically whenever a delegation changes. Contracts that
+    price shares, rewards or pools from the queried balance can be skewed by a donation; contracts that assume the
+    queried balance always covers their internal totals become insolvent or revert when an admin-controlled denom is
+    pulled out; and contracts whose internal queues record expected amounts break when slashing or auto-unbonding
+    changes what actually arrives.
+  preconditions:
+  - The contract or module holds native coins, tokenfactory denoms or staked coins on behalf of users.
+  - Accounting uses querier/keeper balances, or assumes the balance always equals or exceeds internal totals.
+  code_signals:
+  - 'deps.querier.query_balance(env.contract.address, denom) used for share price, reward rate or reserves'
+  - 'bank keeper GetBalance / GetAllBalances on a pool or escrow address used to price or iterate'
+  - 'reward or fee assets that are tokenfactory denoms (factory/<creator>/<subdenom>) chosen by users or pool creators'
+  - 'UNSTAKING_QUEUE / pending withdrawals storing the requested amount, paid out later in full'
+  - 'StakingMsg::Delegate / Undelegate / Redelegate without accounting for rewards auto-withdrawn to the contract'
+  questions:
+  - >-
+    Which values does the code read from the live bank balance, and what changes if someone bank-sends that denom
+    (or many new denoms) to the address first?
+  - >-
+    For every denom the contract escrows (rewards, deposits, pool assets), who is its admin (tokenfactory denoms
+    have one), can that admin force-transfer or burn from the contract on this chain, and what happens to the
+    users whose claims the escrow backs?
+  - >-
+    When the contract undelegates, does it account for slashing between request and completion, and for coins that
+    arrive from automatic unbonding when a validator is jailed or leaves the active set?
+  - >-
+    Are rewards that the distribution module pays automatically on delegate / undelegate / redelegate tracked, or
+    do they sit untracked (or get misattributed to the next claimer)?
+  - >-
+    Does any loop iterate over all balances of an address that anyone can send dust denoms to?
+  invariant: >
+    Internal accounting changes only through the contract's own execution, and for every escrowed denom the
+    contract can always pay what it owes; external balance changes cannot move prices or block exits.
+  false_positive_guards:
+  - >-
+    Accounting uses internally tracked totals, not the live balance, and excess balance is only swept by an admin.
+  - >-
+    Only allow-listed denoms without an admin (or whose admin is the protocol itself, or with force transfer
+    disabled on this chain) can be escrowed.
+  exploit_scenario: >
+    A farm lets anyone create a farm paying rewards in any denom. A user creates a tokenfactory denom, funds a farm
+    with it, and later uses their denom-admin rights to force-transfer the reward coins back out of the farm
+    contract. The contract's accounting still shows the rewards as owed, so claims for that farm revert or are paid
+    from coins that back other farms in the same denom family.
+  poc_recipe:
+  - >-
+    In cw-multi-test (or a chain app test), create the denom or delegation the contract will hold and fund the
+    contract through its normal path.
+  - >-
+    Change the balance outside the contract: a plain bank send, a tokenfactory force transfer or burn from the
+    contract's address by the denom admin, a slash, or a validator removal.
+  - >-
+    Assert the share price, reward rate or reserves moved, or that claims and withdrawals revert or pay other
+    users' funds.
+  fix: >
+    Track balances internally and price from them; restrict escrowed denoms to an allow-list (reject tokenfactory
+    denoms with an external admin where force transfer or burn-from is enabled); reconcile unbonding and rewards
+    against what actually arrives; bound loops over balances.
+  protocol_types:
+  - dex
+  - staking
+  - rewards
+  - vault
+  - any
+  examples:
+  - sherlock:2024-05-andromeda-ado-judging:0:5:M-5
+  - sherlock:2024-05-andromeda-ado-judging:0:7:M-7
+  - code4rena:2024-05-canto-findings:0:0:M-01
+  - code4rena:2023-11-zetachain-findings:0:46:M-33
+  - x23:x23:1439:17:donated-token-inflates-balance-and-reduces-deposit-worth
+  - code4rena:2021-10-badgerdao-findings:0:0:H-01
+- id: COS-03
+  name: Denom identity not pinned (unvalidated, changeable while value is outstanding, IBC and tokenfactory denoms confused)
+  severity: high
+  root_cause: >
+    A Cosmos denom is a string, and its origin decides its value: `uatom` on the hub, `ibc/<hash>` for the same
+    asset arriving over a particular channel path (different paths give different denoms, and a hash says nothing
+    about which chain issued the coin), `factory/<creator>/<subdenom>` minted at will by its creator. Contracts accept
+    a denom string from a user without validating it, let a seller or creator change the payment denom while bids,
+    rentals or deposits in the old denom are outstanding (refunds then pay in the new, more valuable denom), refund
+    or settle in the current configured denom rather than the one actually paid, treat two denoms of the same
+    underlying as interchangeable, or let users add unbounded or duplicate denoms to lists that are iterated.
+  preconditions:
+  - Denoms are chosen by users, creators or admins and stored per listing, pool, farm or position.
+  code_signals:
+  - 'denom: String in a user-supplied message stored without validation or allow-list'
+  - 'update / relist / set_config that rewrites a denom while bids, deposits or positions exist'
+  - 'refund built with the current config denom instead of the denom stored with the deposit'
+  - 'string matching on denom prefixes (starts_with("ibc/"), parsing "factory/") to decide trust or price'
+  - 'Vec<String> of reward or target denoms with no dedup and no length cap'
+  questions:
+  - >-
+    For every stored amount, is the denom it was paid in stored next to it and used for its refund or settlement?
+  - >-
+    Can any configuration or listing change alter a denom while value denominated in the old one is outstanding?
+  - >-
+    Where a denom identifies an asset (price feed, pool asset, collateral type), is it compared exactly against an
+    allow-list, and could an ibc/ denom from another path or a tokenfactory denom with a look-alike subdenom pass?
+  - >-
+    Are denom lists deduplicated and bounded before loops iterate over them?
+  invariant: >
+    Every amount is settled in the exact denom in which it was paid, and only explicitly allowed denoms are
+    accepted as a given asset.
+  false_positive_guards:
+  - >-
+    Denoms are fixed at instantiation by the admin and never changeable, or changes are blocked while any position
+    exists.
+  exploit_scenario: >
+    A marketplace lets a seller relist a token with a new payment denom while a bid is open. The attacker bids in a
+    cheap denom, the listing is switched to an expensive denom, and the attacker cancels the bid and is refunded the
+    same amount in the expensive denom, paid from other users' deposits.
+  poc_recipe:
+  - >-
+    Create two denoms of different value in cw-multi-test and fund the contract with other users' deposits in the
+    valuable one.
+  - >-
+    Place a position in the cheap denom, change the configured denom, then cancel or settle.
+  - >-
+    Assert the refund is paid in the valuable denom and other users' balances are short.
+  fix: >
+    Store the denom with every deposit and settle in it; validate denoms against an allow-list; forbid denom changes
+    while positions are open; dedupe and cap denom lists.
+  protocol_types:
+  - marketplace
+  - dex
+  - rewards
+  - any
+  examples:
+  - code4rena:2024-10-coded-estate-findings:0:5:H-06
+  - code4rena:2024-10-coded-estate-findings:0:3:H-04
+  - 'zellic:Rujira - Zellic Audit Report.pdf:0:1:I-01'
+  - 'zellic:Penumbra - Zellic Audit Report.pdf:0:3:C-04'
+  - x23:x23:1521:12:unbounded-reward-denoms-in-rewards-plans-can-be-exploited-to-permissionlessly-halt-chain
+- id: COS-04
+  name: Submessage and reply semantics misread (ReplyOn mode, partial failure, swallowed errors, state before dispatch)
+  severity: medium
+  root_cause: >
+    Messages a contract returns run after its execute function finishes. A plain CosmosMsg that fails reverts the
+    whole transaction (including the contract's own state changes); a SubMsg with ReplyOn::Error or Always catches
+    the failure, reverts only the submessage, and hands control to reply(), where the contract must undo or record
+    what it already committed. Bugs: reply only on success, so a failure in the last of several submessages leaves
+    funds or state stuck; ReplyOn::Error used to swallow a failure while state written before dispatch assumes it
+    succeeded; reply handlers that read context from a single storage item overwritten by a concurrent or batched
+    submessage, or that match reply ids loosely; a dispatched message that can always fail (disabled module
+    feature, missing permission) blocking the whole entry point; out-of-gas inside a submessage aborting the entire
+    transaction regardless of ReplyOn when no gas_limit is set. Cosmos SDK modules have the same class when an
+    error from a keeper call is logged and ignored and later code uses its result.
+  preconditions:
+  - The contract returns SubMsgs or CosmosMsgs whose failure is possible, or a module continues after an error.
+  code_signals:
+  - 'SubMsg::reply_on_success in a loop where only the last message has a reply'
+  - 'SubMsg::reply_on_error / ReplyOn::Error with no rollback of state written in execute'
+  - 'reply() reading a single Item<TempState> written before dispatch'
+  - 'match msg.id { _ => ... } or reply ids reused across features'
+  - 'DistributionMsg::SetWithdrawAddress or other module messages that may be disabled by chain params'
+  - 'Go: if err != nil { logger.Error(...) } followed by use of the returned value'
+  questions:
+  - >-
+    For each dispatched message, what happens to the contract's own state and to users' funds if it fails, under
+    its ReplyOn mode?
+  - >-
+    When several submessages are dispatched, which ones have replies, and what is left stuck if a message without a
+    reply (or an earlier one) fails?
+  - >-
+    Does the reply handler identify its context by a unique id and per-operation storage, so two operations in one
+    transaction cannot overwrite each other's pending state?
+  - >-
+    Can any dispatched message fail for every caller because of a chain parameter or permission, making the entry
+    point permanently unusable?
+  - >-
+    Does a submessage that calls an untrusted contract have a gas limit, and is the outcome of running out of gas
+    acceptable for the caller?
+  invariant: >
+    After every transaction, the contract's state reflects exactly the dispatched messages that succeeded, and no
+    single failing submessage can lock funds or block an entry point for everyone.
+  false_positive_guards:
+  - >-
+    Messages are plain CosmosMsgs whose failure reverts the entire transaction, and that revert is the intended
+    behaviour.
+  - >-
+    Failure of the submessage only affects the caller's own operation and the caller can retry.
+  exploit_scenario: >
+    A custody contract swaps every reward denom to a stable denom with one submessage each and replies only when the
+    last swap succeeds, where it distributes the proceeds. If the last swap fails (illiquid pool), no reply runs and
+    the stable coins from the other swaps sit undistributed until a later call happens to succeed.
+  poc_recipe:
+  - >-
+    In cw-multi-test, make the target submessage fail (mock contract that errors, pool without liquidity, disabled
+    module message).
+  - >-
+    Execute the entry point and inspect contract state and balances after the transaction.
+  - >-
+    Assert funds are stranded, state claims success that did not happen, or the entry point reverts for every
+    caller.
+  fix: >
+    Use ReplyOn::Always (or reply per message) where partial failure must be handled, write state only after
+    confirmation or roll it back in reply, key reply context by unique ids, set gas limits on untrusted calls, and
+    never ignore keeper errors.
+  protocol_types:
+  - any
+  examples:
+  - code4rena:2022-02-anchor-findings:0:11:M-09
+  - sherlock:2024-05-andromeda-ado-judging:0:6:M-6
+  - code4rena:2023-06-canto-findings:0:1:M-01
+  - sherlock:2024-06-allora-judging:0:6:H-7
+- id: COS-05
+  name: Contract-dispatched or wrapped messages bypass chain-level restrictions and accounting
+  severity: high
+  root_cause: >
+    Chains enforce rules in the AnteHandler and its decorators (blocked message types, fee and tax charging, nonce
+    and gas rules) and in authz filters, but those only see the top-level messages of a transaction. A CosmWasm
+    contract can dispatch the same messages as submessages (CosmosMsg::Stargate / Any, StakingMsg, custom
+    bindings), and authz MsgExec or ICA can wrap them, so a restriction or charge applied only in the AnteHandler is
+    skipped. In the other direction, contracts that compute taxes or fees over the messages they will send forget
+    WasmMsg::Execute payloads that carry funds.
+  preconditions:
+  - The chain or protocol relies on transaction-level inspection (AnteHandler, decorators, fee/tax hooks) to restrict
+    or charge certain messages.
+  - Contracts, authz, ICA or other wrappers can emit those messages.
+  code_signals:
+  - 'AnteDecorator that loops over tx.GetMsgs() (and maybe authz.MsgExec) to reject or charge message types'
+  - 'wasm keeper configured with Stargate / Any message acceptance or custom message plugins'
+  - 'tax / fee helper iterating BankMsg::Send but not WasmMsg::Execute { funds }'
+  - 'gas meter set to infinite for privileged or module-originated messages'
+  questions:
+  - >-
+    For each rule enforced in an AnteHandler decorator, can the same message reach the msg server as a submessage
+    of a contract, inside authz MsgExec, through ICA, or from a module, and is the rule enforced again there?
+  - >-
+    Which message types can contracts dispatch on this chain (Stargate/Any, custom bindings), and does any of them
+    break a module invariant if sent at an unexpected time?
+  - >-
+    When the protocol charges taxes or fees on outgoing messages, does it account for every message type that
+    moves funds, including contract executions with attached funds?
+  invariant: >
+    A message is subject to the same validation, restriction and charge whether it is sent directly, wrapped, or
+    dispatched by a contract or module.
+  false_positive_guards:
+  - >-
+    The restriction is enforced in the msg server or keeper itself (not only in the AnteHandler), so every path
+    reaches it.
+  - >-
+    The chain does not accept Stargate/Any messages from contracts and no wrapper can emit the restricted type.
+  exploit_scenario: >
+    A chain blocks direct staking messages in its AnteHandler so the validator set only changes at epoch
+    boundaries. A user deploys a contract that forwards an arbitrary Any message and uses it to delegate mid-epoch,
+    breaking the epoching module's invariants.
+  poc_recipe:
+  - >-
+    In the app's integration test harness, confirm the direct message is rejected by the AnteHandler.
+  - >-
+    Send the same message through a contract (Stargate/Any or binding), authz MsgExec, or ICA.
+  - >-
+    Assert it executes and the protected state (validator set, fee balance, nonce) changes.
+  fix: >
+    Enforce restrictions and charges in the msg server or keeper, or in a message-router hook that sees every
+    message including nested and contract-dispatched ones; restrict which message types contracts may emit.
+  protocol_types:
+  - chain
+  - any
+  examples:
+  - 'zellic:Babylon Genesis Chain - Zellic Audit Report.pdf:0:1:C-02'
+  - sherlock:2024-05-andromeda-ado-judging:0:4:M-4
+  - code4rena:2024-11-nibiru-findings:0:12:M-07
+  - code4rena:2023-11-zetachain-findings:0:23:M-10
+- id: COS-06
+  name: Addresses compared as strings or stored unvalidated (case, prefix, unchecked Addr)
+  severity: medium
+  root_cause: >
+    Bech32 addresses have more than one valid spelling (all-lowercase or all-uppercase) and a chain-specific prefix,
+    and CosmWasm's Addr::unchecked accepts any string. Contracts that compare info.sender.to_string() with a stored
+    string, store user-supplied addresses without deps.api.addr_validate, or compare addresses across chains by
+    string can lock out the rightful owner, accept an address that can never sign (funds sent there are lost), or
+    let two spellings of the same account be treated as two users.
+  preconditions:
+  - The contract stores or compares addresses supplied as strings (admin, recipient, whitelist, cross-chain sender).
+  code_signals:
+  - 'info.sender.to_string() != state.admin (String field)'
+  - 'Addr::unchecked(msg.recipient) outside tests'
+  - 'recipient: String stored and later used in BankMsg::Send without addr_validate'
+  - 'cross-chain sender compared with to_lowercase() or not normalised'
+  questions:
+  - >-
+    Is every user-supplied address validated with addr_validate (or addr_canonicalize) before it is stored or
+    receives funds?
+  - >-
+    Are authorization checks done on Addr values (or canonical bytes), never on free-form strings?
+  - >-
+    Can the same account appear under two spellings in a whitelist, a per-user map or a vote, and does that double
+    count?
+  invariant: >
+    Each account maps to exactly one stored key and every stored recipient is a valid address on this chain.
+  false_positive_guards:
+  - >-
+    Strings are produced by Addr::to_string of validated addresses only, never from user input.
+  exploit_scenario: >
+    An admin address stored as a string in lowercase is compared with info.sender.to_string(); after an upgrade the
+    admin is configured in uppercase and every admin action fails, freezing fee withdrawal and pausing.
+  poc_recipe:
+  - >-
+    Instantiate with an address in a non-canonical spelling (uppercase, wrong prefix) or an invalid recipient.
+  - >-
+    Call the guarded or paying function and assert the rightful account is rejected, or funds go to an address no
+    key controls.
+  fix: >
+    Validate with addr_validate at the boundary, store Addr, compare Addr (or canonical addresses), and normalise
+    cross-chain identities explicitly.
+  protocol_types:
+  - any
+  examples:
+  - 'zellic:DojoSwap - Zellic Audit Report.pdf:0:3:L-02'
+  - code4rena:2023-07-axelar-findings:0:4:M-03
+  - 'zellic:Astria Bridge - Zellic Audit Report.pdf:0:4:L-01'
+- id: COS-07
+  name: Contract lifecycle on Cosmos (migrate entry point, contract admin, instantiate and address pre-emption)
+  severity: medium
+  root_cause: >
+    CosmWasm contracts are upgraded by the chain's MsgMigrateContract, which only the contract's wasmd admin can
+    send, and which runs the new code's migrate() entry point. Bugs: migrate() does not check the stored cw2
+    contract name and version (allows downgrades, cross-contract migrations or re-running a one-time migration),
+    does not migrate state layout, or sets the wrong version; the wasmd admin is an EOA or the deployer although
+    the docs promise immutability or governance control; instantiation (or a factory's instantiate2 / predictable
+    address) can be front-run or pre-empted so a protocol component lands at an address the attacker prepared, or a
+    chain-level account (vesting, module) is created first at a predicted address and blocks deployment.
+  preconditions:
+  - Contracts have a wasmd admin, a migrate entry point, or deterministic deployment through a factory.
+  code_signals:
+  - 'fn migrate(deps, env, msg) without get_contract_version / ensure_from_older_version'
+  - 'set_contract_version(deps.storage, CONTRACT_NAME, target) using the wrong version variable'
+  - 'instantiate messages with admin: Some(sender) or None inconsistent with documentation'
+  - 'instantiate2 / predictable addresses computed from user-controlled salts; vesting or account creation at arbitrary addresses'
+  questions:
+  - >-
+    Who is the wasmd admin of each contract (and of contracts a factory instantiates), and does that match what the
+    documentation promises?
+  - >-
+    Does migrate() verify the stored contract name and that the stored version is older, migrate every changed
+    storage item, and write the new version?
+  - >-
+    Can anyone create an account, contract or vesting record at an address the protocol will later deploy to or
+    send funds to, and what breaks if they do?
+  invariant: >
+    Only the documented authority can change a contract's code, each migration runs once from an older version of
+    the same contract, and predictable addresses cannot be claimed by others first.
+  false_positive_guards:
+  - >-
+    Contracts are instantiated without an admin (immutable) and the docs say so.
+  - >-
+    The admin is governance or a documented multisig and the migrate path is version-checked.
+  exploit_scenario: >
+    A protocol deploys contracts through a factory at predictable addresses. An attacker creates a vesting account
+    at the next address first; the chain refuses to instantiate a contract there and the protocol's deployment is
+    permanently blocked.
+  poc_recipe:
+  - >-
+    In cw-multi-test or the app's test harness, migrate a contract from a newer or foreign version, or pre-create an
+    account at a predicted address.
+  - >-
+    Assert the migration succeeds when it should fail, or the later deployment / funding fails.
+  fix: >
+    Check name and version in migrate (cw2 ensure_from_older_version), set admins as documented, and derive
+    predictable addresses from salts the protocol controls (or tolerate pre-existing accounts).
+  protocol_types:
+  - any
+  examples:
+  - 'zellic:DojoSwap - Zellic Audit Report.pdf:0:7:I-03'
+  - code4rena:2024-11-nibiru-findings:0:0:H-01
+  - sherlock:2024-12-seda-protocol-judging:0:30:M-12
+  - x23:x23:1827:0:account-creation-can-be-blocked-through-predictable-address-pre-creation
+- id: COS-08
+  name: x/staking and x/distribution semantics misread (slashing, jailing, auto-unbond, reward auto-withdraw, entry limits)
+  severity: medium
+  root_cause: >
+    Contracts and modules that stake on users' behalf assume EVM-like predictability. In the SDK, an unbonding entry
+    can be slashed before it matures (the paid balance is less than the initial balance), a validator that is jailed
+    or drops out of the active set has its delegations unbonded and the coins arrive after the unbonding period
+    without any message from the contract, pending rewards are withdrawn automatically to the delegator (or its
+    withdraw address) on every delegation change, the withdraw-address feature can be disabled by a chain parameter,
+    redelegations and unbonding entries per pair are capped (max entries), and redelegating to a jailed validator or
+    undelegating just before a slash avoids the penalty. Queues that pay out the requested amount, reward accounting
+    that ignores auto-withdrawn rewards, and flows that require a disabled message break.
+  preconditions:
+  - The contract or module delegates, undelegates or redelegates native stake and tracks it internally.
+  code_signals:
+  - 'StakingMsg::Undelegate followed by queue.push(amount) and a later payout of the same amount'
+  - 'DistributionMsg::SetWithdrawAddress / WithdrawDelegatorReward on every claim'
+  - 'no handling for validators that are jailed, tombstoned or unbonded'
+  - 'loops of Undelegate / Redelegate for one validator pair without a max-entries check'
+  questions:
+  - >-
+    If the validator is slashed while an unbonding entry is pending, what amount does the contract pay out, and who
+    absorbs the shortfall?
+  - >-
+    If a validator is jailed or leaves the active set, where do the auto-unbonded coins arrive and how does the
+    contract recognise them?
+  - >-
+    Are rewards withdrawn automatically on delegation changes credited to the right users?
+  - >-
+    Does any flow depend on a message or feature that a chain parameter can disable, or on more unbonding /
+    redelegation entries than the chain allows?
+  invariant: >
+    The contract's view of stake, unbonding and rewards matches what the staking and distribution modules will
+    actually pay, under slashing, jailing and parameter changes.
+  false_positive_guards:
+  - >-
+    The contract reads unbonding balances and rewards from the staking/distribution queries at payout time instead
+    of storing expected amounts.
+  exploit_scenario: >
+    A staking contract records 100 in its unstaking queue; the validator is slashed 5% before maturity and only 95
+    arrives. The withdrawal tries to pay 100 and reverts, or pays 100 from other users' coins, and every later
+    entry in the queue is short.
+  poc_recipe:
+  - >-
+    In cw-multi-test with the staking module (or a chain test app), delegate through the contract and start an
+    unbonding.
+  - >-
+    Slash or jail the validator (or disable the withdraw-address param) before maturity.
+  - >-
+    Assert the withdrawal reverts, pays from other users, or leaves coins untracked.
+  fix: >
+    Read actual unbonding and reward amounts from the modules, handle jailed/unbonded validators and auto-withdrawn
+    rewards explicitly, and respect chain parameters and entry limits.
+  protocol_types:
+  - liquid-staking
+  - staking
+  examples:
+  - sherlock:2024-05-andromeda-ado-judging:0:7:M-7
+  - sherlock:2024-05-andromeda-ado-judging:0:5:M-5
+  - sherlock:2024-05-andromeda-ado-judging:0:6:M-6
+  - x23:x23:1354:8:delegators-can-redelegate-stakes-to-jailed-delegatee
+  - x23:x23:1354:7:delegators-can-immediately-undelegate-before-their-delegatee-is-jailed
+- id: COS-09
+  name: IBC packet handling (unauthenticated receive, wrong refund on ack or timeout, unbounded timeouts, ordered-channel closure)
+  severity: high
+  root_cause: >
+    IBC applications and middleware (ICS-20 transfer handlers, IBC hooks / wasm memo execution, packet-forward
+    middleware, GMP adapters, CosmWasm ibc_* entry points) must authenticate where a packet came from (port,
+    channel, counterparty, sender), refund exactly once on an error acknowledgement or a timeout and only if the
+    tokens were escrowed or burned on this side, and keep escrow accounting equal to vouchers outstanding. Bugs:
+    OnRecvPacket trusts a sender field without checking the channel; timeout and error-ack paths mint or unescrow
+    the wrong amount or denom; refunds keyed without a unique prefix; no upper bound on forwarded timeouts so funds
+    are locked; packets on ORDERED channels that can be made to time out or exceed size close the channel for
+    everyone; a memo-triggered contract call that treats the IBC relayer or a derived address as the user.
+  preconditions:
+  - The code implements an IBC application, middleware, or a contract reacting to IBC packets or memos.
+  code_signals:
+  - 'OnRecvPacket / ibc_packet_receive using data.Sender without checking packet.DestinationChannel / counterparty'
+  - 'OnAcknowledgementPacket / OnTimeoutPacket that refunds without checking which side was the source'
+  - 'store keys built with fmt.Sprintf("%s/%s/%d", channel, port, seq) with no prefix'
+  - 'forwarded packets with user-chosen timeout and no cap'
+  - 'channel opened with Order::Ordered for user-triggered packets'
+  questions:
+  - >-
+    For every packet handler, which fields establish who sent the packet, and are they bound to an expected channel
+    and counterparty port?
+  - >-
+    On an error acknowledgement and on a timeout, does the handler refund exactly the escrowed or burned amount in
+    the original denom, once, and only when this chain was the source?
+  - >-
+    Can a user choose timeouts, sizes or memos that lock funds for a long time or close an ordered channel?
+  - >-
+    When a memo triggers contract execution, whose identity does the contract see, and can a remote user act as a
+    local one?
+  invariant: >
+    Every escrowed coin is either delivered once, refunded once, or still escrowed; packets are only acted on when
+    they come from the expected channel and sender.
+  false_positive_guards:
+  - >-
+    The module uses the stock ICS-20 transfer app unchanged and the code under audit only calls it.
+  exploit_scenario: >
+    A GMP middleware accepts any packet whose payload names the trusted gateway as sender, without checking the
+    channel. An attacker opens a channel from their own chain and sends a packet claiming that sender, triggering
+    privileged message execution on the destination chain.
+  poc_recipe:
+  - >-
+    Use the ibc-go testing package (or cw-multi-test IBC mocks) with two chains and the module under test.
+  - >-
+    Send a packet from an unexpected channel, or force an error ack / timeout for a transfer.
+  - >-
+    Assert the packet is acted on, or the refund differs from what was escrowed (double refund, wrong denom, mint on
+    the wrong side).
+  fix: >
+    Authenticate packets by channel and counterparty, mirror ICS-20 source/sink logic for refunds, prefix store keys,
+    cap timeouts, and avoid ordered channels for user-triggered traffic.
+  protocol_types:
+  - bridge
+  - chain
+  - any
+  examples:
+  - sherlock:2024-06-allora-judging:0:15:M-1
+  - 'zellic:Penumbra - Zellic Audit Report.pdf:0:0:C-01'
+  - 'zellic:Celestia Packet Forward Middleware - Zellic Audit Report.pdf:0:0:M-01'
+  - 'zellic:Celestia Packet Forward Middleware - Zellic Audit Report.pdf:0:1:M-02'
+  - pashov:team/md/Initia-security-review_2025-06-17.md:0:14:L-11
+  - x23:x23:1970:9:packet-commitment-not-deleted-in-timeoutonclose
+  - sherlock:2024-06-allora-judging:0:28:M-14
+- id: COS-10
+  name: Code run by the chain itself (sudo, block-hook contract calls, registered callbacks) without gas bounds or error isolation
+  severity: high
+  root_cause: >
+    Some contract code is not triggered by a user transaction but by the chain: sudo entry points called by modules
+    (IBC callbacks, cron/clock modules, hooks on transfers), contracts registered to run at a block height or every
+    block from BeginBlock / EndBlock, and module hooks that call into contracts. If that call has no gas limit, an
+    attacker-registered contract can loop and halt block production; if its error or panic is not isolated, one bad
+    contract or entry blocks processing for everyone (or halts the chain); if the module skips a failed item but has
+    already applied part of its effects, state is half-updated. Contracts themselves sometimes expose sudo handlers
+    assuming only one module calls them, or assume a chain callback always arrives.
+  preconditions:
+  - The chain or module executes contract code or user-registered work outside a user transaction's gas meter, or
+    the contract relies on chain-invoked callbacks.
+  code_signals:
+  - 'BeginBlock / EndBlock loops calling wasmKeeper.Sudo / Execute for registered contracts'
+  - 'ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()) around contract or loop execution'
+  - 'MsgRegisterContract / cron / clock registration without fee, cap or gas limit'
+  - 'for _, item := range items { if err := ...; err != nil { continue } } after partial writes'
+  - 'fn sudo(deps, env, msg: SudoMsg) handling several callers or callback types'
+  questions:
+  - >-
+    For each piece of code the chain runs on its own, what limits its gas, and what happens to the block if it
+    loops, panics or returns an error?
+  - >-
+    Who can register work for block hooks, at what cost, and is the number of registrations per block bounded?
+  - >-
+    When one registered item fails, are its partial writes rolled back (cached context) and can the others proceed?
+  - >-
+    Does the contract handle the case where an expected chain callback (ack, timeout, clock tick) never arrives or
+    arrives twice?
+  invariant: >
+    Chain-invoked execution is bounded in gas and count per block, isolated per item (failure rolls back only that
+    item), and cannot stop block production.
+  false_positive_guards:
+  - >-
+    Each call runs in a cached context with a finite gas meter and errors are logged and skipped after rollback.
+  - >-
+    Only governance can register chain-invoked work, and the docs accept that trust.
+  exploit_scenario: >
+    A module executes every contract registered for a given height in BeginBlock with no gas limit. An attacker
+    registers a contract that loops forever; at that height validators cannot finish the block and the chain halts.
+  poc_recipe:
+  - >-
+    In the app's test harness, register a contract (or item) that consumes unbounded gas or panics.
+  - >-
+    Advance to the block where the hook runs.
+  - >-
+    Assert the block cannot be produced (test times out or panics) or that other items are skipped and state is
+    half-written.
+  fix: >
+    Run chain-invoked contract calls in a cached context with a per-call gas limit, charge or cap registrations,
+    roll back failed items, and make contracts tolerate missing or repeated callbacks.
+  protocol_types:
+  - chain
+  - any
+  examples:
+  - 'zellic:Fairyring - Zellic Audit Report.pdf:0:0:C-01'
+  - x23:x23:1521:4:linear-iteration-over-rewards-plans-in-beginblock-exposes-permissionless-chain-halt
+  - x23:x23:1521:14:unmetered-beginblock-iteration-over-balances-exposes-low-cost-on-demand-chain-halt
+  - 'zellic:Babylon Genesis Chain - Zellic Audit Report.pdf:0:3:C-04'
+  - sherlock:2024-06-allora-judging:0:6:H-7
+- id: COS-11
+  name: Cosmos SDK message validation and authority gaps (amount signs, Coins validity, ValidateBasic, gov authority, unregistered servers)
+  severity: high
+  root_cause: >
+    In SDK v0.50+ ValidateBasic is deprecated (validation belongs in the msg server), is often left empty, and is
+    not guaranteed to run on every path that reaches a handler (direct keeper calls, messages dispatched by other
+    modules or contracts), so validation that only lives there can be skipped;
+    sdkmath.Int and Coins can be negative, zero, unsorted or contain duplicate denoms unless checked; MsgUpdateParams
+    and other privileged messages must compare the signer with the module's authority (usually the gov module
+    account); a msg server or query server that is never registered makes a whole feature unusable; and a negative
+    amount that passes the handler can later make a block hook panic or mint value.
+  preconditions:
+  - The code defines its own messages and msg server handlers in a Cosmos SDK module.
+  code_signals:
+  - 'validation only in func (m *MsgX) ValidateBasic() error'
+  - 'msg.Amount used without .IsPositive() / .IsValid() / coins.Validate()'
+  - 'UpdateParams handler without `if k.GetAuthority() != msg.Authority`'
+  - 'RegisterServices missing types.RegisterMsgServer(cfg.MsgServer(), ...)'
+  questions:
+  - >-
+    Is every check that must hold in the msg server itself, not only in ValidateBasic?
+  - >-
+    Are amounts and Coins validated for sign, zero, sorting and duplicate denoms before use, including values stored
+    for later processing in block hooks?
+  - >-
+    Does every privileged message check the signer against the module authority?
+  - >-
+    Is every message and query server registered so each advertised message actually routes?
+  invariant: >
+    Every message that reaches state changes has been validated in its handler, carries positive well-formed
+    amounts, and privileged messages execute only for the module authority.
+  false_positive_guards:
+  - >-
+    The chain runs an SDK version where ValidateBasic is still called for this message type and the check is there.
+  exploit_scenario: >
+    A module accepts MsgRemoveStake with a negative amount because neither its handler nor its ValidateBasic
+    checks the sign. The request is stored and processed in EndBlocker, where the negative amount panics the coin
+    arithmetic and halts the chain.
+  poc_recipe:
+  - >-
+    In the module's keeper test suite, call the msg server directly with a negative / zero / unsorted amount, or a
+    privileged message from a non-authority signer.
+  - >-
+    Assert it is accepted, and (for deferred processing) advance blocks to show the panic or wrong state.
+  fix: >
+    Move all validation into the msg server (or a shared validate function it calls), validate amounts and Coins,
+    check the authority on privileged messages, and register every server.
+  protocol_types:
+  - chain
+  examples:
+  - sherlock:2024-06-allora-judging:0:2:H-3
+  - x23:x23:1915:4:deprecated-validatebasic-allows-unauthorized-validator-set-updates
+  - code4rena:2024-05-canto-findings:0:2:M-03
+  - x23:x23:1915:38:validatebasic-does-not-perform-validation-on-metadata
+- id: COS-12
+  name: Module accounts and bank-level supply invariants broken (sends to module accounts, unbacked mints, two ledgers out of sync)
+  severity: high
+  root_cause: >
+    Module accounts are meant to change only through their module's logic; the bank module's blocked-address list
+    stops users sending coins to them, and crisis or app invariants check that module balances match internal
+    records. A module account that is not blocked can receive arbitrary coins and break those invariants (halting a
+    chain that asserts them) or inflate what the module distributes; modules that mint without a matching burn or
+    escrow, truncate distributions so the module account runs short, or mirror bank balances in a second ledger (EVM
+    StateDB, internal pool records) that is not updated on every bank movement let value be created or stuck.
+  preconditions:
+  - The chain defines module accounts that hold coins, or keeps a parallel ledger of bank balances.
+  code_signals:
+  - 'BlockedAddrs / ModuleAccountAddrs missing a module that holds funds'
+  - 'RegisterInvariants asserting module balance == internal total'
+  - 'MintCoins without a corresponding escrow or burn path'
+  - 'distribution amounts computed with truncation and paid in full to the last claimer'
+  - 'a second balance store (EVM StateDB, pool reserves) synced only on some bank calls'
+  questions:
+  - >-
+    Which module accounts hold coins, are they all in the blocked-address list, and what happens if someone sends
+    coins to one?
+  - >-
+    For every mint, which burn or escrow backs it, and can the path be repeated or reached with a forged denom?
+  - >-
+    If balances are mirrored in a second ledger, does every bank movement (including those from other modules,
+    staking and IBC) update it?
+  - >-
+    Can rounding leave the module account short of what it owes the last recipients?
+  invariant: >
+    Module account balances equal the module's internal records, total supply changes only through backed mints and
+    burns, and every mirrored ledger equals the bank balance it mirrors.
+  false_positive_guards:
+  - >-
+    The module account is blocked and the chain does not assert balance-equality invariants that a donation could
+    break.
+  exploit_scenario: >
+    The distribution module account is not on the blocked list. An attacker sends a few coins to it, the crisis
+    invariant comparing its balance with outstanding rewards fails, and the chain halts.
+  poc_recipe:
+  - >-
+    In the app test harness, send coins to each module account (or trigger the bank movement the mirror misses).
+  - >-
+    Run the registered invariants or the mirrored-balance query.
+  - >-
+    Assert an invariant breaks, a halt is triggered, or the mirrored ledger differs from the bank balance.
+  fix: >
+    Block every fund-holding module account, back every mint, distribute with remainder handling, and update mirrored
+    ledgers from bank hooks that see every movement.
+  protocol_types:
+  - chain
+  examples:
+  - code4rena:2023-11-zetachain-findings:0:46:M-33
+  - code4rena:2024-11-nibiru-findings:0:2:H-03
+  - code4rena:2024-11-nibiru-findings:0:13:M-08
+  - sherlock:2024-06-allora-judging:0:8:H-9
+  - 'zellic:Penumbra - Zellic Audit Report.pdf:0:2:C-03'

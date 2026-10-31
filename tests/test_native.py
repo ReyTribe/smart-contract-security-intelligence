@@ -63,3 +63,12 @@ def test_cosmwasm_cosmos_move_and_cairo_entry_points(tmp_path):
         m = recon(project, compile_project=False)
         assert m.ecosystem == ecosystem, ecosystem
         assert _entries(m) == expected, ecosystem
+
+
+def test_cosmos_targets_get_the_cosmos_specialist(tmp_path):
+    files = {"Cargo.toml": '[dependencies]\ncosmwasm-std = "2"\n', "src/contract.rs":
+             "#[entry_point]\npub fn execute(deps: DepsMut, info: MessageInfo) {\n    let paid = info.funds;\n}\n"}
+    m = recon(_project(tmp_path, files), compile_project=False)
+    plan = {p.family: p for p in m.plan}
+    assert "cosmos-cosmwasm" in plan and plan["cosmos-cosmwasm"].has_heuristics
+    assert "relevant to cosmwasm code" in plan["cosmos-cosmwasm"].reasons

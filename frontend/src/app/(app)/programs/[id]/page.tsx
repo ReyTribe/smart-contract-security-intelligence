@@ -9,6 +9,7 @@ import { NEXT_STATUS, ProgramStatusBadge, SubmissionStatusBadge } from "@/compon
 import { Button, buttonClass } from "@/components/button";
 import { IconExternal, IconX } from "@/components/icons";
 import { Markdown } from "@/components/markdown";
+import { ScopeImport, ScopeTarget } from "@/components/program-scope";
 import { EmptyState, ErrorState, Skeleton, SkeletonRows } from "@/components/states";
 import { API_BASE, api, type Program, type ProgramAsset, type Run, type Submission, type SubmissionCheck } from "@/lib/api";
 import { downloadFile, formatDateTime, plural } from "@/lib/format";
@@ -124,6 +125,20 @@ function ProgramPage() {
                 <p className="rounded-lg border border-line bg-surface p-4 text-sm text-muted">No rules recorded. Check the program page before submitting.</p>
               )}
             </div>
+            {(p.impacts?.length || p.poc_required != null || p.primacy) ? (
+              <div>
+                <SectionTitle title="Impacts in scope" hint={[p.poc_required != null && (p.poc_required ? "PoC required" : "PoC not required"), p.primacy && `Primacy of ${p.primacy}`].filter(Boolean).join(" · ")} />
+                {p.impacts?.length ? (
+                  <ul className="space-y-1 rounded-lg border border-line bg-surface p-4 text-sm">
+                    {p.impacts.map((i) => (
+                      <li key={i.impact} className="flex items-start gap-2"><Badge tone="muted">{i.severity ?? "?"}</Badge><span>{i.impact}</span></li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="rounded-lg border border-line bg-surface p-4 text-sm text-muted">No impacts recorded.</p>
+                )}
+              </div>
+            ) : null}
             {p.rewards && (
               <div>
                 <SectionTitle title="Rewards" />
@@ -177,6 +192,7 @@ function ProgramPage() {
 
 function Scope({ program, onChange }: { program: Program; onChange: () => void }) {
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [kind, setKind] = useState<"address" | "github">("address");
   const [value, setValue] = useState("");
   const [chain, setChain] = useState("mainnet");
@@ -212,8 +228,19 @@ function Scope({ program, onChange }: { program: Program; onChange: () => void }
       <SectionTitle
         title="In-scope assets"
         hint="Audit an asset to fetch its code and run the full pipeline; the run is linked here"
-        actions={!adding && <button type="button" className="text-xs text-accent-text hover:underline" onClick={() => setAdding(true)}>+ Add asset</button>}
+        actions={
+          <span className="flex gap-3">
+            {!importing && <button type="button" className="text-xs text-accent-text hover:underline" onClick={() => setImporting(true)}>Import scope</button>}
+            {!adding && <button type="button" className="text-xs text-accent-text hover:underline" onClick={() => setAdding(true)}>+ Add asset</button>}
+          </span>
+        }
       />
+      {importing && (
+        <div className="mb-3">
+          <ScopeImport program={program} onCancel={() => setImporting(false)} onDone={() => { setImporting(false); onChange(); }} />
+        </div>
+      )}
+      <div className="mb-3 flex flex-wrap"><ScopeTarget key={program.assets.length} program={program} /></div>
       {adding && (
         <div className="mb-3 space-y-2 rounded-lg border border-line bg-surface p-3">
           <div className="grid grid-cols-[7rem_minmax(0,1fr)] gap-2 sm:grid-cols-[7rem_minmax(0,1fr)_8rem]">

@@ -12,10 +12,15 @@ target was fetched. Historical blocks need an archive RPC (`SCSI_RPC_<CHAIN>`, e
 a free Alchemy key); public RPCs serve only the last few minutes of state, so
 without one the harness forks the latest block and each PoC logs the block it ran at.
 
-A contract with no verified source (Sourcify/Etherscan) is still auditable from
-its bytecode: `bytecode/` holds the runtime code, the function selectors resolved
-to signatures where a public database knows them, the disassembly, the first
-storage slots and, when `heimdall` is installed, its decompilation.
+A contract with no verified source (Sourcify, Etherscan, Routescan) is still
+auditable from its bytecode: `bytecode/` holds the runtime code, the function
+selectors resolved to signatures where a public database knows them, the
+disassembly, the first storage slots and, when heimdall-rs is installed, its
+decompilation (Solidity-like code and an ABI) and control-flow graph.
+
+A bug-bounty program usually scopes several contracts that call each other. A
+scope target (`ingest.from_scope`) gets one harness for all of them: a constant
+and an interface per contract, verified or decompiled, so a PoC can span them.
 """
 
 import json
@@ -23,6 +28,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 # EIP-1967 slots: implementation, admin, beacon.
@@ -130,21 +136,77 @@ def bytecode_dump(address: str, chain: str, dest: Path) -> dict:
         except RuntimeError:
             break
     (dest / "storage.txt").write_text("slot            value (latest block)\n" + "\n".join(storage) + "\n")
-    decompiled = _decompile(address, rpc, dest)
+    decompiled = decompile(dest)
+    (dest / "README.md").write_text(bytecode_readme(address, chain, rows, decompiled))
     return {"selectors": len(rows), "resolved": sum(bool(r["signatures"]) for r in rows),
-            "decompiled": decompiled, "rows": rows, "bytes": (len(code) - 2) // 2}
+            "decompiled": decompiled["decompiled"], "cfg": decompiled["cfg"], "rows": rows, "bytes": (len(code) - 2) // 2}
 
 
-def _decompile(address: str, rpc: str, dest: Path) -> bool:
-    heimdall = shutil.which("heimdall")
+def heimdall_binary() -> str | None:
+    """heimdall-rs on PATH, or where its installer (bifrost) puts it: the server's PATH often lacks ~/.bifrost/bin."""
+    found = shutil.which("heimdall")
+    if found:
+        return found
+    for candidate in (Path.home() / ".bifrost" / "bin" / "heimdall", Path.home() / ".cargo" / "bin" / "heimdall"):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def decompile(dest: Path, timeout: int = 900) -> dict:
+    """`heimdall decompile` (decompiled/decompiled.sol + abi.json) and `heimdall cfg` (cfg/cfg.dot) of
+    dest/runtime.hex, in the sandbox like every other tool. heimdall writes its config and signature cache
+    under $HOME, so it gets a throwaway one: the sandbox keeps the real home read-only."""
+    result = {"decompiled": False, "cfg": False, "error": None}
+    heimdall = heimdall_binary()
     if not heimdall:
-        return False
+        result["error"] = "heimdall not installed"
+        return result
+    from scsi import sandbox
+
+    home = Path(tempfile.mkdtemp(prefix="scsi-heimdall-"))
     try:
-        result = subprocess.run([heimdall, "decompile", address, "--rpc-url", rpc, "--include-sol",
-                                 "--output", str(dest / "decompiled")], capture_output=True, text=True, timeout=900)
-    except subprocess.TimeoutExpired:
-        return False
-    return result.returncode == 0 and any((dest / "decompiled").rglob("*.sol"))
+        for step, args in (("decompiled", ["decompile", "--include-sol"]), ("cfg", ["cfg"])):
+            command = [heimdall, *args, str(dest / "runtime.hex"), "--default", "--color", "never",
+                       "--output", str(dest / step)]
+            try:
+                run = sandbox.run(command, cwd=dest, writable=[home], env={"HOME": str(home)}, timeout=timeout,
+                                  capture_output=True, text=True)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                result["error"] = f"heimdall {args[0]}: {exc}"
+                continue
+            produced = any((dest / step).glob("*.sol" if step == "decompiled" else "*.dot"))
+            result[step] = run.returncode == 0 and produced
+            if not result[step]:
+                result["error"] = f"heimdall {args[0]} failed: {(run.stderr or run.stdout).strip()[-300:]}"
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+    return result
+
+
+def bytecode_readme(address: str, chain: str, rows: list[dict], decompiled: dict) -> str:
+    """What the dump holds and how far to trust it: hunters read this before the code."""
+    resolved = sum(bool(r["signatures"]) for r in rows)
+    lines = [f"# {address} on {chain}: bytecode only", "",
+             "No verified source exists for this contract (Sourcify, Etherscan, Routescan). Everything here is",
+             "recovered from its deployed runtime bytecode.", "",
+             f"- `runtime.hex`: the runtime bytecode ({len(rows)} external functions, {resolved} with known names).",
+             "- `selectors.txt`: selectors, argument types, mutability and candidate signatures from a public "
+             "database. Names are guesses: several candidates mean a collision.",
+             "- `disassembly.txt`: opcodes with offsets. Cite offsets and selectors instead of source lines.",
+             "- `storage.txt`: slots 0-15 and the EIP-1967 proxy slots at the latest block."]
+    if decompiled.get("decompiled"):
+        lines += ["- `decompiled/decompiled.sol`, `decompiled/abi.json`: heimdall-rs decompilation. APPROXIMATE: "
+                  "it is reconstructed from opcodes, may not compile, and can get types, return values, storage "
+                  "names and branch conditions wrong (it typed WETH's decimals() as bool). Confirm every claim "
+                  "against the disassembly or, better, with a fork test."]
+    if decompiled.get("cfg"):
+        lines += ["- `cfg/cfg.dot`: heimdall-rs control-flow graph (Graphviz)."]
+    if not decompiled.get("decompiled"):
+        lines += ["", "Not decompiled: " + (decompiled.get("error") or "heimdall not installed") +
+                  ". Install heimdall-rs (https://heimdall.rs) for readable pseudo-code."]
+    lines += ["", "Only a passing fork PoC makes a bytecode finding Medium or above."]
+    return "\n".join(lines) + "\n"
 
 
 # Fork harness -------------------------------------------------------------
@@ -273,6 +335,96 @@ def interfaces_from_artifacts(root: Path) -> dict[str, str]:
         except RuntimeError:
             continue
     return found
+
+
+# Scope targets: several contracts in one harness ----------------------------
+
+RESERVED_CONSTANTS = {"CHAIN", "PINNED_BLOCK"}  # declared by ScsiForkBase itself
+
+
+def constant_name(label: str, used: set[str]) -> str:
+    """UPPER_SNAKE Solidity constant for a contract label ("LendingPool", "Smart Contract - Vault"), unique in `used`."""
+    snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", label or "")
+    snake = re.sub(r"[^A-Za-z0-9]+", "_", snake).strip("_").upper()[:40].rstrip("_") or "CONTRACT"
+    if snake[0].isdigit():
+        snake = f"C_{snake}"
+    name, n = snake, 2
+    while name in used or name in RESERVED_CONSTANTS:
+        name, n = f"{snake}_{n}", n + 1
+    return name
+
+
+def pascal_name(constant: str) -> str:
+    return "".join(part.capitalize() for part in constant.split("_") if part) or "Contract"
+
+
+def clone_contract_name(clone: Path) -> str | None:
+    """The deployed contract's name, recorded by `forge clone` (or our explorer clone) in .clone.meta."""
+    try:
+        name = json.loads((clone / ".clone.meta").read_text()).get("targetContract")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return name if isinstance(name, str) and IDENTIFIER.match(name) else None
+
+
+def merge_clone(clone: Path, harness: Path, folder: str) -> list[str]:
+    """Copy a verified clone's sources into the harness as src/<folder>/ and return its remappings with a
+    context (`src/<folder>/:prefix=src/<folder>/...`), so two clones that both remap `@openzeppelin/` (to
+    different versions) still resolve their own imports. The harness compiles every file with a solc its
+    pragma allows (auto_detect_solc)."""
+    dest = harness / "src" / folder
+    if (clone / "src").is_dir():
+        shutil.copytree(clone / "src", dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git"))
+    lines = []
+    remappings = clone / "remappings.txt"
+    for line in (remappings.read_text().splitlines() if remappings.is_file() else []):
+        prefix, _, path = line.strip().partition("=")
+        if not path.startswith("src/") or ":" in prefix:
+            continue  # forge-std and other libraries come from the harness's own lib/
+        lines.append(f"src/{folder}/:{prefix}=src/{folder}/{path.removeprefix('src/')}")
+    return lines
+
+
+def clone_interface(clone: Path, contract: str | None, name: str) -> str | None:
+    """`cast interface` of the deployed contract's artifact in the clone's own build (compiled with its exact
+    settings; built here in the sandbox if the clone was not compiled yet)."""
+    if not contract:
+        return None
+    if not (clone / "out").is_dir():
+        from scsi.targets.ingest import _run
+
+        _run(["forge", "build", "--skip", "test", "--skip", "script"], cwd=clone, timeout=1800, sandboxed=True)
+    artifact = next(iter(sorted((clone / "out").glob(f"*.sol/{contract}.json"))), None) if (clone / "out").is_dir() else None
+    if artifact is None:
+        return None
+    try:
+        return _cast(["interface", str(artifact), "-n", name], timeout=60) + "\n"
+    except RuntimeError:
+        return None
+
+
+def scope_readme(name: str, chain: str, entries: list[dict], context: str = "") -> str:
+    """fork-poc/README.md of a scope target: what each constant is, where its code is and how far to trust it.
+    Recon and the auditor read the project README as documentation."""
+    lines = [f"# {name}: {len(entries)} in-scope contracts on {chain}", "",
+             "One fork harness for the whole program scope, so a PoC can call every contract. Each contract has a",
+             "constant in `test/ScsiForkBase.sol` and an interface in `src/interfaces/`.", "",
+             "| Constant | Address | Code | Interface |", "|---|---|---|---|"]
+    for e in entries:
+        if e["source"] == "verified":
+            code = f"verified `{e.get('contract') or '?'}` in `{e.get('sources')}`"
+        else:
+            code = f"bytecode only, `{e.get('bytecode')}`" + (" (decompiled, approximate)" if e.get("decompiled") else "")
+        proxy = f" (proxy; implementation `{e['implementation']}` as `{e['constant']}_IMPL`)" if e.get("implementation") else ""
+        lines.append(f"| `{e['constant']}` | `{e['address']}`{proxy} | {code} | `{e.get('interface') or '-'}` |")
+    if any(e["source"] == "bytecode" for e in entries):
+        lines += ["", "Bytecode-only contracts: read `bytecode/<address>/README.md` first. Decompiled code (heimdall-rs) is",
+                  "approximate: types, return values and conditions can be wrong. Cite selectors and offsets, and confirm",
+                  "every claim with a fork test."]
+    lines += ["", "Write PoCs as `test/<ID>.t.sol` inheriting `ScsiForkBase` (local fork only; never broadcast)."]
+    if context.strip():
+        lines += ["", "## Program scope and rules", "", context.strip()]
+    return "\n".join(lines) + "\n"
 
 
 def check_harness(project: Path) -> tuple[bool, str]:

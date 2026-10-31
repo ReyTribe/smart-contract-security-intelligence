@@ -186,7 +186,7 @@ export type FindingRow = Hypothesis & {
 
 /** GET /api/system */
 export type SystemInfo = {
-  tools: { forge: string | null; claude: string | null; halmos?: string | null; echidna?: string | null };
+  tools: { forge: string | null; claude: string | null; halmos?: string | null; echidna?: string | null; heimdall?: string | null };
   knowledge_bank: Record<string, number>;
   cards: { families: number; variants: number; with_errors: string[] };
   jobs: Record<string, number>;
@@ -370,4 +370,28 @@ export type Program = {
   assets: ProgramAsset[];
   submissions: Submission[];
   submission_counts: Partial<Record<SubmissionStatus, number>>;
+  /** In-scope impacts, the PoC rule and Immunefi primacy, from a scope import. */
+  impacts?: { severity: string | null; impact: string }[];
+  poc_required?: boolean | null;
+  primacy?: "impact" | "rules" | null;
+};
+/** A scope proposal parsed from pasted program text or a JSON/CSV file (POST /api/programs/{id}/scope/parse). */
+export type ScopeAsset = {
+  kind: "address" | "github" | "other";
+  value: string;
+  chain: string | null;
+  label: string;
+  type: string;
+  include: boolean;
+  problem?: string;
+};
+export type ScopeProposal = {
+  assets: ScopeAsset[];
+  impacts: { severity: string | null; impact: string; known: boolean }[];
+  rewards: { severity: string; reward: string }[];
+  rewards_text: string;
+  out_of_scope: string[];
+  poc_required: boolean | null;
+  primacy: "impact" | "rules" | null;
+  warnings: string[];
 };

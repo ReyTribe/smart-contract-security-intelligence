@@ -12,6 +12,7 @@ a broken build degrades the audit instead of stopping it.
 
 import json
 import re
+import tomllib
 import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -138,9 +139,27 @@ class AuditMap:
     test_command: str | None = "forge test"
 
 
+def _foundry_src(project: Path) -> str | None:
+    try:
+        config = tomllib.loads((project / "foundry.toml").read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    source = config.get("profile", {}).get("default", {}).get("src")
+    return source if isinstance(source, str) else None
+
+
+def _source_root(project: Path) -> Path:
+    """foundry.toml's `src`, else src/ or contracts/, whichever holds source files: a project can keep
+    TypeScript in src/ and its contracts in contracts/ (Tare)."""
+    configured = _foundry_src(project)
+    for root in ([project / configured] if configured else []) + [project / "src", project / "contracts"]:
+        if root.is_dir() and any(path.suffix in SOURCE_SUFFIXES for path in root.rglob("*")):
+            return root
+    return project
+
+
 def application_sources(project: Path) -> list[Path]:
-    roots = [project / "src"] if (project / "src").is_dir() else [project / "contracts"] \
-        if (project / "contracts").is_dir() else [project]
+    roots = [_source_root(project)]
     files = []
     for root in roots:
         for path in root.rglob("*"):
@@ -214,8 +233,10 @@ def _trigger_hits(family: str, sources: dict[str, str]) -> list[TriggerHit]:
     if family not in heuristics.available():
         return []
     hits = []
-    for trigger in heuristics.load(family).get("triggers") or []:
-        needle = str(trigger).strip().strip('"')
+    triggers = heuristics.load(family).get("triggers") or []
+    # Cards list alternatives in one trigger ("bid( / placeBid / highestBid"); each is matched on its own.
+    needles = dict.fromkeys(part.strip().strip('"') for trigger in triggers for part in str(trigger).split(" / "))
+    for needle in needles:
         if len(needle) < 4:
             continue
         locations = [

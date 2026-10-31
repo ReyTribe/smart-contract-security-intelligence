@@ -13,6 +13,7 @@ import { compact } from "@/components/assurance";
 import { API_BASE, api, waitForJob, type Job, type Target } from "@/lib/api";
 import { plural } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
+import { radioGroupKeys, radioTabIndex } from "@/lib/radio-group";
 import { apiErrorMessage } from "@/lib/use-job";
 
 type Source = "chain" | "upload" | "github";
@@ -28,6 +29,7 @@ const SOURCES: { value: Source; label: string; hint: string }[] = [
   { value: "upload", label: "Zip file", hint: "A Foundry or Hardhat project" },
   { value: "github", label: "GitHub", hint: "A repository at a branch, tag or commit" },
 ];
+const SOURCE_VALUES = SOURCES.map((s) => s.value);
 const CHAINS = ["mainnet", "optimism", "arbitrum", "base", "polygon", "bsc", "avalanche", "gnosis", "celo"];
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 // The archive itself (server: MAX_ZIP_BYTES). Generated folders inside it are skipped and the remaining
@@ -170,7 +172,12 @@ function NewAudit() {
               <form onSubmit={submit} className="rounded-lg border border-line bg-surface" aria-busy={working}>
                 <fieldset disabled={working} className="min-w-0">
                   <legend className="sr-only">Code to audit</legend>
-                  <div role="radiogroup" aria-label="Source" className="grid grid-cols-3 border-b border-line">
+                  <div
+                    role="radiogroup"
+                    aria-label="Source"
+                    className="grid grid-cols-3 border-b border-line"
+                    {...radioGroupKeys(SOURCE_VALUES, source, setSource)}
+                  >
                     {SOURCES.map((s) => {
                       const active = s.value === source;
                       return (
@@ -179,6 +186,7 @@ function NewAudit() {
                           type="button"
                           role="radio"
                           aria-checked={active}
+                          tabIndex={radioTabIndex(SOURCE_VALUES, source, s.value)}
                           onClick={() => setSource(s.value)}
                           className={`relative px-4 py-3 text-left transition-colors first:rounded-tl-lg last:rounded-tr-lg ${active ? "bg-raised" : "hover:bg-raised/50"}`}
                         >

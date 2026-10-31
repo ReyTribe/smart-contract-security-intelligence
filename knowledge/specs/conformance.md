@@ -151,6 +151,11 @@ wrong) is in `defi-reference.md`; the lists below are the short version.
   user-facing path that moves value has one.
 - Intermediate products use a width that cannot overflow for supported
   balances (D^(n+1) style terms).
+- Prices come from stored balances, not the live token balance; when killed,
+  only the proportional exit stays open.
+- Fill in the function-by-function comparison sheet in `defi-reference.md`
+  section 1 for every StableSwap function the port has; the matching cards are
+  SWP-22 to SWP-25 in `heuristics/slippage-swaps.yaml`.
 
 ### Uniswap V2 constant product
 - `getAmountOut` rounds down with the fee applied to the input

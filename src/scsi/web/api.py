@@ -143,9 +143,18 @@ def knowledge_mirror() -> Path:
 
 # Knowledge bank -----------------------------------------------------------
 
+def accepted(job: jobs.Job, **extra) -> JSONResponse:
+    """202 Accepted for an endpoint that started a background job; Location is where to poll it."""
+    return JSONResponse({"job_id": job.id, **extra}, status_code=202, headers={"Location": f"/api/jobs/{job.id}"})
+
+
 @app.get("/api/health")
 def health() -> dict:
-    return {"ok": True, "forge": bool(shutil.which("forge")), "claude": bool(shutil.which("claude"))}
+    from scsi.targets import onchain
+
+    # heimdall is optional: without it, bytecode-only contracts get selectors and disassembly but no decompilation.
+    return {"ok": True, "forge": bool(shutil.which("forge")), "claude": bool(shutil.which("claude")),
+            "heimdall": bool(onchain.heimdall_binary())}
 
 
 _CACHE: dict[str, tuple[tuple, object]] = {}
@@ -266,7 +275,7 @@ def _section(markdown: str, heading: str) -> str:
 
 
 @app.post("/api/kb/refresh")
-def kb_refresh(offline: bool = False) -> dict:
+def kb_refresh(offline: bool = False) -> JSONResponse:
     """Sync the knowledge-bank sources, fetch new exploit code and rebuild the distillation queue."""
     if any(job.kind == "kb-refresh" and job.status in {"queued", "running"} for job in jobs.list_jobs()):
         raise HTTPException(409, "a knowledge-bank refresh is already running")
@@ -282,7 +291,7 @@ def kb_refresh(offline: bool = False) -> dict:
             job.log(line)
         return {"steps": len(lines)}
 
-    return {"job_id": jobs.start("kb-refresh", {"offline": offline}, work).id}
+    return accepted(jobs.start("kb-refresh", {"offline": offline}, work))
 
 
 @app.get("/api/kb/refresh")
@@ -338,16 +347,16 @@ def _fetch_job(request: TargetRequest):
 
 
 @app.post("/api/targets")
-def create_target(request: TargetRequest) -> dict:
+def create_target(request: TargetRequest) -> JSONResponse:
     job = jobs.start("fetch", request.model_dump(), _fetch_job(request))
-    return {"job_id": job.id}
+    return accepted(job)
 
 
 MAX_ZIP_BYTES = 2 * 1024**3  # the archive itself; extraction has its own source-size limit (ingest)
 
 
 @app.post("/api/targets/upload")
-def upload_target(file: UploadFile = File(...)) -> dict:
+def upload_target(file: UploadFile = File(...)) -> JSONResponse:
     if not (file.filename or "").endswith(".zip"):
         raise HTTPException(400, "upload a .zip of the project")
     staging = Path(tempfile.mkdtemp(prefix="scsi-upload-"))
@@ -372,7 +381,7 @@ def upload_target(file: UploadFile = File(...)) -> dict:
         return {"target_id": target.id, "build_ok": target.build_ok}
 
     job = jobs.start("upload", {"filename": file.filename}, work)
-    return {"job_id": job.id}
+    return accepted(job)
 
 
 @app.get("/api/targets")
@@ -414,7 +423,7 @@ def get_target(target_id: str) -> dict:
 
 
 @app.post("/api/targets/{target_id}/recon")
-def run_recon(target_id: str) -> dict:
+def run_recon(target_id: str) -> JSONResponse:
     target = _target_or_404(target_id)
 
     def work(job: jobs.Job) -> dict:
@@ -427,7 +436,7 @@ def run_recon(target_id: str) -> dict:
         return {"specialists": [plan.family for plan in audit_map.plan]}
 
     job = jobs.start("recon", {}, work, target_id=target_id, conflict=_target_busy(target_id))
-    return {"job_id": job.id}
+    return accepted(job)
 
 
 # Jobs that write into a target's folder; two of them at once corrupt each other's artifacts.
@@ -481,7 +490,7 @@ def _previous_scope(target_id: str) -> AuditRequest | None:
 
 
 @app.post("/api/targets/{target_id}/audit")
-def run_audit(target_id: str, request: AuditRequest | None = None) -> dict:
+def run_audit(target_id: str, request: AuditRequest | None = None) -> JSONResponse:
     target = _target_or_404(target_id)
     reused = request is None and _previous_scope(target_id) is not None
     request = request if request is not None else _previous_scope(target_id)
@@ -498,9 +507,10 @@ def run_audit(target_id: str, request: AuditRequest | None = None) -> dict:
             from scsi.audit import impact
             audit_dir = Path(target.root) / ".scsi-audit"
             audit_dir.mkdir(exist_ok=True)
-            measured = impact.measure(target.chain, [target.origin])
+            held_by = target.origin.split(",")  # a scope target lists every in-scope address
+            measured = impact.measure(target.chain, held_by)
             impact.write(audit_dir, measured)
-            job.log(f"funds at risk: {impact.usd(measured.total_usd)} held by {target.origin}")
+            job.log(f"funds at risk: {impact.usd(measured.total_usd)} held by {', '.join(held_by)}")
         _headless_audit(job, f"/scsi-audit {target.root}{scope_note}", target)
         _require_report(target, started)
         _warn_if_unverified(job, target, started)
@@ -508,7 +518,7 @@ def run_audit(target_id: str, request: AuditRequest | None = None) -> dict:
 
     params = request.model_dump() if request is not None else {}
     job = jobs.start("audit", params, work, target_id=target_id, conflict=_target_busy(target_id, audit=True))
-    return {"job_id": job.id}
+    return accepted(job)
 
 
 def _newer(folder: Path, since: float) -> bool:
@@ -625,7 +635,7 @@ class ReauditRequest(BaseModel):
 
 
 @app.post("/api/targets/{target_id}/reaudit")
-def reaudit(target_id: str, request: ReauditRequest) -> dict:
+def reaudit(target_id: str, request: ReauditRequest) -> JSONResponse:
     """Re-audit a GitHub target at a newer commit: keep the previous audit (copied to
     `.scsi-audit-<old commit>`), move the checkout, rebuild, and run the skill's re-audit
     mode, which scopes hunters to the changed functions and reviews earlier fixes."""
@@ -666,7 +676,7 @@ def reaudit(target_id: str, request: ReauditRequest) -> dict:
 
     job = jobs.start("audit", {"reaudit": True, "ref": ref}, work, target_id=target_id,
                      conflict=_target_busy(target_id, audit=True))
-    return {"job_id": job.id}
+    return accepted(job)
 
 
 def _summarize_stream_line(line: str) -> str:
@@ -881,7 +891,7 @@ class VerifyRequest(BaseModel):
 
 
 @app.post("/api/runs/{run_id}/verify")
-def run_verify(run_id: str, request: VerifyRequest) -> dict:
+def run_verify(run_id: str, request: VerifyRequest) -> JSONResponse:
     """Run Halmos and/or Echidna on the run's workspace (the PoC/fuzz copy of the project)."""
     from scsi.audit import verify
 
@@ -901,8 +911,8 @@ def run_verify(run_id: str, request: VerifyRequest) -> dict:
             counts[result.status] = counts.get(result.status, 0) + 1
         return {"results": len(results), "by_status": counts}
 
-    return {"job_id": jobs.start("verify", {"tools": list(tools)}, work, target_id=run.id,
-                                 conflict=_target_busy(run.id)).id}
+    return accepted(jobs.start("verify", {"tools": list(tools)}, work, target_id=run.id,
+                               conflict=_target_busy(run.id), cancellable=True))
 
 
 class ImpactRequest(BaseModel):
@@ -911,7 +921,7 @@ class ImpactRequest(BaseModel):
 
 
 @app.post("/api/runs/{run_id}/impact")
-def run_impact(run_id: str, request: ImpactRequest) -> dict:
+def run_impact(run_id: str, request: ImpactRequest) -> JSONResponse:
     """Price what the given deployed contracts hold (funds at risk) into the run's report."""
     from scsi.audit import impact
 
@@ -929,8 +939,8 @@ def run_impact(run_id: str, request: ImpactRequest) -> dict:
         job.log(f"funds at risk: {impact.usd(measured.total_usd)} across {len(addresses)} contract(s)")
         return {"total_usd": measured.total_usd}
 
-    return {"job_id": jobs.start("impact", request.model_dump(), work, target_id=run.id,
-                                 conflict=_target_busy(run.id)).id}
+    return accepted(jobs.start("impact", request.model_dump(), work, target_id=run.id,
+                               conflict=_target_busy(run.id)))
 
 
 @app.get("/api/estimate")
@@ -1058,8 +1068,12 @@ def _tool_versions() -> dict:
         binary = _tool(name)
         return _version([binary, "--version"]) if binary else None
 
+    from scsi.targets import onchain
+
+    heimdall = onchain.heimdall_binary()
     tools = {"forge": _version(["forge", "--version"]), "claude": _version(["claude", "--version"]),
-             "halmos": local("halmos"), "echidna": local("echidna")}
+             "halmos": local("halmos"), "echidna": local("echidna"),
+             "heimdall": _version([heimdall, "--version"]) if heimdall else None}
     _CACHE["tools"] = ((time.time(),), tools)
     return tools
 
@@ -1221,6 +1235,104 @@ def remove_program_asset(program_id: str, asset_id: str) -> dict:
     return {"removed": asset_id}
 
 
+class ScopeText(BaseModel):
+    text: str
+    filename: str = ""
+    chain: str | None = None
+
+
+@app.post("/api/programs/{program_id}/scope/parse")
+def parse_program_scope(program_id: str, request: ScopeText) -> dict:
+    """Pasted program-page text or a JSON/CSV file's contents -> a scope proposal to review. Saves nothing."""
+    from scsi import scope_import
+
+    program = _program_or_404(program_id)
+    try:
+        proposal = scope_import.parse(request.text, request.filename, request.chain)
+    except ValueError as exc:
+        _bad_request(exc)
+    existing = {(a.kind, a.value.lower(), a.chain) for a in program.assets}
+    for asset in proposal["assets"]:
+        if (asset["kind"], asset["value"].lower(), asset.get("chain")) in existing:
+            asset["include"], asset["problem"] = False, "already in scope"
+    proposal["rewards_text"] = scope_import.rewards_text(proposal["rewards"])
+    return proposal
+
+
+@app.post("/api/programs/{program_id}/scope/import")
+def import_program_scope(program_id: str, payload: Payload) -> dict:
+    """Save the reviewed proposal into the program."""
+    program = _program_or_404(program_id)
+    try:
+        changes = bounty.apply_scope(program, payload.model_dump())
+    except bounty.BountyError as exc:
+        _bad_request(exc)
+    return {"changes": changes, "program": _program_view(program)}
+
+
+class ScopeTargetRequest(BaseModel):
+    asset_ids: list[str] | None = None   # default: every address asset on `chain`
+    chain: str | None = None             # default: the chain most of the program's addresses are on
+    follow_proxy: bool = True
+
+
+def scope_context(program: bounty.Program) -> str:
+    """The program's rules, written into the scope target's README for the auditor."""
+    lines = [f"Program: {program.name} ({platforms.profile(program.platform).name})" + (f", {program.url}" if program.url else "")]
+    if program.primacy:
+        lines.append(f"Primacy of {program.primacy}: " + ("in-scope impacts on out-of-scope assets count."
+                                                          if program.primacy == "impact" else "only the listed assets count."))
+    if program.poc_required is not None:
+        lines.append("A runnable PoC is " + ("required." if program.poc_required else "not required."))
+    if program.impacts:
+        lines += ["", "In-scope impacts (report only these):", *[f"- {i.get('severity') or '?'}: {i['impact']}" for i in program.impacts]]
+    if program.rewards:
+        lines += ["", "Rewards:", program.rewards]
+    if program.out_of_scope:
+        lines += ["", "Out of scope (skeptics reject findings that need any of these):", *[f"- {r}" for r in program.out_of_scope]]
+    return "\n".join(lines)
+
+
+@app.post("/api/programs/{program_id}/scope-target")
+def program_scope_target(program_id: str, request: ScopeTargetRequest) -> JSONResponse:
+    """Fetch several in-scope addresses as ONE target with a shared fork harness, and link the run to each asset."""
+    program = _program_or_404(program_id)
+    if program.status != "active":
+        raise HTTPException(400, f"the program is {program.status}")
+    addresses = [a for a in program.assets if a.kind == "address"]
+    if request.asset_ids is not None:
+        addresses = [a for a in addresses if a.id in set(request.asset_ids)]
+    chains = [a.chain for a in addresses if a.chain]
+    chain = request.chain or (max(set(chains), key=chains.count) if chains else None)
+    selected = [a for a in addresses if a.chain == chain]
+    if not selected:
+        raise HTTPException(400, "no in-scope contract addresses on that chain")
+    skipped = [a.value for a in addresses if a.chain != chain]
+    contracts = [(a.value, a.notes.split(" - ")[0].strip()) for a in selected]
+    context = scope_context(program)
+
+    def work(job: jobs.Job) -> dict:
+        job.log(f"fetching {len(contracts)} contracts of {program.name} on {chain} as one target")
+        if skipped:
+            job.log(f"not included (other chains; audit them as a separate target): {', '.join(skipped)}")
+        target = ingest.from_scope(contracts, chain, name=program.name, follow_proxy=request.follow_proxy,
+                                   context=context)
+        job.target_id = target.id
+        for note in target.notes:
+            job.log(note)
+        current = bounty.load(program.id)  # re-read: the program may have changed while the contracts were fetched
+        for asset in selected:
+            try:
+                bounty.link_run(current, asset.id, target.id)
+            except KeyError:
+                job.log(f"asset {asset.value} was removed from the program meanwhile; not linked")
+        job.log(f"build {'ok' if target.build_ok else 'FAILED'}")
+        return {"target_id": target.id, "build_ok": target.build_ok, "contracts": len(contracts), "chain": chain}
+
+    job = jobs.start("fetch", {"program": program.id, "chain": chain, "contracts": [c[0] for c in contracts]}, work)
+    return accepted(job, chain=chain, contracts=len(contracts), skipped=skipped)
+
+
 class LinkRequest(BaseModel):
     run_id: str
 
@@ -1348,14 +1460,14 @@ def remove_watch(key: str) -> dict:
 
 
 @app.post("/api/monitor/check")
-def check_monitor() -> dict:
+def check_monitor() -> JSONResponse:
     """Check every watched contract now (a background job: RPC calls can be slow)."""
     def work(job: jobs.Job) -> dict:
-        alerts = monitor.Monitor().check()
+        alerts = monitor.Monitor().check(stop=lambda: jobs.cancelled(job.id))
         for item in alerts:
             job.log(f"{item.severity} {item.watch}: {item.message}")
         return {"alerts": len(alerts)}
-    return {"job_id": jobs.start("monitor", {}, work).id}
+    return accepted(jobs.start("monitor", {}, work, cancellable=True))
 
 
 @app.get("/api/jobs/{job_id}")

@@ -1,3 +1,4 @@
+import os
 import subprocess
 from pathlib import Path
 
@@ -77,3 +78,20 @@ def test_tool_wrappers_scrub_the_environment(tmp_path, monkeypatch):
     out = subprocess.run([str(wrapper)], cwd=project, env=env, capture_output=True, text=True).stdout
     assert "secret123" not in out and "hooks.example" not in out
     assert "SCSI_RPC_MAINNET=https://rpc.example" in out
+
+
+def test_wrapping_a_tool_skips_the_agent_wrappers(tmp_path, monkeypatch):
+    """Recon builds through sandbox.run while the agents' PATH starts with the wrappers: wrapping a wrapper
+    would nest sandbox-exec, which macOS refuses."""
+    real_bin = tmp_path / "bin"
+    real_bin.mkdir()
+    tool = real_bin / "forge"
+    tool.write_text("#!/bin/sh\necho real\n")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{real_bin}{os.pathsep}{os.environ['PATH']}")
+    shims = sandbox.shim_dir([tmp_path], root=tmp_path / "shims")
+    monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(sandbox, "available", lambda: True)
+    command = sandbox.wrap(["forge", "build"], [tmp_path])
+    assert command[0] == "sandbox-exec" and command[3:] == [str(tool), "build"]
+    assert sandbox.wrap(["/abs/forge"], [tmp_path])[3] == "/abs/forge"

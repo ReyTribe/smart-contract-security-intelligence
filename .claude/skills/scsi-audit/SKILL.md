@@ -130,7 +130,11 @@ owner checks (Solana), message-variant authorization (CosmWasm), non-determinism
 unbounded loops in block hooks and panics that halt the chain (Cosmos), object
 ownership and capabilities (Move), and felt arithmetic and storage-address
 collisions (Cairo) are the usual first questions; the `node-client-offchain` card
-covers chain-level Go/Rust code.
+covers chain-level Go/Rust code. Every hunter (gap hunters included) and every mapper also
+reads the section of `{KNOWLEDGE}/specs/chains.md` for the ecosystem: what changes balances
+without the program running (bank sends, tokenfactory force transfer/burn, slashing, lamport
+donations), submessage and callback semantics, denoms, addresses, integer widths and panics.
+For `cosmwasm` and `cosmos-sdk` always run the `cosmos-cosmwasm` specialist (COS-* cards).
 
 ## Phase 2: system map (parallel mappers)
 
@@ -157,7 +161,11 @@ close collaborators. Launch one mapper per module in one message:
 > implements, its NatSpec, the README or a standard it claims (ERC-4337, ERC-1271,
 > ERC-4626, ...), quoted briefly with file:line; "" if nothing promises anything).
 > Read the interface files your contracts implement for this, even though they
-> are not in your module. Validate with `python3 -m json.tool`. Do not modify the
+> are not in your module. {On a non-EVM target: "Read the {ECOSYSTEM} section of
+> `{KNOWLEDGE}/specs/chains.md` first; record in `assumptions` every balance the
+> function reads that can change without the program running, and every message
+> it dispatches with its failure mode (ReplyOn, CPI result, abort)."}
+> Validate with `python3 -m json.tool`. Do not modify the
 > target. Reply with the function count and anything surprising (odd
 > assumptions, functions that look unfinished, the same logic implemented twice
 > differently, and above all any function whose `purpose` contradicts its `spec`).
@@ -245,7 +253,10 @@ and drop ones that clearly do not apply. Add the gap hunters:
   NatSpec (read the interface files), README security properties, the standards
   it claims (ERC-4337, ERC-1271, ERC-4626, ERC-7540, EIP-712, ...) and any reference
   implementation it ports (Curve StableSwap, Uniswap V2). Start from the map's
-  `spec` fields and every mapper remark where `purpose` and `spec` disagree.
+  `spec` fields and every mapper remark where `purpose` and `spec` disagree. For a
+  StableSwap / Curve-style pool, fill in the function-by-function comparison sheet in
+  `defi-reference.md` section 1 for every function the port has (the `slippage-swaps`
+  hunter checks the same pools with cards SWP-22 to SWP-25).
 
 Launch the hunters and the invariant fuzzer in waves of about 8 agents (each
 wave in one message; start the next wave as agents finish). Launching 16+ at
@@ -271,6 +282,9 @@ Hunter prompt (fill the placeholders):
 >    code signals, questions, false-positive guards, PoC recipe and real
 >    `incidents`). Gap hunters: no file; use the invariants (`gap-spec` reads
 >    `{KNOWLEDGE}/specs/conformance.md` and `{KNOWLEDGE}/specs/defi-reference.md` instead).
+>    {CHAIN_NOTE: on a non-EVM target, "Also read the section of `{KNOWLEDGE}/specs/chains.md`
+>    for this ecosystem ({ECOSYSTEM}) before the code; apply your family's questions under that
+>    platform's rules.", otherwise nothing}
 > 4. Read every in-scope function relevant to your family (start with the
 >    trigger hits, the hot spots and functions whose notes touch your family's
 >    concerns, then follow calls).
@@ -539,11 +553,20 @@ targets the PoC is a fork test of the real deployed state, not a local deploymen
 > `"test": "test/{ID}.t.sol"`.
 
 **Bytecode-only targets** (target.json `source: "bytecode"`): the project is `fork-poc/` and the code is
-in `fork-poc/bytecode/<address>/` (`decompiled/` when heimdall is installed, `selectors.txt` with
-resolved signatures, `disassembly.txt`, `storage.txt`). Tell hunters to cite selectors and offsets
+in `fork-poc/bytecode/<address>/` (its `README.md` first; `decompiled/decompiled.sol` + `abi.json` and
+`cfg/cfg.dot` when heimdall-rs is installed, `selectors.txt` with resolved signatures, `disassembly.txt`,
+`storage.txt`). Decompiled code is approximate (types, return values and conditions can be wrong): it
+guides reading, the disassembly and a fork test decide. Tell hunters to cite selectors and offsets
 instead of source lines, to treat recovered names as guesses (collisions are listed), and that a
 hypothesis about bytecode is only Medium-or-above with a passing fork PoC. Skeptics reject claims the
 bytecode does not show.
+
+**Scope targets** (a program's contracts fetched together: target.json `origin` lists several addresses,
+`fork-poc/scope.json`): the project is `fork-poc/`; each contract has a constant in `ScsiForkBase` (not
+`TARGET`; `<NAME>_IMPL` for a proxy's implementation), an interface in `src/interfaces/` and its verified
+code in `src/<Name>/` or a bytecode dump. `fork-poc/README.md` maps them and quotes the program's in-scope
+impacts and out-of-scope rules: put those in context.md **Scope** / **Severity rules**. Hunt the calls
+between the contracts too; a PoC may use any of them. For funds at risk pass every in-scope address.
 
 ## Phase 9: report
 

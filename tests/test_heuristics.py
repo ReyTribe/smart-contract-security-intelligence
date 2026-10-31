@@ -115,3 +115,13 @@ def test_dossier_includes_cluster_findings_and_tagged_outsiders(monkeypatch, tmp
     assert "uid: `in-1`" in text
     assert "uid: `in-2`" not in text      # near-identical title skipped for diversity
     assert "uid: `out-1`" in text         # tagged finding from outside the family's clusters
+
+
+def test_every_family_ships_valid_cards_with_a_registered_prefix():
+    families = yaml.safe_load(heuristics.FAMILIES_FILE.read_text())["families"]
+    for family in families:
+        if family == "hygiene":
+            continue
+        assert family in heuristics.PREFIX, family
+        report = heuristics.validate(family)
+        assert report.errors == [] and report.variants >= 6, (family, report.errors)

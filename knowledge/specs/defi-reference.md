@@ -148,6 +148,60 @@ balances; the order "multiply by D, divide by x*n" each step keeps terms small.
 Ports to narrower types (u128 in Rust/CosmWasm, `Uint128`) or that form
 `D^(n+1)` or `P` directly overflow long before Curve does.
 
+**`calc_token_amount(amounts, is_deposit)`.** Preview of LP minted or burned
+for a deposit or imbalanced withdrawal: `D0`, `D1` on the new balances,
+`supply * |D1 - D0| / D0`. In the classic pools it ignores the imbalance fee
+(documented as approximate), so it is meant for off-chain slippage estimates,
+not as the on-chain bound; StableSwap-NG includes the fee. An on-chain caller
+that derives `min_mint_amount` from it in the same transaction has no bound at
+all (SWP-02).
+
+**Stored balances vs real balances.** The pool tracks `balances[i]` in storage
+and never reads `balanceOf` for pricing; donations do not move the price, and
+`admin_balances` / `withdraw_admin_fees` is `balanceOf - balances`. StableSwap-NG
+asset types: 0 plain, 1 oracle rate (`rate_oracle` called each time), 2
+rebasing (uses `balanceOf` deltas and can only be used with care), 3 ERC-4626
+(`convertToAssets` as the rate). A port that prices from the contract's live
+token balance lets anyone shift the price by sending tokens, and on chains
+where balances can change without a call into the contract (Cosmos bank sends,
+tokenfactory admin force-transfer or burn, slashing; see `chains.md`) the pool
+can be skewed or drained with no swap at all.
+
+**Kill / pause.** `kill_me` blocks `exchange`, `add_liquidity`,
+`remove_liquidity_imbalance` and `remove_liquidity_one_coin`; only the
+proportional `remove_liquidity` stays open (it cannot change the price). A
+port that leaves imbalanced or one-coin exits open while "killed" still lets
+users trade against the frozen pool.
+
+**Function-by-function comparison sheet.** For each function the port has,
+write the reference function next to it and tick each column:
+
+| Port function | Reference | Balances in | A used | Rounding | Fee | User bound |
+|---|---|---|---|---|---|---|
+| invariant / compute_d | `get_D` | all n, normalised | `_A()` once | n/a | none | n/a |
+| swap / exchange | `exchange` | pre-trade xp, new x for coin i | same | `dy - 1`, payout down | on `dy`, before bound | `min_dy` post-fee, token units |
+| simulate swap | `get_dy` | same as exchange | same | same | same | n/a |
+| reverse simulate | `get_dx` (NG) | same | same | input **up** | grossed up | n/a |
+| provide liquidity | `add_liquidity` | old and new xp | same | mint down | imbalance fee per coin | `min_mint_amount` |
+| withdraw (proportional) | `remove_liquidity` | stored balances | none | payout down | none | `min_amounts[i]` per coin |
+| withdraw imbalanced | `remove_liquidity_imbalance` | old and new xp | same | burn **up** | imbalance fee | `max_burn_amount` |
+| withdraw one coin | `remove_liquidity_one_coin` / `calc_withdraw_one_coin` | xp, D reduced by share | same | payout down | reduced-xp fee | `min_amount` |
+| LP price | `get_virtual_price` | stored balances | same | down | n/a | n/a |
+| amp update | `ramp_A` / `stop_ramp_A` / `_A()` | n/a | interpolated | n/a | n/a | min time, max 10x |
+
+A missing row (no one-coin withdraw, no proportional exit) is a finding only
+if the project promises it or users can be stuck; a row present but differing
+in a column is a hypothesis.
+
+**Testing a port.** Differential tests beat reading: implement the reference
+formulas above in the test (or vendor Curve's Vyper/Python reference math) and
+fuzz the port against them over random balances (1 wei to the maximum the pool
+accepts, 2 to n coins, mixed decimals), A across its permitted range, and every
+operation. Properties that must hold: `D` within 1 of the reference; `get_dy`
+equals `exchange`; a swap and its reverse never profit; deposit then
+one-coin withdraw never beats a direct swap; virtual price does not decrease
+across swaps and balanced deposits; no panic at balances the pool accepted.
+
 ### Where forks go wrong
 
 - Are decimals/rates read from the token (or fixed at instantiation), or does
@@ -210,6 +264,18 @@ Ports to narrower types (u128 in Rust/CosmWasm, `Uint128`) or that form
   hook, native token transfer) while balances and supply disagree?
 - n-coin generalisation: if the pool supports 3+ coins, do the two-coin
   shortcuts (`fee / 2`, hard-coded `n = 2`, `x * y` product) remain?
+- Swap with only the two traded balances: does `exchange` (or its quote) call
+  the D solver with `[x_i, x_j]` instead of all n balances? In a 3- or 4-coin
+  pool that prices every swap on a different, smaller curve.
+- Pricing source: does the pool price from stored balances or from the
+  contract's live token balance? Can a direct transfer, donation, rebase or a
+  chain-level balance change (force transfer, burn, slashing) move the price
+  or the LP value without going through the pool?
+- Kill semantics: when the pool is killed or paused, are the
+  composition-changing exits (imbalance, one coin) blocked while the
+  proportional exit stays open?
+- Quote used as bound: is `calc_token_amount`, `get_dy` or a simulation query
+  called on-chain to derive the user's minimum in the same transaction?
 
 ---
 

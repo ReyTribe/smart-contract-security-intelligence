@@ -38,8 +38,9 @@ FAMILIES = {
     "solana-anchor": ["solana-programs", "access-control", "signatures-and-proofs", "state-logic", "arithmetic-precision"],
     "solana": ["solana-programs", "access-control", "signatures-and-proofs", "state-logic", "arithmetic-precision"],
     "cairo": ["cairo-starknet", "access-control", "signatures-and-proofs", "arithmetic-precision", "state-logic"],
-    "cosmwasm": ["access-control", "state-logic", "arithmetic-precision", "dos-griefing"],
-    "cosmos-sdk": ["node-client-offchain", "dos-griefing", "state-logic", "arithmetic-precision", "access-control"],
+    "cosmwasm": ["cosmos-cosmwasm", "access-control", "state-logic", "arithmetic-precision", "dos-griefing"],
+    "cosmos-sdk": ["cosmos-cosmwasm", "node-client-offchain", "dos-griefing", "state-logic", "arithmetic-precision",
+                   "access-control"],
     "go": ["node-client-offchain", "dos-griefing"],
     "rust": ["node-client-offchain", "arithmetic-precision"],
 }
