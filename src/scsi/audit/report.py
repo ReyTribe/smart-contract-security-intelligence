@@ -154,6 +154,8 @@ def provenance(audit_dir: Path) -> dict:
         "files": len(audit_map.get("sources", [])) if isinstance(audit_map, dict) else None,
         "lines_of_code": audit_map.get("lines_of_code") if isinstance(audit_map, dict) else None,
         "compiled": audit_map.get("compiled") if isinstance(audit_map, dict) else None,
+        # PoCs or fuzz results prove the workspace compiled, even when recon's own build failed or timed out
+        "executed": any((audit_dir / "pocs").glob("*.json")) or (audit_dir / "fuzz" / "results.json").exists(),
         "ecosystem": audit_map.get("ecosystem") if isinstance(audit_map, dict) else None,
         "test_command": audit_map.get("test_command") if isinstance(audit_map, dict) else None,
         "knowledge_bank": {"updated_at": datetime.fromtimestamp(kb.stat().st_mtime, timezone.utc).isoformat()
@@ -206,6 +208,8 @@ def _build_note(info: dict) -> str:
     # `compiled` tracks the solc build only; non-EVM code is built by its own toolchain (cargo, go) in the PoC stage.
     if info.get("compiled"):
         return "compiled"
+    if info.get("executed") and not _non_evm(info):
+        return "compiled in the PoC workspace (recon's build failed or timed out, so the code map is source-text based)"
     if _non_evm(info):
         return f"{info['ecosystem']}, built with its native toolchain" + (f" (`{info['test_command']}`)"
                                                                           if info.get("test_command") else "")
@@ -225,7 +229,7 @@ def limitations_section(audit_dir: Path, hypotheses: list[Hypothesis], info: dic
              "and Confirmed only means a test demonstrates the specific impact it asserts.",
              "Trusted roles are assumed to act as documented; attacks that need them to act maliciously are out of "
              "scope unless the documentation promises a limit."]
-    if info.get("compiled") is False and not _non_evm(info):
+    if info.get("compiled") is False and not info.get("executed") and not _non_evm(info):
         items.append("The code did not compile: no proof of concept or fuzzing could run, so nothing could be "
                      "confirmed by execution.")
     if (audit_dir / "audit-map.json").exists() and (audit_dir / "coverage").exists():

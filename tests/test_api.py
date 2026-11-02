@@ -452,6 +452,10 @@ def test_unverified_run_on_a_building_project_is_flagged(tmp_path):
     assert logged == []
     web_api._warn_if_unverified(job, target, time.time() + 60)   # an earlier run's PoCs do not count
     assert logged and "TEXT-ONLY" in logged[0]
+    logged.clear()
+    (root / ".scsi-audit" / "merged.json").write_text("[]")     # unless this run resumed one that hunted
+    web_api._warn_if_unverified(job, target, time.time() + 60)
+    assert logged == []
     with pytest.raises(RuntimeError):                            # nor does an earlier run's report
         (root / ".scsi-audit" / "report.md").write_text("old")
         web_api._require_report(target, time.time() + 60)

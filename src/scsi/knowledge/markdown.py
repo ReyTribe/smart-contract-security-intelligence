@@ -49,7 +49,7 @@ class ReportMeta:
 BRACKET_RE = re.compile(r"^#{1,3}\s+\[([A-Z]{1,2})-(\d+)\]\s+(.+?)\s*$", re.MULTILINE)
 
 # `# Issue H-1: Title` (Sherlock judging README).
-SHERLOCK_RE = re.compile(r"^#\s+Issue\s+([HML])-(\d+):\s*(.+?)\s*$", re.MULTILINE)
+SHERLOCK_RE = re.compile(r"^#\s+Issue\s+([CHMLI])-(\d+):\s*(.+?)\s*$", re.MULTILINE)
 
 # `## [[H-01] Title](https://github.com/.../issues/123)` (Code4rena report.md).
 C4_RE = re.compile(r"^##\s+\[\[([A-Z])-(\d+)\]\s*(.+?)\]\((\S+?)\)\s*$", re.MULTILINE)

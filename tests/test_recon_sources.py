@@ -27,3 +27,9 @@ def test_slash_separated_trigger_alternatives_each_match(monkeypatch):
                         lambda family: {"triggers": ["bid( / placeBid / highestBid", "x / y", "settleAuction"]})
     hits = recon._trigger_hits("auctions-orders", {"A.sol": "function placeBid() {}\nuint highestBid;\n"})
     assert [(h.trigger, h.locations) for h in hits] == [("placeBid", ["A.sol:1"]), ("highestBid", ["A.sol:2"])]
+
+
+def test_via_ir_projects_are_detected_for_a_longer_build(tmp_path):
+    assert not recon._via_ir(tmp_path)
+    _touch(tmp_path / "foundry.toml", "[profile.default]\nsrc = \"contracts\"\n\n[profile.ci]\nvia_ir = true\n")
+    assert recon._via_ir(tmp_path)

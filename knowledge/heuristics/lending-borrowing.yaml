@@ -33,6 +33,7 @@ triggers:
 - redeemCollateral / proposeRedemption / trove / shortRecord
 - leverage / increaseLever / decreaseLever / flashLoan callback in a position manager
 - debtWriteOff / lastRepay / overdue / default / grace period
+- tranche / Tranche / drawdown / draw( / principalDue / repaymentSchedule / scheduleRepayment
 variants:
 - id: LND-01
   name: Position or loan record not written correctly on borrow, repay or close
@@ -1761,3 +1762,71 @@ variants:
     note: >-
       Uni V3 collateral was valued by vault minter rather than by vault, so one deposited position backed
       borrows from every vault the attacker owned (~$57K).
+
+- id: LND-23
+  name: Sub-pools (tranches, markets, facilities) that share one cash balance but limit draws by their own bookkeeping, which a self-created sub-pool can reset without paying
+  severity: critical
+  root_cause: >
+    One contract holds several lending sub-pools (tranches, credit lines, isolated markets) and pays all of them
+    from a single token balance, while each sub-pool's borrow limit is computed only from its own ledger
+    (deposits minus outstanding debt). Three weaknesses then compose. First, creating a sub-pool is
+    permissionless or gated only by a role the caller names in the configuration it supplies (the config is
+    passed in on every call and checked only against a stored hash), so one actor can be lender, borrower,
+    admin and hook of its own sub-pool and every hook check returns true. Second, a state transition driven by
+    time or by an admin-scheduled event (a repayment that falls due, a period roll-over) changes the debt
+    ledger as if value moved, booking principal as repaid when nothing was paid. Third, the draw cap and the
+    withdrawal cap use different formulas: one subtracts principal that fell due unpaid, the other does not.
+    The self-dealing sub-pool reopens its own borrow limit without repaying, and because cash is pooled, the
+    second draw is paid with another sub-pool's lenders' money.
+  preconditions:
+  - Several sub-pools are paid out of one shared token balance, with no per-sub-pool cash ledger checked on payout.
+  - A caller can create a sub-pool, or act as its admin/borrower/hook, by supplying the configuration itself.
+  - A scheduled or time-based event can reduce recorded debt (or raise availability) without a matching token transfer in.
+  - Borrow-limit and withdrawal-limit formulas disagree about overdue or scheduled principal.
+  code_signals:
+  - "a struct of roles/hook/asset/params passed as calldata on every call and authenticated only by keccak256(abi.encode(config)) == storedHash[id], with create() requiring msg.sender == config.admin"
+  - "a hook address taken from caller-supplied config whose return value gates draws, deposits or repayments"
+  - "draw/borrow cap = deposits - outstandingPrincipal while withdraw/redeem cap also subtracts duePrincipal (or vice versa)"
+  - "a repayment schedule entry whose due date passing marks principal repaid / moves it out of outstanding without a transferFrom"
+  - "IERC20(asset).transfer(...) from the contract's whole balance with no per-tranche cash or reserved-balance check"
+  questions:
+  - Who can create a sub-pool, and can one address hold every role in it (lender, borrower, admin, hook)? What stops that sub-pool from drawing more cash than its own lenders put in?
+  - Is every payout capped by the sub-pool's own cash (deposits + repayments - draws), or only by bookkeeping limits that never look at cash?
+  - Which events change debt or availability without tokens moving in (due dates passing, schedules, write-offs, roll-overs)? Can the borrower or a self-appointed admin trigger or schedule them?
+  - Written side by side, do the borrow-limit and withdrawal-limit formulas agree on overdue, scheduled and written-off principal?
+  - If roles and parameters come from caller-supplied calldata checked by hash, which fields can a creator choose freely, and which external contracts (hooks) does the pool then trust?
+  protocol_types:
+  - lending
+  - credit
+  invariant: >
+    The total paid out of a sub-pool never exceeds what its own lenders deposited plus what its borrower
+    repaid; recorded debt only falls when tokens actually arrive; and no sub-pool can spend another
+    sub-pool's cash.
+  false_positive_guards:
+  - Each sub-pool keeps its own cash ledger and every draw checks it, or each sub-pool holds its assets in a separate vault/escrow.
+  - Sub-pool creation and the admin/borrower/hook roles are restricted to a trusted factory or governance, and the README lists those roles as trusted.
+  - Debt only decreases inside the function that pulls the repayment tokens, and due dates only mark principal as overdue (reducing availability), never as repaid.
+  exploit_scenario: >
+    An attacker flash-borrows an amount equal to another tranche's idle cash, opens a new tranche naming itself
+    admin, borrower and hook, deposits the loan as lender, schedules a principal repayment due at the next day
+    boundary and draws the deposit back to repay the flash loan. After the boundary passes it draws again: the
+    pool books the scheduled principal as repaid, the draw cap (deposits minus outstanding debt) reopens in
+    full, and the payout comes from the shared balance, i.e. from the other tranche's lenders.
+  poc_recipe:
+  - Deploy the pool with one honest tranche funded by lenders and partly drawn, so it has idle cash.
+  - From an attacker contract, create a second tranche with the attacker as every role and a hook that always approves.
+  - Deposit, schedule a repayment, draw it back; vm.warp past the due date; draw again without repaying.
+  - Assert the attacker received more than it deposited and the honest tranche's lenders can no longer withdraw.
+  fix: >
+    Track cash per sub-pool and cap every payout by it; reduce debt only when repayment tokens are received;
+    use one availability formula for draws and withdrawals that treats overdue principal as still owed; and
+    restrict sub-pool creation and role assignment to trusted parties (or make hooks unable to approve their
+    own sub-pool's draws).
+  references:
+  - https://snowtrace.io/tx/0x19ab145e7f771549ca2f1da4b1768d7f728834015b2480ddb5be19c9769899fd
+  - https://snowtrace.io/tx/0x3f6b23292a2e9c2956c7ac56d0b1f79b0271b49edec2156d2675ddf1de058c77
+  - https://snowtrace.io/address/0xe25cb545bdd47a8ec2d08001cb5661b00d47621a
+  examples:
+  - x23:x23:1564:10:repay-does-not-decrease-borrowed-amount-as-expected
+  - code4rena:2024-04-gondi-findings:0:2:H-03
+  - x23:x23:49:0:attackers-can-drain-funds-if-pool-token-supply-lower-than-asset-supply

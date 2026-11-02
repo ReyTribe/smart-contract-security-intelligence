@@ -530,6 +530,10 @@ def _warn_if_unverified(job: jobs.Job, target: ingest.Target, since: float) -> N
     Only files written by this run count: an earlier run's PoCs must not hide a text-only re-run."""
     audit_dir = _audit_dir(target)
     tried = any(_newer(audit_dir / name, since) for name in ("pocs", "fuzz"))
+    # A resumed run whose hunting finished in an earlier session only rewrites the report: its PoCs are older.
+    resumed = (audit_dir / "merged.json").exists() and (audit_dir / "merged.json").stat().st_mtime < since
+    tried = tried or (resumed and any((audit_dir / name).is_dir() and any((audit_dir / name).iterdir())
+                                      for name in ("pocs", "fuzz")))
     if target.build_ok and not tried:
         job.log("WARNING: the report is TEXT-ONLY: the project builds, but this run produced no fuzz results and no "
                 "PoC attempts, so nothing could be Confirmed. Check context.md for the reason, fix it and re-run.")

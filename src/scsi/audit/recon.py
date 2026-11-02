@@ -148,6 +148,17 @@ def _foundry_src(project: Path) -> str | None:
     return source if isinstance(source, str) else None
 
 
+BUILD_TIMEOUT_VIA_IR = 3600  # a via-IR build of a mid-size project takes well over 15 minutes (Tare)
+
+
+def _via_ir(project: Path) -> bool:
+    try:
+        config = tomllib.loads((project / "foundry.toml").read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    return any(isinstance(p, dict) and p.get("via_ir") is True for p in config.get("profile", {}).values())
+
+
 def _source_root(project: Path) -> Path:
     """foundry.toml's `src`, else src/ or contracts/, whichever holds source files: a project can keep
     TypeScript in src/ and its contracts in contracts/ (Tare)."""
@@ -301,7 +312,7 @@ def recon(project_path: str | Path, compile_project: bool = True) -> AuditMap:
     if compile_project:
         try:
             with tempfile.TemporaryDirectory(prefix="scsi-recon-") as work:
-                build = build_project(project, work)
+                build = build_project(project, work, timeout=BUILD_TIMEOUT_VIA_IR if _via_ir(project) else 900)
                 index = ProjectIndex.from_build_info(build.build_info_files)
                 prefixes = tuple(sorted({path.split("/")[0] + "/" for path in sources})) or ("src/",)
                 contracts = [map_contract(c) for c in index.application_contracts(prefixes)]

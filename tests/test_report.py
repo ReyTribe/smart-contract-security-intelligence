@@ -72,3 +72,10 @@ def test_limitations_name_partially_fuzzed_invariants(tmp_path):
     lines = "\n".join(report.limitations_section(audit, [], {"compiled": True}))
     assert "fuzzed only in part" in lines and "INV-01" in lines and "INV-02" not in lines
     assert "no recorded fuzzing result" not in lines
+
+
+def test_poc_or_fuzz_results_count_as_compiled_when_recon_could_not_build(tmp_path):
+    executed = {"compiled": False, "executed": True}
+    assert report._build_note(executed).startswith("compiled in the PoC workspace")
+    assert "did not compile" not in "\n".join(report.limitations_section(tmp_path, [], executed))
+    assert "did not compile" in "\n".join(report.limitations_section(tmp_path, [], {"compiled": False}))
