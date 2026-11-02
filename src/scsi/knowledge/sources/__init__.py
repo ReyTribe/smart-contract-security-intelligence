@@ -4,6 +4,7 @@ from scsi.knowledge.sources.incidents import DeFiHackLabsSource
 from scsi.knowledge.sources.markdown_repos import (CyfrinSource, PashovSource, ShieldifyPdfSource, ShieldifySource,
                                                     SherlockReportsSource, ZellicSource)
 from scsi.knowledge.sources.solodit import SoloditSource
+from scsi.knowledge.sources.trailofbits import TrailOfBitsSource
 from scsi.knowledge.sources.x23 import X23Source
 
 
@@ -16,6 +17,7 @@ SOURCES = {
     "cyfrin": CyfrinSource,
     "zellic": ZellicSource,
     "sherlock-reports": SherlockReportsSource,
+    "trailofbits": TrailOfBitsSource,
     "sherlock": SherlockSource,
     "code4rena": Code4renaSource,
     "defihacklabs": DeFiHackLabsSource,

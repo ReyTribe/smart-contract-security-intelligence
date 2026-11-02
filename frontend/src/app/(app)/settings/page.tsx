@@ -13,7 +13,7 @@ import { useApi } from "@/lib/use-api";
 import { radioGroupKeys, radioTabIndex } from "@/lib/radio-group";
 import { apiErrorMessage } from "@/lib/use-job";
 
-type Settings = { default_chain: string; follow_proxy: boolean; max_concurrent_audits: number; auto_price_funds: boolean; sandbox_network: boolean };
+type Settings = { default_chain: string; follow_proxy: boolean; max_concurrent_audits: number; auto_price_funds: boolean; sandbox_network: boolean; web_research: boolean };
 type SettingsView = {
   settings: Settings;
   defaults: Settings;
@@ -145,6 +145,9 @@ function Defaults({ data, onSaved }: { data: SettingsView; onSaved: () => void }
         </Row>
         <Row label="Sandbox network" hint="Let sandboxed project code reach the internet. Fork-based PoCs need RPC access; localhost always works">
           <Switch checked={draft.sandbox_network} onChange={(v) => set("sandbox_network", v)} label="Sandbox network" />
+        </Row>
+        <Row label="Web research" hint="One agent per audit searches the web for earlier audits, forked code's known bugs, dependency advisories and similar exploits. Always off for held-out evaluation contests">
+          <Switch checked={draft.web_research} onChange={(v) => set("web_research", v)} label="Web research" />
         </Row>
         <Row label="Concurrent audits" hint="Further audits are refused while this many run; each audit uses many agents against your Claude usage limit">
           <div

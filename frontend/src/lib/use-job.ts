@@ -6,11 +6,13 @@ import { api, waitForJob, type Job } from "@/lib/api";
 /**
  * Start a background job with a POST and follow it to the end.
  * `onDone` runs after the job finishes (whatever its status) so callers can reload data.
+ * `cancel` stops a running job started with cancellable=True on the server (verify, monitor check).
  */
 export function useJob(onDone?: (job: Job) => void) {
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
 
   const start = useCallback(
     async (path: string, body?: unknown) => {
@@ -36,8 +38,20 @@ export function useJob(onDone?: (job: Job) => void) {
     [onDone],
   );
 
+  const cancel = useCallback(async () => {
+    if (!job) return;
+    setCancelling(true);
+    try {
+      await api(`/api/jobs/${job.id}/cancel`, { method: "POST" });
+    } catch (e) {
+      setError(apiErrorMessage(e as Error));
+    } finally {
+      setCancelling(false);
+    }
+  }, [job]);
+
   const running = starting || (!!job && ["queued", "running"].includes(job.status));
-  return { job, error, running, start };
+  return { job, error, running, start, cancel, cancelling };
 }
 
 /** FastAPI errors arrive as `400: {"detail": "..."}`; show just the detail. */

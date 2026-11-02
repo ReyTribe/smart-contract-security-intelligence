@@ -224,6 +224,18 @@ def _tool(name: str, version: str) -> str:
     return f"{name} {number.group(0)}" if number else f"{name} {version}"
 
 
+def research_section(audit_dir: Path) -> list[str]:
+    """Public sources the external researcher consulted (scsi.audit.research), so a reader can follow them."""
+    leads = _json(audit_dir / "research.validated.json", {}).get("leads") or []
+    if not leads:
+        return []
+    lines = ["## External sources consulted", "",
+             "Leads gathered by web search and checked against the code by the hunters; a source is listed "
+             "here because it was consulted, not because it is a finding.", ""]
+    lines += [f"- [{lead['id']}] {lead['title']} ({lead['kind']}): {lead['url']}" for lead in leads]
+    return lines + [""]
+
+
 def limitations_section(audit_dir: Path, hypotheses: list[Hypothesis], info: dict) -> list[str]:
     items = ["An automated review finds some bugs, not all. A clean result is not evidence that the code is secure, "
              "and Confirmed only means a test demonstrates the specific impact it asserts.",
@@ -277,6 +289,7 @@ def full_report(audit_dir: Path, project: str) -> tuple[str, list[str], list[Hyp
     errors += apply_results(audit_dir, merged)
     info = provenance(audit_dir)
     text = render_report(project, merged, load_impact(audit_dir), summary=executive_summary(merged))
-    text += "\n".join(provenance_section(info) + limitations_section(audit_dir, merged, info)) + "\n"
+    text += "\n".join(provenance_section(info) + research_section(audit_dir)
+                      + limitations_section(audit_dir, merged, info)) + "\n"
     text += _invariant_section(audit_dir)
     return text, errors, merged, info

@@ -81,6 +81,11 @@ def add_commands(sub) -> None:
     map_cmd.add_argument("audit_dir")
     map_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
 
+    research_cmd = audit_sub.add_parser("research", help="External web research: whether this audit may search "
+                                                         "(never for held-out contests), and research.json -> research.md")
+    research_cmd.add_argument("action", choices=["status", "render"])
+    research_cmd.add_argument("path", help="status: the project root; render: the audit directory")
+
     report_cmd = audit_sub.add_parser("report", help="Apply verdicts and PoC results, write report.md")
     report_cmd.add_argument("audit_dir")
     report_cmd.add_argument("--project-name", default=None)
@@ -187,6 +192,19 @@ def run(args) -> int:
         diff.write(audit_dir, scope)
         print(f"{len(scope.changed_functions)} changed functions, {len(scope.affected_entry_points)} entry points "
               f"to re-check, {len(scope.unmapped_changes)} changes outside functions; wrote {audit_dir / 'diff.md'}")
+        return 0
+
+    if args.audit_cmd == "research":
+        from scsi.audit import research
+        if args.action == "status":
+            from scsi.web import settings
+            state = research.status(Path(args.path), settings.load()["web_research"])
+            print(f"web research: {'ALLOWED' if state.allowed else 'OFF'} ({state.reason})")
+            if state.allowed:
+                print("never fetch: " + ", ".join(f"{d} ({why})" for d, why in research.BLOCKED_DOMAINS.items()))
+            return 0
+        kept, problems = research.render(Path(args.path))
+        print(f"{kept} leads -> {Path(args.path) / 'research.md'}" + "".join(f"\n  dropped: {p}" for p in problems))
         return 0
 
     if args.audit_cmd == "history":

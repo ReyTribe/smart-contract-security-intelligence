@@ -10,7 +10,8 @@ from pathlib import PurePosixPath
 from scsi.knowledge.http import Http, blob_url, raw_url
 from scsi.knowledge.markdown import (find_date, parse_bracket_findings, parse_report_meta,
                                      parse_severity_section_findings, parse_sherlock_findings)
-from scsi.knowledge.sources.base import DocRef, ParsedDocument, ParsedReport
+from scsi.knowledge.pdftext import pdf_text
+from scsi.knowledge.sources.base import DocRef, ParsedDocument, ParsedReport, held_out, held_out_text
 from scsi.knowledge.taxonomy import infer_categories
 
 
@@ -267,58 +268,100 @@ def _norm(stem: str) -> str:
 
 # Zellic ---------------------------------------------------------------------
 
-ZELLIC_FINDING_RE = re.compile(r"^(?:\d+\.\s*Detailed Findings\s+)?(\d+)\.(\d+)\.\s+(.+)$")
-ZELLIC_SEVERITY_RE = re.compile(r"Severity\s+(Critical|High|Medium|Low|Informational)\b", re.IGNORECASE)
+# Layouts: current reports number findings `3.1. Title` with a `Target / Category / Severity` table;
+# older LaTeX ones (2022-23) use `3 Detailed Findings`, `3.1 Title` and `• Severity: High` bullets;
+# some Google-Docs exports put every number and label on a line of its own (`3.` / `Detailed Findings`,
+# `●` / `Target:` / `Pool`); multi-component reports have several sections (`3. Stdlib Findings`,
+# `4. Initia Findings`).
+_ZELLIC_SECTION = r"\d+\.?\s*(?:Detailed|[A-Z][\w/&' -]{0,40}?)\s*Findings"
+ZELLIC_FINDING_RE = re.compile(rf"^(?:{_ZELLIC_SECTION}\s*)?(\d+)\.(\d+)\.?\s+(.+)$")
+ZELLIC_DOTTED_RE = re.compile(rf"^(?:{_ZELLIC_SECTION}\s*)?\d+\.\d+\.\s")
+ZELLIC_SECTION_RE = re.compile(rf"^(\d+)\.?\s*(?:Detailed|[A-Z][\w/&' -]{{0,40}}?)\s*Findings(?:\d|\s|$)")
+ZELLIC_FIELD_RE = re.compile(r"^(?:[•●]\s*)?(?:T\s?arget|Category)\b")
+ZELLIC_SEVERITY_RE = re.compile(r"Severity\s*:?\s+(Critical|High|Medium|Low|Informational)\b", re.IGNORECASE)
 ZELLIC_LABELS = {"description", "impact", "recommendations", "recommendation", "remediation", "proof of concept"}
 ZELLIC_NOISE_RE = re.compile(r"^(Zellic © \d{4}.*Page \d+ of \d+|.* Assessment (January|February|March|April|May|June|"
-                             r"July|August|September|October|November|December) \d{1,2}, \d{4})$")
+                             r"July|August|September|October|November|December) \d{1,2}, \d{4}|Zellic \d+ .+|Zellic|\d+)$")
+ZELLIC_SPLIT_RE = re.compile(r"^(?:\d+\.(?:\d+\.)?|[•●]|(?:[•●]\s*)?(?:Target|Severity|Impact|Category|Likelihood):)$")
 ZELLIC_LANGUAGE = [("solana", ("Solana", "anchor_lang", "solana_program")), ("move", (".move", "Sui ", "Aptos")),
                    ("cairo", (".cairo", "Starknet")), ("rust", (".rs ", ".rs\n")), ("solidity", (".sol ", ".sol\n", "Solidity"))]
+
+
+def _join_split_labels(lines: list[str]) -> list[str]:
+    """`3.` + `Detailed Findings` -> `3. Detailed Findings`; `●` + `Target:` + `Pool` -> `● Target: Pool`."""
+    out: list[str] = []
+    pending = ""
+    for line in lines:
+        if not line:
+            continue
+        line = f"{pending} {line}".strip() if pending else line
+        if ZELLIC_SPLIT_RE.match(line):
+            pending = line
+            continue
+        pending = ""
+        out.append(line)
+    if pending:
+        out.append(pending)
+    return out
 
 
 def zellic_pdf_to_markdown(text: str, name: str) -> str:
     """Zellic reports: findings are `3.N. Title` under "Detailed Findings", each with a
     Target/Category/Severity block and Description / Impact / Recommendations / Remediation."""
-    lines = [line.strip() for line in text.splitlines()]
-    # The table of contents lists the same heading first; the findings start at its last occurrence.
-    start = max((i for i, line in enumerate(lines) if re.match(r"^\d+\.\s*Detailed Findings", line)), default=None)
-    if start is None:
+    lines = _join_split_labels([line.strip() for line in text.splitlines()])
+    # The table of contents lists each findings heading first; a section starts at its last occurrence.
+    starts: dict[str, int] = {}
+    for i, line in enumerate(lines):
+        section = ZELLIC_SECTION_RE.match(line)
+        if section:
+            starts[section.group(1)] = i
+    if not starts:
         return ""
-    section = re.match(r"^(\d+)\.", lines[start]).group(1)
     out = [f"# About {name}", *lines[:40], ""]
     counters: dict[str, int] = {}
-    current: list[str] | None = None
-    title: list[str] = []
 
-    def flush():
-        if current is None:
-            return
-        block = "\n".join(current)
-        severity = ZELLIC_SEVERITY_RE.search(block)
-        letter = (severity.group(1)[0].upper() if severity else "I")
-        counters[letter] = counters.get(letter, 0) + 1
-        out.extend([f"# [{letter}-{counters[letter]:02d}] {' '.join(title).strip()}", block, ""])
+    for section, start in sorted(starts.items(), key=lambda item: item[1]):
+        next_section = re.compile(rf"^{int(section) + 1}\.?\s+[A-Z][\w ,&'/-]{{2,60}}")
+        current: list[str] | None = None
+        title: list[str] = []
 
-    for line in lines[start:]:
-        if re.match(rf"^{int(section) + 1}\.\s+\S", line) and not ZELLIC_FINDING_RE.match(line):
-            break  # next top-level section (Discussion, Threat Model, ...)
-        if not line or ZELLIC_NOISE_RE.match(line):
-            continue
-        finding = ZELLIC_FINDING_RE.match(line)
-        if finding and finding.group(1) == section:
-            flush()
-            current, title = [], [finding.group(3)]
-            continue
-        if current is None:
-            continue
-        if title is not None and not current and not re.match(r"^T\s?arget\b|^Category\b", line):
-            title.append(line)  # wrapped title
-            continue
-        if line.lower() in ZELLIC_LABELS:
-            current.append(f"## {line}")
-        else:
-            current.append(line)
-    flush()
+        def flush():
+            if current is None:
+                return
+            block = "\n".join(current)
+            severity = ZELLIC_SEVERITY_RE.search(block)
+            letter = (severity.group(1)[0].upper() if severity else "I")
+            counters[letter] = counters.get(letter, 0) + 1
+            out.extend([f"# [{letter}-{counters[letter]:02d}] {' '.join(title).strip()}", block, ""])
+
+        def is_heading(index: int) -> bool:
+            finding = ZELLIC_FINDING_RE.match(lines[index])
+            if not finding or finding.group(1) != section:
+                return False
+            if ZELLIC_DOTTED_RE.match(lines[index]):  # `3.1.` numbering is unambiguous
+                return True
+            # `3.1 Title` could be prose ("3.5 ETH was sent"): require the field block right after it.
+            following = [line for line in lines[index + 1:index + 8] if not ZELLIC_NOISE_RE.match(line)]
+            return any(ZELLIC_FIELD_RE.match(line) for line in following[:4])
+
+        for index in range(start, len(lines)):
+            line = lines[index]
+            finding = ZELLIC_FINDING_RE.match(line)
+            if index > start and next_section.match(line) and (not finding or finding.group(1) != section):
+                break  # next top-level section (Discussion, Threat Model, another component's findings)
+            if ZELLIC_NOISE_RE.match(line):
+                continue
+            if finding and is_heading(index):
+                flush()
+                current, title = [], [finding.group(3)]
+                continue
+            if current is None:
+                continue
+            if not current and not ZELLIC_FIELD_RE.match(line):
+                title.append(line)  # wrapped title
+                continue
+            current.append(f"## {line}" if line.lower() in ZELLIC_LABELS else line)
+        flush()
     return "\n".join(out)
 
 
@@ -336,18 +379,18 @@ class ZellicSource(MarkdownReportRepo):
             path = item["path"]
             if path.endswith(".pdf") and "Zellic Audit Report" in path:
                 stem = PurePosixPath(path).stem
+                if held_out(stem.split(" - Zellic")[0]):
+                    continue
                 yield DocRef(external_id=path, fetch_url=raw_url(self.repo, self.branch, path),
                              url=blob_url(self.repo, self.branch, path), title=stem, version=item.get("sha"))
 
     def fetch(self, http: Http, ref: DocRef) -> str | None:
-        import io
-        from pypdf import PdfReader
-
         response = http.request("GET", ref.fetch_url)
         if response is None:
             return None
-        reader = PdfReader(io.BytesIO(response.content))
-        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        text = pdf_text(response.content)
+        if held_out_text(text):
+            return None  # about an evaluation contest: never let it into the knowledge bank
         return zellic_pdf_to_markdown(text, ref.title.split(" - Zellic")[0].strip()) or None
 
     def parse(self, ref: DocRef, content: str) -> ParsedDocument:
@@ -360,30 +403,50 @@ class ZellicSource(MarkdownReportRepo):
 
 # Sherlock audit reports (PDF) --------------------------------------------------
 
-SHERLOCK_PDF_ISSUE_RE = re.compile(r"^Issue\s+([HML])-(\d+):\s*(.*)$")
+# `Issue M-1: Title`; 2022 reports also write `Issue H 01 Title`, `Issue M-1 Title`, `Issue I-01: Title`
+# or plain `Issue 01` with the severity given further down (`Severity` / `High`).
+SHERLOCK_PDF_ISSUE_RE = re.compile(r"^Issue\s+(?:([CHMLI])[\s\x00-]?)?(\d{1,3})\b\s*:?\s*(.*)$")
+SHERLOCK_PDF_SEVERITY_RE = re.compile(r"^(Critical|High|Medium|Low|Informational|Info)\b", re.IGNORECASE)
+SHERLOCK_PDF_SECTIONS = {"Summary", "Impact", "Mitigation", "Root Cause", "Vulnerability Detail", "Recommendation",
+                         "Discussion", "PoC", "Internal Pre-conditions", "External Pre-conditions", "Attack Path"}
+
+
+def _sherlock_issue_letter(lines: list[str], index: int) -> str | None:
+    """Severity of an `Issue 01` heading: the line after the first `Severity` label below it."""
+    for offset in range(1, 30):
+        if index + offset + 1 >= len(lines) or SHERLOCK_PDF_ISSUE_RE.match(lines[index + offset].strip()):
+            return None
+        if lines[index + offset].strip() == "Severity":
+            level = SHERLOCK_PDF_SEVERITY_RE.match(lines[index + offset + 1].strip())
+            return level.group(1)[0].upper() if level else None
+    return None
 
 
 def sherlock_pdf_to_markdown(text: str) -> str:
     """`Issue M-1: Title` (title may wrap) followed by `Source: <judging issue>` -> `# Issue M-1: Title`."""
     out: list[str] = []
     title: list[str] | None = None
-    for raw in text.splitlines():
+    lines = text.splitlines()
+    for index, raw in enumerate(lines):
         line = raw.strip()
+        if line.startswith("## ") and line[3:] in SHERLOCK_PDF_SECTIONS | {"Vulnerability Detail"}:
+            line = line[3:]  # already converted (re-parse of the raw cache): stays idempotent
         issue = SHERLOCK_PDF_ISSUE_RE.match(line)
         if issue:
-            title = [f"Issue {issue.group(1)}-{issue.group(2)}:", issue.group(3)]
-            continue
+            letter = issue.group(1) or _sherlock_issue_letter(lines, index)
+            if letter:
+                title = [f"Issue {letter}-{issue.group(2)}:", issue.group(3)]
+                continue
         if title is not None:
-            if line.startswith("Source:") or line in {"Summary", "Vulnerability Detail", "Root Cause"}:
+            if line.startswith("Source:") or line in {"Summary", "Vulnerability Detail", "Root Cause", "Severity"}:
                 out.append("# " + " ".join(part for part in title if part).replace("- ", "-").strip())
                 title = None
-                out.append(line if line.startswith("Source:") else f"## {line}")
+                if line != "Severity":
+                    out.append(line if line.startswith("Source:") else f"## {line}")
             else:
                 title.append(line)
             continue
-        out.append(f"## {line}" if line in {"Summary", "Impact", "Mitigation", "Root Cause", "Vulnerability Detail",
-                                           "Recommendation", "Discussion", "PoC", "Internal Pre-conditions",
-                                           "External Pre-conditions", "Attack Path"} else line)
+        out.append(f"## {line}" if line in SHERLOCK_PDF_SECTIONS else line)
     return "\n".join(out)
 
 
@@ -397,6 +460,7 @@ class SherlockReportsSource(MarkdownReportRepo):
     branch = "main"
     firm = "Sherlock"
     prefixes = ("audits/",)
+    version = "4"
 
     def discover(self, http: Http):
         for item in http.github_tree(self.repo, self.branch):
@@ -422,5 +486,6 @@ class SherlockReportsSource(MarkdownReportRepo):
         return sherlock_pdf_to_markdown(text) or None
 
     def parse_findings(self, content: str):
-        return parse_sherlock_findings(content)
+        # The raw cache holds converted text; converting again picks up heading variants added later.
+        return parse_sherlock_findings(sherlock_pdf_to_markdown(content))
 

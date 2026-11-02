@@ -445,6 +445,225 @@ Not a finding.
     assert "Not a finding" not in findings[1].body
 
 
+def test_zellic_older_latex_layout():
+    from scsi.knowledge.markdown import parse_bracket_findings
+    from scsi.knowledge.sources.markdown_repos import zellic_pdf_to_markdown
+
+    text = """3 Detailed Findings 7
+3.1 Ability to force tests to fail. . . . . . . . .7
+4 Discussion 16
+Zellic 6 Ante Labs
+3 Detailed Findings
+3.1 Ability to force tests to fail with
+gas limit
+• Target: AntePool
+• Category: Coding Mistakes
+• Likelihood: Medium
+• Severity: Critical
+• Impact: Critical
+Description
+The 3.5 ETH sent stays locked.
+3.5 ETH is lost per test.
+Zellic 7 Ante Labs
+Impact
+Pools fail.
+Recommendations
+Use magic return values.
+Remediation
+Acknowledged.
+3.2 Late challengers receive no payout
+• Target: AntePool
+• Category: Business Logic
+• Likelihood: Low
+• Severity: Low
+• Impact: Low
+Description
+Nothing paid.
+4 Discussion
+Not a finding.
+"""
+    findings = parse_bracket_findings(zellic_pdf_to_markdown(text, "Ante"))
+    assert [(f.local_id, f.title) for f in findings] == [
+        ("C-01", "Ability to force tests to fail with gas limit"), ("L-01", "Late challengers receive no payout")]
+    assert "3.5 ETH is lost per test." in findings[0].description and "Zellic 7" not in findings[0].body
+    assert findings[0].recommendation.startswith("Use magic return values")
+    assert "Not a finding" not in findings[1].body
+
+
+def test_zellic_split_labels_and_several_findings_sections():
+    from scsi.knowledge.markdown import parse_bracket_findings
+    from scsi.knowledge.sources.markdown_repos import zellic_pdf_to_markdown
+
+    text = """3. Stdlib Findings 16
+4. Chain Findings 51
+5. Discussion 60
+3. Stdlib Findings3.1. Verifier bypass
+Category Coding Mistakes Severity Critical
+Description
+Natives are unsound.
+4. Chain Findings4.1. Frozen coin store
+Category Coding Mistakes Severity High
+Description
+Chain halts.
+5. Discussion
+Not a finding.
+"""
+    findings = parse_bracket_findings(zellic_pdf_to_markdown(text, "Initia"))
+    assert [(f.local_id, f.title) for f in findings] == [("C-01", "Verifier bypass"), ("H-01", "Frozen coin store")]
+    assert "Chain halts" not in findings[0].body and "Not a finding" not in findings[1].body
+
+    split = """3.
+Detailed Findings
+3.1.
+Possible desynchronization of balances
+●
+Target:
+Pool
+●
+Severity:
+High
+Description
+Balances drift.
+Zellic
+17
+4.
+Discussion
+"""
+    [finding] = parse_bracket_findings(zellic_pdf_to_markdown(split, "Stargate"))
+    assert (finding.local_id, finding.title) == ("H-01", "Possible desynchronization of balances")
+    assert "● Target: Pool" in finding.body and finding.description == "Balances drift."
+
+
+def test_pdf_text_repairs():
+    from scsi.knowledge.pdftext import normalize, single_word_line_ratio, space_ratio
+
+    assert normalize("Diﬃculty:\u00a0 High\x00") == "Difficulty: High"
+    assert space_ratio("Itispossibleforattackers") < 0.08 < space_ratio("It is possible for attackers")
+    assert single_word_line_ratio("The\ntable\nbelow\nsummarizes") == 1.0
+
+
+TOB_TEXT = """Uniswap V3 Core
+Security Assessment
+March 12, 2021
+Executive Summary
+Uniswap engaged Trail of Bits to review its AMM.
+# Title Type Severity
+1 Missing validation of _owner argument Data Validation Medium
+2. Prose that is numbered but is not a finding
+© 2021 Trail of Bits Uniswap V3 Core Assessment | 20
+1. Missing validation of _owner argument could indefinitely lock owner
+role
+Severity: Medium Difficulty: High
+Type: Data Validation Finding ID: TOB-UNI-001
+Target: UniswapV3Factory.sol,
+UniswapV3Pool.sol
+Description
+A lack of input validation of the _owner argument.
+Trail of Bits 21 Uniswap V3 Core Security Assessment
+PUBLIC
+Exploit Scenario
+Alice passes address(0).
+Recommendations
+Short term, use a two-step ownership change.
+2. Incorrect comparison enables swapping at no cost
+Severity: Undetermined Difficulty: Low
+Type: Undefined Behavior Finding ID: TOB-UNI-005
+Target: UniswapV3Pool.sol
+Description
+The comparison is inverted.
+Recommendation
+Fix the comparison.
+A. Vulnerability Categories
+Not a finding.
+"""
+
+
+def test_trailofbits_pdf_text_becomes_findings():
+    from scsi.knowledge.pdftext import normalize
+    from scsi.knowledge.sources.trailofbits import TrailOfBitsSource, tob_pdf_to_markdown
+
+    md = tob_pdf_to_markdown(normalize(TOB_TEXT), "Uniswap V3")
+    ref = DocRef("reviews/UniswapV3Core.pdf", "", "https://github.com/x", "UniswapV3Core",
+                 extra={"product": "Uniswap V3", "chain": "Ethereum/EVM", "month": "2021-03"})
+    [report] = TrailOfBitsSource().parse(ref, md).reports
+    first, second = report.findings
+    assert (first.local_id, first.title) == (
+        "M-01", "Missing validation of _owner argument could indefinitely lock owner role")
+    assert first.severity_original == "Medium" and first.likelihood == "Low"  # difficulty High
+    assert first.location == "UniswapV3Factory.sol, UniswapV3Pool.sol"
+    assert first.description == "A lack of input validation of the _owner argument."
+    assert first.poc == "Alice passes address(0)." and first.recommendation.startswith("Short term")
+    assert "TOB-UNI-001" in first.body and "Data Validation" in first.body and "PUBLIC" not in first.body
+    assert (second.local_id, second.severity_original, second.likelihood) == ("U-01", "Undetermined", "High")
+    assert second.recommendation == "Fix the comparison." and "Not a finding" not in second.body
+    assert report.protocol == "Uniswap V3" and report.report_date == "2021-03-12"
+    assert report.language == "solidity" and report.chains == ["Ethereum/EVM"] and "dex" in report.categories
+
+
+def test_trailofbits_header_values_on_their_own_lines():
+    from scsi.knowledge.sources.trailofbits import TrailOfBitsSource, tob_pdf_to_markdown
+
+    text = """2. Use of delegatecall in a payable function
+Severity:
+High
+Difficulty:
+Low
+Type:
+Data Validation
+Finding ID:
+TOB-YIELD-002
+Target:
+Ladle.sol
+Description
+msg.value is reused.
+Recommendations
+Do not loop.
+"""
+    ref = DocRef("reviews/YieldV2.pdf", "", "", "YieldV2", extra={"product": "Yield V2"})
+    [finding] = TrailOfBitsSource().parse(ref, tob_pdf_to_markdown(text, "Yield V2")).reports[0].findings
+    assert (finding.local_id, finding.severity_original, finding.likelihood, finding.location) == (
+        "H-01", "High", "High", "Ladle.sol")
+    assert finding.description == "msg.value is reused." and "TOB-YIELD-002" in finding.body
+
+
+def test_trailofbits_readme_rows():
+    from scsi.knowledge.sources.trailofbits import parse_readme
+
+    readme = """## Security Reviews
+#### Uniswap
+| Product | Date | Effort | Announcement | Report |
+| [Uniswap V3](https://uniswap.org/) | Mar 2021 | 10 | | [x](reviews/UniswapV3Core.pdf) |
+| [Wallet](https://u.org/) | Aug 2022 | 4 | | [x](reviews/W-securityreview.pdf)[y](reviews/W-fixreview.pdf) |
+#### Western Digital
+| [Drive](https://wd.com/) | Jan 2020 | 1 | | [x](reviews/wd.pdf) |
+### Blockchain Reviews
+#### Solana
+| [Squads](https://squads.so/) | Sep 2023 | 3 | | [x](reviews/squads.pdf)[z](reviews/squads-letterofattestation.pdf) |
+## Disclosures and exploits
+| [X](https://x) | Jan 2020 | 1 | | [x](reviews/x.pdf) |
+"""
+    rows = parse_readme(readme)
+    assert [(r["path"], r["product"], r["chain"], r["month"]) for r in rows] == [
+        ("reviews/UniswapV3Core.pdf", "Uniswap V3", "Uniswap", "2021-03"),
+        ("reviews/W-securityreview.pdf", "Wallet", "Uniswap", "2022-08"),
+        ("reviews/squads.pdf", "Squads", "Solana", "2023-09"),
+    ]
+
+
+def test_held_out_projects_are_matched_by_name(tmp_path, monkeypatch):
+    import scsi.knowledge.dossier as dossier
+    from scsi.knowledge.sources import base
+
+    holdout = tmp_path / "holdout.json"
+    holdout.write_text(json.dumps({"documents": [
+        {"repo": "sherlock-audit/2025-10-index-fun-order-book-contest"}, {"repo": "code-423n4/2025-11-megapot"}]}))
+    monkeypatch.setattr(dossier, "HOLDOUT", holdout)
+    assert base.held_out("Megapot v2") and base.held_out("Index Fun") and base.held_out("Tare Protocol")
+    assert base.held_out("2024-01-fence-securityreview")
+    assert not base.held_out("Index Coop") and not base.held_out("Fencing") and not base.held_out("Uniswap")
+    assert base.held_out_text("see github.com/sherlock-audit/2025-10-index-fun-order-book-contest")
+
+
 def test_sherlock_pdf_text_joins_wrapped_titles():
     from scsi.knowledge.markdown import parse_sherlock_findings
     from scsi.knowledge.sources.markdown_repos import sherlock_pdf_to_markdown
@@ -460,6 +679,42 @@ Bad liquidations.
     [finding] = parse_sherlock_findings(sherlock_pdf_to_markdown(text))
     assert finding.local_id == "M-1" and finding.title == "Oracle can be stale during a sequencer outage"
     assert finding.url.endswith("/issues/7") and finding.impact == "Bad liquidations."
+
+
+def test_sherlock_pdf_2022_heading_variants():
+    from scsi.knowledge.markdown import parse_sherlock_findings
+    from scsi.knowledge.sources.markdown_repos import sherlock_pdf_to_markdown
+
+    text = """Issue H\x0001
+Timestamp of the answers should be signed
+## Summary
+Answers could be stale.
+Severity
+High
+Issue M-1 hedgingTwapPeriod can exceed pool maximum
+twap period
+Summary
+Too long.
+Issue 01
+Function redeemToBacking is public
+Summary
+Anyone can call it.
+Severity
+Low
+Issue I-01: Address collision
+Summary
+Unlikely.
+"""
+    findings = parse_sherlock_findings(sherlock_pdf_to_markdown(text))
+    assert [(f.local_id, f.title) for f in findings] == [
+        ("H-01", "Timestamp of the answers should be signed"),
+        ("M-1", "hedgingTwapPeriod can exceed pool maximum twap period"),
+        ("L-01", "Function redeemToBacking is public"),
+        ("I-01", "Address collision")]
+    assert findings[0].description.startswith("Answers could be stale.")
+    # Converting the converted text again changes nothing (the raw cache holds converted text).
+    once = sherlock_pdf_to_markdown(text)
+    assert sherlock_pdf_to_markdown(once) == once
 
 
 def test_defihacklabs_poc_path_from_relative_link():

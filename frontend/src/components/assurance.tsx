@@ -5,7 +5,7 @@ import { Metric } from "@/components/app-page";
 import { Badge, type Tone } from "@/components/badge";
 import { Button } from "@/components/button";
 import { LogBlock } from "@/components/card";
-import { IconChevronDown } from "@/components/icons";
+import { IconChevronDown, IconStop } from "@/components/icons";
 import { EmptyState, ErrorState } from "@/components/states";
 import { FilterChips } from "@/components/tabs";
 import { api, type Assurance, type FormalResult, type Impact, type Invariant, type UsageRecord } from "@/lib/api";
@@ -429,6 +429,11 @@ export function VerifyPanel({ runId, workspace, onDone }: { runId: string; works
         >
           {job.running ? "Running…" : "Run checks"}
         </Button>
+        {job.running && job.job && (
+          <Button size="sm" variant="secondary" className="text-critical-fg" disabled={job.cancelling} onClick={job.cancel}>
+            <IconStop size={12} /> {job.cancelling ? "Cancelling…" : "Cancel"}
+          </Button>
+        )}
       </div>
       <JobOutput job={job} />
     </div>

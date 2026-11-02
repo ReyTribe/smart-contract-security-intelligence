@@ -4,6 +4,7 @@ import { useState } from "react";
 import { AppBody, AppHeader, SectionTitle, TABLE } from "@/components/app-page";
 import { Badge, type Tone } from "@/components/badge";
 import { Button } from "@/components/button";
+import { IconStop } from "@/components/icons";
 import { EmptyState, Loadable, SkeletonRows } from "@/components/states";
 import { api, waitForJob } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
@@ -31,6 +32,8 @@ export default function MonitorPage() {
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [checkJob, setCheckJob] = useState<string | null>(null);  // the running check, so it can be cancelled
+  const [cancelling, setCancelling] = useState(false);
 
   async function act(name: string, run: () => Promise<unknown>) {
     setBusy(name);
@@ -54,9 +57,25 @@ export default function MonitorPage() {
   const check = () =>
     act("check", async () => {
       const { job_id } = await api<{ job_id: string }>("/api/monitor/check", { method: "POST" });
-      const job = await waitForJob(job_id);
-      if (job.status !== "done") throw new Error(job.error ?? `check ${job.status}`);
+      setCheckJob(job_id);
+      try {
+        const job = await waitForJob(job_id);
+        if (job.status !== "done" && job.status !== "cancelled") throw new Error(job.error ?? `check ${job.status}`);
+      } finally {
+        setCheckJob(null);
+      }
     });
+  async function cancelCheck() {
+    if (!checkJob) return;
+    setCancelling(true);
+    try {
+      await api(`/api/jobs/${checkJob}/cancel`, { method: "POST" });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setCancelling(false);
+    }
+  }
   const remove = (key: string) => act(key, () => api(`/api/monitor/${encodeURIComponent(key)}`, { method: "DELETE" }));
 
   return (
@@ -65,9 +84,16 @@ export default function MonitorPage() {
         title="Monitor"
         description="Deployed contracts watched between audits: code changes, proxy upgrades, owner and pause changes, large outflows, oracle moves, and early warnings of an attack being prepared (an exploit contract deployed against the address, flash-loan funded calls, reverted probing). The first check records a baseline; later checks alert on any change."
         actions={
-          <Button size="sm" onClick={check} disabled={!!busy || !view.data?.watchlist.length}>
-            {busy === "check" ? "Checking…" : "Check now"}
-          </Button>
+          <>
+            <Button size="sm" onClick={check} disabled={!!busy || !view.data?.watchlist.length}>
+              {busy === "check" ? "Checking…" : "Check now"}
+            </Button>
+            {checkJob && (
+              <Button size="sm" variant="secondary" className="text-critical-fg" disabled={cancelling} onClick={cancelCheck}>
+                <IconStop size={12} /> {cancelling ? "Cancelling…" : "Cancel"}
+              </Button>
+            )}
+          </>
         }
       />
       <AppBody>

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from scsi.targets import ingest
 from scsi.web import api, jobs
+from scsi.web.routes import results as result_routes, targets as target_routes
 
 
 @pytest.fixture
@@ -210,7 +211,7 @@ def test_run_events_stream_a_state_event_on_every_artifact_change(client, tmp_pa
     import json
 
     run_id = _eval_run(tmp_path, monkeypatch)
-    monkeypatch.setattr(api, "EVENT_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(result_routes, "EVENT_POLL_SECONDS", 0.01)  # read by the runs router
 
     async def two_events():
         stream = (await api.run_events(run_id)).body_iterator
@@ -502,6 +503,15 @@ def test_auditors_read_knowledge_from_a_mirror_without_spaces(tmp_path, monkeypa
     assert "Bash(scsi:*)" in flags and "Read" not in flags and "Edit" not in flags      # never unscoped
 
 
+def test_web_tools_only_when_research_is_allowed(tmp_path):
+    closed = api.audit_permissions(tmp_path / "target")
+    deny = closed.index("--disallowedTools")
+    assert {"WebSearch", "WebFetch"} <= set(closed[deny:])                  # held-out runs: denied outright
+    opened = api.audit_permissions(tmp_path / "target", web=True)
+    deny = opened.index("--disallowedTools")
+    assert {"WebSearch", "WebFetch"} <= set(opened[:deny]) and "WebFetch(domain:code4rena.com)" in opened[deny:]
+
+
 def test_parallel_fuzz_stage_is_in_progress_not_skipped(tmp_path):
     from scsi.web import runs
 
@@ -540,7 +550,9 @@ def test_rerun_without_body_keeps_the_previous_scope(client):
     old.save()
     again = api._previous_scope("t1")
     assert again.scope == ["kvm/vmhost"] and again.focus == "gas" and api._previous_scope("other") is None
-    route = next(r for r in api.app.routes if getattr(r, "path", "") == "/api/targets/{target_id}/audit")
+    # routers are included lazily, so app.routes lists the routers; the route is on the targets router
+    assert any(getattr(r, "original_router", None) is target_routes.router for r in api.app.routes)
+    route = next(r for r in target_routes.router.routes if r.path == "/api/targets/{target_id}/audit")
     assert route.endpoint is api.run_audit
 
 
