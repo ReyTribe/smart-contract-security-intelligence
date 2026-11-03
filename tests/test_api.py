@@ -509,7 +509,7 @@ def test_web_tools_only_when_research_is_allowed(tmp_path):
     assert {"WebSearch", "WebFetch"} <= set(closed[deny:])                  # held-out runs: denied outright
     opened = api.audit_permissions(tmp_path / "target", web=True)
     deny = opened.index("--disallowedTools")
-    assert {"WebSearch", "WebFetch"} <= set(opened[:deny]) and "WebFetch(domain:code4rena.com)" in opened[deny:]
+    assert {"WebSearch", "WebFetch"} <= set(opened[:deny]) and "WebFetch(domain:audits.sherlock.xyz)" in opened[deny:]
 
 
 def test_parallel_fuzz_stage_is_in_progress_not_skipped(tmp_path):

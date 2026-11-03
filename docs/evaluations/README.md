@@ -615,6 +615,28 @@ centralization-admin always runs when roles have documented limits; cards FEE-20
 and WDR-18 (no void/refund path), signals added to CEN-10 and LOG-06, and a prediction-market section in
 `knowledge/specs/defi-reference.md`; time and epoch invariants may not be marked untestable.
 
+## 2026-11-03: Sherlock 2026-07 Tare (0 valid High/Medium) - first contest after the model's training cutoff
+
+- **Target**: `sherlock-audit/2026-07-tare` (commit abdf2a8), an Avalanche USDC loan-portfolio vault: loans as NFTs,
+  a double-entry loan ledger, a NAV computed in batches by a trusted calculating agent, async deposits and
+  redemptions, Safe-based smart accounts. 32 files, 3,287 lines; via-IR build. Almost every role is trusted
+  by the README (guardian, admin, servicer, originator, portfolio and investor managers, calculating agent).
+- **Why it matters**: published after the model's training cutoff (mid-2026), so model familiarity with
+  the contest is ruled out for the first time; the KB has nothing on it and the web research stage did
+  not exist yet (and is off for held-out contests).
+- **Official result** (user-confirmed from the Sherlock app): no valid High or Medium.
+- **Auditor**: 0 reported at Medium or above - no false positive. 1 Low confirmed by PoC (DOS-H1: anyone holding
+  loan NFTs, even worthless ones, can transfer one into the vault to restart the batched NAV computation and
+  keep deposits/redemptions unapprovable; hunter said Medium, skeptic graded Low), 3 informational.
+  21 hunters ran (coverage ledgers list 40-125 functions each); 17 raised nothing.
+- **Run notes**: two usage-limit stops (resumed from artifacts). It exposed three pipeline bugs, all fixed:
+  sandboxed recon wrapped the agents' forge wrapper (nested sandbox-exec: every headless recon build had
+  failed, the cause of earlier text-only runs), recon took a TypeScript `src/` over foundry.toml's
+  `src = "contracts"`, and a 15-minute recon build limit too short for via-IR.
+- **Lesson**: a heavily trusted-role codebase is a precision test; the trusted-role calibration rules held.
+  Recall still needs a post-cutoff contest that has valid findings.
+- Evidence: report `2026-07-tare-report.md`.
+
 ## Cross-contest review of misses (2026-10-26)
 
 Across the 10 contests with official findings (Covenant had none), counting findings eligible for

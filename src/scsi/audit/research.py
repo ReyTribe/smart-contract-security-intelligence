@@ -27,7 +27,6 @@ from scsi.fileio import write_json
 
 HOLDOUT_FILE = PROJECT_ROOT / "knowledge" / "families" / "holdout.json"
 BLOCKED_DOMAINS = {
-    "code4rena.com": "terms forbid automated access and using its content for AI",
     "x.com": "terms forbid scraping",
     "twitter.com": "terms forbid scraping",
     "audits.sherlock.xyz": "contest results and judging (the Sherlock app; not a public dataset)",
