@@ -245,6 +245,25 @@ export type SearchHit = {
   tags: string[] | null;
   snippet?: string | null;
   categories?: string[] | null;
+  /** Largest contest payout on the finding (imported contest results). */
+  payout?: number | null;
+};
+
+/** POST /api/kb/results/parse and /api/kb/results/import */
+export type ContestResult = { issue: number | null; title: string; severity: string; finder: string | null; payout: number | null };
+export type ContestResultsSummary = {
+  platform: string;
+  contest: string;
+  facts: {
+    name: string | null; counts: Record<string, number>; total_rewards: number | null; currency: string | null;
+    nsloc: number | null; start: string | null; end: string | null; commit: string | null;
+  };
+  results: number;
+  bank_findings: number;
+  documents: string[];
+  matched: (ContestResult & { uid: string; bank_title: string; method: string; score: number })[];
+  created: (ContestResult & { uid?: string })[];
+  warnings: string[];
 };
 
 /** A real exploit a heuristic variant was distilled from. */

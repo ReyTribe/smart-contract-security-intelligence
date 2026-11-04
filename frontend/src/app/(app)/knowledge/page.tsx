@@ -8,6 +8,7 @@ import { Badge, SeverityBadge } from "@/components/badge";
 import { Button } from "@/components/button";
 import { IconExternal } from "@/components/icons";
 import { KbRefresh } from "@/components/kb-refresh";
+import { KbResultsImport } from "@/components/kb-results-import";
 import { EmptyState, Loadable, SkeletonRows, SkeletonTiles } from "@/components/states";
 import { kbItemHref, type FamilySummary, type KbStats, type SearchHit } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
@@ -106,6 +107,9 @@ function Knowledge() {
           <div className="mt-3">
             <KbRefresh onDone={stats.reload} />
           </div>
+          <div className="mt-3">
+            <KbResultsImport onDone={stats.reload} />
+          </div>
         </section>
 
         <section>
@@ -163,6 +167,7 @@ function Knowledge() {
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Badge tone="muted">{h.kind}</Badge>
                               {h.severity && <SeverityBadge severity={h.severity} />}
+                              {h.payout != null && <Badge tone="accent-soft">${h.payout.toLocaleString("en-US", { maximumFractionDigits: 0 })} payout</Badge>}
                               <span className="text-xs text-faint">{[h.firm, h.protocol, h.report_date].filter(Boolean).join(" · ")}</span>
                             </div>
                             {h.uid ? (

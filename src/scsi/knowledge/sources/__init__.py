@@ -1,8 +1,12 @@
+from scsi.knowledge.sources.c4_reports import Code4renaReportsSource
 from scsi.knowledge.sources.checklists import CyfrinChecklistSource
 from scsi.knowledge.sources.contests import Code4renaSource, SherlockSource
 from scsi.knowledge.sources.incidents import DeFiHackLabsSource
 from scsi.knowledge.sources.markdown_repos import (CyfrinSource, PashovSource, ShieldifyPdfSource, ShieldifySource,
                                                     SherlockReportsSource, ZellicSource)
+from scsi.knowledge.sources.informal import InformalSource
+from scsi.knowledge.sources.oak import OakSource
+from scsi.knowledge.sources.osv import OsvSource
 from scsi.knowledge.sources.solodit import SoloditSource
 from scsi.knowledge.sources.trailofbits import TrailOfBitsSource
 from scsi.knowledge.sources.x23 import X23Source
@@ -18,8 +22,12 @@ SOURCES = {
     "zellic": ZellicSource,
     "sherlock-reports": SherlockReportsSource,
     "trailofbits": TrailOfBitsSource,
+    "informal": InformalSource,
+    "oak": OakSource,
+    "osv": OsvSource,
     "sherlock": SherlockSource,
     "code4rena": Code4renaSource,
+    "code4rena-reports": Code4renaReportsSource,
     "defihacklabs": DeFiHackLabsSource,
     "x23": X23Source,
     "solodit": SoloditSource,

@@ -24,6 +24,9 @@ class Hit:
     tags: list[str] | None = None
     url: str | None = None
     snippet: str | None = None
+    payout: float | None = None  # largest contest payout on this finding (rarity signal)
+    language: str | None = None
+    chains: list[str] | None = None
 
 
 def _fts_query(text: str) -> str:
@@ -42,8 +45,18 @@ def search(
     before: str | None = None,
     limit: int = 10,
     include_holdout: bool = False,
+    min_payout: float | None = None,
+    sort: str = "relevance",
+    language: str | None = None,
+    chain: str | None = None,
 ) -> list[Hit]:
     """
+    `sort="payout"` orders the matches by contest payout (largest first, unpaid
+    last); `min_payout` keeps only findings paid at least that much.
+
+    `language` (go, rust, solidity, ...) and `chain` (ethereum, cosmos, solana, ...) keep only
+    findings of reports with that language / chain, e.g. node-client advisories.
+
     `before` (YYYY-MM-DD) excludes findings from reports dated on or after
     it, and undated ones, so evaluation on a held-out contest can't
     retrieve its own answers.
@@ -57,8 +70,9 @@ def search(
         ORDER BY score
         LIMIT ?
         """,
-        (_fts_query(text), *kinds, limit * 20),
+        (_fts_query(text), *kinds, limit * (100 if sort == "payout" or min_payout or language or chain else 20)),
     ).fetchall()
+    by_payout = sort == "payout" or min_payout is not None
 
     held_out = set() if include_holdout else set(holdout_documents())
     hits: list[Hit] = []
@@ -73,13 +87,25 @@ def search(
             continue
         if category and hit.kind == "finding" and category not in (hit.categories or []):
             continue
+        if language and (hit.kind != "finding" or (hit.language or "").lower() != language.lower()):
+            continue
+        if chain and (hit.kind != "finding" or chain.lower() not in [c.lower() for c in hit.chains or []]):
+            continue
         # Fail closed: an undated hit could be the held-out answer itself.
         if before and (not hit.report_date or hit.report_date >= before):
             continue
         hits.append(hit)
-        if len(hits) == limit:
+        if len(hits) == limit and not by_payout:
             break
-    return hits
+    from scsi.knowledge.results import max_payouts
+    paid = max_payouts(conn, [h.uid for h in hits if h.kind == "finding" and h.uid])
+    for hit in hits:
+        hit.payout = paid.get(hit.uid)
+    if min_payout is not None:
+        hits = [h for h in hits if h.payout is not None and h.payout >= min_payout]
+    if sort == "payout":
+        hits.sort(key=lambda h: -(h.payout or 0))  # stable: relevance order among equal payouts
+    return hits[:limit]
 
 
 def _hydrate(conn: sqlite3.Connection, row: sqlite3.Row) -> Hit | None:
@@ -90,7 +116,7 @@ def _hydrate(conn: sqlite3.Connection, row: sqlite3.Row) -> Hit | None:
         f = conn.execute(
             """
             SELECT f.uid, f.severity, f.tags, f.url, r.firm, r.protocol, r.categories, r.report_date,
-                   d.source || ':' || d.external_id AS document
+                   r.language, r.chains, d.source || ':' || d.external_id AS document
             FROM findings f JOIN reports r ON r.id = f.report_id JOIN documents d ON d.id = r.document_id
             WHERE f.id = ?
             """,
@@ -101,7 +127,7 @@ def _hydrate(conn: sqlite3.Connection, row: sqlite3.Row) -> Hit | None:
         return Hit(**base, uid=f["uid"], document=f["document"], severity=f["severity"], firm=f["firm"],
                    protocol=f["protocol"],
                    categories=_load(f["categories"]), report_date=f["report_date"],
-                   tags=_load(f["tags"]), url=f["url"])
+                   tags=_load(f["tags"]), url=f["url"], language=f["language"], chains=_load(f["chains"]))
 
     if kind == "exploit":
         e = conn.execute("SELECT uid, incident_date, poc_url, tags FROM exploits WHERE id = ?", (ref_id,)).fetchone()
@@ -186,4 +212,7 @@ def show(conn: sqlite3.Connection, uid: str, include_holdout: bool = False) -> d
     ).fetchone()
     if row is None or (not include_holdout and row["document"] in set(holdout_documents())):
         return None
-    return dict(row)
+    from scsi.knowledge.results import payouts
+    results = payouts(conn, uid)
+    return dict(row) | {"contest_results": results,
+                        "payout": max((r["payout"] for r in results if r["payout"] is not None), default=None)}

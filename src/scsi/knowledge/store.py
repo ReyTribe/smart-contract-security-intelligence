@@ -110,6 +110,45 @@ CREATE TABLE IF NOT EXISTS checklist (
  tags TEXT
 );
 
+-- Final contest results pasted from a platform's web app (knowledge/results.py).
+-- Keyed by finding uid (stable across re-parses); one row per result and matched finding.
+CREATE TABLE IF NOT EXISTS contest_results (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ finding_uid TEXT NOT NULL,
+ platform TEXT NOT NULL,
+ contest TEXT NOT NULL,
+ issue_number INTEGER,
+ title TEXT NOT NULL,
+ severity TEXT,
+ severity_label TEXT,
+ finder TEXT,
+ payout REAL,
+ currency TEXT,
+ match_method TEXT,
+ match_score REAL,
+ imported_at TEXT NOT NULL,
+ UNIQUE(finding_uid, platform, contest, issue_number, finder)
+);
+CREATE INDEX IF NOT EXISTS contest_results_uid ON contest_results(finding_uid);
+CREATE INDEX IF NOT EXISTS contest_results_contest ON contest_results(platform, contest);
+
+CREATE TABLE IF NOT EXISTS contests (
+ platform TEXT NOT NULL,
+ slug TEXT NOT NULL,
+ name TEXT,
+ total_rewards REAL,
+ currency TEXT,
+ counts TEXT,
+ nsloc INTEGER,
+ start_time TEXT,
+ end_time TEXT,
+ commit_ref TEXT,
+ roles TEXT,
+ raw_path TEXT,
+ imported_at TEXT NOT NULL,
+ PRIMARY KEY (platform, slug)
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
  kind UNINDEXED,
  ref_id UNINDEXED,

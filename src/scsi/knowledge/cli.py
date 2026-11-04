@@ -46,10 +46,21 @@ def add_commands(sub) -> None:
     search_cmd.add_argument("--severity", action="append",
                             choices=["critical", "high", "medium", "low", "info", "gas"])
     search_cmd.add_argument("--category", help="Protocol category, e.g. lending, dex, vault-yield")
+    search_cmd.add_argument("--language", help="Report language, e.g. go, rust, solidity, vyper, c++")
+    search_cmd.add_argument("--chain", help="Chain/ecosystem, e.g. ethereum, cosmos, solana, polkadot, bitcoin")
     search_cmd.add_argument("--before", help="Only reports dated before YYYY-MM-DD")
     search_cmd.add_argument("-n", "--limit", type=int, default=10)
     search_cmd.add_argument("--include-holdout", action="store_true",
                             help="Also return findings from evaluation hold-out contests")
+    search_cmd.add_argument("--sort", choices=["relevance", "payout"], default="relevance")
+    search_cmd.add_argument("--min-payout", type=float, help="Only findings with a contest payout of at least this")
+
+    results_cmd = kb_sub.add_parser("import-results", help="Import contest results (payouts) copied from a "
+                                                           "platform's web app")
+    results_cmd.add_argument("file", help="Pasted results text, or - for stdin")
+    results_cmd.add_argument("--contest", required=True, help="Contest slug, e.g. 2024-06-velocimeter")
+    results_cmd.add_argument("--platform", default="sherlock", choices=["sherlock", "code4rena", "cantina"])
+    results_cmd.add_argument("--dry-run", action="store_true", help="Parse and match only; store nothing")
 
     kb_sub.add_parser("exploits", help="Download runnable PoC code for exploits that lack it")
     refresh_cmd = kb_sub.add_parser("refresh", help="Scheduled update: sync all sources, download exploit "
@@ -116,9 +127,16 @@ def run(args) -> int:
                 return 1
             print(f"[{finding['severity']}] {finding['title']}")
             print(f"{finding['firm']} / {finding['protocol']} / {finding['report_date']}  {finding['url']}")
+            for r in finding["contest_results"]:
+                paid = f"${r['payout']:,.0f}" if r["payout"] is not None else "no payout"
+                print(f"contest result: {paid} to {r['finder']}  ({r['platform']} {r['contest']} #{r['issue_number']}, "
+                      f"official {r['severity_label']}, matched by {r['match_method']})")
             print()
             print(finding["body"])
             return 0
+
+        if args.kb_cmd == "import-results":
+            return _import_results(conn, args)
 
         if args.kb_cmd == "dedup":
             result = deduplicate(conn)
@@ -174,11 +192,14 @@ def run(args) -> int:
             hits = query.search(conn, args.text, kinds=tuple(args.kind or ("finding", "exploit", "checklist")),
                                 severities=tuple(args.severity) if args.severity else None,
                                 category=args.category, before=args.before, limit=args.limit,
-                                include_holdout=args.include_holdout)
+                                include_holdout=args.include_holdout, min_payout=args.min_payout,
+                                sort=args.sort,
+                                language=args.language, chain=args.chain)
             for hit in hits:
                 where = " / ".join(filter(None, [hit.firm, hit.protocol, hit.report_date]))
                 sev = f"[{hit.severity}] " if hit.severity else ""
-                print(f"{hit.kind:9} {sev}{hit.title}")
+                paid = f"(${hit.payout:,.0f}) " if hit.payout is not None else ""
+                print(f"{hit.kind:9} {sev}{paid}{hit.title}")
                 if hit.uid:
                     print(f"          uid: {hit.uid}")
                 print(f"          {where}  tags={','.join(hit.tags or [])}")
@@ -189,6 +210,29 @@ def run(args) -> int:
             return 0
     finally:
         conn.close()
+    return 0
+
+
+def _import_results(conn, args) -> int:
+    from scsi.knowledge import results
+
+    text = results.read_input(args.file)
+    parsed = results.parse(text, args.platform)
+    summary = results.import_results(conn, parsed, args.contest, text, dry_run=args.dry_run)
+    facts = summary["facts"]
+    print(f"{summary['platform']} {summary['contest']}: {facts['name'] or ''}  pot {facts['total_rewards'] or '?'} "
+          f"{facts['currency'] or ''}  counts {facts['counts']}  nSLOC {facts['nsloc']}  "
+          f"{facts['start']} .. {facts['end']}  commit {facts['commit']}")
+    print(f"{summary['results']} results; bank has {summary['bank_findings']} findings in "
+          f"{', '.join(summary['documents']) or 'no document'}")
+    for m in sorted(summary["matched"], key=lambda m: -(m["payout"] or 0)):
+        paid = f"${m['payout']:,.0f}" if m["payout"] is not None else "-"
+        print(f"  {paid:>8} #{m['issue']:<5} {m['method']:18} {m['uid']}")
+    for c in summary["created"]:
+        print(f"  {'title-only':>8} #{c['issue']}  [{c['severity']}] {c['title'][:80]}"
+              + (f"  -> {c['uid']}" if "uid" in c else " (would be created)"))
+    for warning in summary["warnings"]:
+        print(f"  ! {warning}")
     return 0
 
 

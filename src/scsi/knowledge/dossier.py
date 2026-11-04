@@ -40,9 +40,13 @@ FAMILY_TAGS = {
     "dos-griefing": ["dos"],
     "external-calls": ["unchecked-call"],
     "access-control": ["access-control"],
+    "node-client-offchain": ["consensus", "p2p-networking", "node-crash", "vm-execution", "rpc-api"],
 }
 
 SEVERITY_ORDER = "CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END"
+# Largest contest payout on the finding (kb import-results): few duplicates => rare, valuable insight.
+PAYOUT = "(SELECT max(cr.payout) FROM contest_results cr WHERE cr.finding_uid = f.uid) AS payout"
+PAYOUT_ORDER = "payout IS NULL, payout DESC"
 
 
 def load_map(path: Path | None = None) -> dict:
@@ -73,6 +77,7 @@ def _render(row: sqlite3.Row, description_limit: int) -> str:
     parts = [
         f"#### [{row['severity']}] {row['title']}",
         f"uid: `{row['uid']}`  ",
+        *([f"contest payout: ${row['payout']:,.0f} (high payout = few finders)  "] if row["payout"] else []),
         f"source: {where}",
         "",
         _clip(row["description"] or row["body"], description_limit),
@@ -83,7 +88,7 @@ def _render(row: sqlite3.Row, description_limit: int) -> str:
 
 
 # Detailed write-ups (contest/firm markdown with code and attack paths) first.
-SOURCE_RANK = "CASE d.source WHEN 'code4rena' THEN 0 WHEN 'sherlock' THEN 0 WHEN 'pashov' THEN 0 WHEN 'shieldify' THEN 1 ELSE 2 END"
+SOURCE_RANK = "CASE d.source WHEN 'code4rena' THEN 0 WHEN 'code4rena-reports' THEN 0 WHEN 'sherlock' THEN 0 WHEN 'pashov' THEN 0 WHEN 'shieldify' THEN 1 ELSE 2 END"
 
 
 def _diverse(rows: list[sqlite3.Row], cap: int, taken: list[frozenset]) -> list[sqlite3.Row]:
@@ -102,12 +107,13 @@ def _diverse(rows: list[sqlite3.Row], cap: int, taken: list[frozenset]) -> list[
 
 def _cluster_findings(conn, run: str, cluster: int, severe_cap: int, other_cap: int) -> list[sqlite3.Row]:
     query = f"""
-        SELECT f.uid, f.title, f.severity, f.description, f.body, f.recommendation, r.firm, r.protocol, r.report_date
+        SELECT f.uid, f.title, f.severity, f.description, f.body, f.recommendation, r.firm, r.protocol, r.report_date,
+               {PAYOUT}
         FROM finding_clusters fc
         JOIN findings f ON f.uid = fc.finding_uid JOIN reports r ON r.id = f.report_id
         JOIN documents d ON d.id = r.document_id
         WHERE fc.run = ? AND fc.cluster = ? AND f.severity {{cond}} {_not_holdout()}
-        ORDER BY {SEVERITY_ORDER}, {SOURCE_RANK}, fc.similarity DESC LIMIT ?
+        ORDER BY {SEVERITY_ORDER}, {PAYOUT_ORDER}, {SOURCE_RANK}, fc.similarity DESC LIMIT ?
     """
     taken: list[frozenset] = []
     severe = conn.execute(query.format(cond="IN ('critical', 'high')"), (run, cluster, severe_cap * 6)).fetchall()
@@ -155,7 +161,7 @@ def build(conn: sqlite3.Connection, family: str, budget_chars: int = 320_000,
 
     total = sum(profiles[c]["size"] for c in clusters)
     header = (f"# Dossier: {family}\n\ncluster run {run}; {len(clusters)} clusters covering {total} unique findings. "
-              f"Shown: representative findings per cluster (all severe first, then most typical).\n")
+              f"Shown: representative findings per cluster (all severe first, highest contest payout first, then most typical).\n")
     return header + "\n" + text
 
 
@@ -166,12 +172,13 @@ def _tagged_outside_clusters(conn, run, family, clusters, seen, limit) -> list[s
     tag_filter = " OR ".join("EXISTS (SELECT 1 FROM json_each(f.tags) WHERE value = ?)" for _ in tags)
     rows = conn.execute(
         f"""
-        SELECT f.uid, f.title, f.severity, f.description, f.body, f.recommendation, r.firm, r.protocol, r.report_date
+        SELECT f.uid, f.title, f.severity, f.description, f.body, f.recommendation, r.firm, r.protocol, r.report_date,
+               {PAYOUT}
         FROM findings f JOIN reports r ON r.id = f.report_id JOIN documents d ON d.id = r.document_id
         LEFT JOIN finding_clusters fc ON fc.finding_uid = f.uid AND fc.run = ?
         WHERE f.duplicate_of IS NULL AND f.severity IN ('critical', 'high') AND ({tag_filter}) {_not_holdout()}
           AND (fc.cluster IS NULL OR fc.cluster NOT IN ({','.join('?' * len(clusters))}))
-        ORDER BY {SEVERITY_ORDER}, length(f.description) DESC
+        ORDER BY {SEVERITY_ORDER}, {PAYOUT_ORDER}, length(f.description) DESC
         LIMIT ?
         """,
         (run, *tags, *clusters, limit * 3),

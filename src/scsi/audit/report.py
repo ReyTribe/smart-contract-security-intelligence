@@ -236,6 +236,30 @@ def research_section(audit_dir: Path) -> list[str]:
     return lines + [""]
 
 
+def second_look_section(audit_dir: Path, hypotheses: list[Hypothesis]) -> list[str]:
+    """
+    Advisory list from `scsi learn score` (AUDIT/triage-model.json): hypotheses
+    graded below Medium that the learned ranker rates likely real. It changes
+    no tier or severity; it only says where a PoC attempt may be worth it.
+    """
+    data = _json(audit_dir / "triage-model.json", {})
+    ids = data.get("second_look") if isinstance(data, dict) else None
+    if not ids:
+        return []
+    by_id = {h.id: h for h in hypotheses}
+    items = {it.get("id"): it for it in data.get("hypotheses", []) if isinstance(it, dict)}
+    labels = finding_labels(hypotheses)
+    lines = ["## Second look (advisory)", "",
+             "Graded below Medium, but a ranker trained on earlier audits' official results rates these likely "
+             f"real ({data.get('model', 'model')}). Advisory only: their tier and severity are unchanged.", ""]
+    for hid in ids:
+        if hid in by_id:
+            h, item = by_id[hid], items.get(hid, {})
+            lines.append(f"- [{labels[hid]}] `{hid}` {h.title} (p={item.get('probability')}; "
+                         f"{'; '.join(item.get('why', []))})")
+    return lines + [""]
+
+
 def limitations_section(audit_dir: Path, hypotheses: list[Hypothesis], info: dict) -> list[str]:
     items = ["An automated review finds some bugs, not all. A clean result is not evidence that the code is secure, "
              "and Confirmed only means a test demonstrates the specific impact it asserts.",
@@ -290,6 +314,6 @@ def full_report(audit_dir: Path, project: str) -> tuple[str, list[str], list[Hyp
     info = provenance(audit_dir)
     text = render_report(project, merged, load_impact(audit_dir), summary=executive_summary(merged))
     text += "\n".join(provenance_section(info) + research_section(audit_dir)
-                      + limitations_section(audit_dir, merged, info)) + "\n"
+                      + second_look_section(audit_dir, merged) + limitations_section(audit_dir, merged, info)) + "\n"
     text += _invariant_section(audit_dir)
     return text, errors, merged, info

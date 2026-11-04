@@ -5,6 +5,7 @@ from dataclasses import asdict
 import yaml
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from scsi.config import PROJECT_ROOT
 from scsi.knowledge import heuristics, query
@@ -32,14 +33,46 @@ def kb_stats() -> dict:
 @router.get("/api/kb/search")
 def kb_search(q: str, kind: list[str] = Query(default=["finding", "exploit", "checklist"]),
               severity: list[str] | None = Query(default=None), category: str | None = None,
-              limit: int = Query(default=20, le=100)) -> list[dict]:
+              limit: int = Query(default=20, le=100), sort: str = Query(default="relevance",
+                                                                       pattern="^(relevance|payout)$"),
+              min_payout: float | None = None) -> list[dict]:
     conn = connect()
     try:
         hits = query.search(conn, q, kinds=tuple(kind), severities=tuple(severity) if severity else None,
-                            category=category, limit=limit)
+                            category=category, limit=limit, sort=sort, min_payout=min_payout)
         return [asdict(hit) for hit in hits]
     finally:
         conn.close()
+
+
+class ContestResultsRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2_000_000)
+    contest: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{1,120}$")
+    platform: str = Field(default="sherlock", pattern="^(sherlock|code4rena|cantina)$")
+
+
+def _contest_results(request: ContestResultsRequest, dry_run: bool) -> dict:
+    """Contest results copied from a platform's web app: parse, match to the bank, and (unless dry_run) store."""
+    from scsi.knowledge import results
+
+    parsed = results.parse(request.text, request.platform)
+    if not parsed.results:
+        raise HTTPException(422, "no results recognised in the pasted text")
+    conn = connect()
+    try:
+        return results.import_results(conn, parsed, request.contest, request.text, dry_run=dry_run)
+    finally:
+        conn.close()
+
+
+@router.post("/api/kb/results/parse")
+def kb_results_parse(request: ContestResultsRequest) -> dict:
+    return _contest_results(request, dry_run=True)
+
+
+@router.post("/api/kb/results/import")
+def kb_results_import(request: ContestResultsRequest) -> dict:
+    return _contest_results(request, dry_run=False)
 
 
 @router.get("/api/kb/findings/{uid:path}")

@@ -81,6 +81,16 @@ def add_commands(sub) -> None:
     map_cmd.add_argument("audit_dir")
     map_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
 
+    rules_cmd = audit_sub.add_parser("rules", help="Program rules (severity caps by attacker position, known issues, "
+                                                   "PoC rule): install from knowledge/programs, validate, render")
+    rules_cmd.add_argument("action", choices=["install", "validate", "render", "list"])
+    rules_cmd.add_argument("audit_dir", nargs="?", help="The audit directory (not needed for list)")
+    rules_cmd.add_argument("--program", help="install: knowledge/programs/<program>.json")
+
+    release_cmd = audit_sub.add_parser("release", help="Is the commit a tagged release; does upstream have security "
+                                                       "docs (KNOWN_ISSUES.md, SECURITY.md) the checkout lacks")
+    release_cmd.add_argument("audit_dir")
+
     research_cmd = audit_sub.add_parser("research", help="External web research: whether this audit may search "
                                                          "(never for held-out contests), and research.json -> research.md")
     research_cmd.add_argument("action", choices=["status", "render"])
@@ -192,6 +202,38 @@ def run(args) -> int:
         diff.write(audit_dir, scope)
         print(f"{len(scope.changed_functions)} changed functions, {len(scope.affected_entry_points)} entry points "
               f"to re-check, {len(scope.unmapped_changes)} changes outside functions; wrote {audit_dir / 'diff.md'}")
+        return 0
+
+    if args.audit_cmd == "rules":
+        from scsi.audit import program_rules
+        if args.action == "list":
+            for path in sorted(program_rules.PROGRAMS_DIR.glob("*.json")):
+                data = json.loads(path.read_text())
+                print(f"{path.stem}: {data.get('program')} (applies to {', '.join(data.get('applies_to') or [])})")
+            return 0
+        audit_dir = Path(args.audit_dir)
+        if args.action == "install":
+            print(f"wrote {program_rules.install(audit_dir, args.program)} and program-rules.md")
+            return 0
+        rules = program_rules.load(audit_dir)
+        if rules is None:
+            print(f"no program-rules.json in {audit_dir}")
+            return 1
+        errors = program_rules.validate(rules)
+        if args.action == "render" and not errors:
+            (audit_dir / "program-rules.md").write_text(program_rules.render(rules))
+        print("\n".join(errors) or f"program rules valid: {len(rules.get('known_issues') or [])} known issues, "
+                                   f"{len(rules.get('caps') or [])} caps")
+        return 1 if errors else 0
+
+    if args.audit_cmd == "release":
+        from scsi.audit import release
+        from scsi.audit.report import _target
+        audit_dir = Path(args.audit_dir)
+        result = release.check(audit_dir.resolve().parent, _target(audit_dir.resolve().parent).get("origin") or "")
+        release.write(audit_dir, result)
+        print(f"commit {str(result['commit'])[:12]} tag {result['tag'] or '-'} (nearest {result['nearest_tag'] or '-'})")
+        print("\n".join(result["notes"]) or "tagged release; no upstream-only security docs")
         return 0
 
     if args.audit_cmd == "research":

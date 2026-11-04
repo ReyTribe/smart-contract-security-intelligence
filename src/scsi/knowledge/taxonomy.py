@@ -99,6 +99,14 @@ FINDING_TAGS: dict[str, tuple[str, ...]] = {
     "integer-overflow": ("overflow", "underflow", "unsafe cast", "downcast", "safecast"),
     "native-eth": ("msg.value", "native eth", "receive()", "refund"),
     "l2-sequencer": ("sequencer", "l2 ", "arbitrum", "optimism", "base chain"),
+    # Node / DLT mechanisms (client advisories, L1 audits).
+    "consensus": ("consensus", "fork choice", "fork-choice", "finality", "equivocat", "validator set",
+                  "block proposal", "light client", "blocksync", "state sync"),
+    "p2p-networking": ("p2p", "libp2p", "devp2p", "discv5", "gossip", "peer-to-peer", "malicious peer"),
+    "node-crash": ("nil pointer", "null pointer", "panic", "node crash", "crash the node", "out of memory",
+                   "out-of-memory", "index out of range", "stack overflow", "chain halt"),
+    "vm-execution": ("precompile", "interpreter", "gas metering", "wasm", "opcode", "jit compil"),
+    "rpc-api": ("json-rpc", "rpc endpoint", "grpc", "rpc server", "rpc request", "rpc method"),
 }
 
 

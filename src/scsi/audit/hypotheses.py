@@ -58,12 +58,25 @@ class Hypothesis:
     recommendation: str = ""  # optional: how to fix it
     verdict: dict | None = None
     poc: dict | None = None
+    # Required when the target has program rules (scsi.audit.program_rules); "" otherwise.
+    attacker_position: str = ""
+    impact_class: str = ""
+    entry_path: str = ""
+    closest_known_issue: str = ""
+    differs_because: str = ""
+    gate: dict | None = None  # {"cap", "reason"}: the program's severity cap, applied after review
 
     @property
-    def final_severity(self) -> str:
+    def reviewed_severity(self) -> str:
         if self.verdict and self.verdict.get("severity") in SEVERITIES:
             return self.verdict["severity"]
         return self.severity
+
+    @property
+    def final_severity(self) -> str:
+        if self.gate and SEVERITIES.index(self.gate["cap"]) > SEVERITIES.index(self.reviewed_severity):
+            return self.gate["cap"]
+        return self.reviewed_severity
 
     @property
     def contested(self) -> bool:
@@ -105,7 +118,8 @@ class Hypothesis:
             bool(self.verdict)
             and self.verdict.get("verdict") in {"valid", "needs-poc"}
             and SEVERITIES.index(self.severity) <= SEVERITIES.index("medium")
-            and self.final_severity in {"low", "info"}
+            and self.reviewed_severity in {"low", "info"}
+            and not (self.gate and self.gate["cap"] in {"low", "info"})  # the program's own cap is not a dispute
         )
 
 
@@ -156,6 +170,9 @@ def _validate(item: dict, where: str) -> list[str]:
 
 
 def load_hypotheses(audit_dir: Path) -> tuple[list[Hypothesis], list[str]]:
+    from scsi.audit import program_rules
+
+    rules = program_rules.load(audit_dir)
     hypotheses, errors, ids = [], [], set()
     for path in sorted((audit_dir / "hypotheses").glob("*.json")):
         try:
@@ -173,13 +190,16 @@ def load_hypotheses(audit_dir: Path) -> tuple[list[Hypothesis], list[str]]:
                 continue
             item = _normalize(item)
             problems = _validate(item, where)
+            if rules is not None:
+                problems += program_rules.check_hypothesis(item, rules, where)
             if item.get("id") in ids:
                 problems.append(f"{where}: duplicate id {item.get('id')}")
             errors.extend(problems)
             if not problems:
                 ids.add(item["id"])
                 hypotheses.append(Hypothesis(**{k: item[k] for k in HYPOTHESIS_FIELDS},
-                                             recommendation=str(item.get("recommendation") or "")))
+                                             recommendation=str(item.get("recommendation") or ""),
+                                             **{k: str(item.get(k) or "").strip() for k in program_rules.HYPOTHESIS_RULE_FIELDS}))
     return hypotheses, errors
 
 
@@ -265,6 +285,23 @@ def apply_results(audit_dir: Path, hypotheses: list[Hypothesis]) -> list[str]:
     return errors
 
 
+def apply_program_rules(audit_dir: Path, hypotheses: list[Hypothesis]) -> list[str]:
+    """Cap severities by the program's rules, and name hypotheses no skeptic reviewed (a hunter that
+    finished after the merge, or a run stopped mid-review): they must be reviewed before the report."""
+    from scsi.audit import program_rules
+
+    notes = [f"{h.id}: {h.severity} with no skeptic verdict yet (not reviewed)" for h in hypotheses
+             if h.verdict is None and h.severity in {"critical", "high", "medium"}]
+    rules = program_rules.load(audit_dir)
+    if rules is None:
+        return notes
+    for h in hypotheses:
+        confirmed = bool(h.poc and h.poc.get("status") == "confirmed")
+        found = program_rules.gate(h.reviewed_severity, h.attacker_position, h.impact_class, confirmed, rules)
+        h.gate = {"cap": found.cap, "reason": found.reason} if found else None
+    return notes
+
+
 # High/critical hypotheses get two independent skeptics. The finding survives
 # unless every reviewer refutes it: one unrefuted review keeps it alive.
 SURVIVAL = {"valid": 3, "needs-poc": 2, "duplicate": 1, "invalid": 0}
@@ -325,11 +362,16 @@ def render_report(project: str, hypotheses: list[Hypothesis], impact: dict | Non
         label = labels[h.id]
         lines += [f"### [{label}] {h.title}", "",
                   f"- **Severity:** {h.final_severity}" + (f" (hunter said {h.severity})" if h.final_severity != h.severity else "")
+                  + (f" (capped by program rules: {h.gate['reason']})" if h.gate else "")
                   + (" (severity disputed: kept reportable)" if h.severity_disputed else "")
                   + (f" (contested: skeptic rejected, {1 + len(h.also_found_by)} hunters agree; needs PoC)"
                      if h.contested and not (h.poc and h.poc.get("status") == "confirmed") else ""),
                   f"- **Family / variant:** {h.family} / {h.variant}",
                   f"- **Locations:** {', '.join(h.locations)}"]
+        if h.attacker_position:
+            lines += [f"- **Attacker position:** {h.attacker_position} ({h.impact_class}); entry: {h.entry_path}",
+                      f"- **Closest known issue:** {h.closest_known_issue}"
+                      + (f": {h.differs_because}" if h.differs_because else "")]
         if impact and h.final_severity in {"critical", "high", "medium"} and h.tier in {"confirmed", "likely"}:
             lines.append(f"- **Value held by the audited contracts:** {usd(impact['total_usd'])} "
                          f"(on-chain, {impact['at'][:10]}; upper bound, see Funds at risk)")
@@ -357,6 +399,7 @@ def build_report(audit_dir: Path, project: str) -> tuple[str, list[str], list[Hy
     hypotheses, errors = load_hypotheses(audit_dir)
     merged = merge(hypotheses)
     errors += apply_results(audit_dir, merged)
+    errors += apply_program_rules(audit_dir, merged)
     from scsi.audit.impact import load as load_impact
 
     return render_report(project, merged, load_impact(audit_dir)) + _invariant_section(audit_dir), errors, merged

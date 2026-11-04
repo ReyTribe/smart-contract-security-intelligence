@@ -92,6 +92,9 @@ to re-audit a change (a fix review, a new release), do not start over:
 contracts, entry points, modifiers, structural signals, suggested
 specialists). Read `audit-map.md`. If the build failed, recon is text-only:
 fix the build (missing `forge install`, remappings) and rerun.
+Run `SCSI audit release "AUDIT"`: it says whether the commit is a tagged release and whether the project's
+upstream has security documents the checkout lacks (KNOWN_ISSUES.md, SECURITY.md). Read any upstream-only
+document it names (it decides what is a duplicate) and copy its notes into context.md **Scope**.
 If PROJECT is a git checkout with history, run `SCSI audit history "AUDIT" --since "6 months ago"`.
 It writes `AUDIT/history.md`: the project's recent security fixes (files, functions, themes, tickets)
 and the fork/feature gates they added. In a codebase that is being patched, the unfixed siblings of
@@ -225,6 +228,17 @@ Write `AUDIT/context.md` with:
   behaviours: fee-on-transfer? rebasing?).
 - **Hot spots**: the 5-10 functions where value moves or state is most
   intricate, with file:line.
+- **Program rules first**: run `SCSI audit rules list`. If a program applies to this target
+  (`applies_to` matches the origin), `SCSI audit rules install "AUDIT" --program <name>`. Otherwise, when the
+  project has a KNOWN_ISSUES.md, SECURITY.md, a bug-bounty page (the app's saved program, or one the
+  researcher found) or a contest README with severity rules, write `AUDIT/program-rules.json` yourself in the
+  same format (see `knowledge/programs/*.json`): attacker positions, severity caps per position with the
+  exact quote, known-issue classes, out-of-scope rules, the PoC rule, where the program pays. EVERY rule
+  cites a key of `sources` (file path or URL) and quotes it; never write a rule the documents do not state.
+  Run `SCSI audit rules render "AUDIT"` until it prints valid. From then on, hypotheses that lack
+  attacker_position/impact_class/entry_path/closest_known_issue/differs_because are rejected by merge, and
+  the report caps severities in code. With no documented rules, say so in **Severity rules** and do NOT
+  invent caps of your own.
 - **Severity rules**: every severity statement the READMEs make, quoted ("violating MUST statements of
   these EIPs is Medium", invariants that must hold "even if breaking them has low impact"). Skeptics
   apply them as written.
@@ -354,6 +368,15 @@ Hunter prompt (fill the placeholders):
 >    `attack_path` (ordered steps), `preconditions` (list), `impact`, `poc_plan`
 >    (how a Foundry test would prove it), `related_findings` (uids, may be empty),
 >    and `recommendation` (the concrete fix, one or two sentences).
+>    If `{AUDIT}/program-rules.md` exists (read it before the code), also: `attacker_position` (one of
+>    its positions: the WEAKEST position that can run the attack; an attack that needs a cluster
+>    member, peer, relay or leader is not an outsider attack), `impact_class` (slashing|key-exposure|
+>    fund-loss|fund-freeze|liveness|resource-exhaustion|access-control|data-integrity|other),
+>    `entry_path` (the trace from the network/API/contract boundary that position reaches, through the
+>    auth or gate check on the way, to the bug; name the dependency code you actually read rather than
+>    assumed), `closest_known_issue` (a known_issues id, or "none") and `differs_because` (one sentence;
+>    a close variant of a known issue is not a hypothesis). Say in `impact` if the attacker harms their
+>    own stake as much as the victims'. Spend most effort where the program pays (its priorities).
 > 9. Write `{AUDIT}/coverage/{FAMILY}.json`: a JSON list of "path:function" for
 >    every in-scope function you actually examined.
 > 10. Do not modify the target codebase. Reply with one line per hypothesis
@@ -423,6 +446,10 @@ in depth and everything they call.
 
 ## Phase 5: merge
 
+Merge only when EVERY hunter, gap hunter and the fuzzer has replied (a hunter that finishes after the merge
+is never reviewed: Charon lost its DKG hunter that way). If a hypotheses file is newer than merged.json,
+merge again and send only the new ids to skeptics; `SCSI audit report "AUDIT" --preview` lists any
+medium+ hypothesis with no skeptic verdict.
 `SCSI audit merge "AUDIT"` validates every file and merges duplicates across
 agents into `AUDIT/merged.json`. If it reports invalid entries, send the
 errors back to that agent (SendMessage) or fix trivial JSON yourself; rerun.
@@ -434,7 +461,10 @@ For each batch launch a skeptic with:
 
 > You are a skeptical senior auditor. Your job is to DISPROVE these hypotheses
 > from `{AUDIT}/merged.json`: ids {IDS}. Target: `{PROJECT}`; context in
-> `{AUDIT}/context.md` and `{AUDIT}/system-map.md`. For each one: open every cited
+> `{AUDIT}/context.md` and `{AUDIT}/system-map.md` (and `{AUDIT}/program-rules.md` if it exists: check
+> that the declared attacker_position is really the weakest one the attack needs, and that the closest
+> known issue is right; a variant of a known issue is `duplicate` naming that id; give your severity
+> BEFORE the program's caps, which the report applies). For each one: open every cited
 > location and confirm the code says what the hypothesis claims; look for guards
 > elsewhere (modifiers, callers, checks in other functions, invariants
 > maintained by other code paths, initialization); check whether it needs a
@@ -545,7 +575,13 @@ Then rerun merge and send one skeptic for the CHN ids.
 
 For every hypothesis whose verdict is `valid` or `needs-poc` and whose
 corrected severity is medium or higher, and every **contested** one
-(`audit report` marks them), write a PoC (up to ~6 writers at a time):
+(`audit report` marks them), write a PoC (up to ~6 writers at a time).
+If budget allows, also attempt a PoC for each hypothesis on the advisory
+**second look** list: run `scsi learn score {AUDIT}` (writes
+`{AUDIT}/triage-model.json`; skip if no model is trained) and take its
+`second_look` ids, below-Medium hypotheses a ranker trained on past official
+results rates likely real. The list is advisory: it never drops or regrades a
+finding; only a passing PoC (and a skeptic's re-grade) changes anything.
 
 > Prove or refute hypothesis {ID} from `{AUDIT}/merged.json` (read it and
 > `{AUDIT}/context.md`). Work ONLY in `{AUDIT}/workspace`. Write a Foundry test

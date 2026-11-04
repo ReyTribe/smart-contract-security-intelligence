@@ -723,3 +723,87 @@ def test_defihacklabs_poc_path_from_relative_link():
     block = "```sh\nforge test --match-contract P719Token_exp -vvv\n```\n[P719Token_exp.sol](../../src/test/2024-10/P719Token_exp.sol)"
     assert POC_RE.search(block) is None
     assert POC_LINK_RE.search(block).group(1) == "src/test/2024-10/P719Token_exp.sol"
+
+
+def test_osv_selects_blockchain_advisories_and_merges_aliases():
+    from scsi.knowledge.sources.osv import OsvSource, cvss3_base_score
+
+    ghsa = {
+        "id": "GHSA-22qq-3xwm-r5x4", "aliases": ["CVE-2025-24371", "GO-2025-3442"], "published": "2025-02-03T15:55:28Z",
+        "modified": "2026-03-09T00:00:00Z", "summary": "CometBFT allows a malicious peer to make node stuck in blocksync",
+        "details": "A malicious peer may interfere with a node's ability to sync blocks via blocksync.",
+        "affected": [{"package": {"ecosystem": "Go", "name": "github.com/cometbft/cometbft"},
+                      "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "0.38.17"}]}]}],
+        "references": [{"type": "FIX", "url": "https://github.com/cometbft/cometbft/commit/abc123"}],
+        "database_specific": {"severity": "MODERATE"},
+    }
+    go = {"id": "GO-2025-3442", "aliases": ["CVE-2025-24371", "GHSA-22qq-3xwm-r5x4"], "summary": "short",
+          "details": "", "affected": [{"package": {"ecosystem": "Go", "name": "github.com/cometbft/cometbft"}}]}
+    unrelated = {"id": "GO-2024-0001", "summary": "x", "affected": [{"package": {"ecosystem": "Go",
+                                                                                   "name": "github.com/foo/bar"}}]}
+    vyper = {"id": "GHSA-xxxx", "summary": "concat built-in can corrupt memory", "details": "memory corruption",
+             "published": "2024-01-01T00:00:00Z", "affected": [{"package": {"ecosystem": "PyPI", "name": "vyper"}}],
+             "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]}
+
+    source = OsvSource()
+    [entry] = source.select("Go", [ghsa, go, unrelated])
+    assert entry["project"] == "cometbft" and entry["language"] == "go" and entry["chain"] == "cosmos"
+    assert [r["id"] for r in entry["records"]] == ["GHSA-22qq-3xwm-r5x4", "GO-2025-3442"]
+
+    ref = DocRef(external_id="GHSA-22qq-3xwm-r5x4", fetch_url="", url="", title="")
+    [report] = source.parse(ref, json.dumps(entry)).reports
+    [finding] = report.findings
+    assert report.report_date == "2025-02-03" and report.audit_type == "security-advisory"
+    assert report.chains == ["cosmos"] and report.audited_commit == "abc123"
+    assert finding.severity_original == "medium" and "blocksync" in finding.description
+    assert {"security-advisory", "consensus", "p2p-networking"} <= set(finding.source_tags)
+    assert ">= 0, < 0.38.17" in finding.body
+
+    [vy] = source.select("PyPI", [vyper])
+    assert vy["language"] == "vyper"
+    assert source.parse(ref, json.dumps(vy)).reports[0].findings[0].severity_original == "critical"
+    assert cvss3_base_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H") == 7.5
+
+
+def test_informal_pdf_text_both_layouts():
+    from scsi.knowledge.sources.informal import InformalSource
+
+    text = "\n".join([
+        "Findings ........................ 22", "© 2023 Informal Systems Skip: mev-tendermint", "Findings", "22",
+        "Sidecar mempool is not locked on Commit()", "Description",
+        "On consensus Commit, Tendermint's mempool is locked but the sidecar is not (mempool/sidecar.go).",
+        "Recommendation", "Lock it.", "Status Update", "Fixed.",
+        "©2025 Informal Systems Celestia Q2 2025", "12",
+        "Vesting Schedule Not Updated on Reward Claim After Unbonding", "ID IF-FINDING-002", "Severity High",
+        "Impact 2 - Medium", "Status Resolved", "Involved artifacts", "• x/distribution/keeper/hooks.go",
+        "Description", "The vesting account can unbond tokens (x/staking/keeper/delegation.go).",
+        "Recommendation", "Update the schedule.", "Appendix A", "Not a finding.",
+    ])
+    ref = DocRef(external_id="Celestia/2023-03-30 Audit Report X.pdf", fetch_url="", url="u", title="")
+    [report] = InformalSource().parse(ref, text).reports
+    first, second = report.findings
+    assert first.title == "Sidecar mempool is not locked on Commit()" and first.team_response == "Fixed."
+    assert second.severity_original == "High" and second.local_id == "IF-FINDING-002"
+    assert second.recommendation == "Update the schedule." and report.report_date == "2023-03-30"
+    assert report.chains == ["cosmos"] and report.language == "go"
+
+
+def test_oak_pdf_text_findings():
+    from scsi.knowledge.sources.oak import OakSource
+
+    text = "\n".join([
+        "Detailed Findings 13", "1. Unbounded loop ... 13", "Summary of Findings",
+        "Detailed Findings",
+        "1. The invariant checking the last stream ID will break over time,", "potentially causing the chain to halt",
+        "Severity: Critical", "The LastStreamIdInvariant function in x/streamer/keeper/invariants.go enforces",
+        "1. Upcoming streams", "12", "Recommendation", "We recommend sorting the streams.", "Status: Resolved",
+        "2. Queries to disabled modules are not prevented", "Severity: Minor", "Queries in app/app.go and x/a.go.",
+        "Recommendation", "Block them.", "Status: Acknowledged", "Appendix", "1. Test case",
+    ])
+    ref = DocRef(external_id="Dymension/2024-02-01 Audit Report - Dymension.pdf", fetch_url="", url="u", title="")
+    [report] = OakSource().parse(ref, text).reports
+    first, second = report.findings
+    assert first.title.endswith("potentially causing the chain to halt") and first.severity_original == "Critical"
+    assert "1. Upcoming streams" in first.description and first.recommendation == "We recommend sorting the streams."
+    assert second.severity_original == "Low" and second.status == "acknowledged"
+    assert report.protocol == "Dymension" and report.report_date == "2024-02-01" and report.language == "go"

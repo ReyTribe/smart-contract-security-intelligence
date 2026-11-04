@@ -1,0 +1,218 @@
+{
+ "program": "Obol Charon (distributed validator client)",
+ "applies_to": [
+  "github.com/ObolNetwork/charon"
+ ],
+ "retrieved": "2026-11-04",
+ "sources": {
+  "KI": "https://github.com/ObolNetwork/charon/blob/b17f8d0faa7c/KNOWN_ISSUES.md",
+  "BB": "https://docs.obol.org/advanced-and-troubleshooting/security/bug-bounty"
+ },
+ "positions": [
+  "outsider",
+  "peer",
+  "member",
+  "relay",
+  "leader",
+  "dkg_dealer",
+  "api_user",
+  "launchpad_user",
+  "operator_unsafe"
+ ],
+ "caps": [
+  {
+   "positions": [
+    "peer",
+    "member",
+    "relay",
+    "leader"
+   ],
+   "max": "medium",
+   "unless": [
+    "slashing"
+   ],
+   "source": "KI",
+   "quote": "A member who degrades the cluster beyond simply going offline is rated at most Medium, provided keys stay secret and validators cannot be slashed."
+  },
+  {
+   "positions": [
+    "peer",
+    "member",
+    "relay",
+    "leader",
+    "dkg_dealer"
+   ],
+   "max": "medium",
+   "unless": [
+    "slashing",
+    "key-exposure",
+    "access-control"
+   ],
+   "source": "BB",
+   "quote": "Resource exhaustion that requires a cluster-member or relay-operator position (e.g. oversized p2p messages from a peer or from a relay the cluster is configured to use) is rated Medium at most."
+  },
+  {
+   "positions": [
+    "peer",
+    "member",
+    "relay",
+    "leader",
+    "dkg_dealer"
+   ],
+   "max": "high",
+   "source": "BB",
+   "quote": "A Critical finding gives an external attacker a path to large-scale loss of delegator funds or systemic harm across many clusters."
+  },
+  {
+   "positions": [
+    "operator_unsafe"
+   ],
+   "max": "info",
+   "source": "KI",
+   "quote": "Findings that depend on an operator running a lock, configuration, or binary they did not produce or verify themselves are not eligible."
+  }
+ ],
+ "poc": {
+  "required_for": [
+   "critical",
+   "high"
+  ],
+  "tagged_release": true,
+  "source": "BB",
+  "text": "Submissions must include a reproducible proof of concept that runs against a tagged release (for Charon a Go test or patch). Submissions must state which known issue is closest to the finding and why it differs."
+ },
+ "known_issues": [
+  {
+   "id": "KI-01",
+   "source": "KI",
+   "class": "Legacy lock/definition versions with fewer signatures",
+   "summary": "Locks v1.0/v1.1 may omit the aggregate signature; definitions before v1.3 carry no EIP-712 operator signatures; Obol API/SDK accept only v1.10.0+ for new clusters."
+  },
+  {
+   "id": "KI-02",
+   "source": "KI",
+   "class": "Creator-signed and unsigned-operator definitions",
+   "summary": "Definitions with no operator signatures (solo flows) or signed only by the creator are the intended trust model; partially signed ones are rejected."
+  },
+  {
+   "id": "KI-03",
+   "source": "KI",
+   "class": "Fee recipient or gas limit mismatch is warn-only",
+   "summary": "Charon warns and counts a metric instead of rejecting; blocks come from the leading node's trusted BN; builder payloads are not compared."
+  },
+  {
+   "id": "KI-04",
+   "source": "KI",
+   "class": "A malicious member degrading duty outcomes",
+   "summary": "A member making honest peers miss, delay or fail a duty (inconsistent auxiliary data in signed partials or consensus messages, stalling leader rounds) is capped; aggregated signatures are verified against the DV pubkey before broadcast."
+  },
+  {
+   "id": "KI-05",
+   "source": "KI",
+   "class": "QBFT round progression",
+   "summary": "Holding consensus in unbounded round changes is not a vulnerability: needs f+1 members, ends at the duty deadline, messages are member-signed."
+  },
+  {
+   "id": "KI-06",
+   "source": "KI",
+   "class": "Cost of verifying partial signatures",
+   "summary": "Peers can make a node spend CPU on BLS verification, bounded by validators in the lock; only members/relays can send."
+  },
+  {
+   "id": "KI-07",
+   "source": "KI",
+   "class": "Allocation size of p2p messages",
+   "summary": "Length-prefixed messages up to a per-protocol limit; frames allocated incrementally as bytes arrive; only cluster peers and configured relays can open streams."
+  },
+  {
+   "id": "KI-08",
+   "source": "KI",
+   "class": "Relays opening protocol streams or appearing as peers",
+   "summary": "A configured relay can open Charon streams, including DKG sync, and disrupt or abort the ceremony; liveness only."
+  },
+  {
+   "id": "KI-09",
+   "source": "KI",
+   "class": "Libp2p resource manager disabled",
+   "summary": "Exhaustion relying on it needs a trusted position (cluster peer or configured relay)."
+  },
+  {
+   "id": "KI-10",
+   "source": "KI",
+   "class": "Exit API authorization tokens do not expire",
+   "summary": "Needs access to the operator's machine or API traffic; only authorizes exits operators already chose to sign."
+  },
+  {
+   "id": "BB-11",
+   "source": "BB",
+   "class": "Leader/proposer choosing block contents or the fee recipient",
+   "summary": "A cluster-member action assessed under the insider rules, not an external attack."
+  },
+  {
+   "id": "BB-12",
+   "source": "BB",
+   "class": "Peer and relay resource exhaustion",
+   "summary": "Memory, CPU or bandwidth exhaustion that requires being a cluster peer or a configured relay."
+  },
+  {
+   "id": "BB-13",
+   "source": "BB",
+   "class": "Operator-signature trust model on definitions",
+   "summary": "Creator-signed or solo-created definitions, and operators approving a definition they were shown."
+  },
+  {
+   "id": "BB-14",
+   "source": "BB",
+   "class": "Split-address prediction in the SDK",
+   "summary": "Predicting or pre-computing split contract addresses."
+  }
+ ],
+ "out_of_scope": [
+  {
+   "rule": "Findings that depend on running with --no-verify (definition/lock verification disabled)",
+   "source": "KI"
+  },
+  {
+   "rule": "Findings that need an operator to run a lock, configuration or binary they did not produce or verify",
+   "source": "KI"
+  },
+  {
+   "rule": "Experimental charon alpha commands (charon alpha edit and related subcommands)",
+   "source": "BB"
+  },
+  {
+   "rule": "The Obol Stack and its in-cluster components (pre-release)",
+   "source": "BB"
+  },
+  {
+   "rule": "Third-party application or library vulnerabilities (report upstream)",
+   "source": "BB"
+  },
+  {
+   "rule": "Operational security of node operators' hosts",
+   "source": "BB"
+  },
+  {
+   "rule": "Testing on mainnet or public testnet deployments; use local forks/devnets",
+   "source": "BB"
+  }
+ ],
+ "priorities": [
+  {
+   "text": "Critical ($25k): an external attacker (not a cluster member) makes a cluster produce a slashable signature, or exfiltrates threshold BLS key shares, or gets RCE from a peer/relay connection without prior host compromise",
+   "source": "BB"
+  },
+  {
+   "text": "High ($2.5k): external partition that keeps a cluster offline after recovery steps; ENR key exfiltration; DKG subversion so the post-ceremony cluster is not controlled by its operators; pre-signed exits exfiltrated from the Obol API; state-changing Obol API/Launchpad actions on behalf of another user",
+   "source": "BB"
+  },
+  {
+   "text": "Medium ($500): lock-file tampering accepted by a victim operator not using --no-verify, on schema >= v1.10.0 and a lock from their own DKG/Launchpad flow; member exfiltrating another member's K1/BLS keys; member DoS beyond going offline; member biasing duty assignment",
+   "source": "BB"
+  },
+  {
+   "text": "Prefer non-member inputs: beacon-node responses, Obol API (exits, fee recipients), Launchpad/SDK definitions, relays as transport; any path where peer-influenced data gets signed and could be slashable (double or surround votes)",
+   "source": "BB"
+  }
+ ]
+}
