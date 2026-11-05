@@ -30,7 +30,7 @@ JOBS_ROOT = PROJECT_ROOT / "data" / "jobs"
 class Job:
     id: str
     kind: str
-    status: str  # queued | running | done | failed | cancelled | interrupted
+    status: str  # queued | running | done | failed | cancelled | interrupted | paused (usage limit; resumes)
     created_at: str
     params: dict
     target_id: str | None = None
@@ -67,6 +67,15 @@ _cancelled: set[str] = set()
 # can still be cancelled: their tools are stopped as they start, and the work polls cancelled().
 _cooperative: set[str] = set()
 _current = threading.local()  # the job a worker thread is running, for sandboxed tools it starts
+
+
+class Paused(Exception):
+    """The work stopped at a usage limit and can continue later: the job is marked paused, not failed,
+    with `resume_at` (ISO UTC, or None when the reset time is unknown) for the auto-resume loop."""
+
+    def __init__(self, message: str, resume_at: str | None = None):
+        super().__init__(message)
+        self.resume_at = resume_at
 
 
 class JobConflict(Exception):
@@ -180,6 +189,11 @@ def start(kind: str, params: dict, work: Callable[[Job], dict], target_id: str |
             if job.id in _cancelled:  # the work noticed the cancel (or its tools were stopped) and returned
                 job.status = "cancelled"
                 job.log("cancelled by user")
+        except Paused as exc:
+            job.status = "paused"
+            job.error = str(exc)
+            job.result = {"resume_at": exc.resume_at}
+            job.log(str(exc))
         except Exception as exc:  # the job records it; the server keeps running
             if job.id in _cancelled:
                 job.status = "cancelled"

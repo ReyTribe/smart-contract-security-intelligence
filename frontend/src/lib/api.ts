@@ -12,7 +12,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 export type Job = {
   id: string;
   kind: string;
-  status: "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted";
+  status: "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted" | "paused";
   created_at: string;
   finished_at: string | null;
   error: string | null;
@@ -65,7 +65,7 @@ export type Hypothesis = {
 
 /** A run: a fetched target or a held-out evaluation clone (GET /api/runs). */
 export type RunKind = "target" | "evaluation";
-export type RunStatus = "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted" | "complete" | "idle";
+export type RunStatus = "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted" | "paused" | "complete" | "idle";
 export type Run = {
   id: string;
   kind: RunKind;

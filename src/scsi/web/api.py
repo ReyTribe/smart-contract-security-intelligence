@@ -14,6 +14,7 @@ assembles the app: middleware, exception handlers and the routers.
 
 import os
 import re
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -33,10 +34,24 @@ from scsi.web.routes.targets import (  # noqa: F401
 )
 
 
+def _resume_loop(stop: threading.Event) -> None:
+    """Every minute: restart audits paused by the usage limit whose reset time has passed."""
+    from scsi.web.routes.targets import resume_paused
+
+    while not stop.wait(60):
+        try:
+            resume_paused()
+        except Exception:  # never let a bad job file stop the loop
+            pass
+
+
 @asynccontextmanager
 async def _lifespan(_: FastAPI):
     jobs.mark_interrupted()  # threads from a previous server process are gone
+    stop = threading.Event()
+    threading.Thread(target=_resume_loop, args=(stop,), daemon=True, name="auto-resume").start()
     yield
+    stop.set()
     jobs.stop_all()  # an audit must not keep writing after the server that owns its job is gone
 
 

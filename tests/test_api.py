@@ -613,3 +613,30 @@ def test_job_starts_answer_202_with_where_to_poll(client, tmp_path, monkeypatch)
     job_id = response.json()["job_id"]
     assert response.headers["location"] == f"/api/jobs/{job_id}"
     assert _wait(client, job_id)["status"] == "done"
+
+
+def test_usage_limit_pauses_and_resumes_after_the_reset(client, tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    from scsi.web.routes import targets as routes
+
+    now = datetime(2026, 11, 5, 6, 0, tzinfo=timezone.utc)                  # 07:00 in Lagos
+    assert routes.reset_time("You've hit your 5-hour limit · resets 8:50pm (Africa/Lagos)", now) \
+        == "2026-11-05T19:50:00+00:00"
+    assert routes.reset_time("resets 7am (Africa/Lagos)", now) == "2026-11-06T06:00:00+00:00"  # already passed today
+    assert routes.reset_time("limit reached", now) is None
+
+    def work(job):
+        raise jobs.Paused("Claude usage limit reached (resets 8:50pm (Africa/Lagos))", "2026-11-05T19:50:00+00:00")
+
+    job = jobs.start("audit", {}, work, target_id="t1")
+    _wait(client, job.id)
+    stored = jobs.load(job.id)
+    assert stored.status == "paused" and stored.result == {"resume_at": "2026-11-05T19:50:00+00:00"}
+
+    resumed = []
+    monkeypatch.setattr(routes, "run_audit", lambda target_id: resumed.append(target_id)
+                        or api.JSONResponse({"job_id": "audit-new"}))
+    assert routes.resume_paused(datetime(2026, 11, 5, 19, 51, tzinfo=timezone.utc)) == []      # within the grace
+    assert routes.resume_paused(datetime(2026, 11, 5, 19, 55, tzinfo=timezone.utc)) == ["audit-new"]
+    assert resumed == ["t1"]

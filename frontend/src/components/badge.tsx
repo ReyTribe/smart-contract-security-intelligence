@@ -118,7 +118,8 @@ export function PocBadge({ status }: { status: string }) {
   return <Badge tone={tone}>{status === "not-attempted" ? "no PoC" : `PoC ${status}`}</Badge>;
 }
 
-/** Run or job status. "complete" means the report stage has an artifact and no job is attached. */
+/** Run or job status. "complete" means the report stage has an artifact and no job is attached; "paused" means the
+ *  Claude usage limit stopped the audit and the server resumes it after the reset. */
 export function StatusBadge({ status }: { status: string }) {
   const tone: Tone =
     status === "done" || status === "complete"
@@ -127,7 +128,7 @@ export function StatusBadge({ status }: { status: string }) {
         ? "critical"
         : status === "running" || status === "queued" || status === "in_progress"
           ? "accent-soft"
-          : status === "cancelled"
+          : status === "cancelled" || status === "paused"
             ? "warn"
             : "muted";
   const label = status === "in_progress" ? "in progress" : status;

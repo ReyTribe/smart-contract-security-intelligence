@@ -1,7 +1,7 @@
 import type { Run, Tier } from "@/lib/api";
 
 /** Normalised run state for counting: a finished audit job counts as complete. */
-export function runState(run: Pick<Run, "status">): "running" | "queued" | "complete" | "failed" | "cancelled" | "interrupted" | "idle" {
+export function runState(run: Pick<Run, "status">): "running" | "queued" | "complete" | "failed" | "cancelled" | "interrupted" | "paused" | "idle" {
   if (run.status === "done") return "complete";
   return run.status;
 }

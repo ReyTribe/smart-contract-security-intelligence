@@ -28,7 +28,7 @@ export default function OverviewPage() {
     const c = { running: 0, queued: 0, complete: 0, failed: 0, idle: 0, other: 0 };
     runs.data?.forEach((r) => {
       const s = runState(r);
-      if (s === "cancelled" || s === "interrupted") c.other += 1;
+      if (s === "cancelled" || s === "interrupted" || s === "paused") c.other += 1;
       else c[s] += 1;
     });
     return c;

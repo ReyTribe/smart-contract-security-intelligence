@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import tempfile
 import time
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dataclasses import asdict
 from pathlib import Path
 
@@ -333,7 +335,7 @@ def _headless_audit(job: jobs.Job, prompt: str, target: ingest.Target) -> None:
     _refresh_report(job, target)
     if code != 0:
         if limit:
-            raise RuntimeError(limit)
+            raise jobs.Paused(limit, reset_time(limit))
         raise RuntimeError(f"claude exited with {code}")
 
 
@@ -361,6 +363,50 @@ def _refresh_report(job: jobs.Job, target: ingest.Target) -> None:
 
 # Claude's wording varies: "session limit", "usage limit", "You've hit your 5-hour limit · resets 11:10am".
 LIMIT_RE = re.compile(r"session limit|usage limit|hit your [\w-]+ limit|limit\W+resets", re.IGNORECASE)
+
+
+def reset_time(message: str, now: datetime | None = None) -> str | None:
+    """"... resets 8:50pm (Africa/Lagos) ..." -> the next such moment, as ISO UTC (None if unparseable)."""
+    match = re.search(r"resets (\d{1,2})(?::(\d{2}))?\s*([ap]m)(?:\s*\(([\w/+-]+)\))?", message, re.IGNORECASE)
+    if not match:
+        return None
+    hour, minute = int(match.group(1)) % 12 + (12 if match.group(3).lower() == "pm" else 0), int(match.group(2) or 0)
+    try:
+        zone = ZoneInfo(match.group(4)) if match.group(4) else datetime.now().astimezone().tzinfo
+    except (ZoneInfoNotFoundError, ValueError):
+        zone = datetime.now().astimezone().tzinfo
+    now = (now or datetime.now(timezone.utc)).astimezone(zone)
+    moment = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if moment <= now:
+        moment += timedelta(days=1)
+    return moment.astimezone(timezone.utc).isoformat()
+
+
+RESUME_GRACE = timedelta(minutes=3)  # the limit's reset is not instant to the minute
+
+
+def resume_paused(now: datetime | None = None) -> list[str]:
+    """Restart audits paused by a usage limit once their reset time has passed (Settings: auto_resume).
+    Only a target's latest audit job counts, and only while no other audit holds the capacity; a target
+    still paused is tried again on the next tick. Returns the job ids started."""
+    if not settings.load()["auto_resume"]:
+        return []
+    now = now or datetime.now(timezone.utc)
+    started = []
+    latest: dict[str, jobs.Job] = {}
+    for job in jobs.list_jobs():  # newest first
+        if job.kind == "audit" and job.target_id and job.target_id not in latest:
+            latest[job.target_id] = job
+    for target_id, job in sorted(latest.items(), key=lambda item: item[1].created_at):
+        resume_at = (job.result or {}).get("resume_at")
+        if job.status != "paused" or not resume_at or datetime.fromisoformat(resume_at) + RESUME_GRACE > now:
+            continue
+        try:
+            response = run_audit(target_id)  # no body: keeps the paused run's scope and focus
+        except (jobs.JobConflict, HTTPException):
+            break  # capacity taken (another audit runs): wait for the next tick
+        started.append(json.loads(response.body)["job_id"])
+    return started
 
 
 def _limit_message(line: str) -> str:

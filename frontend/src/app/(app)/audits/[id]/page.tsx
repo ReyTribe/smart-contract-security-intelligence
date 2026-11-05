@@ -317,6 +317,15 @@ function Workspace() {
               {/* Announces status changes only; the growing log itself is not read out. */}
               <p role="status" className="sr-only">{job.data ? `${job.data.kind} job ${job.data.status}` : ""}</p>
               {actionError && <div className="mb-3"><ErrorState title="Action failed" error={actionError} /></div>}
+              {job.data?.status === "paused" && (
+                <p className="mb-3 rounded-lg border border-line bg-surface px-4 py-3 text-sm text-muted" role="note">
+                  Paused by the Claude usage limit. Nothing is lost: the audit continues from its saved work
+                  {typeof job.data.result?.resume_at === "string"
+                    ? ` automatically after ${formatDateTime(job.data.result.resume_at)} (when no other audit is running)`
+                    : " when you run it again after the limit resets"}
+                  .
+                </p>
+              )}
               {!jobId ? (
                 <p className="rounded-lg border border-line bg-surface px-4 py-4 text-sm text-muted">No job has run for this target yet. Start with recon.</p>
               ) : job.error && !job.data ? (

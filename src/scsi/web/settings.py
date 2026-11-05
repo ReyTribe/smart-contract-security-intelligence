@@ -18,6 +18,7 @@ DEFAULTS = {
     "max_concurrent_audits": 1,        # audits started while this many run are refused (usage limits)
     "auto_price_funds": True,          # price the contract's holdings when an address audit starts
     "sandbox_network": True,           # sandboxed project code may reach the internet (fork tests need RPC)
+    "auto_resume": True,               # restart an audit paused by the Claude usage limit once the limit resets
     "web_research": True,              # audits may search the web for earlier audits, forks, advisories (never held-out)
 }
 LIMITS = {"max_concurrent_audits": (1, 4)}
