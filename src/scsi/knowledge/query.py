@@ -1,6 +1,7 @@
 """Read side of the knowledge bank: statistics and ranked retrieval."""
 
 import json
+import os
 import re
 import sqlite3
 
@@ -75,6 +76,7 @@ def search(
     by_payout = sort == "payout" or min_payout is not None
 
     held_out = set() if include_holdout else set(holdout_documents())
+    before = min(filter(None, [before, replay_cutoff()]), default=None)
     hits: list[Hit] = []
     for row in rows:
         hit = _hydrate(conn, row)
@@ -192,12 +194,22 @@ def stats(conn: sqlite3.Connection) -> dict:
     }
 
 
+def replay_cutoff() -> str | None:
+    """SCSI_KB_BEFORE (YYYY-MM-DD), set for an exploit-replay audit: nothing dated on or after the incident
+    (its own PoC, later findings) is visible, whatever the caller asks for."""
+    value = os.environ.get("SCSI_KB_BEFORE", "").strip()
+    return value if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else None
+
+
 def show_exploit(conn: sqlite3.Connection, uid: str) -> dict | None:
     row = conn.execute(
         "SELECT uid, name, incident_date, loss, root_cause, poc_url, body, poc_code FROM exploits WHERE uid = ?",
         (uid,),
     ).fetchone()
-    return dict(row) if row else None
+    cutoff = replay_cutoff()
+    if row is None or (cutoff and (not row["incident_date"] or row["incident_date"] >= cutoff)):
+        return None
+    return dict(row)
 
 
 def show(conn: sqlite3.Connection, uid: str, include_holdout: bool = False) -> dict | None:
@@ -211,6 +223,9 @@ def show(conn: sqlite3.Connection, uid: str, include_holdout: bool = False) -> d
         (uid,),
     ).fetchone()
     if row is None or (not include_holdout and row["document"] in set(holdout_documents())):
+        return None
+    cutoff = replay_cutoff()
+    if cutoff and (not row["report_date"] or row["report_date"] >= cutoff):
         return None
     from scsi.knowledge.results import payouts
     results = payouts(conn, uid)

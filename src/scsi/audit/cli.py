@@ -81,6 +81,15 @@ def add_commands(sub) -> None:
     map_cmd.add_argument("audit_dir")
     map_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
 
+    replay_cmd = audit_sub.add_parser("replay", help="Exploit replay: audit a hacked contract blind to the hack, "
+                                                     "then judge whether the report found the exploited bug")
+    replay_cmd.add_argument("action", choices=["list", "show", "score", "judge"])
+    replay_cmd.add_argument("subject", nargs="?", help="show: exploit uid; score/judge: the audit directory")
+    replay_cmd.add_argument("verdict", nargs="?", choices=["found", "partial", "missed"])
+    replay_cmd.add_argument("--chain", default="bsc", help="list: chain (default bsc)")
+    replay_cmd.add_argument("--since", default="2026-07-01", help="list: incidents on or after this date")
+    replay_cmd.add_argument("--note", default="")
+
     rules_cmd = audit_sub.add_parser("rules", help="Program rules (severity caps by attacker position, known issues, "
                                                    "PoC rule): install from knowledge/programs, validate, render")
     rules_cmd.add_argument("action", choices=["install", "validate", "render", "list"])
@@ -202,6 +211,40 @@ def run(args) -> int:
         diff.write(audit_dir, scope)
         print(f"{len(scope.changed_functions)} changed functions, {len(scope.affected_entry_points)} entry points "
               f"to re-check, {len(scope.unmapped_changes)} changes outside functions; wrote {audit_dir / 'diff.md'}")
+        return 0
+
+    if args.audit_cmd == "replay":
+        import sqlite3
+        from scsi.audit import replay
+        if args.action == "list":
+            with sqlite3.connect(replay.DB) as conn:
+                uids = [r[0] for r in conn.execute(
+                    "SELECT uid FROM exploits WHERE incident_date >= ? ORDER BY incident_date", (args.since,))]
+            for uid in uids:
+                found = replay.incident(uid)
+                if found["chain"] == args.chain:
+                    victim = found["victims"][0]["address"] if found["victims"] else "victim not in PoC header"
+                    print(f"{found['date']} {uid}  {victim}  {found['loss'] or ''}"[:160])
+            return 0
+        if args.action == "show":
+            print(json.dumps(replay.incident(args.subject), indent=1)[:4000])
+            return 0
+        audit_dir = Path(args.subject)
+        found = replay.find(audit_dir.resolve().parent)
+        if found is None:
+            print("not a replay target (no replay.json above it)")
+            return 1
+        if args.action == "score":
+            (audit_dir / "replay-score.md").write_text(replay.score_sheet(audit_dir, found))
+            print(f"wrote {audit_dir / 'replay-score.md'}")
+            return 0
+        if args.verdict is None:
+            print("judge needs found|partial|missed")
+            return 1
+        folder = next(f for f in [audit_dir.resolve().parent, *audit_dir.resolve().parents] if (f / "replay.json").exists())
+        found["judgment"] = {"verdict": args.verdict, "note": args.note}
+        (folder / "replay.json").write_text(json.dumps(found, indent=1))
+        print(f"{found['uid']}: {args.verdict}")
         return 0
 
     if args.audit_cmd == "rules":

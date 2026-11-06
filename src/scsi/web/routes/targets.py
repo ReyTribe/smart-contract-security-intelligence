@@ -100,6 +100,42 @@ class TargetRequest(BaseModel):
     follow_proxy: bool = True
 
 
+class ReplayRequest(BaseModel):
+    uid: str                    # a DeFiHackLabs exploit, e.g. defihacklabs:20260905:DHC
+    addresses: list[str] = []   # contracts to audit; default: every project contract the PoC header names
+
+
+@router.post("/api/replays")
+def create_replay(request: ReplayRequest) -> JSONResponse:
+    """Fetch a hacked contract for an exploit-replay audit (scsi.audit.replay); run the audit on the target next."""
+    from scsi.audit import replay as replays
+
+    try:
+        found = replays.incident(request.uid)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    labels = {v["address"].lower(): v["label"] for v in found["victims"]}
+    addresses = request.addresses or [v["address"] for v in found["victims"]][:6]
+    if not addresses or not all(ingest.ADDRESS_RE.match(a) for a in addresses) or not found["chain"]:
+        raise HTTPException(400, "no victim addresses or chain in the PoC header: pass `addresses`")
+
+    def work(job: jobs.Job) -> dict:
+        job.log(f"replay {found['uid']} ({found['date']}): fetching {', '.join(addresses)} on {found['chain']}")
+        target = (ingest.from_chain(addresses[0], found["chain"], follow_proxy=True) if len(addresses) == 1 else
+                  ingest.from_scope([(a, labels.get(a.lower(), "contract")) for a in addresses], found["chain"],
+                                    name=found["name"]))
+        job.target_id = target.id
+        for note in target.notes:
+            job.log(note)
+        folder = Path(target.root).resolve()
+        while folder.parent != ingest.TARGETS_ROOT.resolve() and folder.parent != folder:
+            folder = folder.parent
+        (folder / "replay.json").write_text(json.dumps({**found, "addresses": addresses, "judgment": None}, indent=1))
+        return {"target_id": target.id, "replay": found["uid"]}
+
+    return accepted(jobs.start("fetch", {"replay": found["uid"], "addresses": addresses}, work))
+
+
 def _fetch_job(request: TargetRequest):
     def work(job: jobs.Job) -> dict:
         job.log(f"fetching {request.source}")
@@ -293,7 +329,17 @@ def _headless_audit(job: jobs.Job, prompt: str, target: ingest.Target) -> None:
     target_folder = Path(target.root).resolve()
     while target_folder.parent != ingest.TARGETS_ROOT.resolve() and target_folder.parent != target_folder:
         target_folder = target_folder.parent  # the whole target folder (source, audit, workspace)
-    mirror = knowledge_mirror()
+    from scsi.audit import replay as replays
+
+    replay = replays.find(Path(target.root))
+    if replay:  # blind to the hack: cards scrubbed of it and everything later; kb cut off at its date
+        mirror = ingest.SCSI_HOME / "kb-mirror-replays" / target.id
+        stats = replays.build_mirror(mirror, replay["date"])
+        job.log(f"exploit replay of {replay['uid']}: knowledge before {replay['date']} only ({stats})")
+        prompt += ("\n\nThis is an exploit-replay evaluation of a deployed contract: audit it as an unknown "
+                   "target; never use web tools.")
+    else:
+        mirror = knowledge_mirror()
     prompt += (f"\n\nPaths for this run: KNOWLEDGE={mirror}/knowledge and DOCS={mirror}/docs (read-only copies; "
                "read heuristic cards and specs there, not under the repo path). Run the CLI as `scsi ...`.")
     web = research.status(Path(target.root), settings.load()["web_research"])
@@ -305,6 +351,8 @@ def _headless_audit(job: jobs.Job, prompt: str, target: ingest.Target) -> None:
     # Print mode otherwise stops background subagents (hunters, the fuzzer) 10 minutes after the
     # orchestrator's last turn, which ends the audit before the report.
     env = os.environ | {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "0"}
+    if replay:
+        env["SCSI_KB_BEFORE"] = replay["date"]
     shims = sandbox.shim_dir([target_folder], root=ingest.SCSI_HOME / "sandbox" / job.id)
     # `scsi` on PATH at a path without spaces: agents' Bash rules match `scsi ...`, not the quoted repo path.
     (shims / "scsi").unlink(missing_ok=True)

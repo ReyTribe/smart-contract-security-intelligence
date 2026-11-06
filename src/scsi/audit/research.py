@@ -68,6 +68,9 @@ def status(project: Path, enabled: bool = True) -> Status:
     project = project.resolve()
     if (PROJECT_ROOT / "data" / "eval").resolve() in [project, *project.parents]:
         return Status(False, "evaluation clone: web search could find the contest's published results")
+    from scsi.audit import replay
+    if replay.find(project):
+        return Status(False, "exploit replay: web search would find the hack's own post-mortem")
     origin = str(_target(project).get("origin") or "").lower()
     repo = re.sub(r"^https?://github\.com/|\.git$|/$", "", origin)
     if repo and repo in _holdout_repos():
