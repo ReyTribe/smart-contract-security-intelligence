@@ -114,14 +114,14 @@ def _drop_shipped_audits(src: Path) -> None:
 
 
 def _run(command: list[str], cwd: Path | None = None, timeout: int = 900,
-         sandboxed: bool = False) -> subprocess.CompletedProcess:
+         sandboxed: bool = False, env: dict | None = None) -> subprocess.CompletedProcess:
     """`sandboxed` for anything that executes the project's code (builds, installs): see scsi.sandbox."""
     if command[0] == "git":
         command = ["git", *GIT_SAFE, *command[1:]]
     try:
         if sandboxed and cwd is not None:
             from scsi import sandbox
-            return sandbox.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+            return sandbox.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
         return subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError as exc:
         raise TargetError(f"{command[0]} is not installed") from exc
@@ -941,8 +941,39 @@ def install_soldeer_dependencies(root: Path, target: Target) -> None:
                         else f"soldeer install failed: {(result.stderr or result.stdout)[-300:]}")
 
 
+# packageManager pins (corepack's field): Yarn 2+ and pnpm workspaces use the "workspace:" protocol, which npm
+# rejects (Relay: EUNSUPPORTEDPROTOCOL), so the pinned tool runs through npx without being installed.
+PACKAGE_MANAGER_RE = re.compile(r"^(yarn|pnpm)@(\d+)\.\d+\.\d+")
+
+
+def _pinned_install(root: Path) -> tuple[list[str], dict] | None:
+    try:
+        pinned = json.loads((root / "package.json").read_text()).get("packageManager") or ""
+    except (OSError, ValueError, AttributeError):
+        return None
+    match = PACKAGE_MANAGER_RE.match(str(pinned))
+    if not match or not shutil.which("npx"):
+        return None
+    tool, major = match.group(1), int(match.group(2))
+    spec = pinned.split("+", 1)[0]  # drop the "+sha512..." integrity suffix
+    if tool == "pnpm":
+        return ["npx", "--yes", spec, "install", "--ignore-scripts", "--frozen-lockfile"], {}
+    if major >= 2:  # Berry: no scripts, and a node_modules folder (not Plug'n'Play) so solc finds imports
+        return (["npx", "--yes", spec, "install", "--mode=skip-build"],
+                {"YARN_NODE_LINKER": "node-modules", "YARN_ENABLE_GLOBAL_CACHE": "false"})
+    return ["npx", "--yes", spec, "install", "--ignore-scripts", "--frozen-lockfile", "--ignore-engines"], {}
+
+
 def install_js_dependencies(root: Path, target: Target) -> None:
     """Install without running package scripts (the code is untrusted)."""
+    pinned = _pinned_install(root)
+    if pinned:
+        command, env = pinned
+        result = _run(command, cwd=root, timeout=1800, sandboxed=True, env=env)
+        if result.returncode == 0:
+            target.notes.append(f"{command[2]} install ok")
+            return
+        target.notes.append(f"{command[2]} install failed: {(result.stderr or result.stdout)[-300:]}")
     if (root / "yarn.lock").exists() and shutil.which("yarn"):
         command = ["yarn", "install", "--ignore-scripts", "--frozen-lockfile", "--ignore-engines"]
     elif shutil.which("npm"):

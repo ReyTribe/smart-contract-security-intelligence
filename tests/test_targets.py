@@ -330,3 +330,18 @@ def test_drop_shipped_audits_removes_nested_agent_folders(tmp_path):
     ingest._drop_shipped_audits(tmp_path)
     assert not (tmp_path / "lib" / "dep" / ".claude").exists() and not (tmp_path / ".mcp.json").exists()
     assert (tmp_path / "CLAUDE.md").exists()
+
+
+def test_pinned_package_managers_run_through_npx(tmp_path, monkeypatch):
+    import json
+
+    from scsi.targets import ingest
+
+    monkeypatch.setattr(ingest.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "npx" else None)
+    (tmp_path / "package.json").write_text(json.dumps({"packageManager": "yarn@4.9.1+sha512.abc"}))
+    command, env = ingest._pinned_install(tmp_path)
+    assert command[:4] == ["npx", "--yes", "yarn@4.9.1", "install"] and env["YARN_NODE_LINKER"] == "node-modules"
+    (tmp_path / "package.json").write_text(json.dumps({"packageManager": "pnpm@9.12.0"}))
+    assert ingest._pinned_install(tmp_path)[0][2:4] == ["pnpm@9.12.0", "install"]
+    (tmp_path / "package.json").write_text(json.dumps({"name": "x"}))
+    assert ingest._pinned_install(tmp_path) is None

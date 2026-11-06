@@ -195,8 +195,13 @@ def pipeline(run: Run, job_status: str | None = None) -> list[dict]:
         "prove": (bool(poc_files), poc_files, {"pocs": poc_status}),
         "report": ((audit / "report.md").exists(), [audit / "report.md"], {}),
     }
-    if run.build_ok is False:
+    # The fetch-time build can fail (an unsupported package manager, a missing library) and the audit still
+    # build its workspace: PoC or fuzz results prove it compiled, so Ingest is not left red.
+    rebuilt = bool(poc_files) or (audit / "fuzz" / "results.json").exists()
+    if run.build_ok is False and not rebuilt:
         stages["ingest"] = (False, [], {"build": "failed"})
+    elif run.build_ok is False:
+        stages["ingest"] = (True, [audit / "workspace"], {"build": "rebuilt in the audit workspace"})
     keys = [key for key, _ in STAGES]
     result, running_marked = [], False
     for key, title in STAGES:
@@ -205,7 +210,7 @@ def pipeline(run: Run, job_status: str | None = None) -> list[dict]:
         # A stage with no output while later stages have output was not run in
         # this audit (older pipeline, or skipped), which is not "pending".
         status = "done" if done else ("skipped" if later_done else "pending")
-        if run.build_ok is False and key == "ingest":
+        if run.build_ok is False and key == "ingest" and not rebuilt:
             status = "failed"
         elif not done and key in PARALLEL_STAGES and job_status in {"running", "queued"}:
             status = "in_progress"  # the fuzzer runs beside the hunters and often finishes after the PoCs
