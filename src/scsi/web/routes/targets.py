@@ -317,7 +317,7 @@ def _headless_audit(job: jobs.Job, prompt: str, target: ingest.Target) -> None:
                                text=True, env=env, start_new_session=True)
     jobs.register_process(job.id, process)
     assert process.stdout is not None
-    limit = None
+    limit = network = None
     try:
         for line in process.stdout:
             try:
@@ -328,6 +328,8 @@ def _headless_audit(job: jobs.Job, prompt: str, target: ingest.Target) -> None:
                 job.log(summary)
             if '"type":"result"' in line and LIMIT_RE.search(line):
                 limit = _limit_message(line)
+            elif '"type":"result"' in line and NETWORK_RE.search(line):
+                network = NETWORK_RE.search(line).group(0)
         code = process.wait()
     finally:
         jobs.stop_process(process, grace=5)  # no-op when it already exited
@@ -336,6 +338,10 @@ def _headless_audit(job: jobs.Job, prompt: str, target: ingest.Target) -> None:
     if code != 0:
         if limit:
             raise jobs.Paused(limit, reset_time(limit))
+        if network:  # the connection to Claude dropped: temporary, so retry soon instead of failing the audit
+            retry = datetime.now(timezone.utc) + NETWORK_RETRY - RESUME_GRACE
+            raise jobs.Paused(f"Connection to Claude failed ({network}). Artifacts stay in the audit folder; "
+                              "it resumes automatically.", retry.isoformat())
         raise RuntimeError(f"claude exited with {code}")
 
 
@@ -362,6 +368,9 @@ def _refresh_report(job: jobs.Job, target: ingest.Target) -> None:
 
 
 # Claude's wording varies: "session limit", "usage limit", "You've hit your 5-hour limit · resets 11:10am".
+NETWORK_RE = re.compile(r"ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|Can't reach the API server|Connection refused|"
+                        r"overloaded_error|Overloaded")
+NETWORK_RETRY = timedelta(minutes=10)
 LIMIT_RE = re.compile(r"session limit|usage limit|hit your [\w-]+ limit|limit\W+resets", re.IGNORECASE)
 
 

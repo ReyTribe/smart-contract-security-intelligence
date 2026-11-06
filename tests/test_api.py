@@ -640,3 +640,11 @@ def test_usage_limit_pauses_and_resumes_after_the_reset(client, tmp_path, monkey
     assert routes.resume_paused(datetime(2026, 11, 5, 19, 51, tzinfo=timezone.utc)) == []      # within the grace
     assert routes.resume_paused(datetime(2026, 11, 5, 19, 55, tzinfo=timezone.utc)) == ["audit-new"]
     assert resumed == ["t1"]
+
+
+def test_dropped_connections_are_recognised_as_temporary():
+    from scsi.web.routes import targets as routes
+
+    line = '{"type":"result","result":"API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)"}'
+    assert routes.NETWORK_RE.search(line) and not routes.LIMIT_RE.search(line)
+    assert routes.NETWORK_RE.search("API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)")

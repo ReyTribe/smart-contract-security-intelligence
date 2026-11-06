@@ -1822,6 +1822,11 @@ variants:
     use one availability formula for draws and withdrawals that treats overdue principal as still owed; and
     restrict sub-pool creation and role assignment to trusted parties (or make hooks unable to approve their
     own sub-pool's draws).
+  incidents:
+  - uid: defihacklabs:20261027:FenceTranchePool
+    note: >-
+      Self-created tranche with the attacker as every role, a scheduled principal repayment booked as paid at the
+      UTC day rollover, and a draw cap blind to overdue principal drained ~$1.013M of another tranche's USDC.
   references:
   - https://snowtrace.io/tx/0x19ab145e7f771549ca2f1da4b1768d7f728834015b2480ddb5be19c9769899fd
   - https://snowtrace.io/tx/0x3f6b23292a2e9c2956c7ac56d0b1f79b0271b49edec2156d2675ddf1de058c77
