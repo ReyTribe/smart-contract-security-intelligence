@@ -2,9 +2,12 @@
 Solodit (Cyfrin) findings API: the largest cross-firm aggregator.
 
 Requires SOLODIT_API_KEY (generate it from your account menu on
-solodit.cyfrin.io). Endpoint, fields and the 20 req/min limit come from
-third-party clients, not official docs, so this adapter is written
-defensively and every page is cached raw before parsing.
+solodit.cyfrin.io). Endpoint, header and fields match claudit
+(github.com/marchev/claudit, MIT), the MCP client Solodit users run; the
+20 req/min limit is not officially documented, so this adapter is written
+defensively and every page is cached raw before parsing. Tags, finder
+handles and protocol categories are kept (claudit shows the API omitting
+them on some responses, so all are optional).
 
 UNTESTED against the live API until a key is available.
 """
@@ -88,11 +91,13 @@ class SoloditSource:
                     body=item.get("content") or "",
                     url=item.get("source_link") or item.get("github_link"),
                     description=item.get("content"),
+                    finders=_finders(item),
+                    source_tags=_tags(item),
                 )
                 for index, item in enumerate(items)
             ]
             date = next((i.get("report_date") for i in items if isinstance(i.get("report_date"), str)), None)
-            category = next((i.get("category") for i in items if i.get("category")), None)
+            category = next((i.get("category") for i in items if i.get("category")), None) or _category(items)
             reports.append(ParsedReport(
                 firm=firm,
                 protocol=protocol,
@@ -104,3 +109,28 @@ class SoloditSource:
                 validity="valid",
             ))
         return ParsedDocument(reports=reports)
+
+
+def _tags(item: dict) -> list[str]:
+    # Same separator as our own tags: "Flash Loan" -> "flash-loan".
+    return list(dict.fromkeys(
+        t["tags_tag"]["title"].strip().lower().replace(" ", "-").replace("_", "-")
+        for t in item.get("issues_issuetagscore") or []
+        if isinstance((t or {}).get("tags_tag"), dict) and isinstance(t["tags_tag"].get("title"), str)
+        and t["tags_tag"]["title"].strip()))
+
+
+def _finders(item: dict) -> list[str]:
+    return [f["wardens_warden"]["handle"] for f in item.get("issues_issue_finders") or []
+            if isinstance((f or {}).get("wardens_warden"), dict) and f["wardens_warden"].get("handle")]
+
+
+def _category(items: list[dict]) -> str | None:
+    """The protocol's highest-scored Solodit category (e.g. Lending, Dexes)."""
+    for item in items:
+        scores = ((item.get("protocols_protocol") or {}).get("protocols_protocolcategoryscore") or [])
+        ranked = sorted((s for s in scores if (s.get("protocols_protocolcategory") or {}).get("title")),
+                        key=lambda s: -(s.get("score") or 0))
+        if ranked:
+            return ranked[0]["protocols_protocolcategory"]["title"]
+    return None

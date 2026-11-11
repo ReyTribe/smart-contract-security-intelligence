@@ -48,6 +48,9 @@ def add_commands(sub) -> None:
     search_cmd.add_argument("--category", help="Protocol category, e.g. lending, dex, vault-yield")
     search_cmd.add_argument("--language", help="Report language, e.g. go, rust, solidity, vyper, c++")
     search_cmd.add_argument("--chain", help="Chain/ecosystem, e.g. ethereum, cosmos, solana, polkadot, bitcoin")
+    search_cmd.add_argument("--firm", help="Audit firm or platform (partial match), e.g. sherlock, spearbit")
+    search_cmd.add_argument("--protocol", help="Protocol name (partial match)")
+    search_cmd.add_argument("--tag", help="Finding tag (partial match), e.g. reentrancy, oracle")
     search_cmd.add_argument("--before", help="Only reports dated before YYYY-MM-DD")
     search_cmd.add_argument("-n", "--limit", type=int, default=10)
     search_cmd.add_argument("--include-holdout", action="store_true",
@@ -67,12 +70,17 @@ def add_commands(sub) -> None:
                                                     "code, queue undistilled exploits")
     refresh_cmd.add_argument("--offline", action="store_true", help="Re-parse the raw cache only; no network")
 
+    kb_sub.add_parser("mcp", help="MCP server (stdio) exposing the knowledge bank to Claude Code / Codex: "
+                                  "claude mcp add --scope user onchain-guard-kb -- <repo>/.venv/bin/scsi kb mcp")
     show_cmd = kb_sub.add_parser("show", help="Print one finding or exploit (with PoC code) by uid")
     show_cmd.add_argument("uid")
     show_cmd.add_argument("--include-holdout", action="store_true")
 
 
 def run(args) -> int:
+    if args.kb_cmd == "mcp":
+        from scsi.knowledge.mcp import serve
+        return serve()
     conn = connect()
     try:
         if args.kb_cmd == "sync":
@@ -194,7 +202,8 @@ def run(args) -> int:
                                 category=args.category, before=args.before, limit=args.limit,
                                 include_holdout=args.include_holdout, min_payout=args.min_payout,
                                 sort=args.sort,
-                                language=args.language, chain=args.chain)
+                                language=args.language, chain=args.chain,
+                                firm=args.firm, protocol=args.protocol, tag=args.tag)
             for hit in hits:
                 where = " / ".join(filter(None, [hit.firm, hit.protocol, hit.report_date]))
                 sev = f"[{hit.severity}] " if hit.severity else ""

@@ -50,6 +50,9 @@ def search(
     sort: str = "relevance",
     language: str | None = None,
     chain: str | None = None,
+    firm: str | None = None,
+    protocol: str | None = None,
+    tag: str | None = None,
 ) -> list[Hit]:
     """
     `sort="payout"` orders the matches by contest payout (largest first, unpaid
@@ -57,6 +60,8 @@ def search(
 
     `language` (go, rust, solidity, ...) and `chain` (ethereum, cosmos, solana, ...) keep only
     findings of reports with that language / chain, e.g. node-client advisories.
+
+    `firm`, `protocol` and `tag` are case-insensitive partial matches (as in claudit's Solodit filters).
 
     `before` (YYYY-MM-DD) excludes findings from reports dated on or after
     it, and undated ones, so evaluation on a held-out contest can't
@@ -71,7 +76,7 @@ def search(
         ORDER BY score
         LIMIT ?
         """,
-        (_fts_query(text), *kinds, limit * (100 if sort == "payout" or min_payout or language or chain else 20)),
+        (_fts_query(text), *kinds, limit * (100 if sort == "payout" or min_payout or language or chain or firm or protocol or tag else 20)),
     ).fetchall()
     by_payout = sort == "payout" or min_payout is not None
 
@@ -92,6 +97,12 @@ def search(
         if language and (hit.kind != "finding" or (hit.language or "").lower() != language.lower()):
             continue
         if chain and (hit.kind != "finding" or chain.lower() not in [c.lower() for c in hit.chains or []]):
+            continue
+        if firm and firm.lower() not in (hit.firm or "").lower():
+            continue
+        if protocol and protocol.lower() not in (hit.protocol or "").lower():
+            continue
+        if tag and not any(tag.lower() in t.lower() for t in hit.tags or []):
             continue
         # Fail closed: an undated hit could be the held-out answer itself.
         if before and (not hit.report_date or hit.report_date >= before):

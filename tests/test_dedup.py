@@ -81,3 +81,27 @@ def test_dedup_merges_repeats_and_keeps_distinct_issues():
 
     # Re-running is idempotent.
     assert deduplicate(conn)["duplicates"] == 2
+
+
+def test_dedup_links_findings_naming_the_same_judged_issue_across_protocol_names():
+    conn = connect()
+    judging = _add(conn, "sherlock", "tokemak", "2023-06-01", [("Maverick oracle can be manipulated", "spot price")])
+    pdf = _add(conn, "sherlock-reports", "2023.08.29 - Final - Tokemak V2 Audit Report", "2023-08-29",
+               [("Maverick oracle can be manipulated", "spot price"), ("H-02 Other issue", "x")])
+    other = _add(conn, "sherlock", "elsewhere", "2023-06-01", [("Unrelated bug", "y")])
+    issue = "https://github.com/sherlock-audit/2023-06-tokemak-judging/issues/635"
+    conn.executemany("UPDATE findings SET url = ? WHERE id = ?",
+                     [(issue, judging[0]), (issue + "#c", pdf[0]),
+                      # a report-wide PDF link is shared by every finding: never a duplicate signal
+                      ("https://github.com/sherlock-protocol/sherlock-reports/blob/main/a.pdf", pdf[1]),
+                      ("https://github.com/sherlock-protocol/sherlock-reports/blob/main/a.pdf", other[0])])
+    deduplicate(conn)
+    dup = {row["id"]: (row["duplicate_of"], row["dedup_reason"])
+           for row in conn.execute("SELECT id, duplicate_of, dedup_reason FROM findings")}
+    assert dup[pdf[0]][0] == judging[0] and dup[pdf[0]][1].endswith("cross-report:issue-url")
+    assert dup[judging[0]][0] is None and dup[pdf[1]][0] is None and dup[other[0]][0] is None
+
+    rebuild_search_index(conn)
+    # the search index holds canonical findings only, so the republished copy is not returned twice
+    assert [h.ref_id for h in query.search(conn, "maverick oracle", kinds=("finding",))] == [judging[0]]
+    assert query.search(conn, "maverick oracle", kinds=("finding",), firm="nobody") == []

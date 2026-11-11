@@ -61,6 +61,24 @@ scsi kb heuristics list oracle
 scsi kb heuristics show VLT-01
 ```
 
+Search filters: `--severity`, `--category`, `--language`, `--chain`, `--firm`, `--protocol`,
+`--tag` (partial matches), `--before`, `--sort payout`, `--min-payout`.
+
+**Use the bank from any Claude Code / Codex session (MCP).** `scsi kb mcp` is a stdio MCP
+server modelled on [claudit](https://github.com/marchev/claudit) (MIT), but over this bank
+(all sources, payouts, DeFiHackLabs PoC code) instead of Solodit alone:
+
+```bash
+claude mcp add --scope user onchain-guard-kb -- "$PWD/.venv/bin/scsi" kb mcp
+```
+
+Tools: `search_findings`, `get_finding` (finding text with payouts, or exploit with PoC code),
+`get_filter_options`, and `solodit_search` (Solodit's live API, only when `SOLODIT_API_KEY`
+is set). Held-out contests and the exploit-replay cutoff apply exactly as in audits.
+
+API keys (`ETHERSCAN_API_KEY`, `SOLODIT_API_KEY`, `SCSI_RPC_<CHAIN>`) go in
+`~/.scsi/secrets.env`, which `scripts/start.sh` loads; sandboxed builds cannot read it.
+
 Rebuilding the distilled layer: `kb dedup`, `kb cluster`, `kb dossier <family>`,
 then cards are written per family (see knowledge/heuristics/README.md) and checked
 with `kb heuristics validate` (examples must exist in the bank and must not come
@@ -157,3 +175,7 @@ The same watchlist is on the Monitor page of the web app.
 Held-out contests (knowledge/families/holdout.json) are excluded from card
 distillation and scored against their published findings. Results:
 docs/evaluations/. Design notes: docs/design/.
+
+
+
+

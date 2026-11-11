@@ -97,6 +97,19 @@ class Item:
     finding_id: str | None
     functions: frozenset[str]
     preference: tuple
+    issue_url: str | None = None
+
+
+# A link to one judged issue (Sherlock/Code4rena GitHub issue, Cantina finding) names a single finding,
+# so two sources linking to the same one republished it (e.g. the Sherlock judging repo and the
+# report PDF) even when their protocol names differ and they fall in different blocks.
+ISSUE_URL = re.compile(r"https?://(?:www\.)?github\.com/[^/\s]+/[^/\s]+/issues/\d+|"
+                       r"https?://cantina\.xyz/code/[^/\s]+/findings/\d+", re.I)
+
+
+def issue_url(url: str | None) -> str | None:
+    match = ISSUE_URL.match(url or "")
+    return match.group(0).lower() if match else None
 
 
 class UnionFind:
@@ -133,7 +146,7 @@ def _load_blocks(conn: sqlite3.Connection) -> dict[str, list[Item]]:
     blocks: dict[str, list[Item]] = defaultdict(list)
     rows = conn.execute(
         """
-        SELECT f.id, f.report_id, f.title, f.description, f.recommendation, f.poc, length(f.body) AS body_len,
+        SELECT f.id, f.report_id, f.title, f.url, f.description, f.recommendation, f.poc, length(f.body) AS body_len,
                r.protocol, r.report_date, d.source
         FROM findings f JOIN reports r ON r.id = f.report_id JOIN documents d ON d.id = r.document_id
         """
@@ -148,6 +161,7 @@ def _load_blocks(conn: sqlite3.Connection) -> dict[str, list[Item]]:
             description_words=words(row["description"]),
             finding_id=title_id(row["title"]),
             functions=title_functions(row["title"]),
+            issue_url=issue_url(row["url"]),
             # Canonical copy: most direct source, then the earliest report (so a
             # `before=` search still finds the original), then the richest text.
             preference=(-SOURCE_PRIORITY.get(row["source"], 2), row["report_date"] or "9999",
@@ -179,6 +193,22 @@ def deduplicate(conn: sqlite3.Connection) -> dict[str, int]:
                         reasons.setdefault(item.id, f"{scope}:{reason}")
                         reasons.setdefault(other.id, f"{scope}:{reason}")
                 index[gram].append(position)
+
+    by_issue: dict[str, list[Item]] = defaultdict(list)
+    for items in blocks.values():
+        for item in items:
+            if item.issue_url:
+                by_issue[item.issue_url].append(item)
+    for linked in by_issue.values():
+        first = linked[0]
+        for other in linked[1:]:
+            # Distinct explicit ids (H-01 vs M-03) linking one issue are an upstream mislink; keep both.
+            if first.finding_id and other.finding_id and first.finding_id != other.finding_id:
+                continue
+            scope = "same-report" if first.report_id == other.report_id else "cross-report"
+            union.union(first.id, other.id)
+            reasons.setdefault(first.id, f"{scope}:issue-url")
+            reasons.setdefault(other.id, f"{scope}:issue-url")
 
     clusters: dict[int, list[Item]] = defaultdict(list)
     for items in blocks.values():
