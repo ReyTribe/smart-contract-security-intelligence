@@ -90,6 +90,19 @@ def parse_selectors(text: str) -> list[dict]:
     return rows
 
 
+def _split_types(params: str) -> list[str]:
+    """Top-level comma split of an ABI parameter list: "(uint256,address)[],bytes" -> 2 types."""
+    types, depth, current = [], 0, ""
+    for char in params:
+        depth += (char == "(") - (char == ")")
+        if char == "," and depth == 0:
+            types.append(current)
+            current = ""
+        else:
+            current += char
+    return [t.strip() for t in types + [current] if t.strip()]
+
+
 def interface_from_selectors(name: str, rows: list[dict]) -> str:
     """A Solidity interface for calling a contract we only have bytecode for. Return types are not in the
     bytecode, so functions are declared without them (decode results with abi.decode on a low-level call)."""
@@ -104,7 +117,13 @@ def interface_from_selectors(name: str, rows: list[dict]) -> str:
             lines.append(f"    // {row['selector']}({row['args']}) {row['mutability']}: signature unknown, "
                          "call with abi.encodeWithSelector")
             continue
-        args = ", ".join(t for t in params.rstrip(")").split(",") if t)
+        types = _split_types(params[:-1] if params.endswith(")") else params)
+        if any(t.startswith("(") for t in types):
+            lines.append(f"    // {row['selector']} {signature} {row['mutability']}: takes a struct (tuple), "
+                         "call with abi.encodeWithSelector")
+            continue
+        # Dynamic types need a data location in an external function's parameters.
+        args = ", ".join(f"{t} calldata" if t.endswith("]") or t in ("bytes", "string") else t for t in types)
         mutability = {"view": " view", "pure": " pure", "payable": " payable"}.get(row["mutability"], "")
         others = f" // also matches: {', '.join(row['signatures'][1:])}" if len(row["signatures"]) > 1 else ""
         lines.append(f"    function {function}({args}) external{mutability};{others}")

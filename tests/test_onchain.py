@@ -10,12 +10,15 @@ SELECTORS = """0x06fdde03	                       	view      	name()
 0x2e1a7d4d	uint256                	nonpayable	withdraw(uint256)|OwnerTransferV7b711143(uint256)
 0xd0e30db0	                       	payable   	deposit()
 0xdeadbeef	uint256                	nonpayable	
+0x1e89d545	address[],uint256      	nonpayable	batchTransfer(address[],uint256)
+0x2c5e3a10	bytes,string           	nonpayable	exec(bytes,string)
+0x3f7a1b22	(uint256,address)[],bytes	nonpayable	swap((uint256,address)[],bytes)
 """
 
 
 def test_selectors_become_a_callable_interface():
     rows = onchain.parse_selectors(SELECTORS)
-    assert [r["selector"] for r in rows] == ["0x06fdde03", "0x095ea7b3", "0x2e1a7d4d", "0xd0e30db0", "0xdeadbeef"]
+    assert [r["selector"] for r in rows][:5] == ["0x06fdde03", "0x095ea7b3", "0x2e1a7d4d", "0xd0e30db0", "0xdeadbeef"]
     assert rows[2]["signatures"] == ["withdraw(uint256)", "OwnerTransferV7b711143(uint256)"]
     source = onchain.interface_from_selectors("IBot", rows)
     assert "function name() external view;" in source
@@ -23,6 +26,10 @@ def test_selectors_become_a_callable_interface():
     assert "function deposit() external payable;" in source
     assert "also matches: OwnerTransferV7b711143(uint256)" in source            # collisions are flagged
     assert "// 0xdeadbeef(uint256) nonpayable: signature unknown" in source     # unknown ones stay callable by selector
+    # dynamic parameters need a data location (DHC replay: `address[]` alone does not compile)
+    assert "function batchTransfer(address[] calldata, uint256) external;" in source
+    assert "function exec(bytes calldata, string calldata) external;" in source
+    assert "// 0x3f7a1b22 swap((uint256,address)[],bytes) nonpayable: takes a struct" in source
 
 
 @pytest.mark.forge
