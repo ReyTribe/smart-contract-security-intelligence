@@ -35,7 +35,7 @@ SECRET_PATHS = [
     HOME / "Library" / "Application Support" / "Google", HOME / "Library" / "Application Support" / "BraveSoftware",
     HOME / "Library" / "Application Support" / "Firefox", HOME / "Library" / "Safari",
     HOME / ".claude", HOME / ".claude.json", HOME / ".zsh_history", HOME / ".bash_history",
-    HOME / ".scsi" / "settings.json", HOME / ".scsi" / "programs",
+    HOME / ".scsi" / "settings.json", HOME / ".scsi" / "programs", HOME / ".scsi" / "secrets.env",
     # wallets and chain CLIs, other credentials, shell start-up files (they often export keys), more browsers
     HOME / ".foundry" / "keystores", HOME / ".ethereum", HOME / ".sui", HOME / ".aptos", HOME / ".config",
     HOME / ".git-credentials", HOME / ".zshrc", HOME / ".zprofile", HOME / ".bashrc", HOME / ".bash_profile",

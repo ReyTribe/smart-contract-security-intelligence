@@ -19,6 +19,14 @@ for t in npm claude forge; do
   command -v $t >/dev/null 2>&1 || { echo "$t not found on PATH: audits will fail" >&2; [ $t = npm ] && exit 1; }
 done
 
+# API keys (ETHERSCAN_API_KEY, SCSI_RPC_BSC, ...) live outside the repo in $SCSI_HOME/secrets.env,
+# one KEY=value per line. Sandboxed builds cannot read that file, and their environment is scrubbed.
+SECRETS="${SCSI_HOME:-$HOME/.scsi}/secrets.env"
+if [ -f "$SECRETS" ]; then
+  set -a; . "$SECRETS"; set +a
+  echo "Loaded keys from $SECRETS"
+fi
+
 for port in 8000 3000; do
   pids=$(lsof -tiTCP:$port -sTCP:LISTEN 2>/dev/null || true)
   [ -n "$pids" ] && { echo "Stopping old server on :$port"; kill $pids 2>/dev/null || true; }
