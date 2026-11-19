@@ -345,3 +345,14 @@ def test_pinned_package_managers_run_through_npx(tmp_path, monkeypatch):
     assert ingest._pinned_install(tmp_path)[0][2:4] == ["pnpm@9.12.0", "install"]
     (tmp_path / "package.json").write_text(json.dumps({"name": "x"}))
     assert ingest._pinned_install(tmp_path) is None
+
+
+def test_date_guess_takes_the_highest_release_tag_before_the_date(tmp_path, monkeypatch):
+    import subprocess
+    tags = ("v5.6.0 1780000000\nv5.7.0 1785340855\nv5.8.0-rc.0 1785400000\n"
+            "v4.9.7 1785350000\nv6.0.0 1799999999\nsome-label 1700000000\n")
+    monkeypatch.setattr(ingest, "_run", lambda command, cwd=None, timeout=900: subprocess.CompletedProcess(
+        command, 0, tags if command[:2] == ["git", "for-each-ref"] else "", ""))
+    # 2026-11-09: v6.0.0 is later, the rc is not stable, and the 4.9 backport is a lower version
+    assert ingest._release_before(tmp_path, "2026-11-09T10:48:50") == "v5.7.0"
+    assert ingest._release_before(tmp_path, "2020-01-01T00:00:00") is None

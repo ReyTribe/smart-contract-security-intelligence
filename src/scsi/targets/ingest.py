@@ -280,7 +280,9 @@ def _clone_at_pinned_commit(repo: Path, path: str, url: str, folder: Path, befor
     if commit is None and before:
         if _run(["git", "clone", "-q", "--filter=blob:none", *branch, "--", url, str(folder)], timeout=3600).returncode != 0:
             return False
-        dated = _run(["git", "rev-list", "-1", f"--before={before}", "HEAD"], cwd=folder).stdout.strip()
+        # A chosen branch (Uniswap's 0.8) outranks release tags, which are cut from the old one.
+        dated = ((None if branch else _release_before(folder, before))
+                 or _run(["git", "rev-list", "-1", f"--before={before}", "HEAD"], cwd=folder).stdout.strip())
         return not dated or _run(["git", "checkout", "-q", dated], cwd=folder).returncode == 0
     if commit is None:
         return _run(["git", "clone", "--depth", "1", *branch, "--", url, str(folder)], timeout=1800).returncode == 0
@@ -293,6 +295,31 @@ def _clone_at_pinned_commit(repo: Path, path: str, url: str, folder: Path, befor
     if _run(["git", "clone", "-q", "--", url, str(folder)], timeout=3600).returncode != 0:
         return False
     return _run(["git", "checkout", "-q", commit], cwd=folder).returncode == 0
+
+
+STABLE_TAG_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+
+
+def _release_before(folder: Path, before: str) -> str | None:
+    """
+    The highest stable release tag (v5.7.0, not -rc) created before `before`. Projects pin
+    releases, while a default branch between releases can already have renamed files
+    (OpenZeppelin master in Nov 2026 said 5.7.0 but had dropped draft-IERC6093.sol).
+    Highest version, not newest date: a 4.9.x backport tagged after 5.0 must not win.
+    """
+    try:
+        cutoff = datetime.fromisoformat(before).replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+    listing = _run(["git", "for-each-ref", "--format=%(refname:short) %(creatordate:unix)", "refs/tags"], cwd=folder).stdout
+    best: tuple[tuple[int, ...], str] | None = None
+    for line in listing.splitlines():
+        tag, _, stamp = line.rpartition(" ")
+        match = STABLE_TAG_RE.fullmatch(tag)
+        if match and stamp.isdigit() and int(stamp) <= cutoff:
+            candidate = (tuple(map(int, match.groups())), tag)
+            best = max(best, candidate) if best else candidate
+    return best[1] if best else None
 
 
 def lockfile_pins(repo: Path, project: Path) -> dict[str, str]:
