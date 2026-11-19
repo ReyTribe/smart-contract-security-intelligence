@@ -1,7 +1,55 @@
 {
- "updated_at": "2026-11-06T08:26:57+00:00",
- "pending": 6,
+ "updated_at": "2026-11-19T11:53:07+00:00",
+ "pending": 75,
  "exploits": [
+  {
+   "uid": "defimon:20261118:Reental.co",
+   "date": "2026-11-18",
+   "name": "Reental.co",
+   "loss": "~$455K"
+  },
+  {
+   "uid": "defihacklabs:20261115:ChainGames",
+   "date": "2026-11-15",
+   "name": "ChainGames",
+   "loss": "~$20K reported (estimate). This PoC forks one block before the exploit tx and reconstructs the attacker side with a fresh contract and typed interface calls on the real contracts, no vm.mock, no vm.store and no vm.prank of any protocol identity: the 1,000 CHAIN of stake is acquired honestly on the open market by swapping a non-staked USDC seed through the real Uniswap V3 USDC/CHAIN pool (no deal() for the staked CHAIN), buyVoucher takes a legitimate 1,000-share voucher, then the balance is recycled through a fresh throwaway contract 361 times so each restake() mints an unbacked phantom reward and compounds the balance to 37,071,944 shares, sellVoucher writes a legacy unbond of exactly the incident amount, and after warping past the withdrawal delay unstakeClaimTokens drains the pool from 37,939,291 to 1,933,142 CHAIN. The measured drain is 36,007,148.334503496028863428 CHAIN, matching the on-chain exploit transfer to the wei; a negative control shows a fresh account with no inflated unbond reverts with Incomplete withdrawal period, isolating the restake() share minting as the cause"
+  },
+  {
+   "uid": "defihacklabs:20261110:Unifund",
+   "date": "2026-11-10",
+   "name": "Unifund",
+   "loss": "~4.9941 WETH headline. This PoC reconstructs one of the five exploit txs and forks mainnet at the exploit block, driving the real contracts with a fresh attacker contract and typed interface calls, no vm.mock, no vm.store and no vm.prank of any protocol identity: it takes a real 12 WETH flash loan from the Balancer V2 Vault (no deal() for the borrowed WETH), deploys two scratch ERC20s as the attacker's own path tokens, seeds the rigged Uniswap V2 pools, buys iFUND with 0.1 WETH to create and join a group, joins with 1 ETH, then swaps twice along the cyclic path WETH-A-B-WETH so the facet double-credits the group's WETH ledger key, and finish() plus withdraw() realize the phantom out of the core. The core held 4.994488833099649474 WETH entering the tx and this single cyclic-swap group pulls 4.628136547384151187 WETH of it out, leaving 0.366352285715498287 WETH; the measured drain is asserted. A negative control runs the identical setup with the non-cyclic path WETH-A-B and the core is not drained, isolating the cyclic path as the cause. The attacker EOA's cross-tx net over its three txs was about 4.7555 ETH; this file asserts the single tx's measured victim drain rather than the cross-tx figure"
+  },
+  {
+   "uid": "defihacklabs:20261109:GDC",
+   "date": "2026-11-09",
+   "name": "GDC",
+   "loss": "~$34,649.58 (51.225527454207054005 WBNB) drained from the GDC/WBNB pair. This PoC forks one block before the exploit tx and reconstructs the attacker side with a fresh contract and typed interface calls, no vm.etch, no vm.mock, no vm.store and no deal() of borrowed capital. The attacker EOA is already bound, so bindReferral on it reverts AlreadyBound; a fresh seller binds two fresh EOAs, each deposits 0.1 BNB so effectiveReferralCount qualifies the upline (level 1 needs one deposited downline, level 2 needs three, matching the on-chain referral B), and ReferralPush and ReferralSwap are delegated onto those EOAs with signAndAttachDelegation. The deposits add WBNB to the pair, so the floor pin costs more than it did in the attack; a 5,000 WBNB flash swap from the Pancake WBNB/USDT pair covers that and is repaid with the 0.25% fee. The sell moves 41,047.699284897040065420 of the attacker EOA's real GDC, the two Solidity callbacks push WBNB in and swap the pair's GDC side down to the gross sell before the floor burn, and the unsynced 30% credit is swapped for the pair's WBNB. Every loan is repaid in the same transaction. Measured pair loss 51.225608092426029503 WBNB (66,000 wei left) and seller profit 37.745954125452158109 BNB before gas, the incident profit net of that flash-swap fee. The exploit tx netted +50.008850 BNB after gas. The GDC was the EOA's real balance, not minted. The token is not verified; the mechanism was established from the parent-block trace. The on-chain referral bytecode is not replayed"
+  },
+  {
+   "uid": "defimon:20261108:Zenji (zensats.app)",
+   "date": "2026-11-08",
+   "name": "Zenji (zensats.app)",
+   "loss": "~$4.9K"
+  },
+  {
+   "uid": "defihacklabs:20261104:TENDRIL",
+   "date": "2026-11-04",
+   "name": "TENDRIL",
+   "loss": "~$555K drained from the pair / ~$541K payout reported (estimate). This PoC forks one block before the exploit tx and reconstructs the attacker side with a fresh contract and typed interface calls on the real verified contracts, no vm.mock, no vm.store and no vm.prank of any protocol identity (the single vm.prank relocates the attacker's own pre-held TENDRIL working capital from its holder contract into the fresh exploit contract, not a protocol account): it takes the real 30,641,402 USDT flash loan from the PancakeSwap Infinity Vault (no deal() for the borrowed USDT), buys TENDRIL ammo through the unrestricted USDT-FLAP-TENDRIL route, skews the pair with a 4,097,517 USDT buy, then sells back in one swap whose 30% tax auto-triggers the controller's sellToken and controlburn, draining the pair's USDT reserve from 555,670 to ~0 and repaying the loan in the same lock. Net profit 308,959.367543173232679069 USDT, matching the on-chain profit sweep to the wei; the attacker's net is below the full drained reserve because the controller routed part of it to its own fee recipients. The attacker's ~33.06B TENDRIL of pre-positioned working capital was accumulated permissionlessly, not from any privileged source: funding address 0xb87cf5 bought it across 57 ordinary USDT swaps from the unrestricted secondary USDT/TENDRIL pool 0xda0bc72c over ~11 days (net ~7.4K USDT), then moved it to the exploit contract in a setup tx ~147 blocks before the exploit. That secondary pool is depleted at the fork block, so the amount cannot be re-bought atomically on the fork; the PoC forks after the accumulation and relocates the real, already-held on-chain balance into the fresh exploit contract rather than deal()-minting it. It is ordinary attacker capital, not the flash-borrowed asset and not the exploited value"
+  },
+  {
+   "uid": "defimon:20261103:BNIX / OSK (CoreVault)",
+   "date": "2026-11-03",
+   "name": "BNIX / OSK (CoreVault)",
+   "loss": "~$181K"
+  },
+  {
+   "uid": "defimon:20261029:Binance (hot wallet)",
+   "date": "2026-10-29",
+   "name": "Binance (hot wallet)",
+   "loss": "~$201.2M"
+  },
   {
    "uid": "defihacklabs:20261028:ZkLinkNova",
    "date": "2026-10-28",
@@ -9,10 +57,10 @@
    "loss": "~$783K reported across the two exploit txs. This PoC reconstructs the first tx, draining 22.431294525563808989 ETH plus 11 ERC20 balances (including 18,113.448053 USDC, 3,360.898152 USDT and 0.17360197 WBTC) from the L1 escrow and the ERC20 bridge to the attacker. A fresh attacker contract drives the real public relayer, Arbitrator, EthereumGateway and ZkLink in one transaction with no vm.mock, no vm.store and no vm.prank of any protocol identity; the attacker-chosen root and every Merkle proof are the real on-chain values, and proveL2MessageInclusion accepts them live because the root is installed through the legitimate syncBatchRoot path. A negative control confirms the first withdrawal reverts when the root install step is skipped"
   },
   {
-   "uid": "defihacklabs:20261027:FenceTranchePool",
-   "date": "2026-10-27",
-   "name": "FenceTranchePool",
-   "loss": "~$1.013M (1,013,353.611686 USDC) drained from the pool on Avalanche. This PoC forks one block before the first draw, deploys a fresh borrower from a new EOA with no role or whitelist, flash-loans the setup principal from Aave V3, opens the facility and draws once so the flash loan is repaid in the same call (net zero), warps across the UTC midnight boundary (day index 20753 to 20754) so the phantom settlement credits the scheduled principal, and replays the identical draw() to drain the pool's own liquidity to zero. The only value injected is the Aave premium (~506.68 USDC, the attacker's own capital, which the on-chain helper was pre-funded with), sourced from a forked USDC holder rather than minted. A negative check confirms the second draw reverts without the day rollover. The pool source is not verified on Snowtrace, so the behaviour is established from the two on-chain traces, not from source"
+   "uid": "defimon:20261028:zkLink Nova",
+   "date": "2026-10-28",
+   "name": "zkLink Nova",
+   "loss": "~$805K"
   },
   {
    "uid": "defihacklabs:20261026:SafeApprovalSquat",
@@ -27,16 +75,382 @@
    "loss": "~$21.9K drained from six Yapeswap pairs on Ethereum; the attacker contract received DAI 1,691.8, USDC 2,286.2, USDT 8,386.3, WETH 10.516 and WBTC 0.0316. This PoC runs the full governance capture end to end on a pre-execution fork (buy YAPE, lock for voting power, propose, vote, schedule, execute so factory.feeToSetter moves to the attacker through the real DAO and timelock, with no prank and no storage write) and drains the directly-liquid reserves through the malicious registry for a measured 2,254.32 USD; the larger on-chain figure additionally pulled each pair's Yearn-farmed balance back first via setFarmingRatio(0,0)+rebalance, a Yearn v3 allocator withdrawal that is not replayable in pinned pre-execution fork state"
   },
   {
+   "uid": "defimon:20261024:X100.world",
+   "date": "2026-10-24",
+   "name": "X100.world",
+   "loss": "~$4.75M"
+  },
+  {
+   "uid": "defimon:20261021:Newmont (NEM)",
+   "date": "2026-10-21",
+   "name": "Newmont (NEM)",
+   "loss": "~$726K"
+  },
+  {
    "uid": "defihacklabs:20261019:Argent",
    "date": "2026-10-19",
    "name": "Argent",
    "loss": "~$59.8K reported by SlowMist, ~50,655.92 USDC measured on-chain (48,778.499253 from the e545 wallet and 1,877.419234 from the 5a79 wallet). The attacker lifts two owner and guardian signatures that were valid on the e545 wallet at blocks 11266059 (2020-11-16) and 11948627 (2021-02-28) and resubmits them through the execution module, which has no nonce or used-hash check and does not enforce the signed deadline, after a recovery-deadline overflow flips the wallet owner in the same transaction. The PoC forks each leg at the parent of its attack tx, redeploys the attacker's own creation bytecode from a fresh address, and reproduces both legs to the unit"
   },
   {
+   "uid": "defimon:20261015:kolan.c0llback.com",
+   "date": "2026-10-15",
+   "name": "kolan.c0llback.com",
+   "loss": "~$3.0K"
+  },
+  {
+   "uid": "defimon:20261014:app.uncx.network",
+   "date": "2026-10-14",
+   "name": "app.uncx.network",
+   "loss": "~$89K"
+  },
+  {
+   "uid": "defimon:20261012:Autheo.com",
+   "date": "2026-10-12",
+   "name": "Autheo.com",
+   "loss": "~$1.7M"
+  },
+  {
+   "uid": "defihacklabs:20261009:EtherVista",
+   "date": "2026-10-09",
+   "name": "EtherVista",
+   "loss": "7.477952467865157795 WETH and 43,855.902196275763910451 VISTA taken from the VISTA/WETH pair on Ethereum, both asserted to the wei on the attacker EOA and as the pair's loss. The attacker later sold 7.46802069 ETH for 18,590.71646 USDC, which is the reported ~$18.6K, and burned the VISTA; that sale is a later transaction and is not part of this PoC. The PoC forks at block 26152249, one block before setRouter, deploys a fresh router, and repeats the privileged call: routerSetter 0xCA90D843288E35beeADfCe14E5F906e3F1AFc7cB calls setRouter on that contract, the same call it sent to 0x469424b628a9d2036e41496e814Db500D683b120 in tx 0xc97ad886a4cbd022edc33deaa44656d66814fe3df1142d03802c96ce7632cc7a at block 26152250. The on-chain router is not impersonated, and the EOA's later VISTA approval of it is not used; the EOA transfers 1 wei of its own VISTA to the fresh router. That router then runs both swaps on the live pair. Swap 1 pulls 21.365578479614736555 WETH, the output the wrapped product allows, and the true uint256 product falls. The donation, sync, and second swap use the trace amounts."
+  },
+  {
+   "uid": "defimon:20261006:MakerDAO ETH-A Liquidation Keeper Bot",
+   "date": "2026-10-06",
+   "name": "MakerDAO ETH-A Liquidation Keeper Bot",
+   "loss": "~$538K"
+  },
+  {
+   "uid": "defimon:20260921:theinternettoken.com",
+   "date": "2026-09-21",
+   "name": "theinternettoken.com",
+   "loss": "~764M INT + 5.85 WETH"
+  },
+  {
+   "uid": "defimon:20260909:beatswap.io",
+   "date": "2026-09-09",
+   "name": "beatswap.io",
+   "loss": "$63.7K"
+  },
+  {
+   "uid": "defimon:20260807:atomic.green",
+   "date": "2026-08-07",
+   "name": "atomic.green",
+   "loss": "~$29,984"
+  },
+  {
+   "uid": "defimon:20260804:Nereus Finance (Shapeshifters Market)",
+   "date": "2026-08-04",
+   "name": "Nereus Finance (Shapeshifters Market)",
+   "loss": "$23.76K"
+  },
+  {
+   "uid": "defimon:20260803:NEX (on PancakeSwap)",
+   "date": "2026-08-03",
+   "name": "NEX (on PancakeSwap)",
+   "loss": "~$19K"
+  },
+  {
+   "uid": "defimon:20260802:LpdFi",
+   "date": "2026-08-02",
+   "name": "LpdFi",
+   "loss": "~$690K"
+  },
+  {
+   "uid": "defimon:20260730:Private MEV/Arb Bot (0xa317\u2026c170)",
+   "date": "2026-07-30",
+   "name": "Private MEV/Arb Bot (0xa317\u2026c170)",
+   "loss": "~$31.7K"
+  },
+  {
+   "uid": "defimon:20260730:Swan Treasury (STY)",
+   "date": "2026-07-30",
+   "name": "Swan Treasury (STY)",
+   "loss": "~$625K"
+  },
+  {
+   "uid": "defimon:20260724:lien.finance",
+   "date": "2026-07-24",
+   "name": "lien.finance",
+   "loss": "$542K"
+  },
+  {
+   "uid": "defimon:20260723:verus.io",
+   "date": "2026-07-23",
+   "name": "verus.io",
+   "loss": "$7.33M"
+  },
+  {
+   "uid": "defimon:20260719:BSC NFT Auction Marketplace",
+   "date": "2026-07-19",
+   "name": "BSC NFT Auction Marketplace",
+   "loss": "~$8.3K"
+  },
+  {
+   "uid": "defimon:20260719:RWT Token",
+   "date": "2026-07-19",
+   "name": "RWT Token",
+   "loss": "~$118K"
+  },
+  {
+   "uid": "defimon:20260716:bunker.finance",
+   "date": "2026-07-16",
+   "name": "bunker.finance",
+   "loss": "~$5.6K"
+  },
+  {
+   "uid": "defimon:20260716:perp.com",
+   "date": "2026-07-16",
+   "name": "perp.com",
+   "loss": "$3,062"
+  },
+  {
+   "uid": "defimon:20260715:Ostium.com",
+   "date": "2026-07-15",
+   "name": "Ostium.com",
+   "loss": "~$11.86M"
+  },
+  {
+   "uid": "defimon:20260713:chiprotocol.io",
+   "date": "2026-07-13",
+   "name": "chiprotocol.io",
+   "loss": "~$8.5K"
+  },
+  {
+   "uid": "defimon:20260712:Sodium Wallet",
+   "date": "2026-07-12",
+   "name": "Sodium Wallet",
+   "loss": "~$21.2K"
+  },
+  {
+   "uid": "defimon:20260712:UNIX Gaming",
+   "date": "2026-07-12",
+   "name": "UNIX Gaming",
+   "loss": "~$2.95K"
+  },
+  {
+   "uid": "defimon:20260711:behodler.io",
+   "date": "2026-07-11",
+   "name": "behodler.io",
+   "loss": "$6.4K"
+  },
+  {
+   "uid": "defimon:20260708:BFB",
+   "date": "2026-07-08",
+   "name": "BFB",
+   "loss": "~$198K"
+  },
+  {
+   "uid": "defimon:20260705:Uniswap V3 (AVAIL/WETH pool)",
+   "date": "2026-07-05",
+   "name": "Uniswap V3 (AVAIL/WETH pool)",
+   "loss": "~$2.0M"
+  },
+  {
+   "uid": "defimon:20260627:Cook Finance",
+   "date": "2026-06-27",
+   "name": "Cook Finance",
+   "loss": "~$50K"
+  },
+  {
+   "uid": "defimon:20260625:app.lixir.finance",
+   "date": "2026-06-25",
+   "name": "app.lixir.finance",
+   "loss": "~$12.3K"
+  },
+  {
+   "uid": "defimon:20260625:oceanprotocol.com",
+   "date": "2026-06-25",
+   "name": "oceanprotocol.com",
+   "loss": "~$11.9K"
+  },
+  {
+   "uid": "defimon:20260623:royal.io",
+   "date": "2026-06-23",
+   "name": "royal.io",
+   "loss": "$261K"
+  },
+  {
+   "uid": "defimon:20260620:LABUBU",
+   "date": "2026-06-20",
+   "name": "LABUBU",
+   "loss": "$1.11M"
+  },
+  {
+   "uid": "defimon:20260618:JB Token",
+   "date": "2026-06-18",
+   "name": "JB Token",
+   "loss": "~$50K"
+  },
+  {
+   "uid": "defimon:20260607:Ambient.finance (CrocSwapDex)",
+   "date": "2026-06-07",
+   "name": "Ambient.finance (CrocSwapDex)",
+   "loss": "~$110K"
+  },
+  {
+   "uid": "defimon:20260528:LegendaryMoneyMon (MON)",
+   "date": "2026-05-28",
+   "name": "LegendaryMoneyMon (MON)",
+   "loss": "~$85.5K"
+  },
+  {
+   "uid": "defimon:20260522:Fractal Protocol",
+   "date": "2026-05-22",
+   "name": "Fractal Protocol",
+   "loss": "~$13.7K"
+  },
+  {
+   "uid": "defimon:20260521:Mure.app",
+   "date": "2026-05-21",
+   "name": "Mure.app",
+   "loss": "~$11.7K"
+  },
+  {
+   "uid": "defimon:20260501:Sharwa.finance",
+   "date": "2026-05-01",
+   "name": "Sharwa.finance",
+   "loss": "$32,850"
+  },
+  {
+   "uid": "defimon:20260430:Wasabi.xyz",
+   "date": "2026-04-30",
+   "name": "Wasabi.xyz",
+   "loss": "$4.5M"
+  },
+  {
+   "uid": "defimon:20260426:SingularityFinance.ai",
+   "date": "2026-04-26",
+   "name": "SingularityFinance.ai",
+   "loss": "~$413K"
+  },
+  {
+   "uid": "defimon:20260423:Giddy.co",
+   "date": "2026-04-23",
+   "name": "Giddy.co",
+   "loss": "$1.3M"
+  },
+  {
+   "uid": "defimon:20260420:Thetanuts.finance",
+   "date": "2026-04-20",
+   "name": "Thetanuts.finance",
+   "loss": "$46K"
+  },
+  {
+   "uid": "defimon:20260415:LootBot.xyz",
+   "date": "2026-04-15",
+   "name": "LootBot.xyz",
+   "loss": "$9600"
+  },
+  {
+   "uid": "defimon:20260413:Hyperbridge (Polytope Labs) TokenGateway",
+   "date": "2026-04-13",
+   "name": "Hyperbridge (Polytope Labs) TokenGateway",
+   "loss": "$237K"
+  },
+  {
+   "uid": "defimon:20260412:SubQuery Network",
+   "date": "2026-04-12",
+   "name": "SubQuery Network",
+   "loss": "$130K"
+  },
+  {
+   "uid": "defimon:20260331:Whalebit (meta-whale.com)",
+   "date": "2026-03-31",
+   "name": "Whalebit (meta-whale.com)",
+   "loss": "$824K"
+  },
+  {
+   "uid": "defimon:20260328:Zoo Finance (zoofi.io)",
+   "date": "2026-03-28",
+   "name": "Zoo Finance (zoofi.io)",
+   "loss": "~$27K"
+  },
+  {
+   "uid": "defimon:20260322:NFTGem Exploit and Rescue",
+   "date": "2026-03-22",
+   "name": "NFTGem Exploit and Rescue",
+   "loss": "$16K, $3900 rescued by Defimon"
+  },
+  {
+   "uid": "defimon:20260319:ATM Token (BlindBox)",
+   "date": "2026-03-19",
+   "name": "ATM Token (BlindBox)",
+   "loss": "$99K"
+  },
+  {
    "uid": "defihacklabs:20260317:dTRINITY dLEND",
    "date": "2026-03-17",
    "name": "dTRINITY dLEND",
    "loss": "~257K USD"
+  },
+  {
+   "uid": "defimon:20260314:RisingSun (RSunTokenLocker)",
+   "date": "2026-03-14",
+   "name": "RisingSun (RSunTokenLocker)",
+   "loss": "$1,525"
+  },
+  {
+   "uid": "defimon:20260312:Goose Finance",
+   "date": "2026-03-12",
+   "name": "Goose Finance",
+   "loss": "$8435"
+  },
+  {
+   "uid": "defimon:20260312:Sareon (SARE)",
+   "date": "2026-03-12",
+   "name": "Sareon (SARE)",
+   "loss": "$9,600"
+  },
+  {
+   "uid": "defimon:20260311:DBXen",
+   "date": "2026-03-11",
+   "name": "DBXen",
+   "loss": "$133K"
+  },
+  {
+   "uid": "defimon:20260310:Movie Token (MT)",
+   "date": "2026-03-10",
+   "name": "Movie Token (MT)",
+   "loss": "$242K"
+  },
+  {
+   "uid": "defimon:20260310:Planet.finance",
+   "date": "2026-03-10",
+   "name": "Planet.finance",
+   "loss": "$50K"
+  },
+  {
+   "uid": "defimon:20260303:Inugami",
+   "date": "2026-03-03",
+   "name": "Inugami",
+   "loss": "$8.75K"
+  },
+  {
+   "uid": "defimon:20260303:V4 Swap Router by z0r0z",
+   "date": "2026-03-03",
+   "name": "V4 Swap Router by z0r0z",
+   "loss": "$42.6K"
+  },
+  {
+   "uid": "defimon:20260225:HedgePay",
+   "date": "2026-02-25",
+   "name": "HedgePay",
+   "loss": "$15.7K"
+  },
+  {
+   "uid": "defimon:20260223:STO Protocol",
+   "date": "2026-02-23",
+   "name": "STO Protocol",
+   "loss": "$16.1K"
+  },
+  {
+   "uid": "defimon:20260220:Veil Cash",
+   "date": "2026-02-20",
+   "name": "Veil Cash",
+   "loss": "$5.69K"
   }
  ]
 }
