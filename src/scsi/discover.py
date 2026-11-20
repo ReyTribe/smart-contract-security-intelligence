@@ -12,8 +12,10 @@ go silent. So discovery starts from programs that publish scope and rewards:
   allows it), with languages, project types, KYC/PoC rules and reports filed so far.
 - Sherlock: contests that are running or about to start (scope lives on the
   contest page and its GitHub repo; paste it into the program after adopting).
-- Immunefi has no public API and its terms forbid scraping, so its programs are
-  still added by pasting the scope page (scope_import).
+- Immunefi: its terms of use forbid automated access to the site (its public JSON included),
+  so nothing here fetches it. You download https://immunefi.com/public-api/bounties.json in
+  your browser and import the file (`import_immunefi`); every program then appears with its
+  full scope (contract addresses with their chains, repos), impacts, rewards and rules.
 
 Each opportunity is scored on what makes a target worth the hours: the maximum
 reward, whether the code is public, whether the protocol type is one the knowledge
@@ -33,7 +35,7 @@ import json
 import math
 import re
 import sqlite3
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -104,7 +106,8 @@ class Opportunity:
     source: str = "platform"                             # platform listing | scan (found on the protocol's own pages)
     found_on: str = ""                                   # scan: the protocol page that links or states the bounty
     listed_at: float | None = None                       # DeFiLlama listing time (new protocols = new code)
-    chains: list[str] = field(default_factory=list)      # where its contracts are deployed (DeFiLlama)
+    chains: list[str] = field(default_factory=list)      # where its contracts are deployed (DeFiLlama names)
+    rules: dict = field(default_factory=dict)            # Immunefi: impacts, out_of_scope, poc_required, ten_percent
     well_known: bool = False                             # blue chip / heavily audited / crowded
 
 
@@ -266,7 +269,7 @@ def enrich(opp: Opportunity, protocols: list[dict], conn: sqlite3.Connection | N
     total = sum(w for w, _ in weights)
     opp.tvl_change_7d = round(sum(w * c for w, c in weights) / total, 1) if total else None
     opp.audit_reports = max([len(p.get("audit_links") or []) for p in hits] + [known])
-    opp.chains = sorted({c for p in live for c in p.get("chains") or []})
+    opp.chains = sorted(set(opp.chains) | {c for p in live for c in p.get("chains") or []})
     opp.inactive = not live or opp.tvl < 10_000
     return opp
 
@@ -414,6 +417,118 @@ def fetch_hackenproof(http, max_pages: int = 40) -> list[Opportunity]:
     return hackenproof(programs)
 
 
+# Our chain ids -> DeFiLlama chain names (the Chain filter uses DeFiLlama's).
+LLAMA_CHAIN = {"mainnet": "Ethereum", "bsc": "Binance", "arbitrum": "Arbitrum", "base": "Base", "optimism": "Optimism",
+               "polygon": "Polygon", "avalanche": "Avalanche", "gnosis": "Gnosis", "celo": "Celo"}
+
+
+def immunefi_file():
+    return root() / "immunefi-bounties.json"
+
+
+def import_immunefi(data) -> dict:
+    """Save an Immunefi bounties.json the user downloaded themselves. Returns what it holds."""
+    programs = json.loads(data) if isinstance(data, (str, bytes)) else data
+    if not isinstance(programs, list) or not programs or not all(isinstance(p, dict) and "slug" in p for p in programs[:20]):
+        raise ValueError("this is not Immunefi's bounties.json (expected a list of programs with a slug)")
+    write_json(immunefi_file(), {"imported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                 "programs": programs})
+    parsed = immunefi(programs)
+    return {"programs": len(programs), "listed": len(parsed),
+            "bsc": sum(1 for o in parsed if "Binance" in o.chains)}
+
+
+def _text_items(items, *keys) -> list[str]:
+    out = []
+    for item in items or []:
+        if isinstance(item, str):
+            out.append(item)
+        elif isinstance(item, dict):
+            out.append(" - ".join(str(item[k]) for k in keys if item.get(k)))
+    return [x for x in out if x]
+
+
+def immunefi(programs: list[dict], now: datetime | None = None) -> list[Opportunity]:
+    """Live, public Immunefi programs from bounties.json, with their scope."""
+    now = now or datetime.now(timezone.utc)
+    out = []
+    for p in programs:
+        if p.get("isPaused") or p.get("inviteOnly"):
+            continue
+        end = p.get("endDate")
+        if end:
+            try:
+                if datetime.fromisoformat(str(end).replace("Z", "+00:00")) < now:
+                    continue
+            except ValueError:
+                pass
+        assets, chains, has_contracts, has_chain = [], set(), False, False
+        for a in p.get("assets") or []:
+            url, kind = str(a.get("url") or ""), a.get("type")
+            label = str(a.get("description") or "")[:80]
+            if kind == "smart_contract":
+                has_contracts = True
+            elif kind == "blockchain_dlt":
+                has_chain = True
+            else:
+                continue
+            address = scope_import.ADDRESS_ANY.search(url)
+            chain = scope_import._chain_from_text(url)
+            if address and kind == "smart_contract":
+                assets.append({"kind": "address", "value": address.group(0).lower(), "chain": chain, "label": label})
+                if chain:
+                    chains.add(LLAMA_CHAIN.get(chain, chain))
+            repo = scope_import.GITHUB_URL.search(url)
+            if repo:
+                assets.append({"kind": "github", "value": repo.group(0).rstrip("/"), "chain": None, "label": label})
+        unique, seen = [], set()
+        for a in assets:
+            key = (a["kind"], a["value"].lower(), a["chain"])
+            if key not in seen:
+                seen.add(key)
+                unique.append(a)
+        languages = {str(x) for x in p.get("language") or []}
+        text = " ".join(str(x) for x in [p.get("project"), p.get("description"), p.get("programOverview"),
+                                          *(p.get("productType") or []), *(p.get("projectType") or [])] if x)
+        rewards = _text_items(p.get("rewards"), "severity", "level", "payout", "maxReward", "fixedReward")
+        github = scope_import.GITHUB_URL.search(str(p.get("githubUrl") or ""))
+        opp = Opportunity(
+            id=f"immunefi:{p['slug']}", platform="immunefi",
+            kind="contest" if any("audit" in str(t).lower() or "boost" in str(t).lower() for t in p.get("programType") or [])
+            else "bounty",
+            name=str(p.get("project") or p["slug"]), company=str(p.get("project") or ""),
+            url=f"https://immunefi.com/bug-bounty/{p['slug']}/", max_reward=_money(p.get("maxBounty")),
+            currency=str(p.get("rewardsToken") or "USD"), starts_at=_iso(p.get("launchDate")), ends_at=_iso(end),
+            findings=None, kyc=bool(p.get("kyc")), submission_fee="",
+            rewards="; ".join(rewards)[:1500] or f"up to ${_money(p.get('maxBounty')):,.0f}",
+            assets=unique[:100], categories=infer_categories(text),
+            website=str(p.get("websiteUrl") or ""), github_org=github.group(0).split("/")[3] if github else "",
+            chains=sorted(chains),
+        )
+        opp.chain_level = has_chain and not has_contracts
+        opp.non_evm = bool(languages) and not languages & {"Solidity", "Vyper"}
+        impacts = []
+        for item in p.get("impacts") or []:
+            if isinstance(item, dict) and (item.get("title") or item.get("impact")):
+                severity = str(item.get("severity") or "").lower() or None
+                impacts.append({"severity": severity if severity in bounty.SEVERITIES else None,
+                                "impact": str(item.get("title") or item.get("impact"))[:200]})
+        out_of_scope = [line.strip("-* ").strip() for block in (p.get("customOutOfScopeInformation"), p.get("outOfScopeAndRules"))
+                        for line in str(block or "").splitlines() if len(line.strip("-* ").strip()) > 3][:40]
+        opp.rules = {"impacts": impacts[:60], "out_of_scope": out_of_scope, "ten_percent": bool(p.get("tenPercentEconomicRule")),
+                     "poc_required": bool(p.get("pocPerTypeAndSeverity")) or None}
+        out.append(opp)
+    return out
+
+
+def imported_immunefi() -> tuple[list[Opportunity], str | None]:
+    try:
+        data = json.loads(immunefi_file().read_text())
+    except (OSError, ValueError):
+        return [], None
+    return immunefi(data.get("programs") or []), data.get("imported_at")
+
+
 def recent_hacks(conn: sqlite3.Connection | None, days: int = 60) -> list[tuple[str, set[str]]]:
     """(name, tags) of exploits in the last `days`, from the knowledge bank's live feeds."""
     if conn is None:
@@ -523,19 +638,28 @@ def _short(n: float) -> str:
     return f"${n / 1e9:.1f}B" if n >= 1e9 else f"${n / 1e6:.1f}M" if n >= 1e6 else f"${n / 1e3:.0f}K"
 
 
-def refresh(http=None, conn: sqlite3.Connection | None = None, scan_limit: int = 0) -> dict:
+def _cached_platform_items() -> list[Opportunity]:
+    names = {f.name for f in fields(Opportunity)}
+    return [Opportunity(**{k: v for k, v in item.items() if k in names})
+            for item in (cached() or {}).get("items") or []
+            if item.get("source") == "platform" and not str(item.get("id", "")).startswith("immunefi:")]
+
+
+def refresh(http=None, conn: sqlite3.Connection | None = None, scan_limit: int = 0, platforms: bool = True) -> dict:
+    """Rebuild the list. `platforms=False` reuses the last Cantina/HackenProof/Sherlock listings (fast rebuild,
+    e.g. after an Immunefi import)."""
     from scsi.knowledge.http import Http
 
     own = http is None
     http = http or Http(timeout=30.0, retries=2)
-    errors, opportunities = [], []
+    errors, opportunities = [], [] if platforms else _cached_platform_items()
     try:
-        for name, fetch in (("cantina", fetch_cantina), ("hackenproof", fetch_hackenproof)):
+        for name, fetch in (("cantina", fetch_cantina), ("hackenproof", fetch_hackenproof)) if platforms else ():
             try:
                 opportunities += fetch(http)
             except Exception as exc:  # one platform failing must not empty the list
                 errors.append(f"{name}: {type(exc).__name__}: {str(exc)[:120]}")
-        for status in SHERLOCK_STATUSES:
+        for status in SHERLOCK_STATUSES if platforms else ():
             try:
                 opportunities += sherlock(json.loads(http.text(SHERLOCK_URL.format(status=status)) or "{}").get("items") or [])
             except ValueError as exc:
@@ -553,15 +677,18 @@ def refresh(http=None, conn: sqlite3.Connection | None = None, scan_limit: int =
         conn = sqlite3.connect(kb_path()) if Path(kb_path()).exists() else None
     from scsi import protocol_scan
 
+    imported, imported_at = imported_immunefi()
+    opportunities += imported
     if scan_limit and protocols:
         protocol_scan.run_scan(protocols, scan_limit)
     listed = {o.url.rstrip("/") for o in opportunities}
+    listed |= {f"https://immunefi.com/bounty/{o.id.split(':', 1)[1]}" for o in imported}
     opportunities += [from_scan(hit) for hit in protocol_scan.opportunities(protocols, protocol_scan.cached())
                       if hit["url"].rstrip("/") not in listed]
     opportunities = [enrich(o, protocols, conn) for o in opportunities]
     hacks = recent_hacks(conn)
     ranked = sorted((score(o, hacks) for o in opportunities), key=lambda o: o.score, reverse=True)
-    result = {"fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    result = {"fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "immunefi_imported_at": imported_at,
               "errors": errors, "items": [asdict(o) for o in ranked]}
     if ranked or not (root() / "opportunities.json").exists():
         write_json(root() / "opportunities.json", result)
@@ -633,7 +760,10 @@ def adopt(opportunity_id: str, authorization_note: str, mon: monitor.Monitor | N
             skipped.append(f"{asset['value']} (chain not recognised: add it by hand)")
             continue
         usable.append({**asset, "include": True})
-    bounty.apply_scope(program, {"assets": usable[:100]})
+    rules = item.get("rules") or {}
+    bounty.apply_scope(program, {"assets": usable[:100], "impacts": rules.get("impacts") or [],
+                                 "out_of_scope": rules.get("out_of_scope") or [],
+                                 **({"poc_required": rules["poc_required"]} if isinstance(rules.get("poc_required"), bool) else {})})
     program = bounty.load(program.id)
     return {"program_id": program.id, "created": True, "watched": watch_assets(program, mon), "skipped": skipped,
             "scope_note": scope_note}
@@ -645,9 +775,16 @@ def add_commands(sub) -> None:
     cmd.add_argument("--top", type=int, default=20)
     cmd.add_argument("--scan", type=int, default=0, metavar="N",
                      help="Also check N more DeFiLlama protocols' own pages for a bug bounty (with --refresh)")
+    cmd.add_argument("--import-immunefi", metavar="FILE",
+                     help="Import Immunefi's bounties.json that you saved from https://immunefi.com/public-api/bounties.json")
 
 
 def run(args) -> int:
+    if args.import_immunefi:
+        summary = import_immunefi(Path(args.import_immunefi).read_text())
+        print(f"imported {summary['programs']} Immunefi programs: {summary['listed']} live and public, "
+              f"{summary['bsc']} with contracts on BSC")
+        args.refresh = True
     data = refresh(scan_limit=args.scan) if args.refresh else listing()
     for error in data["errors"]:
         print(f"warning: {error}")

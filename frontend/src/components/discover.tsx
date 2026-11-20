@@ -7,7 +7,7 @@ import { Badge } from "@/components/badge";
 import { Button } from "@/components/button";
 import { IconExternal, IconPlus, IconRefresh } from "@/components/icons";
 import { Loadable, SkeletonRows } from "@/components/states";
-import { api } from "@/lib/api";
+import { API_BASE, api } from "@/lib/api";
 import { formatDateTime, plural } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
 import { apiErrorMessage } from "@/lib/use-job";
@@ -37,7 +37,8 @@ type Opportunity = {
   well_known: boolean;
   found_on: string;
 };
-type Discovery = { fetched_at: string; errors: string[]; items: Opportunity[] };
+type Discovery = { fetched_at: string; immunefi_imported_at: string | null; errors: string[]; items: Opportunity[] };
+const IMMUNEFI_JSON = "https://immunefi.com/public-api/bounties.json";
 type Filter = "contracts" | "focus" | "chain" | "all";
 const FOCUS = new Set(["derivatives", "vault-yield", "lending"]);
 const matches = (o: Opportunity, f: Filter) =>
@@ -116,6 +117,7 @@ export function Discover() {
             <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={hideKnown} onChange={(e) => setHideKnown(e.target.checked)} />
             Hide well-known
           </label>
+          <ImmunefiImport onDone={() => setRefresh((n) => n + 1)} />
           <Button size="sm" variant="secondary" onClick={() => setRefresh((n) => n + 1)}>
             <IconRefresh size={14} /> Refresh
           </Button>
@@ -155,7 +157,16 @@ export function Discover() {
               )}
               <div className="flex items-center justify-between border-t border-line px-5 py-2.5 text-xs text-faint">
                 <span>
-                  {plural(items.length, "opportunity")} · fetched {formatDateTime(d.fetched_at)}
+                  {plural(items.length, "opportunity")} · fetched {formatDateTime(d.fetched_at)} ·{" "}
+                  {d.immunefi_imported_at ? (
+                    <>Immunefi list imported {formatDateTime(d.immunefi_imported_at)} (re-download it weekly)</>
+                  ) : (
+                    <>
+                      Immunefi not imported: open{" "}
+                      <a href={IMMUNEFI_JSON} target="_blank" rel="noreferrer" className="text-accent-text hover:underline">their bounties list</a>,
+                      save it, then Import Immunefi list
+                    </>
+                  )}
                 </span>
                 {items.length > 10 && (
                   <button type="button" className="text-accent-text hover:underline" onClick={() => setShowAll((v) => !v)}>
@@ -168,6 +179,40 @@ export function Discover() {
         }}
       </Loadable>
     </section>
+  );
+}
+
+/** Immunefi forbids automated access, so you save its bounties.json in your browser and load it here. */
+function ImmunefiImport({ onDone }: { onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  async function upload(file: File) {
+    setBusy(true);
+    setNote(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const response = await fetch(`${API_BASE}/api/discover/immunefi`, { method: "POST", body: form });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.detail ?? `HTTP ${response.status}`);
+      setNote(`Imported ${body.listed} live Immunefi programs (${body.bsc} on BSC)`);
+      onDone();
+    } catch (err) {
+      setNote(apiErrorMessage(err as Error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <span className="flex items-center gap-2">
+      <label className={`inline-flex h-8 cursor-pointer items-center rounded-md border border-line-strong px-3 text-sm hover:bg-subtle ${busy ? "opacity-50" : ""}`}
+        title={`Open ${IMMUNEFI_JSON} in your browser, save it (Cmd-S), then load the file here`}>
+        {busy ? "Importing…" : "Import Immunefi list"}
+        <input type="file" accept=".json,application/json" className="sr-only" disabled={busy}
+          onChange={(e) => { const f = e.target.files?.[0]; if (f) void upload(f); e.target.value = ""; }} />
+      </label>
+      {note && <span className="text-xs text-muted">{note}</span>}
+    </span>
   );
 }
 

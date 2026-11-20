@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import asdict
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
@@ -325,3 +325,18 @@ def discover_adopt(payload: Payload) -> dict:
         raise HTTPException(404, "opportunity not found: refresh the list") from None
     except bounty.BountyError as exc:
         _bad_request(exc)
+
+
+@router.post("/api/discover/immunefi")
+async def discover_import_immunefi(file: UploadFile) -> dict:
+    """Import the bounties.json the user saved from Immunefi in their browser, then rebuild the list (no fetch from Immunefi)."""
+    from scsi import discover
+    raw = await file.read()
+    if len(raw) > 60 * 2**20:
+        raise HTTPException(400, "file is larger than 60 MB")
+    try:
+        summary = discover.import_immunefi(raw.decode("utf-8", errors="replace"))
+    except ValueError as exc:
+        _bad_request(exc)
+    discover.refresh(platforms=False)
+    return summary
