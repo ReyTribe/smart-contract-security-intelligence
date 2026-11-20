@@ -113,6 +113,14 @@ def _money(value) -> float:
         return 0.0
 
 
+def _count(value) -> int | None:
+    """Report counts arrive as numbers or text depending on the platform."""
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
 def _iso(value) -> str | None:
     if value in (None, ""):
         return None
@@ -165,7 +173,7 @@ def cantina(data: dict) -> list[Opportunity]:
             company=(item.get("company") or {}).get("name") or "", url=item.get("url") or "",
             max_reward=max([_money(item.get("totalRewardPot")), *tiers.values()] or [0]),
             currency=item.get("currencyCode") or "USD", starts_at=_iso(frame.get("start")), ends_at=_iso(frame.get("end")),
-            findings=item.get("totalFindings"), kyc=bool(item.get("kycRequired")),
+            findings=_count(item.get("totalFindings")), kyc=bool(item.get("kycRequired")),
             submission_fee=str(item.get("submissionFee") or ""),
             rewards="; ".join(f"{s}: up to ${v:,.0f}" for s, v in tiers.items() if v) or "",
             assets=unique[:100], categories=infer_categories(blob),
@@ -378,7 +386,7 @@ def hackenproof(programs: list[dict]) -> list[Opportunity]:
             name=p.get("title") or p["slug"], company=p.get("title") or "", url=f"https://hackenproof.com/programs/{p['slug']}",
             max_reward=_money(p.get("max_bounty")), currency="USDT", starts_at=_hp_date(p.get("start_date") or p.get("published_date")),
             ends_at=_hp_date(p.get("end_date")) if not p.get("unending_program") else None,
-            findings=p.get("submitted_reports"), kyc=bool(p.get("kyc_required") or p.get("kyc_required_for_payment")),
+            findings=_count(p.get("submitted_reports")), kyc=bool(p.get("kyc_required") or p.get("kyc_required_for_payment")),
             submission_fee=str(p.get("submission_cost") or ""), rewards=f"up to ${_money(p.get('max_bounty')):,.0f}",
             assets=[{"kind": "github", "value": repo.rstrip("/"), "chain": None, "label": "repo"}]
             if GITHUB_LINK.match(repo or "") else [],
