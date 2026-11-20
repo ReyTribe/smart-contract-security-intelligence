@@ -37,6 +37,8 @@ def test_queue_takes_alerts_but_not_ones_defihacklabs_reproduced(monkeypatch):
         ("defimon:20261104:TENDRIL (Flap-style tax token)", "2026-11-04", "TENDRIL (Flap-style tax token)", "$555K", None),
         ("defimon:20261103:BNIX / OSK (CoreVault)", "2026-11-03", "BNIX / OSK (CoreVault)", "$181K", None),
         ("defillama:20261118:K3 Capital", "2026-11-18", "K3 Capital", "$3.4M", None),
+        ("defihacklabs:20261028:ZkLinkNova", "2026-10-28", "ZkLinkNova", "$783K", "src/test/Z_exp.sol"),
+        ("defimon:20261028:zkLink Nova", "2026-10-28", "zkLink Nova", "$805K", None),
     ])
     assert [e["uid"] for e in refresh.build_queue(conn)] == [
-        "defihacklabs:20261104:TENDRIL", "defimon:20261103:BNIX / OSK (CoreVault)"]
+        "defihacklabs:20261104:TENDRIL", "defimon:20261103:BNIX / OSK (CoreVault)", "defihacklabs:20261028:ZkLinkNova"]

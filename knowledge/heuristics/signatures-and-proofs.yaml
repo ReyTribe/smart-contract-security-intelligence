@@ -71,6 +71,9 @@ variants:
   - >-
     claim(contracts[], amounts[], tokenIds[], claimAmount, endTime, signature) with no per-tokenId claimed
     flag
+  - >-
+    smart-wallet relayer module that verifies owner/guardian signatures but never increments a nonce or
+    records the signed hash, with a signed expiry that is unchecked or computed in an overflowing type
   questions:
   - >-
     After this signature is accepted, which exact storage write makes the same signature fail on a second
@@ -93,6 +96,9 @@ variants:
     Is the used-signature or used-tokenId mapping actually written in claim(), and is the same key read
     in the check?
   - Can the same NFT tokenId back several claims if the signature check is bypassed?
+  - >-
+    Can a years-old owner or guardian signature be resubmitted today, and does the deadline arithmetic
+    wrap so an expired authorisation still passes?
   invariant: >
     For any signed payload P, the state change authorised by P is applied at most once, and revoking that
     state cannot be undone by resubmitting P.
@@ -142,6 +148,7 @@ variants:
   - pashov:team/md/HYTOPIAWallet-security-review.md:0:4:M-02
   - defihacklabs:20260530:AROS
   - defihacklabs:20230703:AzukiDAO
+  - defihacklabs:20261019:Argent
   incidents:
   - uid: defihacklabs:20260530:AROS
     note: >-
@@ -151,6 +158,11 @@ variants:
     note: >-
       Bean's claim() checked a signatureClaimed mapping that was never set, so one valid airdrop signature
       was replayed 200 times by the same account, minting ~$69k of Bean.
+  - uid: defihacklabs:20261019:Argent
+    note: >-
+      Argent-style wallets accepted 2020-21 owner and guardian signatures again because the module stored
+      no nonce or used hash and its deadline overflowed; the replays made the wallets buy a thin token
+      (~$51K).
 - id: SIG-02
   name: Signature not bound to the caller or beneficiary (front-run and redirect)
   severity: high

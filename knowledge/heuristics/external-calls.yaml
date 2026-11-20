@@ -77,6 +77,9 @@ variants:
   - >-
     function taking a pool address parameter that approves the pool for WETH and calls pool.swapExactAmountIn
     without checking the pool against a registry
+  - >-
+    standing unlimited approval to a counterfactual address (CREATE2 / factory-nonce derived) that has
+    no code on this chain, where the deployer or factory is permissionless
   questions:
   - >-
     Which address receives each approve/increaseAllowance call, and can a caller influence it directly
@@ -107,6 +110,9 @@ variants:
   - >-
     Can a caller pass their own "pool" that reports fake reserves and pulls the contract's approved WETH
     via transferFrom?
+  - >-
+    Does any approval point at an address that is empty on this chain and can be occupied by anyone who
+    reproduces the deterministic deployment?
   invariant: >
     After any external interaction completes, no address other than the protocol's trusted contracts holds
     a non-zero allowance over tokens owned by this contract.
@@ -124,6 +130,9 @@ variants:
   - Router is immutable or checked against an allowlist.
   - Router is an immutable or allowlisted address and the function is owner-only.
   - Payout is a direct transfer; approvals are only granted to fixed protocol contracts.
+  - >-
+    The spender exists with code on this chain, or its deployment salt/initcode binds an owner only the
+    approver controls.
   exploit_scenario: >
     A DEX aggregator approves `swapData.addr` for the input amount before calling it. An attacker passes
     their own contract as `swapData.addr`, which does nothing during the call; afterwards it calls transferFrom(router,
@@ -157,6 +166,7 @@ variants:
   - defihacklabs:20230619:Contract_0x7657
   - defihacklabs:20230602:NST Simple Swap
   - defihacklabs:20240417:UnverifiedContr_0x00C409
+  - defihacklabs:20261026:SafeApprovalSquat
   incidents:
   - uid: defihacklabs:20260407:SquidMulticallAllowanceDrain
     note: >-
@@ -182,6 +192,10 @@ variants:
     note: >-
       An unverified Ethereum contract (Apr 2024) swapped through a caller-supplied pool after approving
       it, letting a fake pool pull ~18 ETH of WETH.
+  - uid: defihacklabs:20261026:SafeApprovalSquat
+    note: >-
+      A 2-of-7 Safe on Avalanche kept unlimited approvals to an undeployed address derived from the Safe
+      Singleton Factory and CreateCall nonce; anyone could deploy there and sweep the approvals (~$7.45M).
 - id: EXT-02
   name: Swap or execution calldata not bound to the parameters the protocol validated
   severity: high
@@ -230,6 +244,10 @@ variants:
     newly added gateway route whose performAction(fromToken, toToken, amount, receiver, metadata, swapExtraData)
     executes fromToken/swap-target.call(swapExtraData) without decoding or restricting the selector, while
     users hold infinite approvals to the gateway
+  - >-
+    vault swap helper that computes a required minimum output from (tokenIn, amountIn) it chose, then
+    executes caller-supplied router calldata and checks only the BOLD/output received, never that the
+    router spent that tokenIn and amountIn
   questions:
   - >-
     Which values in the opaque payload (amountIn, minOut, recipient, tokenIn/out, path) duplicate the
@@ -265,6 +283,9 @@ variants:
   - >-
     When a route executes extra swap calldata, is the target restricted to an allowlisted DEX and is the
     calldata checked so it cannot encode transferFrom against the gateway's approvers?
+  - >-
+    Does the swap check confirm that exactly the input token and amount used to compute the output requirement
+    left the vault, or only that enough output arrived?
   invariant: >
     The externally executed payload can only produce the exact transfer the protocol validated: input
     spent <= validated amount, output >= validated minimum, and output delivered to the validated recipient.
@@ -287,6 +308,9 @@ variants:
   - >-
     The route only calls allowlisted routers, rejects ERC20 transfer/transferFrom/approve selectors, and
     checks the gateway's balance change matches the declared amount.
+  - >-
+    The vault measures the balance change of every token it holds across the call (input spent == amountIn,
+    no other token moved), or the calldata is decoded and bound to tokenIn, amountIn and recipient.
   exploit_scenario: >
     A liquidation helper takes `dexTxnData` and only checks its PAR balance grew. The liquidator passes
     data for swapExactTokensForETH with a tiny amount and their contract as ETH recipient; during the
@@ -324,6 +348,7 @@ variants:
   - defihacklabs:20240712:DoughFina
   - defihacklabs:20240424:YIEDL
   - defihacklabs:20240112:SocketGateway
+  - defillama:20261118:K3 Capital
   incidents:
   - uid: defihacklabs:20250815:SizeFlashLoanLooping
     note: >-
@@ -352,6 +377,12 @@ variants:
       Socket's newly added route 406 forwarded unvalidated swapExtraData to a call whose target could
       be USDC, so the attacker encoded transferFrom from users who had approved the gateway, with amount
       0 declared (~$3.3M).
+  - uid: defillama:20261118:K3 Capital
+    note: >-
+      K3 Capital's sBOLD vault checked how much BOLD a keeper-supplied router swap returned but not which
+      token and amount the router actually took, so attackers satisfied the output check while the router
+      took a different input than the one the requirement was computed from (~$3.42M; root cause per SlowMist's
+      alert, no PoC or full write-up yet).
 - id: EXT-03
   name: Low-level call or delegatecall to an address with no code treated as success
   severity: medium

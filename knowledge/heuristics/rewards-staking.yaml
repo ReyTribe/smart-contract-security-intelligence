@@ -123,6 +123,10 @@ variants:
   - >-
     LP-dividend distributor that pays every registered holder pro rata to their current LP balance with
     no minimum hold time and no contract-holder exclusion
+  - >-
+    Polygon ValidatorShare-style restake()/withdrawRewards() paying (rewardPerShare - initialRewardPerShare[user])
+    * balanceOf(user), where the share token is a transferable ERC20 and _transfer does not settle or
+    set initialRewardPerShare for the receiver
   questions:
   - >-
     For every function that changes balanceOf/stake/totalSupply (including token transfers, mint to a
@@ -188,6 +192,9 @@ variants:
   - >-
     Can the same LP tokens be passed through many pre-registered helper contracts so each is counted as
     a distinct holder in the same distribution round?
+  - >-
+    When stake shares are transferred to a fresh address, is the receiver's reward checkpoint set to the
+    current rewardPerShare, or does it start at 0 and claim every reward accrued since the validator started?
   invariant: >
     The sum of all users' earned rewards for any interval equals the rewards emitted in that interval,
     and each user's share uses the balance they held during that interval.
@@ -216,6 +223,9 @@ variants:
     balance, and deposits into deprecated versions are closed.
   - >-
     Dividends are computed from a time-weighted or checkpointed LP balance that moves with the LP on transfer.
+  - >-
+    The share token is non-transferable, or _transfer settles both sides and writes initialRewardPerShare[to]
+    = rewardPerShare before the balance moves.
   exploit_scenario: >
     A staking vault calls the gauge's userCheckpoint() in every function except transfer(), where it runs
     after balances are updated. Alice stakes once, waits, then transfers her vault tokens to a fresh address
@@ -264,6 +274,7 @@ variants:
   - defihacklabs:20261018:AlpsCon
   - defihacklabs:20240604:NCD
   - defihacklabs:20240506:OSN
+  - defihacklabs:20261115:ChainGames
   incidents:
   - uid: defihacklabs:20260609:NovaBox
     note: >-
@@ -336,6 +347,11 @@ variants:
     note: >-
       OSN (BSC, May 2024) paid LP dividends on instantaneous LP balances with no hold-time check, so one
       flash-funded LP position cycled through many helper contracts collected ~$109K of rewards.
+  - uid: defihacklabs:20261115:ChainGames
+    note: >-
+      Chain Games' fork of Polygon delegated staking let shares transferred to a new contract restake
+      with a zero reward checkpoint, compounding 1,000 CHAIN of stake into 36M phantom shares and draining
+      the shared pool (~$20K).
 - id: RWD-02
   name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
   severity: medium

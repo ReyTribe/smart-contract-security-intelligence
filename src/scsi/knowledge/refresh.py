@@ -45,7 +45,9 @@ GENERIC_WORDS = {"token", "finance", "protocol", "app", "com", "xyz", "io", "net
 
 
 def _name_words(name: str) -> set[str]:
-    return {w for w in re.findall(r"[a-z0-9]{3,}", name.lower()) if w not in GENERIC_WORDS}
+    words = {w for w in re.findall(r"[a-z0-9]{3,}", name.lower()) if w not in GENERIC_WORDS}
+    joined = re.sub(r"[^a-z0-9]", "", name.lower().split("(")[0])  # "zkLink Nova" == "ZkLinkNova"
+    return words | ({joined} if len(joined) >= 4 else set())
 
 
 def _same_incident(date: str, name: str, with_poc: list[tuple[str, set[str]]], days: int = 30) -> bool:

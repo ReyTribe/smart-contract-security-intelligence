@@ -452,6 +452,10 @@ variants:
   - >-
     SushiBar fork enter(amount): shares = amount * totalShares / token.balanceOf(this) computed before
     token.transferFrom, where the staked token is ERC777 (tokensToSend hook fires before balances move)
+  - >-
+    token _transfer on a sell to its pair pays referral or reward recipients (native value or a callback
+    such as onSellRewards) before the pair-side burn/sync step finishes, assuming referrers are codeless
+    EOAs
   questions:
   - >-
     Can the asset in this market/pool be an ERC777 or other hook token (by configuration, permissionless
@@ -484,6 +488,9 @@ variants:
   - >-
     If the staked token is ERC777, can the sender's tokensToSend hook re-enter enter() while the bar's
     balance does not yet include the pending transfer?
+  - >-
+    Can a payee reached inside the token's sell path run code (a contract, or an EOA with an EIP-7702
+    delegation) and trade against the pair before the tax burn and sync complete?
   invariant: >
     Shares/rewards issued in any nested sequence equal those issued if the same operations were executed
     sequentially in separate transactions.
@@ -492,6 +499,9 @@ variants:
   - Transfers are pulled in before any accounting and all entry points share a nonReentrant guard.
   - Global nonReentrant on supply/withdraw and no ERC777 assets listed.
   - enter/leave are nonReentrant or the token has no ERC1820 hooks.
+  - >-
+    Payouts inside transfer are accrued and pulled later, or happen only after every reserve-changing
+    step, behind a reentrancy lock that also covers the pair interaction.
   exploit_scenario: >
     A yield source mints shares and then pulls the ERC777 deposit. In tokensToSend the attacker calls
     supplyTokenTo again; the nested call sees the increased share supply but not the incoming tokens,
@@ -529,6 +539,7 @@ variants:
   - defihacklabs:20220305:Bacon Protocol
   - defihacklabs:20200419:LendfMe
   - defihacklabs:20221026:N00d Token
+  - defihacklabs:20261109:GDC
   incidents:
   - uid: defihacklabs:20260911:ORB
     note: >-
@@ -557,6 +568,10 @@ variants:
     note: >-
       N00d was ERC777; re-entering the xN00d bar's enter() from tokensToSend minted shares against a stale
       balance, and leave() redeemed them for more N00d (~$29k).
+  - uid: defihacklabs:20261109:GDC
+    note: >-
+      GDC paid BNB to referral accounts mid-sell; two referrers with EIP-7702 delegations used the payment
+      to swap the pair before the reserve-floor burn synced, leaving an excess the attacker drained (~$35K).
 - id: REE-05
   name: Balance-delta accounting counted twice by a nested call
   severity: high
@@ -1315,6 +1330,10 @@ variants:
     pool trade() sets the caller as locker and runs predyTradeAfterCallback, during which take(asset,
     to, amount) can withdraw any pair's tokens and supply() into a caller-registered pair satisfies the
     end-of-lock balance check
+  - >-
+    authorisation value (message hash, allowed target, caller context) written to transient storage by
+    one call and read by a later entry point, never cleared after use and not re-derived per call, while
+    the writer is a public relayer
   questions:
   - >-
     What prevents a contract called during the window from calling the privileged/callback function itself?
@@ -1332,6 +1351,9 @@ variants:
   - >-
     Inside the lock/callback window, can take() reach funds belonging to other pairs, and does the final
     settlement check per-pair accounting or only the contract's total token balance?
+  - >-
+    Once an authorisation is stored in transient storage, can a second call in the same transaction reuse
+    it with a different target or payload before it is cleared?
   invariant: >
     Privileged callback entry points execute only the actions of the initiating request and only while
     that request is in progress.
@@ -1343,6 +1365,9 @@ variants:
   - >-
     The core contract itself updates all valuation inputs, and the unlock flag is scoped to the specific
     account/order being executed.
+  - >-
+    The transient slot is set and consumed within one call frame, cleared immediately on use, and the
+    consumer re-checks that it matches the exact payload it is about to execute.
   exploit_scenario: >
     During a flash-loan recipe the wrapper is authorised on the user's DSProxy. One recipe step calls
     a malicious token, which re-enters the wrapper's executeAction and injects a task transferring the
@@ -1366,6 +1391,7 @@ variants:
   - x23:x23:33:10:timelock-spam-prevention-can-be-bypassed
   - defihacklabs:20250709:GMX
   - defihacklabs:20240514:PredyFinance
+  - defihacklabs:20261028:ZkLinkNova
   incidents:
   - uid: defihacklabs:20250709:GMX
     note: >-
@@ -1376,6 +1402,11 @@ variants:
     note: >-
       Predy let anyone register a pair and become locker via trade(); in the callback it took all pool
       WETH/USDC and re-supplied them to its own pair, passing the balance check, then withdrew them (~$464K).
+  - uid: defihacklabs:20261028:ZkLinkNova
+    note: >-
+      zkLink Nova's L1 Arbitrator kept a finalize-message hash in transient storage that claimMessage
+      never cleared; a public relayer set it once and a second claim aimed at the gateway installed an
+      attacker-chosen batch root, and forged withdrawals drained the L1 escrow (~$783K).
 - id: REE-14
   name: Attacker-supplied contract address gives the attacker control flow
   severity: high

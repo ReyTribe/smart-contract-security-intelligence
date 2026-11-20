@@ -25,8 +25,8 @@ specialist_brief: >
   "no deadline" on its own when a user-supplied minOut exists and the chain has no public mempool, unless
   funds are at risk. For a StableSwap / Curve-style pool implemented in scope (any language), walk every
   function (get_D, get_y, get_y_D, exchange and its quotes, add_liquidity, remove_liquidity, remove_liquidity_imbalance,
-  remove_liquidity_one_coin / calc_withdraw_one_coin, virtual price, A ramping) against the Curve reference in
-  knowledge/specs/defi-reference.md section 1, line by line (SWP-22 to SWP-25).
+  remove_liquidity_one_coin / calc_withdraw_one_coin, virtual price, A ramping) against the Curve reference
+  in knowledge/specs/defi-reference.md section 1, line by line (SWP-22 to SWP-25).
 triggers:
 - swapExactTokensForTokens / swapExactETHForTokens / swapTokensForExactTokens
 - exactInputSingle( / exactInput( / exactOutputSingle( / exactOutput(
@@ -368,8 +368,8 @@ variants:
     convention?
   - >-
     In a pool that enforces its own max-spread / price-impact limit (common in CosmWasm and other non-Uniswap
-    AMMs), is the spread computed on the return amount after swap, protocol and burn fees are deducted, the same
-    way in the simulation query and in execution?
+    AMMs), is the spread computed on the return amount after swap, protocol and burn fees are deducted,
+    the same way in the simulation query and in execution?
   invariant: >
     The checked value equals the amount of the output token the recipient receives after all fees, in
     the same units as the user's bound.
@@ -589,9 +589,9 @@ variants:
     Can a caller imbalance the Curve pool, then trigger the vault's deposit/earn and withdraw so the strategy
     adds and removes liquidity at manipulated rates without min/max bounds?
   - >-
-    Is the pool's own deposit slippage check two-sided (does it reject a ratio moved against the depositor in
-    either direction), and does the pool's withdraw entry point take per-token minimums at all, or only the
-    deposit?
+    Is the pool's own deposit slippage check two-sided (does it reject a ratio moved against the depositor
+    in either direction), and does the pool's withdraw entry point take per-token minimums at all, or
+    only the deposit?
   invariant: >
     A liquidity deposit or withdrawal reverts if the shares or token amounts received are below the caller's
     bound fixed before the transaction.
@@ -1579,11 +1579,12 @@ variants:
     In a V2 fork with a changed fee, is the K check's reserve multiplier the square of the adjusted-balance
     scale?
   - >-
-    If the pool accepts more than two assets, are two-token formulas (x * y = k, getAmountOut over one reserve
-    pair, sqrt(x * y) LP minting) still used for 3- and 4-asset pools, where they no longer describe the invariant?
+    If the pool accepts more than two assets, are two-token formulas (x * y = k, getAmountOut over one
+    reserve pair, sqrt(x * y) LP minting) still used for 3- and 4-asset pools, where they no longer describe
+    the invariant?
   - >-
-    Does the reverse quote (required input for a desired output) round up, so that executing the quoted input
-    really delivers the desired output?
+    Does the reverse quote (required input for a desired output) round up, so that executing the quoted
+    input really delivers the desired output?
   invariant: >
     For any input, the computed output equals the reference invariant's output (within rounding in the
     pool's favour) and is monotonic in input.
@@ -1662,6 +1663,10 @@ variants:
     _updateTokenInfo(tokenIn, newPriceIn) followed by _updateTokenInfo(tokenOut, newPriceOut) using prices
     computed from a pre-swap snapshot
   - per-token pools[token].price / tokenPoolStatus mapping shared by both legs
+  - >-
+    pooled-fund swap along a caller-supplied multi-hop path that books the input token's spend and the
+    output token's receipt as two independent ledger deltas, with no check that path[0] != path[path.length
+    - 1]
   questions:
   - >-
     Does swap reject tokenIn == tokenOut, and if not, what happens when both legs read and then write
@@ -1671,6 +1676,9 @@ variants:
   - >-
     Can repeated self-swaps move a token's internal price that other functions (LP valuation, removeLiquidity,
     other swaps) use?
+  - >-
+    If the swap path starts and ends in the same token, does the ledger net the two legs, or does a near-zero
+    round trip get credited as a gain to the group or user?
   invariant: >
     A swap whose input and output are the same asset must either revert or leave that asset's price, reserves
     and the caller's balance unchanged (minus fees).
@@ -1679,6 +1687,9 @@ variants:
   - >-
     Router-level self-swap that only passes through a constant-product pair (the pair rejects identical
     tokens).
+  - >-
+    Accounting is the measured balance change of each distinct token over the whole swap (before/after
+    snapshot), so a cyclic path nets to its true result.
   exploit_scenario: >
     MonoX's swap allowed MONO -> MONO; each call lowered MONO's price as input and then raised it as output,
     overwriting the first write, so repeated self-swaps pumped MONO's internal price and the attacker
@@ -1698,95 +1709,109 @@ variants:
   - defihacklabs:20211130:MonoX Finance
   - x23:x23:2097:23:M-03-stableswap-missing-check-input-and-output-not-same
   - pashov:team/md/Kekotron-security-review.md:0:8:L-05
+  - defihacklabs:20261110:Unifund
   incidents:
   - uid: defihacklabs:20211130:MonoX Finance
     note: >-
       MonoX accepted swaps with tokenIn == tokenOut and wrote the output-leg price over the input-leg
       price from a shared snapshot, so repeated self-swaps ratcheted MONO's internal price (~$31M); reject
       identical tokens and recompute each leg from storage.
+  - uid: defihacklabs:20261110:Unifund
+    note: >-
+      Unifund credited a cyclic WETH-A-B-WETH path through attacker-seeded pools as a WETH gain to the
+      group, and withdraw() paid the phantom balance out of other groups' funds (~5 WETH).
 - id: SWP-22
   name: StableSwap invariant solver (get_D / get_y / get_y_D) diverges from the Curve reference
   severity: high
   root_cause: >
-    A pool that ports the Curve StableSwap invariant gets the Newton iterations wrong: D or y is solved over
-    a subset of the pool's balances (two of three or four coins), the solved-for coin is not excluded or the
-    new input is not included, `Ann` is built inconsistently with how A is stored (A vs A * n^(n-1), A_PRECISION
-    applied in one term only), a constant in the numerator or denominator differs from the reference, the loop
-    stops on a one-directional or too-loose convergence test, returns its last iterate (or 0) after the
-    iteration cap instead of reverting, or forms intermediate products (D_P, c, D^(n+1), prod(x)) in a type that
-    overflows or truncates at legal balances. Every swap, deposit, withdrawal and virtual-price read then prices
-    against a wrong curve, which an arbitrageur drains or which reverts (DoS) at large or skewed balances.
+    A pool that ports the Curve StableSwap invariant gets the Newton iterations wrong: D or y is solved
+    over a subset of the pool's balances (two of three or four coins), the solved-for coin is not excluded
+    or the new input is not included, `Ann` is built inconsistently with how A is stored (A vs A * n^(n-1),
+    A_PRECISION applied in one term only), a constant in the numerator or denominator differs from the
+    reference, the loop stops on a one-directional or too-loose convergence test, returns its last iterate
+    (or 0) after the iteration cap instead of reverting, or forms intermediate products (D_P, c, D^(n+1),
+    prod(x)) in a type that overflows or truncates at legal balances. Every swap, deposit, withdrawal
+    and virtual-price read then prices against a wrong curve, which an arbitrageur drains or which reverts
+    (DoS) at large or skewed balances.
   preconditions:
-  - The code implements a StableSwap / Curve-style invariant itself (Solidity, Vyper, Rust/CosmWasm, Move, Cairo)
-    instead of calling an audited pool.
+  - >-
+    The code implements a StableSwap / Curve-style invariant itself (Solidity, Vyper, Rust/CosmWasm, Move,
+    Cairo) instead of calling an audited pool.
   - Swaps, liquidity operations or an LP-price oracle read D or y from that implementation.
   code_signals:
-  - get_D / compute_d / getD / _calculateInvariant / calc_d / get_y / get_y_D / getYD / calculate_stableswap_y
-  - 'for _i in range(255) / for _ in 0..256 / loop { ... } with an iteration counter and no revert after it'
-  - 'Newton loop that compares only `d > d_prev` (one direction) or uses a tolerance larger than 1'
-  - 'two-coin formulas (`x * y`, `n = 2`, `amp * 4`) inside a pool type that accepts 3 or 4 assets'
-  - 'D_P / c / numerator computed in u128, Uint128, Decimal, u64 or a downcast of a wider intermediate'
-  - 'Ann = amp * n_coins (A_PRECISION divided in the numerator but not in the denominator)'
-  - 'swap path calls compute_d(offer_pool, ask_pool) with only the two traded balances'
+  - >-
+    get_D / compute_d / getD / _calculateInvariant / calc_d / get_y / get_y_D / getYD / calculate_stableswap_y
+  - >-
+    for _i in range(255) / for _ in 0..256 / loop { ... } with an iteration counter and no revert after
+    it
+  - Newton loop that compares only `d > d_prev` (one direction) or uses a tolerance larger than 1
+  - two-coin formulas (`x * y`, `n = 2`, `amp * 4`) inside a pool type that accepts 3 or 4 assets
+  - D_P / c / numerator computed in u128, Uint128, Decimal, u64 or a downcast of a wider intermediate
+  - Ann = amp * n_coins (A_PRECISION divided in the numerator but not in the denominator)
+  - swap path calls compute_d(offer_pool, ask_pool) with only the two traded balances
   questions:
   - >-
-    Does every call to the D solver pass all n balances of the pool (not only the offer and ask reserves), and
-    does every call to the y solver include all coins except the one being solved for, with the new input
-    balance substituted for the offer coin?
+    Does every call to the D solver pass all n balances of the pool (not only the offer and ask reserves),
+    and does every call to the y solver include all coins except the one being solved for, with the new
+    input balance substituted for the offer coin?
   - >-
     Writing the reference next to the port term by term, are `S`, `D_P = D_P * D / (x_k * n)`, the numerator
-    `(Ann * S / A_PREC + D_P * n) * D` and the denominator `(Ann - A_PREC) * D / A_PREC + (n + 1) * D_P` identical,
-    including where A_PRECISION is applied?
+    `(Ann * S / A_PREC + D_P * n) * D` and the denominator `(Ann - A_PREC) * D / A_PREC + (n + 1) * D_P`
+    identical, including where A_PRECISION is applied?
   - >-
-    Is A stored as A or as A * n^(n-1), and is `Ann` built consistently with that in get_D, get_y and get_y_D?
+    Is A stored as A or as A * n^(n-1), and is `Ann` built consistently with that in get_D, get_y and
+    get_y_D?
   - >-
-    Does the loop converge on `|D_next - D| <= 1` in both directions, and what does the function return or do
-    when the iteration cap is reached: revert, or return a non-converged value that later mints, pays or prices?
+    Does the loop converge on `|D_next - D| <= 1` in both directions, and what does the function return
+    or do when the iteration cap is reached: revert, or return a non-converged value that later mints,
+    pays or prices?
   - >-
-    Which intermediate (D_P, c, b, D^(n+1), product of balances, Newton numerator) is the largest at the maximum
-    balances and amplification the pool permits, and does its integer type hold it without panicking, wrapping
-    or truncating?
+    Which intermediate (D_P, c, b, D^(n+1), product of balances, Newton numerator) is the largest at the
+    maximum balances and amplification the pool permits, and does its integer type hold it without panicking,
+    wrapping or truncating?
   - >-
-    Are rounding directions those of the reference (dy rounded down by one before fees, burn amounts rounded up),
-    and does a quote function reuse the same solver as execution?
+    Are rounding directions those of the reference (dy rounded down by one before fees, burn amounts rounded
+    up), and does a quote function reuse the same solver as execution?
   - >-
-    What happens at zero: a zero balance, a zero input, an empty pool after a full withdrawal; does the solver
-    divide by zero, loop forever or return a value the caller treats as valid?
+    What happens at zero: a zero balance, a zero input, an empty pool after a full withdrawal; does the
+    solver divide by zero, loop forever or return a value the caller treats as valid?
   invariant: >
-    For any reachable balances and A, the port's D and y equal the reference Curve values within 1 wei (in the
-    pool's favour), the solver reverts instead of returning a non-converged result, and no swap or liquidity
-    round trip returns more value than it put in.
+    For any reachable balances and A, the port's D and y equal the reference Curve values within 1 wei
+    (in the pool's favour), the solver reverts instead of returning a non-converged result, and no swap
+    or liquidity round trip returns more value than it put in.
   false_positive_guards:
   - >-
-    The pool only supports exactly two coins and the two-balance formula is the full invariant for that pool
-    (check pool creation really rejects 3+ assets).
+    The pool only supports exactly two coins and the two-balance formula is the full invariant for that
+    pool (check pool creation really rejects 3+ assets).
   - >-
     Intermediates are computed in a type wide enough for every balance and A the configuration allows
-    (e.g. Uint256 / Decimal256 / u256 with checked ops), and bounds on balances and A are enforced at creation
-    and on deposit.
+    (e.g. Uint256 / Decimal256 / u256 with checked ops), and bounds on balances and A are enforced at
+    creation and on deposit.
   - >-
     Non-convergence is unreachable because inputs are bounded and a differential test against the reference
     covers the extreme corners (document the bound).
   exploit_scenario: >
-    A three-coin stable pool computes D for swaps over only the offered and asked coins. With the third coin's
-    balance left out, the solver sees a much smaller, more imbalanced pool and quotes a price far from the true
-    curve. An arbitrageur swaps through the mispriced path and redeems at the correct price elsewhere, draining
-    liquidity providers. In a narrower-integer port, a large but legal deposit makes the D_P product overflow so
-    every later swap and withdrawal reverts.
+    A three-coin stable pool computes D for swaps over only the offered and asked coins. With the third
+    coin's balance left out, the solver sees a much smaller, more imbalanced pool and quotes a price far
+    from the true curve. An arbitrageur swaps through the mispriced path and redeems at the correct price
+    elsewhere, draining liquidity providers. In a narrower-integer port, a large but legal deposit makes
+    the D_P product overflow so every later swap and withdrawal reverts.
   poc_recipe:
   - >-
-    Write a differential test: implement the reference get_D / get_y (Curve or the defi-reference.md formulas) in
-    the test and compare with the port over random balances (including skewed, 3-4 coin and maximum values) and A.
+    Write a differential test: implement the reference get_D / get_y (Curve or the defi-reference.md formulas)
+    in the test and compare with the port over random balances (including skewed, 3-4 coin and maximum
+    values) and A.
   - >-
-    Assert divergence beyond 1 wei, a non-converged return value, or a panic/revert at balances the pool accepts.
+    Assert divergence beyond 1 wei, a non-converged return value, or a panic/revert at balances the pool
+    accepts.
   - >-
     Turn the divergence into value: swap in the mispriced direction and swap back (or add and remove liquidity),
-    and assert the attacker ends with more of every token than they started with, or show that deposits or
-    withdrawals revert permanently.
+    and assert the attacker ends with more of every token than they started with, or show that deposits
+    or withdrawals revert permanently.
   fix: >
     Port get_D, get_y and get_y_D line by line from the Curve reference, over all n balances, with A and
-    A_PRECISION handled as the reference does, revert after the iteration cap, compute intermediates in a wide
-    type with checked arithmetic, and keep a differential test against the reference in the suite.
+    A_PRECISION handled as the reference does, revert after the iteration cap, compute intermediates in
+    a wide type with checked arithmetic, and keep a differential test against the reference in the suite.
   protocol_types:
   - dex
   - amm
@@ -1796,7 +1821,7 @@ variants:
   - x23:x23:155:0:balancer-stablepools-invariant-can-differ-significantly-from-curve-s-invariant
   - x23:x23:155:11:stablepool-s-invariant-is-not-monotonically-increasing
   - x23:x23:155:9:stablemath-_calcoutgivenin-may-allow-free-swaps
-  - 'zellic:LPTxLPT - Zellic Audit Report.pdf:0:0:H-01'
+  - zellic:LPTxLPT - Zellic Audit Report.pdf:0:0:H-01
   - pashov:team/md/Lucidly-security-review.md:0:8:H-04
   - x23:x23:1719:6:stableswap-calculator-fails-due-to-0-value-swaps
   - code4rena:2024-08-basin-findings:0:0:M-01
@@ -1812,71 +1837,78 @@ variants:
   - https://rareskills.io/post/curve-get-d-get-y
   - https://github.com/curvefi/curve-contract/blob/master/contracts/pools/3pool/StableSwap3Pool.vy
 - id: SWP-23
-  name: StableSwap balances not normalised by the right rate (decimals, precision multipliers, rate providers)
+  name: >-
+    StableSwap balances not normalised by the right rate (decimals, precision multipliers, rate providers)
   severity: high
   root_cause: >
     The StableSwap invariant assumes every balance is expressed in the same unit. Ports feed it raw token
-    amounts of coins with different decimals, take the decimals or precision from a caller or creator argument
-    instead of the token itself, compute a precision multiplier that rounds to zero, normalise in one path
-    (swap) but not another (LP minting, one-coin withdrawal, quotes, virtual price), cache a rate that should be
-    read live (yield-bearing, rebasing or oracle-priced coins, metapool base LP virtual price), or index the
-    rates array with the wrong coin. One coin is then valued at 10^k times its real worth, or at a stale rate,
-    and LP shares, swap outputs and withdrawals are mispriced.
+    amounts of coins with different decimals, take the decimals or precision from a caller or creator
+    argument instead of the token itself, compute a precision multiplier that rounds to zero, normalise
+    in one path (swap) but not another (LP minting, one-coin withdrawal, quotes, virtual price), cache
+    a rate that should be read live (yield-bearing, rebasing or oracle-priced coins, metapool base LP
+    virtual price), or index the rates array with the wrong coin. One coin is then valued at 10^k times
+    its real worth, or at a stale rate, and LP shares, swap outputs and withdrawals are mispriced.
   preconditions:
-  - The pool holds coins whose raw units differ (decimals, exchange rate, rebasing balance, LP of another pool).
-  - Normalisation factors come from configuration, a caller, a cached value or an inconsistent code path.
+  - >-
+    The pool holds coins whose raw units differ (decimals, exchange rate, rebasing balance, LP of another
+    pool).
+  - >-
+    Normalisation factors come from configuration, a caller, a cached value or an inconsistent code path.
   code_signals:
-  - xp / _xp / rates / precision_mul / PRECISION_MUL / tokenPrecisionMultipliers / scaling factors / normalize_amount
-  - 'decimals or precision passed in the create-pool / instantiate message and stored per asset'
-  - 'LP minted from `sum(deposits)` or `compute_d(raw_amounts)` without scaling'
-  - 'multiplier = 10**(18 - decimals) * target / 1e18 (rounds to 0 for target < 1e18)'
-  - 'rate read once at deposit and reused for later swaps / withdrawals'
-  - 'stored `balances[i]` for a rebasing or yield-accruing coin with no sync'
-  - 'metapool reads base pool virtual price once per block or not at all in one of its paths'
+  - >-
+    xp / _xp / rates / precision_mul / PRECISION_MUL / tokenPrecisionMultipliers / scaling factors / normalize_amount
+  - decimals or precision passed in the create-pool / instantiate message and stored per asset
+  - LP minted from `sum(deposits)` or `compute_d(raw_amounts)` without scaling
+  - multiplier = 10**(18 - decimals) * target / 1e18 (rounds to 0 for target < 1e18)
+  - rate read once at deposit and reused for later swaps / withdrawals
+  - stored `balances[i]` for a rebasing or yield-accruing coin with no sync
+  - metapool reads base pool virtual price once per block or not at all in one of its paths
   questions:
   - >-
-    Where do each coin's decimals or rate come from (token metadata, a registry, the pool creator's message, an
-    oracle), and can the value the pool uses differ from the token's real decimals or price?
+    Where do each coin's decimals or rate come from (token metadata, a registry, the pool creator's message,
+    an oracle), and can the value the pool uses differ from the token's real decimals or price?
   - >-
-    Is every path that feeds D or y (swap, reverse quote, add, remove-imbalance, one-coin withdraw, virtual price,
-    simulations) working on normalised balances, and is every output de-normalised back to token units with
-    rounding against the user?
+    Is every path that feeds D or y (swap, reverse quote, add, remove-imbalance, one-coin withdraw, virtual
+    price, simulations) working on normalised balances, and is every output de-normalised back to token
+    units with rounding against the user?
   - >-
-    Can any multiplier or rate become zero or truncate significantly (target price below 1e18, decimals above 18,
-    a rate oracle returning 0)?
+    Can any multiplier or rate become zero or truncate significantly (target price below 1e18, decimals
+    above 18, a rate oracle returning 0)?
   - >-
     For yield-bearing, rebasing or oracle-priced coins, is the rate read live in every call, and do stored
     balances track what the pool actually holds?
   - >-
-    In a pool with coins of different decimals, does depositing 1 unit of each coin (in human terms) mint the
-    same LP as the reference would?
+    In a pool with coins of different decimals, does depositing 1 unit of each coin (in human terms) mint
+    the same LP as the reference would?
   invariant: >
-    Every invariant computation sees balances in a common unit derived from the token's real decimals and current
-    rate, so equal-value deposits mint equal LP and swaps between pegged coins return equal value minus fees.
+    Every invariant computation sees balances in a common unit derived from the token's real decimals
+    and current rate, so equal-value deposits mint equal LP and swaps between pegged coins return equal
+    value minus fees.
   false_positive_guards:
   - >-
     The pool only accepts coins with identical decimals (enforced at creation) and no rate-bearing coins.
   - >-
-    Decimals passed at creation are cross-checked against the token's own metadata (or the chain's denom metadata)
-    and creation fails on mismatch.
+    Decimals passed at creation are cross-checked against the token's own metadata (or the chain's denom
+    metadata) and creation fails on mismatch.
   exploit_scenario: >
-    A pool creator registers a 6-decimal stablecoin and an 18-decimal one but declares both as 6 decimals (or the
-    pool mints LP from raw amounts). One unit of the 18-decimal coin is treated as 10^12 units; an attacker deposits
-    a dust amount of the overvalued coin, receives most of the LP supply and withdraws the other coin.
+    A pool creator registers a 6-decimal stablecoin and an 18-decimal one but declares both as 6 decimals
+    (or the pool mints LP from raw amounts). One unit of the 18-decimal coin is treated as 10^12 units;
+    an attacker deposits a dust amount of the overvalued coin, receives most of the LP supply and withdraws
+    the other coin.
   poc_recipe:
   - >-
-    Create a pool with two coins of different decimals (or a rate-bearing coin whose rate moves), seed it with
-    equal human-value liquidity.
+    Create a pool with two coins of different decimals (or a rate-bearing coin whose rate moves), seed
+    it with equal human-value liquidity.
   - >-
-    Deposit a small amount of the coin the bug overvalues (or swap after the rate changes) and redeem or swap
-    back.
+    Deposit a small amount of the coin the bug overvalues (or swap after the rate changes) and redeem
+    or swap back.
   - >-
-    Assert the attacker withdraws more value than deposited, and add a control with equal decimals that shows
-    no profit.
+    Assert the attacker withdraws more value than deposited, and add a control with equal decimals that
+    shows no profit.
   fix: >
-    Derive precision from the token's own decimals (or validated denom metadata) at creation, read rates live for
-    rate-bearing coins, normalise in every path through one shared helper, reject zero multipliers, and test with
-    mixed-decimal pools.
+    Derive precision from the token's own decimals (or validated denom metadata) at creation, read rates
+    live for rate-bearing coins, normalise in every path through one shared helper, reject zero multipliers,
+    and test with mixed-decimal pools.
   protocol_types:
   - dex
   - amm
@@ -1893,87 +1925,98 @@ variants:
   incidents:
   - uid: defihacklabs:20220430:Saddle Finance
     note: >-
-      Saddle's metapool swapped between an underlying coin and the base pool's LP token with the base LP valued
-      inconsistently between the two legs, so repeated swaps through the metapool returned more than they cost
-      (~$10M).
+      Saddle's metapool swapped between an underlying coin and the base pool's LP token with the base
+      LP valued inconsistently between the two legs, so repeated swaps through the metapool returned more
+      than they cost (~$10M).
 - id: SWP-24
-  name: StableSwap liquidity paths differ from Curve (imbalance fee, one-sided slippage, first deposit, one-coin and proportional exits)
+  name: >-
+    StableSwap liquidity paths differ from Curve (imbalance fee, one-sided slippage, first deposit, one-coin
+    and proportional exits)
   severity: high
   root_cause: >
     The swap path may be right while the liquidity paths drift from the reference: an imbalanced or single-sided
-    deposit pays no fee (or a constant-product fee) so deposit-then-withdraw becomes a fee-free swap; the slippage
-    bound is checked on D, on one direction of a change, or only when the caller passes one, so a sandwiched
-    deposit or withdrawal still passes; the first deposit accepts a missing coin or an arbitrary ratio and bricks
-    the pool or sets its price; the one-coin withdrawal reduces D by the raw burn amount, skips the imbalance fee or
-    rounds the payout up; the preview disagrees with execution; or the proportional exit (`remove_liquidity`) is
-    missing, unbounded or blocked when the pool is paused or killed.
+    deposit pays no fee (or a constant-product fee) so deposit-then-withdraw becomes a fee-free swap;
+    the slippage bound is checked on D, on one direction of a change, or only when the caller passes one,
+    so a sandwiched deposit or withdrawal still passes; the first deposit accepts a missing coin or an
+    arbitrary ratio and bricks the pool or sets its price; the one-coin withdrawal reduces D by the raw
+    burn amount, skips the imbalance fee or rounds the payout up; the preview disagrees with execution;
+    or the proportional exit (`remove_liquidity`) is missing, unbounded or blocked when the pool is paused
+    or killed.
   preconditions:
   - The pool implements StableSwap add/remove liquidity itself.
   - Liquidity providers can choose the composition of deposits or withdrawals.
   code_signals:
-  - add_liquidity / provide_liquidity / deposit / remove_liquidity_one_coin / withdraw_one_coin / remove_liquidity_imbalance / withdraw_liquidity
-  - 'no `ideal_balance = D1 * old_balance / D0` and no per-coin `difference * fee * n / (4 * (n - 1))`'
-  - 'slippage_tolerance / max_spread checked against D or against a ratio, not against LP minted or tokens received'
-  - 'Option<Decimal> slippage argument that skips the check when None, or a check that only fires when the deposit ratio moves one way'
-  - 'withdraw_liquidity(lp_amount) with no min amounts per coin'
-  - 'first deposit branch that allows a zero amount for one asset'
-  - 'is_killed / paused flag that blocks remove_liquidity but not remove_liquidity_imbalance or one-coin withdraw (or vice versa)'
+  - >-
+    add_liquidity / provide_liquidity / deposit / remove_liquidity_one_coin / withdraw_one_coin / remove_liquidity_imbalance
+    / withdraw_liquidity
+  - no `ideal_balance = D1 * old_balance / D0` and no per-coin `difference * fee * n / (4 * (n - 1))`
+  - >-
+    slippage_tolerance / max_spread checked against D or against a ratio, not against LP minted or tokens
+    received
+  - >-
+    Option<Decimal> slippage argument that skips the check when None, or a check that only fires when
+    the deposit ratio moves one way
+  - withdraw_liquidity(lp_amount) with no min amounts per coin
+  - first deposit branch that allows a zero amount for one asset
+  - >-
+    is_killed / paused flag that blocks remove_liquidity but not remove_liquidity_imbalance or one-coin
+    withdraw (or vice versa)
   questions:
   - >-
-    For an imbalanced or single-sided deposit, is the Curve imbalance fee charged on each coin's deviation from the
-    ideal proportional balance, with LP minted from D2 computed after subtracting fees? Is deposit-one-coin then
-    withdraw-another cheaper than a swap?
+    For an imbalanced or single-sided deposit, is the Curve imbalance fee charged on each coin's deviation
+    from the ideal proportional balance, with LP minted from D2 computed after subtracting fees? Is deposit-one-coin
+    then withdraw-another cheaper than a swap?
   - >-
-    What exactly does each liquidity slippage bound compare (LP minted, each token received, burn amount), and is
-    it enforced in both directions of price movement and on every entry point, including internal callers that
-    pass no bound?
+    What exactly does each liquidity slippage bound compare (LP minted, each token received, burn amount),
+    and is it enforced in both directions of price movement and on every entry point, including internal
+    callers that pass no bound?
   - >-
-    Does every withdrawal path (proportional, imbalance, one coin) let the user set a minimum on what they receive
-    (or a maximum LP burned)?
+    Does every withdrawal path (proportional, imbalance, one coin) let the user set a minimum on what
+    they receive (or a maximum LP burned)?
   - >-
     On the first deposit, are all coins required to be non-zero, is the minted amount D1 (with any minimum
     liquidity locked), and can the first depositor choose a ratio that later depositors and swappers inherit?
   - >-
-    In the one-coin withdrawal, is D reduced by `burn * D0 / supply`, is the imbalance fee applied to the reduced
-    balances, is the payout rounded down, and does the preview function return exactly what execution pays?
+    In the one-coin withdrawal, is D reduced by `burn * D0 / supply`, is the imbalance fee applied to
+    the reduced balances, is the payout rounded down, and does the preview function return exactly what
+    execution pays?
   - >-
-    When the pool is killed or paused, which paths still change the pool's composition, and is a proportional exit
-    always available to LPs?
-  - >-
-    Can a full withdrawal of the last LP succeed, or does the math revert when balances reach zero?
+    When the pool is killed or paused, which paths still change the pool's composition, and is a proportional
+    exit always available to LPs?
+  - Can a full withdrawal of the last LP succeed, or does the math revert when balances reach zero?
   invariant: >
-    Adding and then removing liquidity in any composition never returns more value than a direct swap of the same
-    amounts would, every liquidity operation respects the user's bound on what they get or pay, and LPs can always
-    exit proportionally.
+    Adding and then removing liquidity in any composition never returns more value than a direct swap
+    of the same amounts would, every liquidity operation respects the user's bound on what they get or
+    pay, and LPs can always exit proportionally.
   false_positive_guards:
   - >-
-    The pool only accepts balanced (proportional) deposits and only proportional withdrawals, so no imbalance fee
-    is needed (check that no single-sided path exists).
+    The pool only accepts balanced (proportional) deposits and only proportional withdrawals, so no imbalance
+    fee is needed (check that no single-sided path exists).
   - >-
-    The bound is enforced by a mandatory router wrapper that every entry point goes through (confirm the pool
-    itself cannot be called directly).
+    The bound is enforced by a mandatory router wrapper that every entry point goes through (confirm the
+    pool itself cannot be called directly).
   exploit_scenario: >
-    A stable pool charges no fee on unbalanced deposits. A trader who wants coin B deposits only coin A, receives
-    LP at the curve's marginal value, and immediately withdraws only coin B, completing a swap without the swap
-    fee and taking the imbalance cost out of other LPs. Separately, a deposit whose slippage bound is checked only
-    when the pool ratio moves in one direction is sandwiched from the other direction.
+    A stable pool charges no fee on unbalanced deposits. A trader who wants coin B deposits only coin
+    A, receives LP at the curve's marginal value, and immediately withdraws only coin B, completing a
+    swap without the swap fee and taking the imbalance cost out of other LPs. Separately, a deposit whose
+    slippage bound is checked only when the pool ratio moves in one direction is sandwiched from the other
+    direction.
   poc_recipe:
+  - Seed a stable pool with balanced liquidity; record LP supply and balances.
   - >-
-    Seed a stable pool with balanced liquidity; record LP supply and balances.
+    Compare (a) a direct swap of X coin A for coin B with (b) depositing X of coin A then withdrawing
+    the LP as coin B only; assert (b) returns more B than (a).
   - >-
-    Compare (a) a direct swap of X coin A for coin B with (b) depositing X of coin A then withdrawing the LP as coin
-    B only; assert (b) returns more B than (a).
+    For slippage: move the pool price in each direction before a victim deposit or withdrawal that sets
+    a bound, and assert the call succeeds while the victim receives less than the bound promised.
   - >-
-    For slippage: move the pool price in each direction before a victim deposit or withdrawal that sets a bound,
-    and assert the call succeeds while the victim receives less than the bound promised.
-  - >-
-    For first deposit and exits: create a pool with one asset omitted from the first deposit, or kill the pool,
-    and assert later deposits or proportional withdrawals revert.
+    For first deposit and exits: create a pool with one asset omitted from the first deposit, or kill
+    the pool, and assert later deposits or proportional withdrawals revert.
   fix: >
-    Implement add_liquidity, remove_liquidity, remove_liquidity_imbalance and remove_liquidity_one_coin as in Curve:
-    imbalance fee on the deviation from ideal balances, bounds on LP minted / tokens received / LP burned in every
-    path, all coins required on the first deposit, a proportional exit that works when killed, and previews that
-    share execution's code.
+    Implement add_liquidity, remove_liquidity, remove_liquidity_imbalance and remove_liquidity_one_coin
+    as in Curve: imbalance fee on the deviation from ideal balances, bounds on LP minted / tokens received
+    / LP burned in every path, all coins required on the first deposit, a proportional exit that works
+    when killed, and previews that share execution's code.
   protocol_types:
   - dex
   - amm
@@ -1993,58 +2036,63 @@ variants:
   name: StableSwap amplification (A) changed instantly or ramped without bounds
   severity: medium
   root_cause: >
-    The amplification coefficient reshapes the whole curve: changing it moves D, the virtual price and the price
-    of every coin at once. Curve only changes A through `ramp_A` (minimum duration, bounded factor, linear
-    interpolation in `_A()`, one value per call). Ports let an owner or pool creator set A instantly, ramp with no
-    minimum duration or ratio cap, interpolate wrongly when A decreases, use different A values within one call
-    (stored vs interpolated, old vs new), or read a stale A in an oracle. The instant change is sandwiched by
-    arbitrageurs at LPs' expense, and LP-token oracles misprice during ramps.
+    The amplification coefficient reshapes the whole curve: changing it moves D, the virtual price and
+    the price of every coin at once. Curve only changes A through `ramp_A` (minimum duration, bounded
+    factor, linear interpolation in `_A()`, one value per call). Ports let an owner or pool creator set
+    A instantly, ramp with no minimum duration or ratio cap, interpolate wrongly when A decreases, use
+    different A values within one call (stored vs interpolated, old vs new), or read a stale A in an oracle.
+    The instant change is sandwiched by arbitrageurs at LPs' expense, and LP-token oracles misprice during
+    ramps.
   preconditions:
-  - The pool or a pricing module uses an amplification parameter that a privileged role can change after deployment.
+  - >-
+    The pool or a pricing module uses an amplification parameter that a privileged role can change after
+    deployment.
   code_signals:
-  - update_config / set_amp / setA / update_pool_amp / amp_factor in an admin message, written directly to storage
-  - 'ramp_A / rampA without MIN_RAMP_TIME, MAX_A_CHANGE or a future_time check'
-  - '_A() / get_amp / current_amp interpolation with `initial - future` that underflows when A decreases'
-  - 'pricing code reading `getLastInvariant()` amplification while a ramp is in progress'
-  - 'stop_ramp / stopRampA that jumps to the target instead of freezing the current value'
+  - >-
+    update_config / set_amp / setA / update_pool_amp / amp_factor in an admin message, written directly
+    to storage
+  - ramp_A / rampA without MIN_RAMP_TIME, MAX_A_CHANGE or a future_time check
+  - _A() / get_amp / current_amp interpolation with `initial - future` that underflows when A decreases
+  - pricing code reading `getLastInvariant()` amplification while a ramp is in progress
+  - stop_ramp / stopRampA that jumps to the target instead of freezing the current value
   questions:
   - >-
-    Which roles can change A (owner, pool creator, governance), through which function, and does the change take
-    effect instantly or over a ramp of bounded duration and size?
+    Which roles can change A (owner, pool creator, governance), through which function, and does the change
+    take effect instantly or over a ramp of bounded duration and size?
   - >-
-    Is the interpolation correct for both increasing and decreasing ramps, and does every function read A once
-    and use that single value for every D and y computation in the call?
+    Is the interpolation correct for both increasing and decreasing ramps, and does every function read
+    A once and use that single value for every D and y computation in the call?
   - >-
-    Can a ramp be restarted or stopped in a way that jumps A (stop_ramp setting the target, a new ramp starting
-    from the stored rather than the current value)?
+    Can a ramp be restarted or stopped in a way that jumps A (stop_ramp setting the target, a new ramp
+    starting from the stored rather than the current value)?
   - >-
-    Do price oracles or LP valuations derived from the pool use the current interpolated A, and can a pending
-    change be front-run or sandwiched?
+    Do price oracles or LP valuations derived from the pool use the current interpolated A, and can a
+    pending change be front-run or sandwiched?
   invariant: >
-    A moves continuously and slowly (bounded ratio per minimum duration), so no single transaction can change D or
-    the virtual price by more than the ramp allows, and every computation in one call uses the same A.
+    A moves continuously and slowly (bounded ratio per minimum duration), so no single transaction can
+    change D or the virtual price by more than the ramp allows, and every computation in one call uses
+    the same A.
   false_positive_guards:
+  - A is immutable after creation.
   - >-
-    A is immutable after creation.
-  - >-
-    The change goes through a timelock plus a ramp with Curve-like bounds (state the bounds), and the admin is
-    trusted per the documentation (then at most Low unless docs promise otherwise).
+    The change goes through a timelock plus a ramp with Curve-like bounds (state the bounds), and the
+    admin is trusted per the documentation (then at most Low unless docs promise otherwise).
   exploit_scenario: >
-    The pool owner submits a transaction raising A from 10 to 1000 in one step. A searcher who sees it buys the
-    under-priced coin just before, lets the change flatten the curve, and sells it back just after, taking the
-    jump in value from LPs. With no ramp bound the same thing happens on every parameter update.
+    The pool owner submits a transaction raising A from 10 to 1000 in one step. A searcher who sees it
+    buys the under-priced coin just before, lets the change flatten the curve, and sells it back just
+    after, taking the jump in value from LPs. With no ramp bound the same thing happens on every parameter
+    update.
   poc_recipe:
+  - Seed an imbalanced stable pool; record virtual price and the price of each coin.
   - >-
-    Seed an imbalanced stable pool; record virtual price and the price of each coin.
+    Swap in the direction that profits from the new curve, call the A update as the admin, swap back;
+    assert profit for the swapper and a loss for LPs proportional to the jump.
   - >-
-    Swap in the direction that profits from the new curve, call the A update as the admin, swap back; assert profit
-    for the swapper and a loss for LPs proportional to the jump.
-  - >-
-    For ramps: start a decreasing ramp and assert `_A()` returns the expected interpolated value without underflow
-    at several timestamps.
+    For ramps: start a decreasing ramp and assert `_A()` returns the expected interpolated value without
+    underflow at several timestamps.
   fix: >
-    Change A only through Curve-style ramping (minimum ramp time, at most 10x change, linear interpolation for both
-    directions, stop freezing at the current value) and read A once per call.
+    Change A only through Curve-style ramping (minimum ramp time, at most 10x change, linear interpolation
+    for both directions, stop freezing at the current value) and read A once per call.
   protocol_types:
   - dex
   - amm
@@ -2053,7 +2101,8 @@ variants:
   - x23:x23:95:10:loss-making-updates-to-a
   - x23:x23:95:0:a-parameter-influenced-by-timestamp
   - x23:x23:95:8:integer-overflow-in-rampa
-  - x23:x23:1069:11:unrestricted-modification-of-amplification-coefficient-a-in-inventorymanager-affecting-withdrawal-fees
+  - >-
+    x23:x23:1069:11:unrestricted-modification-of-amplification-coefficient-a-in-inventorymanager-affecting-withdrawal-fees
   - code4rena:2021-11-bootfinance-findings:0:13:M-05
   - code4rena:2021-11-bootfinance-findings:0:12:M-04
   - sherlock:2023-11-olympus-judging:0:10:M-7

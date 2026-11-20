@@ -1218,6 +1218,9 @@ variants:
     valuation calls Uniswap V3 pool.observe(uint32[]) with short, per-pool-varying TWAP windows over a
     thin/imbalanced pool
   - TWAP = average of the last 4 keeper-recorded spot prices, updated every 45 minutes
+  - >-
+    median of several price sources (spot, TWAP, rolling average) where the TWAP or average falls back
+    to the spot value while its window is unfilled, so the median is the spot price
   questions:
   - >-
     What is the effective TWAP window in seconds, and is it a hard-coded constant, a constructor arg,
@@ -1238,6 +1241,9 @@ variants:
   - >-
     How many blocks or samples must an attacker control to move the TWAP, and can each sample be a manipulated
     spot reading?
+  - >-
+    While a TWAP or average window is not yet filled, what does the oracle return, and does a median or
+    fallback then reduce to one manipulable spot read?
   invariant: >
     The price used reflects at least the configured averaging period of real observations; a short burst
     of trades cannot move it materially.
@@ -1246,6 +1252,9 @@ variants:
     The window is at least 30 minutes on a deep pool, cardinality is sized for it, and the code reverts
     when history is insufficient.
   - The TWAP is only one input to a median or min/max with an independent feed and a deviation check.
+  - >-
+    Unfilled windows make the oracle revert or exclude that source, and the median needs a quorum of independent
+    sources.
   exploit_scenario: >
     A lending market prices a meme token with a 60-second Uniswap V3 TWAP on a pool with cardinality 1.
     The attacker manipulates the price in the block before borrowing (or as a validator over consecutive
@@ -1277,6 +1286,7 @@ variants:
   - sherlock:2023-01-uxd-judging:0:4:H-5
   - defihacklabs:20260909:EnsoFinance
   - defihacklabs:20230711:RodeoFinance
+  - defimon:20261103:BNIX / OSK (CoreVault)
   incidents:
   - uid: defihacklabs:20260909:EnsoFinance
     note: >-
@@ -1287,6 +1297,11 @@ variants:
     note: >-
       Rodeo's unshETH oracle averaged four 45-minute spot snapshots; multi-block sandwiches moved the
       snapshots, and the farm's leveraged strategy swapped USDC->WETH->unshETH at the inflated price (~$888K).
+  - uid: defimon:20261103:BNIX / OSK (CoreVault)
+    note: >-
+      CoreVault paid BNB principal redemptions at a 3-source median that degraded to PancakeSwap spot
+      while its TWAP windows were unfilled; a 195K WBNB flash-loan dump drained ~259 BNB from the insurance
+      pool (~$181K).
 - id: MEV-05
   name: TWAP or average computed incorrectly (update ordering, spot injection, dropped samples)
   severity: high
@@ -1393,6 +1408,10 @@ variants:
   - >-
     liquidity migration contract that removes old LP and adds new-pair liquidity topping up from its own
     token balance at the new pair's current reserves ratio
+  - >-
+    permissionless rebalance()/deleverage() that decides whether to act from a Curve pool's own metrics
+    (get_virtual_price, calc_withdraw_one_coin, balances) and then unwinds through that same pool with
+    a minOut also quoted from it
   questions:
   - >-
     Where does minOut (or the price limit) come from, and is it computed from the same pool in the same
@@ -1416,6 +1435,9 @@ variants:
   - >-
     When a migration adds liquidity using its own token reserves at the current pool ratio, can the caller
     skew that pool first so the migrator overpays?
+  - >-
+    Can anyone skew the pool that both triggers a rebalance and executes it, so the vault is forced to
+    trade at the manipulated price with a minimum output that moved along with it?
   invariant: >
     The worst acceptable execution price for a protocol trade is fixed independently of the pool's state
     at execution time.
@@ -1461,6 +1483,7 @@ variants:
   - defihacklabs:20260905:SecuredFi
   - defihacklabs:20230529:Jimbo
   - defihacklabs:20220409:GYMNetwork
+  - defimon:20261108:Zenji (zensats.app)
   incidents:
   - uid: defihacklabs:20260905:SecuredFi
     note: >-
@@ -1477,6 +1500,10 @@ variants:
       GYM's LiquidityMigrationV2 added the user's migrated WBNB with its own GYMNET at the manipulable
       pool ratio, so the attacker skewed the pool, migrated and removed liquidity to extract the migrator's
       GYMNET (1,327 WBNB).
+  - uid: defimon:20261108:Zenji (zensats.app)
+    note: >-
+      Zenji's leveraged LlamaLend vaults let anyone call rebalance() right after a flash-loan skew of
+      the crvUSD/USDT pool; the vault deleveraged through the skewed pool with a self-quoted minOut (~$5K).
 - id: MEV-07
   name: Permissionless or predictable protocol swap that an attacker can trigger and sandwich
   severity: high

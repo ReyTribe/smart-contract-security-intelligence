@@ -107,6 +107,7 @@ in order afterwards.
 | 22 | 29 | 0 | 0 |
 | 23 | 27 | 0 | 2 (Binemon: mechanism unverified, already a MEV-07 signal; GAIN: no published root cause) |
 | 24 | 26 | 0 | 1 (OrbitChain: off-chain validator key compromise) |
+| 25 | 13 | 0 | 3 (Reental, Binance hot wallet: key compromise; zkLink Nova Defimon alert: duplicate of the DeFiHackLabs PoC entry) |
 
 New candidate (batch 20, P719Token + AIZPTToken): **New MEV-24** "token is its own market priced from live
 balances". MEV-18 (round-trip asymmetry) and MEV-23 (split-invariance) describe symptoms; the recurring
@@ -116,3 +117,5 @@ with a sell path that burns or moves reserve tokens after pricing (also seen in 
 Lower-confidence mappings flagged by the distillers (PoC only, contract unverified): Crb2 (MEV-23), EXcommunity
 (MEV-01), Tradeonorion (LND-07), NORMIE (TKN-12), Zoomer (MEV-01), MO and IT (TKN-17), SATX/UPS (TKN-17), GFA
 (ACL-01), BigBangSwap (MEV-18), Freedom (MEV-07). Their notes are hedged; revisit if a post-mortem appears.
+
+Batch 25 is the first fed by the live alert sources (Defimon via Telegram, DeFiLlama): Zenji, CoreVault, X100 and NEM have no PoC yet and were distilled from the Defimon write-ups; K3 Capital (EXT-02) from SlowMist's alert only. Revisit those notes when DeFiHackLabs reproduces them.

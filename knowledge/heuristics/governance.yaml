@@ -70,6 +70,9 @@ variants:
     execute() performing address(this).call(proposal.data) into treasury functions guarded only by onlySenate
     (msg.sender == address(this)), e.g. a whitelisted DEX swap of treasury tokens through a caller-chosen
     pool or route
+  - >-
+    council/senate membership granted instantly by current frozen stake plus a fee (applyForSenate), with
+    propose, vote and execute all possible in the same transaction
   questions:
   - >-
     At what block/timestamp is each voter's weight read, and could the voter have changed that value in
@@ -93,6 +96,9 @@ variants:
   - >-
     Can a passed proposal route treasury assets through a venue or price the proposer controls (a freshly
     created thin pool), and is any slippage or oracle bound enforced on governance-executed swaps?
+  - >-
+    Can flash-borrowed tokens buy a seat or majority, and a proposal be proposed, voted and executed in
+    one transaction?
   invariant: >
     For any proposal P, the weight of every voter equals their power at a single fixed point in time strictly
     before P could be observed, and cannot be raised by any action taken after P is created.
@@ -103,6 +109,9 @@ variants:
   - >-
     Seat ranking and votes read stake checkpointed before the proposal, frozen stake cannot be released
     before the vote ends, and execution sits behind a timelock longer than one block.
+  - >-
+    Membership and voting power come from a snapshot taken before the proposal, and execution waits for
+    a timelock longer than one block.
   exploit_scenario: >
     A DAO computes votes from the caller's current staked balance. The attacker flash-borrows the governance
     token, stakes it, casts a vote that crosses quorum and the pass threshold on a treasury-drain proposal,
@@ -134,6 +143,7 @@ variants:
   - shieldify:Guanciale-Stake-Security-Review.md:0:5:H-03
   - defihacklabs:20220416:BeanstalkFarms
   - defihacklabs:20261024:X100Senate
+  - defimon:20261024:X100.world
   incidents:
   - uid: defihacklabs:20220416:BeanstalkFarms
     note: >-
@@ -144,6 +154,10 @@ variants:
       X100's Senate ranked its 3 seats by live frozen stake with no snapshot or delay; a flash-loan-funded
       buyer froze just enough X in two helpers to hold 2 of 3 seats, then proposed, voted and executed
       a treasury v3Swap into its own thin pool in one transaction (~4.75M USDT).
+  - uid: defimon:20261024:X100.world
+    note: >-
+      X100's senate admitted members by current frozen stake; a flash-loaned majority passed and executed
+      a proposal in one transaction that dumped the treasury into an attacker pool (~$4.75M).
 - id: GOV-02
   name: Double voting by moving the same stake to another account after voting
   severity: high
@@ -1157,6 +1171,9 @@ variants:
     MakerDAO-style DSChief where the 'hat' (the address with most approvals) gets authority over a DSPause,
     the current hat has fewer approvals than a newcomer can lock, and DSPause.delay is 0 so plot() and
     exec() of a spell can happen in the same transaction
+  - >-
+    governor with minimumVotes / minimumVotesForProposing (quorum) set to 0, whose timelock holds a role
+    (feeToSetter, registry setter) that can redirect protocol funds
   questions:
   - >-
     Are quorum and pass thresholds measured against total eligible supply, or only against the small set
@@ -1180,6 +1197,9 @@ variants:
   - >-
     In a DSChief/DSPause setup, how many tokens are currently backing the hat, what would it cost to lift
     a new hat, and is the pause delay long enough for anyone to react?
+  - >-
+    With zero quorum, can a dust holder of the freely traded governance token propose and pass alone,
+    and what can the timelock re-point once they do?
   invariant: >
     No single independently acquired stake that is small relative to total supply can both propose and
     pass an action transferring admin or treasury control; critical actions require a turnout floor or
@@ -1227,6 +1247,7 @@ variants:
   - defihacklabs:20221009:Xave Finance
   - defihacklabs:20220508:Fortress Loans
   - defihacklabs:20240323:CGT
+  - defihacklabs:20261025:Yapeswap
   incidents:
   - uid: defihacklabs:20260912:YamFinance
     note: >-
@@ -1253,3 +1274,7 @@ variants:
       CurioDAO's DSChief hat could be taken by locking a small CGT stake; with a zero pause delay the
       attacker lifted itself, plotted and executed a spell that minted ~1B CGT and sold it across DEXs
       and bridges.
+  - uid: defihacklabs:20261025:Yapeswap
+    note: >-
+      Yapeswap's DAO had zero quorum; the attacker bought dust YAPE, passed a proposal moving feeToSetter
+      to itself, swapped in a malicious vault registry and rebalanced every pair's reserves out (~$22K).

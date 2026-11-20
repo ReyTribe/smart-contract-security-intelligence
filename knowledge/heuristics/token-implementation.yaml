@@ -1581,6 +1581,13 @@ variants:
   - >-
     token transfer hook that, on any transfer to the pair (even 1 wei), removes an accumulated removePoolAmount
     from the pair's balance and syncs, so repeated dust transfers drain the pair's token reserve
+  - >-
+    sell-side tax in _transfer that calls a pool controller (sellToken / swapBack) which burns or removes
+    the pair's token reserve by a multiple of the sell amount and syncs, with no price or reserve-floor
+    guard, inside the same swap
+  - >-
+    permissionless flush function (flushLpSellRecycle-style) that burns a percentage of the pair's token
+    balance to dead and calls pair.sync(), callable repeatedly in one transaction
   questions:
   - >-
     Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
@@ -1725,6 +1732,9 @@ variants:
   - >-
     Can a holder trigger the pair-debiting logic repeatedly with dust transfers in one transaction, and
     is the debited amount bounded per block or per transfer size?
+  - >-
+    Can a single taxed sell make the token or its controller burn the pair's own reserve and sync, so
+    the rest of the sell trades against a near-empty reserve?
   invariant: >
     Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
     its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
@@ -1769,6 +1779,9 @@ variants:
   - >-
     Supply adjustments to the pair happen only in a separate keeper-only transaction, never inside a user
     transfer.
+  - >-
+    No transfer-triggered path ever debits the pair's balance; tax proceeds are sold only through the
+    router with a bounded size, outside the user's swap.
   exploit_scenario: >
     An attacker flash-borrows the quote asset and buys most of the token reserve. It then triggers the
     pair-debit path: a small sell whose hook burns the pair's remaining tokens and syncs (CrowdRingCircle,
@@ -1882,6 +1895,8 @@ variants:
   - defihacklabs:20240313:IT
   - defihacklabs:20240306:TGBS
   - defihacklabs:20240130:XSIJ
+  - defihacklabs:20261104:TENDRIL
+  - defimon:20261021:Newmont (NEM)
   incidents:
   - uid: defihacklabs:20260930:SKYDAO
     note: >-
@@ -2209,6 +2224,14 @@ variants:
       XSIJ burned a pending amount from its PancakeSwap pair on each transfer to the pair; after buying,
       the attacker sent thousands of 1-wei transfers until the pair's XSIJ reserve collapsed and sold
       back for BUSD (~$51K).
+  - uid: defihacklabs:20261104:TENDRIL
+    note: >-
+      TENDRIL's taxed sell triggered its controller to burn the USDT pair's TENDRIL reserve down to dust
+      mid-swap, and the untaxed remainder of the sell took the pair's USDT (~$555K).
+  - uid: defimon:20261021:Newmont (NEM)
+    note: >-
+      NEM's permissionless LP sell-destroy burned up to 20% of the pair's NEM per call and synced; looping
+      it with skim/sync left ~29 NEM in reserve and a tiny sell drained ~$821K USDT (net ~$726K).
 - id: TKN-18
   name: >-
     Rebasing token's rebasing/non-rebasing mode switch (lazy code-detected migration, opt-out, supply

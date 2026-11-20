@@ -1,97 +1,7 @@
 {
- "updated_at": "2026-11-19T11:53:07+00:00",
- "pending": 75,
+ "updated_at": "2026-11-20T02:37:41+00:00",
+ "pending": 59,
  "exploits": [
-  {
-   "uid": "defimon:20261118:Reental.co",
-   "date": "2026-11-18",
-   "name": "Reental.co",
-   "loss": "~$455K"
-  },
-  {
-   "uid": "defihacklabs:20261115:ChainGames",
-   "date": "2026-11-15",
-   "name": "ChainGames",
-   "loss": "~$20K reported (estimate). This PoC forks one block before the exploit tx and reconstructs the attacker side with a fresh contract and typed interface calls on the real contracts, no vm.mock, no vm.store and no vm.prank of any protocol identity: the 1,000 CHAIN of stake is acquired honestly on the open market by swapping a non-staked USDC seed through the real Uniswap V3 USDC/CHAIN pool (no deal() for the staked CHAIN), buyVoucher takes a legitimate 1,000-share voucher, then the balance is recycled through a fresh throwaway contract 361 times so each restake() mints an unbacked phantom reward and compounds the balance to 37,071,944 shares, sellVoucher writes a legacy unbond of exactly the incident amount, and after warping past the withdrawal delay unstakeClaimTokens drains the pool from 37,939,291 to 1,933,142 CHAIN. The measured drain is 36,007,148.334503496028863428 CHAIN, matching the on-chain exploit transfer to the wei; a negative control shows a fresh account with no inflated unbond reverts with Incomplete withdrawal period, isolating the restake() share minting as the cause"
-  },
-  {
-   "uid": "defihacklabs:20261110:Unifund",
-   "date": "2026-11-10",
-   "name": "Unifund",
-   "loss": "~4.9941 WETH headline. This PoC reconstructs one of the five exploit txs and forks mainnet at the exploit block, driving the real contracts with a fresh attacker contract and typed interface calls, no vm.mock, no vm.store and no vm.prank of any protocol identity: it takes a real 12 WETH flash loan from the Balancer V2 Vault (no deal() for the borrowed WETH), deploys two scratch ERC20s as the attacker's own path tokens, seeds the rigged Uniswap V2 pools, buys iFUND with 0.1 WETH to create and join a group, joins with 1 ETH, then swaps twice along the cyclic path WETH-A-B-WETH so the facet double-credits the group's WETH ledger key, and finish() plus withdraw() realize the phantom out of the core. The core held 4.994488833099649474 WETH entering the tx and this single cyclic-swap group pulls 4.628136547384151187 WETH of it out, leaving 0.366352285715498287 WETH; the measured drain is asserted. A negative control runs the identical setup with the non-cyclic path WETH-A-B and the core is not drained, isolating the cyclic path as the cause. The attacker EOA's cross-tx net over its three txs was about 4.7555 ETH; this file asserts the single tx's measured victim drain rather than the cross-tx figure"
-  },
-  {
-   "uid": "defihacklabs:20261109:GDC",
-   "date": "2026-11-09",
-   "name": "GDC",
-   "loss": "~$34,649.58 (51.225527454207054005 WBNB) drained from the GDC/WBNB pair. This PoC forks one block before the exploit tx and reconstructs the attacker side with a fresh contract and typed interface calls, no vm.etch, no vm.mock, no vm.store and no deal() of borrowed capital. The attacker EOA is already bound, so bindReferral on it reverts AlreadyBound; a fresh seller binds two fresh EOAs, each deposits 0.1 BNB so effectiveReferralCount qualifies the upline (level 1 needs one deposited downline, level 2 needs three, matching the on-chain referral B), and ReferralPush and ReferralSwap are delegated onto those EOAs with signAndAttachDelegation. The deposits add WBNB to the pair, so the floor pin costs more than it did in the attack; a 5,000 WBNB flash swap from the Pancake WBNB/USDT pair covers that and is repaid with the 0.25% fee. The sell moves 41,047.699284897040065420 of the attacker EOA's real GDC, the two Solidity callbacks push WBNB in and swap the pair's GDC side down to the gross sell before the floor burn, and the unsynced 30% credit is swapped for the pair's WBNB. Every loan is repaid in the same transaction. Measured pair loss 51.225608092426029503 WBNB (66,000 wei left) and seller profit 37.745954125452158109 BNB before gas, the incident profit net of that flash-swap fee. The exploit tx netted +50.008850 BNB after gas. The GDC was the EOA's real balance, not minted. The token is not verified; the mechanism was established from the parent-block trace. The on-chain referral bytecode is not replayed"
-  },
-  {
-   "uid": "defimon:20261108:Zenji (zensats.app)",
-   "date": "2026-11-08",
-   "name": "Zenji (zensats.app)",
-   "loss": "~$4.9K"
-  },
-  {
-   "uid": "defihacklabs:20261104:TENDRIL",
-   "date": "2026-11-04",
-   "name": "TENDRIL",
-   "loss": "~$555K drained from the pair / ~$541K payout reported (estimate). This PoC forks one block before the exploit tx and reconstructs the attacker side with a fresh contract and typed interface calls on the real verified contracts, no vm.mock, no vm.store and no vm.prank of any protocol identity (the single vm.prank relocates the attacker's own pre-held TENDRIL working capital from its holder contract into the fresh exploit contract, not a protocol account): it takes the real 30,641,402 USDT flash loan from the PancakeSwap Infinity Vault (no deal() for the borrowed USDT), buys TENDRIL ammo through the unrestricted USDT-FLAP-TENDRIL route, skews the pair with a 4,097,517 USDT buy, then sells back in one swap whose 30% tax auto-triggers the controller's sellToken and controlburn, draining the pair's USDT reserve from 555,670 to ~0 and repaying the loan in the same lock. Net profit 308,959.367543173232679069 USDT, matching the on-chain profit sweep to the wei; the attacker's net is below the full drained reserve because the controller routed part of it to its own fee recipients. The attacker's ~33.06B TENDRIL of pre-positioned working capital was accumulated permissionlessly, not from any privileged source: funding address 0xb87cf5 bought it across 57 ordinary USDT swaps from the unrestricted secondary USDT/TENDRIL pool 0xda0bc72c over ~11 days (net ~7.4K USDT), then moved it to the exploit contract in a setup tx ~147 blocks before the exploit. That secondary pool is depleted at the fork block, so the amount cannot be re-bought atomically on the fork; the PoC forks after the accumulation and relocates the real, already-held on-chain balance into the fresh exploit contract rather than deal()-minting it. It is ordinary attacker capital, not the flash-borrowed asset and not the exploited value"
-  },
-  {
-   "uid": "defimon:20261103:BNIX / OSK (CoreVault)",
-   "date": "2026-11-03",
-   "name": "BNIX / OSK (CoreVault)",
-   "loss": "~$181K"
-  },
-  {
-   "uid": "defimon:20261029:Binance (hot wallet)",
-   "date": "2026-10-29",
-   "name": "Binance (hot wallet)",
-   "loss": "~$201.2M"
-  },
-  {
-   "uid": "defihacklabs:20261028:ZkLinkNova",
-   "date": "2026-10-28",
-   "name": "ZkLinkNova",
-   "loss": "~$783K reported across the two exploit txs. This PoC reconstructs the first tx, draining 22.431294525563808989 ETH plus 11 ERC20 balances (including 18,113.448053 USDC, 3,360.898152 USDT and 0.17360197 WBTC) from the L1 escrow and the ERC20 bridge to the attacker. A fresh attacker contract drives the real public relayer, Arbitrator, EthereumGateway and ZkLink in one transaction with no vm.mock, no vm.store and no vm.prank of any protocol identity; the attacker-chosen root and every Merkle proof are the real on-chain values, and proveL2MessageInclusion accepts them live because the root is installed through the legitimate syncBatchRoot path. A negative control confirms the first withdrawal reverts when the root install step is skipped"
-  },
-  {
-   "uid": "defimon:20261028:zkLink Nova",
-   "date": "2026-10-28",
-   "name": "zkLink Nova",
-   "loss": "~$805K"
-  },
-  {
-   "uid": "defihacklabs:20261026:SafeApprovalSquat",
-   "date": "2026-10-26",
-   "name": "SafeApprovalSquat",
-   "loss": "~$7.45M drained from a 2-of-7 Safe on Avalanche C-Chain: 3,078,123.681646 USDC, 351,374.076087 WAVAX, 183.747433 WETH.e and 10.773856 BTC.b. The original attacker tx was reverted after an MEV bot front-ran it and landed the identical drain. This PoC forks before the drain and reconstructs the attacker side with no etch and no pre-positioned contracts: it deploys the CreateCall instance through the Safe Singleton Factory, burns 12 throwaway deployments to advance its nonce, deploys the sweeper as the 13th CREATE so it lands at exactly the pre-approved address, verifies the address, then sweeps the four standing approvals out of the Safe for the measured basket above"
-  },
-  {
-   "uid": "defihacklabs:20261025:Yapeswap",
-   "date": "2026-10-25",
-   "name": "Yapeswap",
-   "loss": "~$21.9K drained from six Yapeswap pairs on Ethereum; the attacker contract received DAI 1,691.8, USDC 2,286.2, USDT 8,386.3, WETH 10.516 and WBTC 0.0316. This PoC runs the full governance capture end to end on a pre-execution fork (buy YAPE, lock for voting power, propose, vote, schedule, execute so factory.feeToSetter moves to the attacker through the real DAO and timelock, with no prank and no storage write) and drains the directly-liquid reserves through the malicious registry for a measured 2,254.32 USD; the larger on-chain figure additionally pulled each pair's Yearn-farmed balance back first via setFarmingRatio(0,0)+rebalance, a Yearn v3 allocator withdrawal that is not replayable in pinned pre-execution fork state"
-  },
-  {
-   "uid": "defimon:20261024:X100.world",
-   "date": "2026-10-24",
-   "name": "X100.world",
-   "loss": "~$4.75M"
-  },
-  {
-   "uid": "defimon:20261021:Newmont (NEM)",
-   "date": "2026-10-21",
-   "name": "Newmont (NEM)",
-   "loss": "~$726K"
-  },
-  {
-   "uid": "defihacklabs:20261019:Argent",
-   "date": "2026-10-19",
-   "name": "Argent",
-   "loss": "~$59.8K reported by SlowMist, ~50,655.92 USDC measured on-chain (48,778.499253 from the e545 wallet and 1,877.419234 from the 5a79 wallet). The attacker lifts two owner and guardian signatures that were valid on the e545 wallet at blocks 11266059 (2020-11-16) and 11948627 (2021-02-28) and resubmits them through the execution module, which has no nonce or used-hash check and does not enforce the signed deadline, after a recovery-deadline overflow flips the wallet owner in the same transaction. The PoC forks each leg at the parent of its attack tx, redeploys the attacker's own creation bytecode from a fresh address, and reproduces both legs to the unit"
-  },
   {
    "uid": "defimon:20261015:kolan.c0llback.com",
    "date": "2026-10-15",
@@ -295,12 +205,6 @@
    "date": "2026-05-28",
    "name": "LegendaryMoneyMon (MON)",
    "loss": "~$85.5K"
-  },
-  {
-   "uid": "defimon:20260522:Fractal Protocol",
-   "date": "2026-05-22",
-   "name": "Fractal Protocol",
-   "loss": "~$13.7K"
   },
   {
    "uid": "defimon:20260521:Mure.app",

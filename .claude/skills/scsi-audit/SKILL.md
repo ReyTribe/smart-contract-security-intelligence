@@ -282,7 +282,15 @@ and drop ones that clearly do not apply. Add the gap hunters:
 - `gap-consistency`: pairs of code that must agree on the same data:
   encoder vs decoder, check vs execute, cached vs source value, raw vs
   scaled amounts, sibling functions or contracts that should behave alike
-  (see {DOCS}/design/grego-lessons.md).
+  (see {DOCS}/design/grego-lessons.md). Work it as a table: one row per rule the
+  protocol relies on (a fee or price formula, a limit, an eligibility or
+  ownership check, a token/amount binding), one column per place that rule must
+  hold (quote/preview, entry check, execution, settlement, keeper or batch path,
+  callback, view used by integrators). Fill each cell with the exact
+  function:line and the expression it uses, then hunt the cells that are
+  missing, use a different formula or input, or check a value the next step does
+  not consume (K3 sBOLD: the output check was computed from an input token and
+  amount the router call never bound). Write the table to `{AUDIT}/consistency.md`.
 - `gap-lifecycle`: every state transition (creation, fill/cancel, expiry,
   parameter changes, role rotation, pause, migration/upgrade): which stored
   values are not resynced, which checks become stale, and which admin or
