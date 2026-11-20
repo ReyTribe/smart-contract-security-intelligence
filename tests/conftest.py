@@ -20,6 +20,10 @@ def isolated_kb(tmp_path, monkeypatch):
     from scsi.config import kb_path
 
     assert kb_path() != REAL_KB, "test resolved to the real knowledge bank"
+    # Programs put in-scope contracts on the Monitor watchlist: never the real one.
+    from scsi import monitor
+    monkeypatch.setattr(monitor, "MONITOR_ROOT", tmp_path / "monitor")
+    monkeypatch.setattr(monitor.Monitor.__init__, "__defaults__", (tmp_path / "monitor",))
     yield
 
 

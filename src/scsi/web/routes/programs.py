@@ -52,7 +52,22 @@ def list_programs() -> list[dict]:
 @router.post("/api/programs")
 def create_program(payload: Payload) -> dict:
     try:
-        return _program_view(bounty.create_program(payload.model_dump()))
+        program = bounty.create_program(payload.model_dump())
+    except bounty.BountyError as exc:
+        _bad_request(exc)
+    _watch(program)
+    return _program_view(program)
+
+
+def _watch(program: bounty.Program) -> list[str]:
+    """In-scope deployed contracts go on the Monitor watchlist: an upgrade or drain alerts and calls for a re-audit."""
+    from scsi import discover
+    return discover.watch_assets(program)
+
+
+def _unused() -> None:
+    try:
+        pass
     except bounty.BountyError as exc:
         _bad_request(exc)
 
@@ -85,9 +100,12 @@ def delete_program(program_id: str) -> dict:
 @router.post("/api/programs/{program_id}/assets")
 def add_program_asset(program_id: str, payload: Payload) -> dict:
     try:
-        return asdict(bounty.add_asset(_program_or_404(program_id), payload.model_dump()))
+        program = _program_or_404(program_id)
+        asset = bounty.add_asset(program, payload.model_dump())
     except bounty.BountyError as exc:
         _bad_request(exc)
+    _watch(program)
+    return asdict(asset)
 
 
 @router.delete("/api/programs/{program_id}/assets/{asset_id}")
@@ -131,6 +149,7 @@ def import_program_scope(program_id: str, payload: Payload) -> dict:
         changes = bounty.apply_scope(program, payload.model_dump())
     except bounty.BountyError as exc:
         _bad_request(exc)
+    changes["watched"] = _watch(program)
     return {"changes": changes, "program": _program_view(program)}
 
 
@@ -283,3 +302,26 @@ def find_submissions(run_id: str | None = None, finding_id: str | None = None) -
             if (run_id is None or submission.run_id == run_id) and (finding_id is None or submission.finding_id == finding_id):
                 rows.append(asdict(submission) | {"program_id": program.id, "program_name": program.name})
     return rows
+
+
+# Discovery: live bounties and contests worth auditing ------------------------
+
+@router.get("/api/discover")
+def discover_list(refresh: bool = False) -> dict:
+    from scsi import discover
+    return discover.refresh() if refresh else discover.listing()
+
+
+@router.post("/api/discover/adopt")
+def discover_adopt(payload: Payload) -> dict:
+    from scsi import discover
+    data = payload.model_dump()
+    if data.get("authorized") is not True:
+        _bad_request(bounty.BountyError("confirm that you accept the program's rules and are testing under them"))
+    try:
+        return discover.adopt(str(data.get("id") or ""), str(data.get("authorization_note") or "").strip()
+                              or "Public program; rules read before testing")
+    except KeyError:
+        raise HTTPException(404, "opportunity not found: refresh the list") from None
+    except bounty.BountyError as exc:
+        _bad_request(exc)

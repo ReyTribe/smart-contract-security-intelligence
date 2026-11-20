@@ -1,6 +1,6 @@
 import argparse
 
-from scsi import monitor
+from scsi import discover, monitor
 from scsi.audit import cli as audit_cli
 from scsi.knowledge import cli as kb_cli
 from scsi.learn import cli as learn_cli
@@ -12,6 +12,7 @@ def main() -> int:
     kb_cli.add_commands(sub)
     audit_cli.add_commands(sub)
     monitor.add_commands(sub)
+    discover.add_commands(sub)
     learn_cli.add_commands(sub)
 
     args = parser.parse_args()
@@ -19,6 +20,8 @@ def main() -> int:
         return kb_cli.run(args)
     if args.cmd == "learn":
         return learn_cli.run(args)
+    if args.cmd == "discover":
+        return discover.run(args)
     if args.cmd == "monitor":
         return monitor.run(args)
     return audit_cli.run(args)
