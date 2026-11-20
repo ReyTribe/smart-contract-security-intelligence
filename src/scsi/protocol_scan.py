@@ -50,6 +50,7 @@ PLATFORM_LINKS = [
 ]
 BOUNTY_WORDS = re.compile(r"bug[\s-]?bount(?:y|ies)|bounty program|responsible disclosure reward", re.I)
 AMOUNT = re.compile(r"(?:\$|usd[ct]?\s?|usdc\s?)\s?(\d[\d,]*(?:\.\d+)?)\s?(k|m|million|thousand)?\b", re.I)
+REWARD_WORDS = re.compile(r"up to|reward|maximum|max\.?|paid|payout|critical|high|bounty of|earn", re.I)
 LINK = re.compile(r"""href=["']([^"'#]+)["']""", re.I)
 LINK_HINT = re.compile(r"bug[-_]?bount|bounty|/security|security\.md|responsible[-_]disclosure", re.I)
 
@@ -78,13 +79,19 @@ def _get(client: httpx.Client, url: str) -> str | None:
 
 
 def _amount(text: str) -> float:
-    """Largest dollar amount stated near the words "bug bounty" (self-hosted programs)."""
+    """Largest reward stated right after the words "bug bounty" (self-hosted programs). The amount must follow
+    reward wording ("up to", "reward", "maximum", "paid", "critical") within a short span, so TVL, volume and
+    raise figures elsewhere on a homepage are not mistaken for a bounty."""
     best = 0.0
     for match in BOUNTY_WORDS.finditer(text):
-        window = text[max(0, match.start() - 400): match.end() + 2500]
-        for number, unit in AMOUNT.findall(window):
-            value = float(number.replace(",", "")) * {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6}.get(unit.lower(), 1)
-            if 100 <= value <= 5e7:
+        window = text[match.start(): match.end() + 700]
+        for found in AMOUNT.finditer(window):
+            lead = window[max(0, found.start() - 60): found.start()].lower()
+            if not REWARD_WORDS.search(lead):
+                continue
+            number, unit = found.groups()
+            value = float(number.replace(",", "")) * {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6}.get((unit or "").lower(), 1)
+            if 100 <= value <= 2e7:
                 best = max(best, value)
     return best
 
