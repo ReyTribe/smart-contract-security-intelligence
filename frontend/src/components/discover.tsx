@@ -27,9 +27,23 @@ type Opportunity = {
   reasons: string[];
   related_hacks: string[];
   program_id: string | null;
+  tvl: number | null;
+  tvl_change_7d: number | null;
+  audit_reports: number | null;
+  inactive: boolean;
 };
 type Discovery = { fetched_at: string; errors: string[]; items: Opportunity[] };
 type Filter = "contracts" | "chain" | "all";
+type Sort = "score" | "tvl" | "audits" | "reward";
+
+const SORTS: Record<Sort, (a: Opportunity, b: Opportunity) => number> = {
+  score: (a, b) => b.score - a.score,
+  tvl: (a, b) => (b.tvl ?? -1) - (a.tvl ?? -1),
+  // Least-audited live protocols first; unknown audit depth and inactive ones last.
+  audits: (a, b) => rank(a) - rank(b),
+  reward: (a, b) => b.max_reward - a.max_reward,
+};
+const rank = (o: Opportunity) => (o.inactive || o.audit_reports === null ? 1e6 : o.audit_reports * 1e3) - (o.tvl ?? 0) / 1e9;
 
 const money = (n: number) =>
   n >= 1e6 ? `$${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `$${Math.round(n / 1e3)}K` : `$${n}`;
@@ -40,14 +54,17 @@ export function Discover() {
   const data = useApi<Discovery>(refresh ? `/api/discover?refresh=true&n=${refresh}` : "/api/discover");
   const [filter, setFilter] = useState<Filter>("contracts");
   const [showAll, setShowAll] = useState(false);
+  const [sort, setSort] = useState<Sort>("score");
+  const [activeOnly, setActiveOnly] = useState(true);
   return (
     <section className="rounded-lg border border-line bg-surface">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3">
         <div className="min-w-0 max-w-3xl">
           <h2 className="text-sm font-semibold">Discover</h2>
           <p className="mt-0.5 text-xs text-faint">
-            Live bug bounties and contests that publish scope and rewards (Cantina, Sherlock), ranked by reward, public
-            code, protocol types the knowledge bank covers well, how new the program is, and classes with fresh hacks.
+            Live bug bounties and contests that publish scope and rewards (Cantina, Sherlock), matched to DeFiLlama for
+            live TVL and public audit depth. Best fit favours active mid-size protocols with few public audits, public code,
+            protocol types the knowledge bank covers well, new programs and classes with fresh hacks.
             Add Immunefi programs with New program and their pasted scope page.
           </p>
         </div>
@@ -62,6 +79,16 @@ export function Discover() {
             <option value="chain">Chains and non-EVM</option>
             <option value="all">All</option>
           </select>
+          <select aria-label="Sort opportunities" className="h-8 rounded-md border border-field bg-bg px-2 text-sm" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
+            <option value="score">Best fit</option>
+            <option value="tvl">Highest TVL</option>
+            <option value="audits">Least audited</option>
+            <option value="reward">Highest reward</option>
+          </select>
+          <label className="flex items-center gap-1.5 text-sm text-muted">
+            <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={activeOnly} onChange={(e) => setActiveOnly(e.target.checked)} />
+            Active TVL only
+          </label>
           <Button size="sm" variant="secondary" onClick={() => setRefresh((n) => n + 1)}>
             <IconRefresh size={14} /> Refresh
           </Button>
@@ -69,7 +96,10 @@ export function Discover() {
       </div>
       <Loadable state={data} skeleton={<div className="p-5"><SkeletonRows rows={4} /></div>} errorTitle="Could not load opportunities">
         {(d) => {
-          const items = d.items.filter((o) => filter === "all" || (filter === "chain") === (o.chain_level || o.non_evm));
+          const items = d.items
+            .filter((o) => filter === "all" || (filter === "chain") === (o.chain_level || o.non_evm))
+            .filter((o) => !activeOnly || (o.tvl !== null && !o.inactive))
+            .sort(SORTS[sort]);
           const shown = showAll ? items : items.slice(0, 10);
           return (
             <>
@@ -143,6 +173,12 @@ function OpportunityRow({ o }: { o: Opportunity }) {
               {o.platform} {o.kind}
             </Badge>
             {o.max_reward > 0 && <Badge tone="accent-soft">up to {money(o.max_reward)}</Badge>}
+            {o.tvl !== null && (
+              <Badge tone={o.inactive ? "warn" : "neutral"}>
+                {o.inactive ? "no live TVL" : `TVL ${money(o.tvl)}${o.tvl_change_7d !== null ? ` (${o.tvl_change_7d > 0 ? "+" : ""}${Math.round(o.tvl_change_7d)}% 7d)` : ""}`}
+              </Badge>
+            )}
+            {o.audit_reports !== null && <Badge tone={o.audit_reports <= 1 ? "ok" : "muted"}>{plural(o.audit_reports, "public audit")}</Badge>}
           </div>
           <p className="mt-1 text-xs text-muted">{o.reasons.join(" · ")}</p>
           <p className="mt-0.5 text-xs text-faint">

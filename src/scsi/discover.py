@@ -83,6 +83,14 @@ class Opportunity:
     score: int = 0
     reasons: list[str] = field(default_factory=list)
     related_hacks: list[str] = field(default_factory=list)
+    website: str = ""
+    github_org: str = ""
+    # From DeFiLlama, when the program matches a listed protocol: funds at risk and how scrutinised it is.
+    defillama: list[str] = field(default_factory=list)  # matched protocol names
+    tvl: float | None = None
+    tvl_change_7d: float | None = None
+    audit_reports: int | None = None                     # public audit reports linked on DeFiLlama
+    inactive: bool = False                               # listed but dead, rugged or with no TVL
 
 
 def root() -> Path:
@@ -152,6 +160,8 @@ def cantina(data: dict) -> list[Opportunity]:
             submission_fee=str(item.get("submissionFee") or ""),
             rewards="; ".join(f"{s}: up to ${v:,.0f}" for s, v in tiers.items() if v) or "",
             assets=unique[:100], categories=infer_categories(blob),
+            website=str((item.get("company") or {}).get("website") or ""),
+            github_org=str((item.get("company") or {}).get("github") or ""),
         ))
         out[-1].non_evm, out[-1].chain_level = _surface(
             [g.get("name") or "" for g in item.get("assetGroups") or [] if not g.get("outOfScope")], blob)
@@ -177,6 +187,66 @@ def sherlock(items: list[dict]) -> list[Opportunity]:
     return out
 
 
+LLAMA_PROTOCOLS_URL = "https://api.llama.fi/protocols"
+
+
+def _domain(url: str) -> str:
+    host = re.sub(r"^https?://", "", (url or "").lower()).split("/")[0].split(":")[0]
+    parts = [p for p in host.split(".") if p and p != "www"]
+    return ".".join(parts[-2:]) if len(parts) >= 2 else ""
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+GENERIC_NAME = re.compile(r"\b(bug bounty|bounty|program|protocol|contracts?|labs?|finance|foundation|competition)\b", re.I)
+
+
+def match_protocols(opp: Opportunity, protocols: list[dict]) -> list[dict]:
+    """DeFiLlama protocols that are this program: same GitHub org, else same website domain, else same name."""
+    orgs = {opp.github_org.lower()} - {""}
+    for asset in opp.assets:
+        if asset["kind"] == "github":
+            orgs.add(asset["value"].split("github.com/")[-1].split("/")[0].lower())
+    hits = [p for p in protocols if orgs & {g.lower() for g in p.get("github") or []}]
+    domain = _domain(opp.website)
+    if not hits and domain and domain not in {"github.com", "gitbook.io", "medium.com", "x.com", "twitter.com"}:
+        hits = [p for p in protocols if _domain(p.get("url") or "") == domain]
+    if not hits:
+        key = _norm(GENERIC_NAME.sub(" ", opp.company or opp.name))
+        if len(key) >= 4:
+            hits = [p for p in protocols if _norm(p.get("name") or "").startswith(key)]
+    return hits[:25]
+
+
+def kb_audit_count(conn: sqlite3.Connection | None, opp: Opportunity) -> int:
+    """Public audit reports about this protocol in the knowledge bank (firm reports and contests)."""
+    key = _norm(GENERIC_NAME.sub(" ", opp.company or opp.name))
+    if conn is None or len(key) < 4:
+        return 0
+    return conn.execute("SELECT COUNT(*) FROM reports WHERE replace(replace(lower(protocol), '-', ''), ' ', '') LIKE ?",
+                        (f"%{key}%",)).fetchone()[0]
+
+
+def enrich(opp: Opportunity, protocols: list[dict], conn: sqlite3.Connection | None = None) -> Opportunity:
+    hits = match_protocols(opp, protocols)
+    known = kb_audit_count(conn, opp)
+    if known:
+        opp.audit_reports = known
+    if not hits:
+        return opp
+    live = [p for p in hits if not p.get("deadUrl") and not p.get("rugged")]
+    opp.defillama = [p["name"] for p in hits][:8]
+    opp.tvl = sum(float(p.get("tvl") or 0) for p in live)
+    weights = [(float(p.get("tvl") or 0), p.get("change_7d")) for p in live if p.get("change_7d") is not None]
+    total = sum(w for w, _ in weights)
+    opp.tvl_change_7d = round(sum(w * c for w, c in weights) / total, 1) if total else None
+    opp.audit_reports = max([len(p.get("audit_links") or []) for p in hits] + [known])
+    opp.inactive = not live or opp.tvl < 10_000
+    return opp
+
+
 def recent_hacks(conn: sqlite3.Connection | None, days: int = 60) -> list[tuple[str, set[str]]]:
     """(name, tags) of exploits in the last `days`, from the knowledge bank's live feeds."""
     if conn is None:
@@ -191,7 +261,7 @@ def score(opp: Opportunity, hacks: list[tuple[str, set[str]]], now: datetime | N
     now = now or datetime.now(timezone.utc)
     points, reasons = 0.0, []
     if opp.max_reward > 0:
-        reward = min(35.0, 7 * math.log10(max(opp.max_reward, 1000) / 1000))
+        reward = min(25.0, 5 * math.log10(max(opp.max_reward, 1000) / 1000))
         points += reward
         reasons.append(f"up to ${opp.max_reward:,.0f}")
     code = {a["kind"] for a in opp.assets}
@@ -224,6 +294,31 @@ def score(opp: Opportunity, hacks: list[tuple[str, set[str]]], now: datetime | N
     elif started and now - started < timedelta(days=45):
         points += 15
         reasons.append("new program (fewer eyes so far)")
+    if opp.tvl is None:
+        reasons.append("TVL unknown (not matched on DeFiLlama)")
+    elif opp.inactive:
+        points -= 10
+        reasons.append("no live TVL on DeFiLlama (little at risk, or inactive)")
+    else:
+        # Funds at risk set the real impact (many programs pay a share of it); mid-size TVL is the sweet spot,
+        # blue chips have it but are the most scrutinised.
+        tvl = opp.tvl
+        points += 12 if 10e6 <= tvl < 1e9 else 8 if 1e6 <= tvl < 10e6 or tvl >= 1e9 else 3
+        trend = f", {opp.tvl_change_7d:+.0f}% 7d" if opp.tvl_change_7d is not None else ""
+        reasons.append(f"active, TVL {_short(tvl)}{trend}")
+    if opp.tvl is not None and opp.tvl >= 1e9:
+        points -= 6
+        reasons.append("blue chip: the most scrutinised code there is")
+    elif opp.audit_reports is not None and not opp.inactive:
+        if opp.audit_reports <= 1:
+            points += 10
+            reasons.append("lightly audited: " + ("no public audit reports (private or none)" if opp.audit_reports == 0
+                                                  else "1 public audit report"))
+        elif opp.audit_reports >= 4:
+            points -= 8
+            reasons.append(f"heavily audited ({opp.audit_reports} public reports)")
+        else:
+            reasons.append(f"{opp.audit_reports} public audit reports")
     if opp.findings is not None and opp.findings < 25:
         points += 5
         reasons.append(f"only {opp.findings} reports filed")
@@ -238,6 +333,10 @@ def score(opp: Opportunity, hacks: list[tuple[str, set[str]]], now: datetime | N
         reasons.append(f"{len(related)} recent hacks in this class (e.g. {', '.join(related[:3])})")
     opp.score, opp.reasons, opp.related_hacks = max(0, round(points)), reasons, related[:10]
     return opp
+
+
+def _short(n: float) -> str:
+    return f"${n / 1e9:.1f}B" if n >= 1e9 else f"${n / 1e6:.1f}M" if n >= 1e6 else f"${n / 1e3:.0f}K"
 
 
 def refresh(http=None, conn: sqlite3.Connection | None = None) -> dict:
@@ -256,12 +355,18 @@ def refresh(http=None, conn: sqlite3.Connection | None = None) -> dict:
                 opportunities += sherlock(json.loads(http.text(SHERLOCK_URL.format(status=status)) or "{}").get("items") or [])
             except ValueError as exc:
                 errors.append(f"sherlock {status}: {exc}")
+        try:
+            protocols = json.loads(http.text(LLAMA_PROTOCOLS_URL) or "[]")
+        except ValueError as exc:
+            protocols = []
+            errors.append(f"defillama: {exc}")
     finally:
         if own:
             http.close()
     if conn is None:
         from scsi.config import kb_path
         conn = sqlite3.connect(kb_path()) if Path(kb_path()).exists() else None
+    opportunities = [enrich(o, protocols, conn) for o in opportunities]
     hacks = recent_hacks(conn)
     ranked = sorted((score(o, hacks) for o in opportunities), key=lambda o: o.score, reverse=True)
     result = {"fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

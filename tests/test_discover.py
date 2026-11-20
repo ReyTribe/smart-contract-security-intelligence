@@ -56,3 +56,18 @@ def test_adopt_creates_the_program_and_watches_its_contracts(tmp_path, monkeypat
     assert again == {"program_id": program.id, "created": False, "watched": [], "skipped": []}
     listed = discover.listing(max_age=timedelta(days=3650), fetch=lambda: None)
     assert next(i for i in listed["items"] if i["id"] == "cantina:aaa")["program_id"] == program.id
+
+
+def test_defillama_match_sets_tvl_activity_and_audit_depth():
+    lend, chain = discover.cantina(CANTINA)
+    protocols = [
+        {"name": "LendCo Markets", "github": ["lendco"], "url": "https://app.lendco.xyz", "tvl": 40e6, "change_7d": -5,
+         "audit_links": ["a"]},
+        {"name": "LendCo Old", "github": ["lendco"], "tvl": 9e6, "deadUrl": True, "audit_links": []},
+        {"name": "SomeChain", "url": "https://somechain.org", "tvl": 0, "audit_links": ["a", "b", "c", "d"]},
+    ]
+    lend = discover.score(discover.enrich(lend, protocols), [], NOW)
+    assert lend.tvl == 40e6 and lend.tvl_change_7d == -5 and lend.audit_reports == 1 and not lend.inactive
+    assert any("lightly audited" in r for r in lend.reasons) and any("TVL $40.0M" in r for r in lend.reasons)
+    chain = discover.score(discover.enrich(chain, protocols), [], NOW)
+    assert chain.inactive and any("no live TVL" in r for r in chain.reasons)
