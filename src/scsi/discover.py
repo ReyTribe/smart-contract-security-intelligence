@@ -45,7 +45,11 @@ from scsi.targets import ingest
 CANTINA_SITEMAP = "https://cantina.xyz/sitemap-0.xml"
 HACKENPROOF_URL = "https://dashboard.hackenproof.com/api/v1/programs"
 # Protocol types this deployment doubles down on (perps and vaults), boosted in the ranking.
-FOCUS_CATEGORIES = {"derivatives", "vault-yield"}
+# Lending, vaults and perps share the same machinery (shares, oracles, interest, liquidation, leverage), are where
+# the knowledge bank is deepest, and pay the most per critical (funds at risk are large and pooled).
+FOCUS_CATEGORIES = {"derivatives", "vault-yield", "lending"}
+# "Well-known": the most scrutinised code there is; hidden by default in the UI.
+WELL_KNOWN_TVL, WELL_KNOWN_AUDITS, WELL_KNOWN_REPORTS = 1e9, 6, 500
 SHERLOCK_URL = "https://mainnet-contest.sherlock.xyz/contests?status={status}"
 SHERLOCK_STATUSES = ("RUNNING", "CREATED")
 MAX_AGE = timedelta(hours=12)
@@ -100,6 +104,8 @@ class Opportunity:
     source: str = "platform"                             # platform listing | scan (found on the protocol's own pages)
     found_on: str = ""                                   # scan: the protocol page that links or states the bounty
     listed_at: float | None = None                       # DeFiLlama listing time (new protocols = new code)
+    chains: list[str] = field(default_factory=list)      # where its contracts are deployed (DeFiLlama)
+    well_known: bool = False                             # blue chip / heavily audited / crowded
 
 
 def root() -> Path:
@@ -260,6 +266,7 @@ def enrich(opp: Opportunity, protocols: list[dict], conn: sqlite3.Connection | N
     total = sum(w for w, _ in weights)
     opp.tvl_change_7d = round(sum(w * c for w, c in weights) / total, 1) if total else None
     opp.audit_reports = max([len(p.get("audit_links") or []) for p in hits] + [known])
+    opp.chains = sorted({c for p in live for c in p.get("chains") or []})
     opp.inactive = not live or opp.tvl < 10_000
     return opp
 
@@ -446,8 +453,8 @@ def score(opp: Opportunity, hacks: list[tuple[str, set[str]]], now: datetime | N
         reasons.append(f"strong knowledge: {', '.join(opp.categories)}")
     if set(opp.categories) & FOCUS_CATEGORIES:
         points += 8
-        reasons.append("focus: " + " and ".join(sorted({"perps" if c == "derivatives" else "vaults"
-                                                       for c in set(opp.categories) & FOCUS_CATEGORIES})))
+        names = {"derivatives": "perps", "vault-yield": "vaults", "lending": "lending"}
+        reasons.append("focus: " + " and ".join(sorted(names[c] for c in set(opp.categories) & FOCUS_CATEGORIES)))
     elif opp.categories:
         points += 5
     started = datetime.fromisoformat(opp.starts_at.replace("Z", "+00:00")) if opp.starts_at else None
@@ -506,6 +513,8 @@ def score(opp: Opportunity, hacks: list[tuple[str, set[str]]], now: datetime | N
     if related:
         points += min(10, 2 * len(related))
         reasons.append(f"{len(related)} recent hacks in this class (e.g. {', '.join(related[:3])})")
+    opp.well_known = ((opp.tvl or 0) >= WELL_KNOWN_TVL or (opp.audit_reports or 0) >= WELL_KNOWN_AUDITS
+                      or (opp.findings or 0) >= WELL_KNOWN_REPORTS)
     opp.score, opp.reasons, opp.related_hacks = max(0, round(points)), reasons, related[:10]
     return opp
 
@@ -606,15 +615,27 @@ def adopt(opportunity_id: str, authorization_note: str, mon: monitor.Monitor | N
         "name": item["name"], "platform": platform, "url": item["url"], "authorized": True,
         "authorization_note": authorization_note, "rewards": item["rewards"],
     })
+    found_assets = item["assets"]
+    scope_note = ""
+    if item.get("source") == "scan" or not found_assets:
+        from scsi import protocol_scan
+
+        orgs = [item["github_org"]] if item.get("github_org") else []
+        found = protocol_scan.find_scope(item.get("website") or "", orgs, item.get("found_on") or "")
+        found_assets = found_assets + [{**a, "label": f"{a.get('label') or ''} (auto-found on {a['found_on']}: confirm it is "
+                                                    f"in the program's scope)".strip()} for a in found["assets"]]
+        scope_note = (f"{len(found['assets'])} candidate assets found on the protocol's own pages"
+                      if found["assets"] else "no contracts found automatically: paste the program's scope page")
     usable, skipped = [], []
-    for asset in item["assets"]:
+    for asset in found_assets:
         if asset["kind"] == "address" and asset["chain"] not in ingest.PUBLIC_RPC:
             skipped.append(f"{asset['value']} (chain not recognised: add it by hand)")
             continue
         usable.append({**asset, "include": True})
     bounty.apply_scope(program, {"assets": usable[:100]})
     program = bounty.load(program.id)
-    return {"program_id": program.id, "created": True, "watched": watch_assets(program, mon), "skipped": skipped}
+    return {"program_id": program.id, "created": True, "watched": watch_assets(program, mon), "skipped": skipped,
+            "scope_note": scope_note}
 
 
 def add_commands(sub) -> None:

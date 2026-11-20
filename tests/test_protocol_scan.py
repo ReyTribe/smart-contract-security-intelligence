@@ -45,3 +45,36 @@ def test_scan_results_become_scored_opportunities(tmp_path, monkeypatch):
     assert metric.source == "scan" and metric.tvl == 29e6 and "dex" in metric.categories
     assert any("own pages" in r for r in metric.reasons) and any("new protocol" in r for r in metric.reasons)
     assert navi.non_evm and metric.score > navi.score
+
+
+def test_html_links_keep_their_explorer_chain_for_the_scope_parser():
+    from scsi import scope_import
+    html = ('<h2>Deployed contracts</h2><table><tr><td>Vault</td><td><a href="https://bscscan.com/address/0x'
+            + "ab" * 20 + '">0xabab…</a></td></tr></table><p><a href="https://github.com/acme/core">code</a></p>')
+    assets = scope_import.parse(protocol_scan._lines(html))["assets"]
+    assert ("address", "bsc") in {(a["kind"], a["chain"]) for a in assets}
+    assert protocol_scan.GITHUB_REPO.findall(html) == ["https://github.com/acme/core"]
+
+
+def test_adopting_a_scan_hit_fills_scope_from_the_protocols_own_pages(tmp_path, monkeypatch):
+    from dataclasses import asdict
+    from scsi import bounty
+    from scsi.fileio import write_json
+    monkeypatch.setattr(ingest, "SCSI_HOME", tmp_path / "home")
+    opp = discover.from_scan({"id": "scan:acme", "platform": "immunefi", "name": "Acme", "company": "Acme",
+                              "url": "https://immunefi.com/bug-bounty/acme", "found_on": "https://acme.xyz/security",
+                              "max_reward": 0, "website": "https://acme.xyz", "github_org": "acme", "category": "Lending",
+                              "listed_at": None})
+    write_json(discover.root() / "opportunities.json", {"fetched_at": "2026-11-20T00:00:00+00:00", "errors": [],
+                                                        "items": [asdict(opp)]})
+    seen = {}
+    monkeypatch.setattr(protocol_scan, "find_scope", lambda website, orgs, found_on: seen.update(w=website, o=orgs) or {
+        "assets": [{"kind": "address", "value": "0x" + "cd" * 20, "chain": "bsc", "label": "Pool", "found_on": found_on},
+                   {"kind": "github", "value": "https://github.com/acme/core", "chain": None, "label": "", "found_on": "gh"}],
+        "sources": [found_on]})
+    result = discover.adopt("scan:acme", "Public Immunefi bounty, rules read")
+    program = bounty.load(result["program_id"])
+    assert seen == {"w": "https://acme.xyz", "o": ["acme"]} and program.platform == "immunefi"
+    assert {a.kind for a in program.assets} == {"address", "github"}
+    assert all("confirm it is in the program's scope" in a.notes for a in program.assets)
+    assert result["watched"] == ["bsc:0x" + "cd" * 20] and "2 candidate assets" in result["scope_note"]

@@ -33,11 +33,13 @@ type Opportunity = {
   inactive: boolean;
   source: "platform" | "scan";
   categories: string[];
+  chains: string[];
+  well_known: boolean;
   found_on: string;
 };
 type Discovery = { fetched_at: string; errors: string[]; items: Opportunity[] };
 type Filter = "contracts" | "focus" | "chain" | "all";
-const FOCUS = new Set(["derivatives", "vault-yield"]);
+const FOCUS = new Set(["derivatives", "vault-yield", "lending"]);
 const matches = (o: Opportunity, f: Filter) =>
   f === "all" ? true
     : f === "focus" ? o.categories.some((c) => FOCUS.has(c))
@@ -67,6 +69,8 @@ export function Discover() {
   const [sort, setSort] = useState<Sort>("score");
   const [activeOnly, setActiveOnly] = useState(true);
   const [source, setSource] = useState<Source>("all");
+  const [hideKnown, setHideKnown] = useState(true);
+  const [chain, setChain] = useState("all");
   return (
     <section className="rounded-lg border border-line bg-surface">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3">
@@ -89,7 +93,7 @@ export function Discover() {
             onChange={(e) => setFilter(e.target.value as Filter)}
           >
             <option value="contracts">Smart contracts</option>
-            <option value="focus">Perps and vaults</option>
+            <option value="focus">Lending, vaults and perps</option>
             <option value="chain">Chains (chain halt, consensus) and non-EVM</option>
             <option value="all">All</option>
           </select>
@@ -108,6 +112,10 @@ export function Discover() {
             <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={activeOnly} onChange={(e) => setActiveOnly(e.target.checked)} />
             Active TVL only
           </label>
+          <label className="flex items-center gap-1.5 text-sm text-muted" title="Over $1B TVL, 6+ public audits or 500+ reports filed">
+            <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={hideKnown} onChange={(e) => setHideKnown(e.target.checked)} />
+            Hide well-known
+          </label>
           <Button size="sm" variant="secondary" onClick={() => setRefresh((n) => n + 1)}>
             <IconRefresh size={14} /> Refresh
           </Button>
@@ -115,14 +123,26 @@ export function Discover() {
       </div>
       <Loadable state={data} skeleton={<div className="p-5"><SkeletonRows rows={4} /></div>} errorTitle="Could not load opportunities">
         {(d) => {
+          const chainCounts = new Map<string, number>();
+          d.items.forEach((o) => (o.chains ?? []).forEach((c) => chainCounts.set(c, (chainCounts.get(c) ?? 0) + 1)));
+          const chainOptions = [...chainCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15);
           const items = d.items
             .filter((o) => matches(o, filter))
             .filter((o) => !activeOnly || (o.tvl !== null && !o.inactive))
             .filter((o) => source === "all" || o.source === source)
+            .filter((o) => !hideKnown || !o.well_known)
+            .filter((o) => chain === "all" || (o.chains ?? []).includes(chain))
             .sort(SORTS[sort]);
           const shown = showAll ? items : items.slice(0, 10);
           return (
             <>
+              <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-2.5 text-sm">
+                <label htmlFor="d-chain" className="text-muted">Chain</label>
+                <select id="d-chain" className="h-8 rounded-md border border-field bg-bg px-2 text-sm" value={chain} onChange={(e) => setChain(e.target.value)}>
+                  <option value="all">All chains</option>
+                  {chainOptions.map(([c, n]) => <option key={c} value={c}>{c === "Binance" ? "BNB Chain (BSC)" : c} ({n})</option>)}
+                </select>
+              </div>
               {d.errors.length > 0 && <p className="px-5 pt-3 text-xs text-muted">Some sources failed: {d.errors.join("; ")}</p>}
               {items.length === 0 ? (
                 <p className="px-5 py-6 text-sm text-muted">Nothing live in this view right now.</p>
@@ -200,6 +220,7 @@ function OpportunityRow({ o }: { o: Opportunity }) {
               </Badge>
             )}
             {o.audit_reports !== null && <Badge tone={o.audit_reports <= 1 ? "ok" : "muted"}>{plural(o.audit_reports, "public audit")}</Badge>}
+            {o.well_known && <Badge tone="muted">well-known</Badge>}
           </div>
           <p className="mt-1 text-xs text-muted"><span className="font-medium text-fg">Why this rank:</span> {o.reasons.join(" · ")}</p>
           <p className="mt-0.5 text-xs text-faint">

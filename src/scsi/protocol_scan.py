@@ -234,3 +234,89 @@ def opportunities(protocols: list[dict], results: dict) -> list[dict]:
             "non_evm": bool(protocol.get("chains")) and set(protocol["chains"]) <= NON_EVM_CHAINS,
         })
     return out
+
+
+# Finding a program's contracts ------------------------------------------------
+
+SCOPE_LINK = re.compile(r"contract|address|deploy|deployment|smart-contracts|audits?$", re.I)
+CODE_LANGUAGES = {"Solidity", "Vyper", "Rust", "Move", "Go", "Cairo"}
+GITHUB_REPO = re.compile(r"https://github\.com/(?!orgs/|sponsors/|features/|about|pricing|login)[\w.-]+/[\w.-]+(?=[\"'/#?\s<]|$)")
+PLATFORM_HOSTS = ("immunefi.com", "hackenproof.com", "cantina.xyz", "hats.finance", "sherlock.xyz", "r.xyz")
+
+
+def _lines(html: str) -> str:
+    """HTML as text lines a scope parser can read: each link becomes "label url" so explorer links keep their chain."""
+    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html, flags=re.S | re.I)
+    text = re.sub(r"""<a\b[^>]*href=["']([^"']+)["'][^>]*>(.*?)</a>""", lambda m: f" {re.sub('<[^>]+>', ' ', m.group(2))} {m.group(1)} ",
+                  text, flags=re.S | re.I)
+    text = re.sub(r"<(br|/p|/div|/li|/tr|/h\d|/td)[^>]*>", "\n", text, flags=re.I)
+    return "\n".join(re.sub(r"\s+", " ", line).strip() for line in re.sub(r"<[^>]+>", " ", text).split("\n") if line.strip())
+
+
+def find_scope(website: str, github_orgs: list[str], found_on: str = "", client: httpx.Client | None = None,
+               gh_headers: dict | None = None, max_pages: int = 6) -> dict:
+    """
+    Candidate in-scope assets from the protocol's own pages: deployed-contract/address pages on its site and docs
+    (and the page where the bounty was found), plus its most recently pushed code repos. Platform program pages
+    are never fetched. Returns {"assets": [...], "sources": [...]}; every asset still needs checking against the
+    program's official scope.
+    """
+    from scsi import scope_import
+
+    own = client is None
+    client = client or _client()
+    try:
+        pages: dict[str, str] = {}
+        site = _site(website or "")
+        seeds = [u for u in (found_on, site, f"https://docs.{'.'.join(urlparse(site).netloc.split('.')[-2:])}" if site else "")
+                 if u and not any(h in u for h in PLATFORM_HOSTS)]
+        links: list[str] = []
+        for seed in dict.fromkeys(seeds):
+            html = _get(client, seed)
+            if html:
+                pages[seed] = html
+                links += [urljoin(seed, href) for href in LINK.findall(html)
+                          if SCOPE_LINK.search(urlparse(urljoin(seed, href)).path or "")
+                          and urlparse(urljoin(seed, href)).netloc.endswith(".".join(urlparse(seed).netloc.split(".")[-2:]))]
+        for link in list(dict.fromkeys(links))[:max_pages]:
+            if link not in pages:
+                html = _get(client, link)
+                if html:
+                    pages[link] = html
+        assets, sources = [], []
+        for url, html in pages.items():
+            found = [a for a in scope_import.parse(_lines(html))["assets"] if a["kind"] == "address"]
+            # Repo links straight from the page's hrefs (the paste parser skips them on pages that list addresses).
+            found += [{"kind": "github", "value": repo.rstrip("/."), "chain": None, "label": "linked repo"}
+                      for repo in dict.fromkeys(GITHUB_REPO.findall(html))]
+            if found:
+                sources.append(url)
+            assets += [{**a, "label": (a.get("label") or "")[:60], "found_on": url} for a in found]
+        for org in (github_orgs or [])[:2]:
+            for repo in _code_repos(client, org, gh_headers or {}):
+                assets.append({"kind": "github", "value": f"https://github.com/{org}/{repo}", "chain": None,
+                               "label": "recently pushed repo", "found_on": f"https://github.com/{org}"})
+        unique, seen = [], set()
+        for a in assets:
+            key = (a["kind"], a["value"].lower(), a.get("chain"))
+            if key not in seen and not (a["kind"] == "github" and any(x in a["value"] for x in ("/blob/", "/tree/"))):
+                seen.add(key)
+                unique.append(a)
+        return {"assets": unique[:80], "sources": sources}
+    finally:
+        if own:
+            client.close()
+
+
+def _code_repos(client: httpx.Client, org: str, headers: dict, count: int = 3) -> list[str]:
+    try:
+        response = client.get(f"https://api.github.com/orgs/{org}/repos", params={"sort": "pushed", "per_page": 20},
+                              headers=headers)
+        if response.status_code != 200:
+            response = client.get(f"https://api.github.com/users/{org}/repos", params={"sort": "pushed", "per_page": 20},
+                                  headers=headers)
+        repos = response.json() if response.status_code == 200 else []
+        return [r["name"] for r in repos if not r.get("fork") and not r.get("archived")
+                and r.get("language") in CODE_LANGUAGES][:count]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return []
