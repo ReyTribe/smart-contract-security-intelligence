@@ -31,9 +31,12 @@ type Opportunity = {
   tvl_change_7d: number | null;
   audit_reports: number | null;
   inactive: boolean;
+  source: "platform" | "scan";
+  found_on: string;
 };
 type Discovery = { fetched_at: string; errors: string[]; items: Opportunity[] };
 type Filter = "contracts" | "chain" | "all";
+type Source = "all" | "platform" | "scan";
 type Sort = "score" | "tvl" | "audits" | "reward";
 
 const SORTS: Record<Sort, (a: Opportunity, b: Opportunity) => number> = {
@@ -56,13 +59,15 @@ export function Discover() {
   const [showAll, setShowAll] = useState(false);
   const [sort, setSort] = useState<Sort>("score");
   const [activeOnly, setActiveOnly] = useState(true);
+  const [source, setSource] = useState<Source>("all");
   return (
     <section className="rounded-lg border border-line bg-surface">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3">
         <div className="min-w-0 max-w-3xl">
           <h2 className="text-sm font-semibold">Discover</h2>
           <p className="mt-0.5 text-xs text-faint">
-            Live bug bounties and contests that publish scope and rewards (Cantina, Sherlock), matched to DeFiLlama for
+            Live bug bounties and contests (Cantina, Sherlock) plus bounties found on live protocols&apos; own sites, docs and
+            GitHub (the scheduled scan checks 150 more every run), matched to DeFiLlama for
             live TVL and public audit depth. Best fit favours active mid-size protocols with few public audits, public code,
             protocol types the knowledge bank covers well, new programs and classes with fresh hacks.
             Add Immunefi programs with New program and their pasted scope page.
@@ -78,6 +83,11 @@ export function Discover() {
             <option value="contracts">Smart contracts</option>
             <option value="chain">Chains and non-EVM</option>
             <option value="all">All</option>
+          </select>
+          <select aria-label="Source" className="h-8 rounded-md border border-field bg-bg px-2 text-sm" value={source} onChange={(e) => setSource(e.target.value as Source)}>
+            <option value="all">All sources</option>
+            <option value="platform">Platform listings</option>
+            <option value="scan">Found on protocol sites</option>
           </select>
           <select aria-label="Sort opportunities" className="h-8 rounded-md border border-field bg-bg px-2 text-sm" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
             <option value="score">Best fit</option>
@@ -99,6 +109,7 @@ export function Discover() {
           const items = d.items
             .filter((o) => filter === "all" || (filter === "chain") === (o.chain_level || o.non_evm))
             .filter((o) => !activeOnly || (o.tvl !== null && !o.inactive))
+            .filter((o) => source === "all" || o.source === source)
             .sort(SORTS[sort]);
           const shown = showAll ? items : items.slice(0, 10);
           return (
@@ -172,6 +183,7 @@ function OpportunityRow({ o }: { o: Opportunity }) {
             <Badge tone="muted">
               {o.platform} {o.kind}
             </Badge>
+            {o.source === "scan" && <Badge tone="ok">found on their site</Badge>}
             {o.max_reward > 0 && <Badge tone="accent-soft">up to {money(o.max_reward)}</Badge>}
             {o.tvl !== null && (
               <Badge tone={o.inactive ? "warn" : "neutral"}>
@@ -184,6 +196,9 @@ function OpportunityRow({ o }: { o: Opportunity }) {
           <p className="mt-0.5 text-xs text-faint">
             {plural(repos, "repo")} · {plural(contracts, "contract")} in scope
             {o.related_hacks.length > 0 && <> · recent hacks in this class: {o.related_hacks.slice(0, 4).join(", ")}</>}
+            {o.source === "scan" && o.found_on !== o.url && (
+              <> · <a href={o.found_on} target="_blank" rel="noreferrer" className="text-accent-text hover:underline">where it was found</a></>
+            )}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">

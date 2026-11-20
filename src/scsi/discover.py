@@ -91,6 +91,9 @@ class Opportunity:
     tvl_change_7d: float | None = None
     audit_reports: int | None = None                     # public audit reports linked on DeFiLlama
     inactive: bool = False                               # listed but dead, rugged or with no TVL
+    source: str = "platform"                             # platform listing | scan (found on the protocol's own pages)
+    found_on: str = ""                                   # scan: the protocol page that links or states the bounty
+    listed_at: float | None = None                       # DeFiLlama listing time (new protocols = new code)
 
 
 def root() -> Path:
@@ -247,6 +250,23 @@ def enrich(opp: Opportunity, protocols: list[dict], conn: sqlite3.Connection | N
     return opp
 
 
+LLAMA_CATEGORIES = {"Lending": "lending", "Dexs": "dex", "Yield": "vault-yield", "Yield Aggregator": "vault-yield",
+                    "Derivatives": "derivatives", "Options": "derivatives", "CDP": "stablecoin", "Stablecoins": "stablecoin",
+                    "Algo-Stables": "stablecoin", "Restaking": "staking", "Liquid Restaking": "staking", "Staking Pool": "staking",
+                    "Bridge": "bridge", "RWA": "rwa", "RWA Lending": "lending", "Prediction Market": "prediction-market",
+                    "Launchpad": "launchpad", "Basis Trading": "derivatives", "Leveraged Farming": "vault-yield"}
+
+
+def from_scan(hit: dict) -> Opportunity:
+    category = LLAMA_CATEGORIES.get(hit["category"])
+    return Opportunity(
+        id=hit["id"], platform=hit["platform"], kind="bounty", name=hit["name"], company=hit["company"], url=hit["url"],
+        max_reward=float(hit["max_reward"] or 0), currency="USD", starts_at=None, ends_at=None, findings=None, kyc=False,
+        submission_fee="", rewards=f"up to ${hit['max_reward']:,.0f} (stated on their page)" if hit["max_reward"] else "",
+        categories=[category] if category else [], website=hit["website"], github_org=hit["github_org"],
+        source="scan", found_on=hit["found_on"], listed_at=hit["listed_at"], non_evm=bool(hit.get("non_evm")))
+
+
 def recent_hacks(conn: sqlite3.Connection | None, days: int = 60) -> list[tuple[str, set[str]]]:
     """(name, tags) of exploits in the last `days`, from the knowledge bank's live feeds."""
     if conn is None:
@@ -319,6 +339,13 @@ def score(opp: Opportunity, hacks: list[tuple[str, set[str]]], now: datetime | N
             reasons.append(f"heavily audited ({opp.audit_reports} public reports)")
         else:
             reasons.append(f"{opp.audit_reports} public audit reports")
+    if opp.source == "scan":
+        points += 10
+        reasons.append("bounty found on the protocol's own pages, not a big listing (fewer hunters)"
+                       if opp.platform == "self-hosted" else f"{opp.platform} program linked from their own pages")
+    if opp.listed_at and now.timestamp() - opp.listed_at < 120 * 86400:
+        points += 8
+        reasons.append("new protocol (listed on DeFiLlama in the last 4 months)")
     if opp.findings is not None and opp.findings < 25:
         points += 5
         reasons.append(f"only {opp.findings} reports filed")
@@ -339,7 +366,7 @@ def _short(n: float) -> str:
     return f"${n / 1e9:.1f}B" if n >= 1e9 else f"${n / 1e6:.1f}M" if n >= 1e6 else f"${n / 1e3:.0f}K"
 
 
-def refresh(http=None, conn: sqlite3.Connection | None = None) -> dict:
+def refresh(http=None, conn: sqlite3.Connection | None = None, scan_limit: int = 0) -> dict:
     from scsi.knowledge.http import Http
 
     own = http is None
@@ -366,6 +393,13 @@ def refresh(http=None, conn: sqlite3.Connection | None = None) -> dict:
     if conn is None:
         from scsi.config import kb_path
         conn = sqlite3.connect(kb_path()) if Path(kb_path()).exists() else None
+    from scsi import protocol_scan
+
+    if scan_limit and protocols:
+        protocol_scan.run_scan(protocols, scan_limit)
+    listed = {o.url.rstrip("/") for o in opportunities}
+    opportunities += [from_scan(hit) for hit in protocol_scan.opportunities(protocols, protocol_scan.cached())
+                      if hit["url"].rstrip("/") not in listed]
     opportunities = [enrich(o, protocols, conn) for o in opportunities]
     hacks = recent_hacks(conn)
     ranked = sorted((score(o, hacks) for o in opportunities), key=lambda o: o.score, reverse=True)
@@ -418,8 +452,9 @@ def adopt(opportunity_id: str, authorization_note: str, mon: monitor.Monitor | N
     existing = next((p for p in bounty.list_programs() if p.url == item["url"]), None)
     if existing:
         return {"program_id": existing.id, "created": False, "watched": watch_assets(existing, mon), "skipped": []}
+    platform = item["platform"] if item["platform"] in bounty.PLATFORMS else "other"
     program = bounty.create_program({
-        "name": item["name"], "platform": item["platform"], "url": item["url"], "authorized": True,
+        "name": item["name"], "platform": platform, "url": item["url"], "authorized": True,
         "authorization_note": authorization_note, "rewards": item["rewards"],
     })
     usable, skipped = [], []
@@ -437,14 +472,16 @@ def add_commands(sub) -> None:
     cmd = sub.add_parser("discover", help="Live bug bounties and contests worth auditing, ranked")
     cmd.add_argument("--refresh", action="store_true", help="Fetch the platforms now instead of using the cache")
     cmd.add_argument("--top", type=int, default=20)
+    cmd.add_argument("--scan", type=int, default=0, metavar="N",
+                     help="Also check N more DeFiLlama protocols' own pages for a bug bounty (with --refresh)")
 
 
 def run(args) -> int:
-    data = refresh() if args.refresh else listing()
+    data = refresh(scan_limit=args.scan) if args.refresh else listing()
     for error in data["errors"]:
         print(f"warning: {error}")
     print(f"{len(data['items'])} opportunities (fetched {data['fetched_at']})")
     for item in data["items"][:args.top]:
-        print(f"{item['score']:>3}  {item['platform']:<8} {item['kind']:<7} {item['name'][:40]:<40} "
+        print(f"{item['score']:>3}  {item['platform']:<11} {item['kind']:<7} {item['name'][:34]:<34} "
               f"{'; '.join(item['reasons'])[:110]}")
     return 0
