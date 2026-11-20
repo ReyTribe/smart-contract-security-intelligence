@@ -126,15 +126,22 @@ def _rpc(client: httpx.Client, url: str, method: str, params: list):
     raise RuntimeError(f"{method} failed")
 
 
-def scan(blocks: int = 20_000, client: httpx.Client | None = None, state: dict | None = None) -> dict:
-    """Read protocol events over the next `blocks` blocks (the first run looks back from the head)."""
+def scan(blocks: int = 20_000, client: httpx.Client | None = None, state: dict | None = None,
+         backfill: bool = False) -> dict:
+    """Read protocol events over the next `blocks` blocks (the first run looks back from the head). With
+    `backfill`, read the `blocks` before the oldest block scanned so far instead, to reach quieter protocols."""
     own = client is None
     client = client or httpx.Client(timeout=30)
     state = state if state is not None else load_state()
     try:
         head = int(_rpc(client, LOGS_RPC, "eth_blockNumber", []), 16)
-        start = state.get("next_block") or head - blocks
-        end = min(head, start + blocks)
+        if backfill and state.get("oldest_block"):
+            end = state["oldest_block"] - 1
+            start = max(0, end - blocks)
+        else:
+            start = state.get("next_block") or head - blocks
+            end = min(head, start + blocks)
+        state["oldest_block"] = min(state.get("oldest_block") or start, start)
         topics = list(TOPICS)
         for lo in range(start, end + 1, WINDOW):
             hi = min(lo + WINDOW - 1, end)
@@ -148,8 +155,10 @@ def scan(blocks: int = 20_000, client: httpx.Client | None = None, state: dict |
                 contract.kinds[kind] = contract.kinds.get(kind, 0) + 1
                 contract.last_block = max(contract.last_block, number)
                 contract.first_block = min(contract.first_block or number, number)
-            state["next_block"] = hi + 1
-        state["scanned_to"] = end
+            if not backfill:
+                state["next_block"] = hi + 1
+        if not backfill:
+            state["scanned_to"] = end
     finally:
         if own:
             client.close()
@@ -323,6 +332,8 @@ def add_commands(sub) -> None:
     cmd = sub.add_parser("leads", help="Protocols with funds and no bug bounty (leads), and the BSC on-chain radar")
     cmd.add_argument("--radar", type=int, default=0, metavar="BLOCKS", help="Scan BLOCKS more BSC blocks for protocol events")
     cmd.add_argument("--classify", type=int, default=0, metavar="N", help="Look up name and value for N new radar contracts")
+    cmd.add_argument("--backfill", type=int, default=0, metavar="BLOCKS",
+                     help="Scan BLOCKS further back in time than the radar has reached (quieter protocols)")
     cmd.add_argument("--top", type=int, default=20)
 
 
@@ -330,6 +341,9 @@ def run(args) -> int:
     if args.radar:
         state = scan(args.radar)
         print(f"radar: scanned to block {state.get('scanned_to')}, {len(state['contracts'])} protocol contracts seen")
+    if args.backfill:
+        state = scan(args.backfill, backfill=True)
+        print(f"radar backfill: reached block {state.get('oldest_block')}, {len(state['contracts'])} protocol contracts seen")
     if args.classify:
         classify(args.classify)
     data = leads()
