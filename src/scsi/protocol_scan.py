@@ -52,6 +52,7 @@ PLATFORM_LINKS = [
     ("cantina", re.compile(r"https?://(?:www\.)?cantina\.xyz/bounties/[\w-]+", re.I)),
     ("hats", re.compile(r"https?://app\.hats\.finance/(?:bug-bounties|vaults)/[\w./-]+", re.I)),
     ("sherlock", re.compile(r"https?://audits\.sherlock\.xyz/bug-bounties/\d+", re.I)),
+    ("remedy", re.compile(r"https?://(?:www\.)?r\.xyz/bug-bounty/programs/[\w.-]+", re.I)),
 ]
 BOUNTY_WORDS = re.compile(r"bug[\s-]?bount(?:y|ies)|bounty program|responsible disclosure reward", re.I)
 AMOUNT = re.compile(r"(?:\$|usd[ct]?\s?|usdc\s?)\s?(\d[\d,]*(?:\.\d+)?)\s?(k|m|million|thousand)?\b", re.I)
@@ -239,6 +240,7 @@ def opportunities(protocols: list[dict], results: dict) -> list[dict]:
 # Finding a program's contracts ------------------------------------------------
 
 SCOPE_LINK = re.compile(r"contract|address|deploy|deployment|smart-contracts|audits?$", re.I)
+MAX_AUTO_ADDRESSES = 25
 CODE_LANGUAGES = {"Solidity", "Vyper", "Rust", "Move", "Go", "Cairo"}
 GITHUB_REPO = re.compile(r"https://github\.com/(?!orgs/|sponsors/|features/|about|pricing|login)[\w.-]+/[\w.-]+(?=[\"'/#?\s<]|$)")
 PLATFORM_HOSTS = ("immunefi.com", "hackenproof.com", "cantina.xyz", "hats.finance", "sherlock.xyz", "r.xyz")
@@ -278,11 +280,22 @@ def find_scope(website: str, github_orgs: list[str], found_on: str = "", client:
                 links += [urljoin(seed, href) for href in LINK.findall(html)
                           if SCOPE_LINK.search(urlparse(urljoin(seed, href)).path or "")
                           and urlparse(urljoin(seed, href)).netloc.endswith(".".join(urlparse(seed).netloc.split(".")[-2:]))]
-        for link in list(dict.fromkeys(links))[:max_pages]:
-            if link not in pages:
+        def scope_links(base: str, html: str) -> list[str]:
+            apex = ".".join(urlparse(base).netloc.split(".")[-2:])
+            return [u for u in (urljoin(base, href) for href in LINK.findall(html))
+                    if SCOPE_LINK.search(urlparse(u).path or "") and urlparse(u).netloc.endswith(apex)]
+
+        def priority(url: str) -> int:  # address/deployment pages first; they hold the scope
+            path = urlparse(url).path.lower()
+            return 0 if re.search(r"address|deploy", path) else 1 if "contract" in path else 2
+
+        for _hop in range(2):  # "contracts overview" -> "contract addresses" is usually one page deeper
+            todo = sorted((u for u in dict.fromkeys(links) if u not in pages), key=priority)
+            for link in todo[:max_pages]:
                 html = _get(client, link)
                 if html:
                     pages[link] = html
+                    links += scope_links(link, html)
         assets, sources = [], []
         for url, html in pages.items():
             found = [a for a in scope_import.parse(_lines(html))["assets"] if a["kind"] == "address"]
@@ -302,7 +315,11 @@ def find_scope(website: str, github_orgs: list[str], found_on: str = "", client:
             if key not in seen and not (a["kind"] == "github" and any(x in a["value"] for x in ("/blob/", "/tree/"))):
                 seen.add(key)
                 unique.append(a)
-        return {"assets": unique[:80], "sources": sources}
+        # Docs often list every deployment (hundreds); the first ones listed are usually the core system contracts.
+        addresses = [a for a in unique if a["kind"] == "address"]
+        repos = [a for a in unique if a["kind"] == "github"]
+        return {"assets": repos[:10] + addresses[:MAX_AUTO_ADDRESSES], "sources": sources,
+                "more_addresses": max(0, len(addresses) - MAX_AUTO_ADDRESSES)}
     finally:
         if own:
             client.close()

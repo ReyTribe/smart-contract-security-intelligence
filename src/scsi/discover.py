@@ -625,6 +625,7 @@ def adopt(opportunity_id: str, authorization_note: str, mon: monitor.Monitor | N
         found_assets = found_assets + [{**a, "label": f"{a.get('label') or ''} (auto-found on {a['found_on']}: confirm it is "
                                                     f"in the program's scope)".strip()} for a in found["assets"]]
         scope_note = (f"{len(found['assets'])} candidate assets found on the protocol's own pages"
+                      + (f" ({found['more_addresses']} more addresses listed there)" if found.get("more_addresses") else "")
                       if found["assets"] else "no contracts found automatically: paste the program's scope page")
     usable, skipped = [], []
     for asset in found_assets:
