@@ -32,10 +32,17 @@ type Opportunity = {
   audit_reports: number | null;
   inactive: boolean;
   source: "platform" | "scan";
+  categories: string[];
   found_on: string;
 };
 type Discovery = { fetched_at: string; errors: string[]; items: Opportunity[] };
-type Filter = "contracts" | "chain" | "all";
+type Filter = "contracts" | "focus" | "chain" | "all";
+const FOCUS = new Set(["derivatives", "vault-yield"]);
+const matches = (o: Opportunity, f: Filter) =>
+  f === "all" ? true
+    : f === "focus" ? o.categories.some((c) => FOCUS.has(c))
+    : f === "chain" ? o.chain_level || o.non_evm
+    : !(o.chain_level || o.non_evm);
 type Source = "all" | "platform" | "scan";
 type Sort = "score" | "tvl" | "audits" | "reward";
 
@@ -66,11 +73,12 @@ export function Discover() {
         <div className="min-w-0 max-w-3xl">
           <h2 className="text-sm font-semibold">Discover</h2>
           <p className="mt-0.5 text-xs text-faint">
-            Live bug bounties and contests (Cantina, Sherlock) plus bounties found on live protocols&apos; own sites, docs and
-            GitHub (the scheduled scan checks 150 more every run), matched to DeFiLlama for
+            Live bug bounties and contests (Cantina, HackenProof, Sherlock) plus bounties found on live protocols&apos; own sites, docs and
+            GitHub (perps, vaults and chains first; the scheduled scan checks 300 more every run), matched to DeFiLlama for
             live TVL and public audit depth. Best fit favours active mid-size protocols with few public audits, public code,
             protocol types the knowledge bank covers well, new programs and classes with fresh hacks.
-            Add Immunefi programs with New program and their pasted scope page.
+            Add Immunefi programs with New program and their pasted scope page. The number on each row is the priority
+            score (higher = better use of your hours); &ldquo;Why this rank&rdquo; lists what raised or lowered it.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -81,7 +89,8 @@ export function Discover() {
             onChange={(e) => setFilter(e.target.value as Filter)}
           >
             <option value="contracts">Smart contracts</option>
-            <option value="chain">Chains and non-EVM</option>
+            <option value="focus">Perps and vaults</option>
+            <option value="chain">Chains (chain halt, consensus) and non-EVM</option>
             <option value="all">All</option>
           </select>
           <select aria-label="Source" className="h-8 rounded-md border border-field bg-bg px-2 text-sm" value={source} onChange={(e) => setSource(e.target.value as Source)}>
@@ -107,7 +116,7 @@ export function Discover() {
       <Loadable state={data} skeleton={<div className="p-5"><SkeletonRows rows={4} /></div>} errorTitle="Could not load opportunities">
         {(d) => {
           const items = d.items
-            .filter((o) => filter === "all" || (filter === "chain") === (o.chain_level || o.non_evm))
+            .filter((o) => matches(o, filter))
             .filter((o) => !activeOnly || (o.tvl !== null && !o.inactive))
             .filter((o) => source === "all" || o.source === source)
             .sort(SORTS[sort]);
@@ -192,7 +201,7 @@ function OpportunityRow({ o }: { o: Opportunity }) {
             )}
             {o.audit_reports !== null && <Badge tone={o.audit_reports <= 1 ? "ok" : "muted"}>{plural(o.audit_reports, "public audit")}</Badge>}
           </div>
-          <p className="mt-1 text-xs text-muted">{o.reasons.join(" · ")}</p>
+          <p className="mt-1 text-xs text-muted"><span className="font-medium text-fg">Why this rank:</span> {o.reasons.join(" · ")}</p>
           <p className="mt-0.5 text-xs text-faint">
             {plural(repos, "repo")} · {plural(contracts, "contract")} in scope
             {o.related_hacks.length > 0 && <> · recent hacks in this class: {o.related_hacks.slice(0, 4).join(", ")}</>}

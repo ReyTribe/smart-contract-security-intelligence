@@ -6,8 +6,10 @@ Hunting unsolicited targets (every new deployment, any protocol with TVL) finds
 bugs nobody agreed to pay for; researchers who try it report teams that fix and
 go silent. So discovery starts from programs that publish scope and rewards:
 
-- Cantina: the public opportunities list (live bounties and competitions, each with
-  its in-scope assets and reward tiers).
+- Cantina: its sitemap and public bounty/competition pages (robots.txt allows these and
+  disallows /api/, so the JSON API is not used); each page embeds the program object.
+- HackenProof: its public program list (smart-contract and chain-level programs; robots.txt
+  allows it), with languages, project types, KYC/PoC rules and reports filed so far.
 - Sherlock: contests that are running or about to start (scope lives on the
   contest page and its GitHub repo; paste it into the program after adopting).
 - Immunefi has no public API and its terms forbid scraping, so its programs are
@@ -22,8 +24,9 @@ exploits are where the next one usually is). The score explains itself in
 deployed contracts on the Monitor watchlist, so an upgrade or redeploy of an
 in-scope contract raises an alert that calls for a re-audit.
 
-Listings are the platforms' public JSON (the same data their sites show), fetched
-at most every few hours.
+Listings are fetched at most every few hours, only from paths the platforms' robots.txt
+allows. Perps and vaults get a focus boost; chain-level scope (consensus, chain halts)
+is labelled, not penalised, since it pays the most even though the knowledge bank is thinner.
 """
 
 import json
@@ -39,7 +42,10 @@ from scsi.fileio import write_json
 from scsi.knowledge.taxonomy import infer_categories, tag_text
 from scsi.targets import ingest
 
-CANTINA_URL = "https://cantina.xyz/api/v0/opportunities?limit=200"
+CANTINA_SITEMAP = "https://cantina.xyz/sitemap-0.xml"
+HACKENPROOF_URL = "https://dashboard.hackenproof.com/api/v1/programs"
+# Protocol types this deployment doubles down on (perps and vaults), boosted in the ranking.
+FOCUS_CATEGORIES = {"derivatives", "vault-yield"}
 SHERLOCK_URL = "https://mainnet-contest.sherlock.xyz/contests?status={status}"
 SHERLOCK_STATUSES = ("RUNNING", "CREATED")
 MAX_AGE = timedelta(hours=12)
@@ -250,7 +256,8 @@ def enrich(opp: Opportunity, protocols: list[dict], conn: sqlite3.Connection | N
     return opp
 
 
-LLAMA_CATEGORIES = {"Lending": "lending", "Dexs": "dex", "Yield": "vault-yield", "Yield Aggregator": "vault-yield",
+LLAMA_CATEGORIES = {"Risk Curators": "vault-yield", "Onchain Capital Allocator": "vault-yield", "Perps": "derivatives",
+                    "Lending": "lending", "Dexs": "dex", "Yield": "vault-yield", "Yield Aggregator": "vault-yield",
                     "Derivatives": "derivatives", "Options": "derivatives", "CDP": "stablecoin", "Stablecoins": "stablecoin",
                     "Algo-Stables": "stablecoin", "Restaking": "staking", "Liquid Restaking": "staking", "Staking Pool": "staking",
                     "Bridge": "bridge", "RWA": "rwa", "RWA Lending": "lending", "Prediction Market": "prediction-market",
@@ -265,6 +272,131 @@ def from_scan(hit: dict) -> Opportunity:
         submission_fee="", rewards=f"up to ${hit['max_reward']:,.0f} (stated on their page)" if hit["max_reward"] else "",
         categories=[category] if category else [], website=hit["website"], github_org=hit["github_org"],
         source="scan", found_on=hit["found_on"], listed_at=hit["listed_at"], non_evm=bool(hit.get("non_evm")))
+
+
+RSC_PUSH = re.compile(r'self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)')
+SITEMAP_URL = re.compile(r"<loc>(https://cantina\.xyz/(bounties|competitions)/([\w-]+))</loc>(?:<lastmod>([^<]+)</lastmod>)?")
+GITHUB_LINK = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
+
+
+def _balanced(text: str, start: int) -> str | None:
+    depth, in_string, escaped = 0, False, False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+    return None
+
+
+def cantina_page(html: str, item_id: str) -> dict | None:
+    """The program object a Cantina bounty/competition page embeds in its React payload, plus the GitHub
+    repos the page links (its scope)."""
+    text = "".join(_decode(lit) for lit in RSC_PUSH.findall(html)) or html
+    start = text.find('{"id":"%s"' % item_id)
+    while start >= 0:
+        raw = _balanced(text, start)
+        if raw and '"totalRewardPot"' in raw:
+            try:
+                item = json.loads(raw)
+            except ValueError:
+                item = None
+            if item:
+                if not item.get("assetGroups"):
+                    repos = sorted({u.rstrip("/.") for u in GITHUB_LINK.findall(html)})
+                    item["assetGroups"] = [{"name": "Smart Contracts", "assets": [
+                        {"name": u.split("github.com/")[1], "description": u} for u in repos[:40]]}]
+                return item
+        start = text.find('{"id":"%s"' % item_id, start + 1)
+    return None
+
+
+def _decode(literal: str) -> str:
+    try:
+        return json.loads(literal)
+    except ValueError:
+        return ""
+
+
+def fetch_cantina(http, now: datetime | None = None, competition_days: int = 45) -> list[Opportunity]:
+    """Every bounty in Cantina's sitemap, and competitions changed in the last `competition_days`."""
+    now = now or datetime.now(timezone.utc)
+    items = []
+    for url, kind, item_id, lastmod in SITEMAP_URL.findall(http.text(CANTINA_SITEMAP) or ""):
+        if kind == "competitions":
+            try:
+                if not lastmod or now - datetime.fromisoformat(lastmod.replace("Z", "+00:00")) > timedelta(days=competition_days):
+                    continue
+            except ValueError:
+                continue
+        item = cantina_page(http.text(url) or "", item_id)
+        if item:
+            item.setdefault("url", url)
+            items.append(item)
+    return cantina({"items": items})
+
+
+HP_CATEGORIES = {"DEX": "dex", "Lending": "lending", "Bridge": "bridge", "Staking": "staking", "Stablecoin": "stablecoin",
+                 "Prediction market": "prediction-market", "NFT Marketplace": "nft-gaming", "GameFI": "nft-gaming"}
+
+
+def _hp_date(value: str | None) -> str | None:
+    try:
+        return datetime.strptime(value or "", "%d %b %Y").replace(tzinfo=timezone.utc).isoformat(timespec="seconds")
+    except ValueError:
+        return None
+
+
+def hackenproof(programs: list[dict]) -> list[Opportunity]:
+    """Active public HackenProof programs with smart-contract or chain-level scope (web/app-only programs skipped)."""
+    out = []
+    for p in programs:
+        labels = p.get("labels") or {}
+        types = set(labels.get("types") or [])
+        if p.get("private") or (p.get("status") or {}).get("name") != "Active" or not types & {"smart contract", "blockchain"}:
+            continue
+        languages = set(labels.get("languages") or [])
+        project_types = labels.get("project_types") or []
+        text = f"{p.get('title') or ''}\n{p.get('desc') or ''}\n{' '.join(project_types)}"
+        categories = list(dict.fromkeys([HP_CATEGORIES[t] for t in project_types if t in HP_CATEGORIES]
+                                        + infer_categories(text)))[:3]
+        repo = p.get("repo_url") or ""
+        opp = Opportunity(
+            id=f"hackenproof:{p['slug']}", platform="hackenproof", kind="contest" if p.get("audit_program") else "bounty",
+            name=p.get("title") or p["slug"], company=p.get("title") or "", url=f"https://hackenproof.com/programs/{p['slug']}",
+            max_reward=_money(p.get("max_bounty")), currency="USDT", starts_at=_hp_date(p.get("start_date") or p.get("published_date")),
+            ends_at=_hp_date(p.get("end_date")) if not p.get("unending_program") else None,
+            findings=p.get("submitted_reports"), kyc=bool(p.get("kyc_required") or p.get("kyc_required_for_payment")),
+            submission_fee=str(p.get("submission_cost") or ""), rewards=f"up to ${_money(p.get('max_bounty')):,.0f}",
+            assets=[{"kind": "github", "value": repo.rstrip("/"), "chain": None, "label": "repo"}]
+            if GITHUB_LINK.match(repo or "") else [],
+            categories=categories,
+        )
+        opp.chain_level = "blockchain" in types and "smart contract" not in types
+        opp.non_evm = bool(languages) and not languages & {"Solidity", "Vyper"}
+        out.append(opp)
+    return out
+
+
+def fetch_hackenproof(http, max_pages: int = 40) -> list[Opportunity]:
+    programs, page = [], 1
+    while page and page <= max_pages:
+        data = json.loads(http.text(f"{HACKENPROOF_URL}?page={page}") or "{}")
+        programs += data.get("programs") or []
+        page = data.get("next_page")
+    return hackenproof(programs)
 
 
 def recent_hacks(conn: sqlite3.Connection | None, days: int = 60) -> list[tuple[str, set[str]]]:
@@ -295,14 +427,19 @@ def score(opp: Opportunity, hacks: list[tuple[str, set[str]]], now: datetime | N
         points += 10
         reasons.append("contest repo published at start")
     if opp.chain_level:
-        points -= 10
-        reasons.append("chain/node client scope: big payouts, but the knowledge bank is thin there")
+        points -= 3
+        reasons.append("chain-level scope (consensus, chain halt, node): the biggest payouts; needs Go/Rust/C++ review, "
+                       "knowledge bank thinner")
     elif opp.non_evm:
         points -= 10
         reasons.append("non-EVM contracts: knowledge bank is thin there")
     elif set(opp.categories) & STRONG_CATEGORIES:
         points += 15
         reasons.append(f"strong knowledge: {', '.join(opp.categories)}")
+    if set(opp.categories) & FOCUS_CATEGORIES:
+        points += 8
+        reasons.append("focus: " + " and ".join(sorted({"perps" if c == "derivatives" else "vaults"
+                                                       for c in set(opp.categories) & FOCUS_CATEGORIES})))
     elif opp.categories:
         points += 5
     started = datetime.fromisoformat(opp.starts_at.replace("Z", "+00:00")) if opp.starts_at else None
@@ -349,6 +486,9 @@ def score(opp: Opportunity, hacks: list[tuple[str, set[str]]], now: datetime | N
     if opp.findings is not None and opp.findings < 25:
         points += 5
         reasons.append(f"only {opp.findings} reports filed")
+    elif opp.findings is not None and opp.findings >= 500:
+        points -= 5
+        reasons.append(f"crowded: {opp.findings} reports filed")
     if opp.kyc:
         reasons.append("KYC required")
     if opp.submission_fee and _money(opp.submission_fee) > 0:
@@ -373,10 +513,11 @@ def refresh(http=None, conn: sqlite3.Connection | None = None, scan_limit: int =
     http = http or Http(timeout=30.0, retries=2)
     errors, opportunities = [], []
     try:
-        try:
-            opportunities += cantina(json.loads(http.text(CANTINA_URL) or "{}"))
-        except ValueError as exc:
-            errors.append(f"cantina: {exc}")
+        for name, fetch in (("cantina", fetch_cantina), ("hackenproof", fetch_hackenproof)):
+            try:
+                opportunities += fetch(http)
+            except Exception as exc:  # one platform failing must not empty the list
+                errors.append(f"{name}: {type(exc).__name__}: {str(exc)[:120]}")
         for status in SHERLOCK_STATUSES:
             try:
                 opportunities += sherlock(json.loads(http.text(SHERLOCK_URL.format(status=status)) or "{}").get("items") or [])

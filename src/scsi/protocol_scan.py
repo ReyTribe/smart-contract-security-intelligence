@@ -1,15 +1,16 @@
 """
-Protocol scan: find live, mid-size protocols that run a bug bounty few hunters see.
+Protocol scan: find live protocols and chains that run a bug bounty few hunters see.
 
 Platform listings (Cantina, Sherlock) are where most researchers browse. Many protocols
 instead publish their bounty on their own site or GitHub, or on Immunefi/HackenProof/Hats
-behind a link only their docs carry. This scan starts from DeFiLlama's live protocols
-($1M-$500M TVL, newest and least publicly audited first) and reads only each protocol's
-own public pages:
+behind a link only their docs carry. This scan starts from DeFiLlama's live protocols and
+chains (TVL >= $250K; perps, vaults and chains first, then the least publicly audited and
+newest) and reads only each protocol's own public pages:
 
 - /.well-known/security.txt and /security.txt (RFC 9116, written for exactly this),
-- the homepage, plus at most two of its links that mention a bug bounty or security,
-- SECURITY.md in the protocol's GitHub org (.github repo, then its most recently pushed repo).
+- the homepage and its docs site (docs.<domain>), plus links on them that mention a bug
+  bounty or security, and the conventional /security and /bug-bounty paths,
+- SECURITY.md in the protocol's GitHub org (.github repo, then its three most recently pushed repos).
 
 A page counts as a bounty when it links a program on a bounty platform, or describes a
 bug bounty with a reward amount (self-hosted). Platform program pages themselves are
@@ -30,11 +31,15 @@ import httpx
 from scsi.fileio import write_json
 from scsi.targets import ingest
 
-MIN_TVL, MAX_TVL = 1e6, 5e8
+MIN_TVL = 250_000
+SCAN_VERSION = 2   # bump when the pages checked change, so cached protocols are rechecked
+# Perps, vaults and chains (chain-halt bounties) are scanned first.
+FOCUS = {"Derivatives", "Perps", "Options", "Yield", "Yield Aggregator", "Risk Curators", "Onchain Capital Allocator",
+         "Leveraged Farming", "Basis Trading", "Chain", "Liquid Restaking", "Restaking"}
 NON_EVM_CHAINS = {"Solana", "Sui", "Aptos", "Movement", "Starknet", "TON", "Tron", "Cosmos", "Osmosis", "Neutron",
                   "Injective", "Sei", "Near", "Stellar", "Cardano", "Algorand", "Bitcoin", "Stacks", "Hyperliquid L1",
                   "Ripple", "Tezos", "Eclipse", "Sonic SVM", "Archway", "Terra2", "Kujira", "Radix", "Fuel", "Aleo"}
-SKIP_CATEGORIES = {"CEX", "Chain", "Canonical Bridge", "Bridge Aggregator", "Liquid Staking"}
+SKIP_CATEGORIES = {"CEX"}
 RECHECK = timedelta(days=7)
 BATCH = 150
 WORKERS = 8
@@ -130,16 +135,25 @@ def scan_protocol(protocol: dict, client: httpx.Client, gh_headers: dict) -> dic
             if text and ("Contact:" in text or "Policy:" in text):
                 pages[site + path] = text
                 break
-        home = _get(client, site)
-        if home:
-            pages[site] = home
-            links = [urljoin(site, href) for href in LINK.findall(home) if LINK_HINT.search(href)]
-            for link in list(dict.fromkeys(links))[:2]:
+        host = urlparse(site).netloc.split(":")[0]
+        apex = ".".join(host.split(".")[-2:])
+        docs = f"https://docs.{apex}"
+        links: list[str] = []
+        for base in dict.fromkeys([site, docs]):
+            page = _get(client, base)
+            if not page:
+                continue
+            pages[base] = page
+            links += [urljoin(base, href) for href in LINK.findall(page) if LINK_HINT.search(href)]
+        if not links:  # nothing linked: try the conventional paths once
+            links = [f"{docs}/security", f"{site}/bug-bounty", f"{site}/security"]
+        for link in list(dict.fromkeys(links))[:3]:
+            if link not in pages:
                 page = _get(client, link)
                 if page:
                     pages[link] = page
     for org in (protocol.get("github") or [])[:2]:
-        for repo in (".github", _latest_repo(client, org, gh_headers)):
+        for repo in (".github", *_latest_repos(client, org, gh_headers)):
             if not repo:
                 continue
             for branch in ("main", "master"):
@@ -149,28 +163,29 @@ def scan_protocol(protocol: dict, client: httpx.Client, gh_headers: dict) -> dic
                     break
     found = examine(pages)
     contact = next((u for u in pages if u.endswith("security.txt")), None)
-    return {"checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "bounty": found,
+    return {"checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "version": SCAN_VERSION, "bounty": found,
             "security_contact": contact, "pages": len(pages)}
 
 
-def _latest_repo(client: httpx.Client, org: str, headers: dict) -> str | None:
+def _latest_repos(client: httpx.Client, org: str, headers: dict, count: int = 3) -> list[str]:
     try:
-        response = client.get(f"https://api.github.com/orgs/{org}/repos", params={"sort": "pushed", "per_page": 1},
+        response = client.get(f"https://api.github.com/orgs/{org}/repos", params={"sort": "pushed", "per_page": count},
                               headers=headers)
         if response.status_code != 200:
             response = client.get(f"https://api.github.com/users/{org}/repos",
-                                  params={"sort": "pushed", "per_page": 1}, headers=headers)
+                                  params={"sort": "pushed", "per_page": count}, headers=headers)
         data = response.json() if response.status_code == 200 else []
-        return data[0]["name"] if data else None
-    except (httpx.HTTPError, ValueError, KeyError, IndexError):
-        return None
+        return [repo["name"] for repo in data if not repo.get("fork")][:count]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return []
 
 
 def candidates(protocols: list[dict]) -> list[dict]:
-    """Live mid-size protocols, newest and least publicly audited first."""
+    """Live protocols with TVL: perps, vaults and chains first, then least publicly audited, then newest."""
     live = [p for p in protocols if not p.get("deadUrl") and not p.get("rugged") and p.get("category") not in SKIP_CATEGORIES
-            and MIN_TVL <= float(p.get("tvl") or 0) < MAX_TVL and (p.get("url") or p.get("github"))]
-    return sorted(live, key=lambda p: (len(p.get("audit_links") or []) > 1, -(p.get("listedAt") or 0)))
+            and float(p.get("tvl") or 0) >= MIN_TVL and (p.get("url") or p.get("github"))]
+    return sorted(live, key=lambda p: (p.get("category") not in FOCUS, len(p.get("audit_links") or []) > 1,
+                                       -(p.get("listedAt") or 0)))
 
 
 def cached() -> dict:
@@ -186,6 +201,7 @@ def run_scan(protocols: list[dict], limit: int = BATCH, scan=scan_protocol) -> d
     now = datetime.now(timezone.utc)
     due = [p for p in candidates(protocols)
            if p.get("slug") and (p["slug"] not in results
+                                 or results[p["slug"]].get("version", 1) < SCAN_VERSION
                                  or now - datetime.fromisoformat(results[p["slug"]]["checked_at"]) > RECHECK)][:limit]
     from scsi.knowledge.http import github_token
 

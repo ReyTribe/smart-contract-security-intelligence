@@ -20,7 +20,7 @@ echo "=== $(date '+%Y-%m-%d %H:%M:%S') kb cycle"
 notify() { osascript -e "display notification \"$1\" with title \"Onchain Guard AI knowledge\"" >/dev/null 2>&1 || true; }
 
 .venv/bin/scsi kb refresh || { notify "Knowledge refresh failed: see $LOG"; exit 1; }
-.venv/bin/scsi discover --refresh --scan 150 --top 5 || echo "discover refresh failed (non-fatal)"
+.venv/bin/scsi discover --refresh --scan 300 --top 5 || echo "discover refresh failed (non-fatal)"
 
 queued=$(.venv/bin/python -c "import json; print(len(json.load(open('knowledge/heuristics/proposals/queue.json'))['exploits']))")
 echo "queued exploits: $queued"

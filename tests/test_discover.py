@@ -37,7 +37,39 @@ def test_score_prefers_new_paid_contract_work_and_flags_fresh_hack_classes():
     lend, chain = discover.score(lend, hacks, NOW), discover.score(chain, hacks, NOW)
     assert lend.score > chain.score
     assert any("new program" in r for r in lend.reasons) and lend.related_hacks == ["CoreVault"]
-    assert any("chain/node" in r for r in chain.reasons)
+    assert any("chain-level scope" in r for r in chain.reasons)
+
+
+def test_hackenproof_keeps_contract_and_chain_programs_and_flags_crowding():
+    programs = [
+        {"slug": "perpx", "title": "PerpX Smart Contracts", "desc": "perpetual futures exchange with funding rate",
+         "status": {"name": "Active"}, "private": False, "max_bounty": "200000.0", "submitted_reports": 600,
+         "labels": {"types": ["smart contract"], "languages": ["Solidity"], "project_types": ["DeFi"]},
+         "repo_url": "https://github.com/perpx/contracts", "published_date": "01 Nov 2026"},
+        {"slug": "chainy", "title": "Chainy L1", "desc": "consensus node", "status": {"name": "Active"}, "private": False,
+         "max_bounty": "1000000", "labels": {"types": ["blockchain"], "languages": ["Go"], "project_types": ["L1/L2"]}},
+        {"slug": "exchange", "title": "CEX web", "status": {"name": "Active"}, "private": False,
+         "labels": {"types": ["Web", "apps"]}},
+        {"slug": "old", "title": "Old", "status": {"name": "Completed"}, "labels": {"types": ["smart contract"]}},
+    ]
+    perp, chain = discover.hackenproof(programs)
+    assert perp.url == "https://hackenproof.com/programs/perpx" and perp.assets[0]["value"] == "https://github.com/perpx/contracts"
+    assert "derivatives" in perp.categories and not perp.chain_level and not perp.non_evm
+    assert chain.chain_level and chain.non_evm
+    perp = discover.score(perp, [], NOW)
+    assert any("focus: perps" in r for r in perp.reasons) and any("crowded" in r for r in perp.reasons)
+
+
+def test_cantina_page_embeds_the_program_object():
+    import json
+    obj = {"id": "abc", "name": "VaultCo", "status": "live", "kind": "public_bounty", "totalRewardPot": "300000",
+           "company": {"name": "VaultCo", "github": "vaultco"}, "timeframe": {"start": "2026-11-01T00:00:00Z"}}
+    payload = json.dumps('2:["$","div",null,' + json.dumps(obj, separators=(",", ":")) + ']')  # pages embed compact JSON
+    html = f'<script>self.__next_f.push([1,{payload}])</script><a href="https://github.com/vaultco/core">repo</a>'
+    item = discover.cantina_page(html, "abc")
+    assert item["totalRewardPot"] == "300000" and item["assetGroups"][0]["assets"][0]["description"] == "https://github.com/vaultco/core"
+    [opp] = discover.cantina({"items": [{**item, "url": "https://cantina.xyz/bounties/abc"}]})
+    assert opp.max_reward == 300000 and opp.assets[0]["kind"] == "github"
 
 
 def test_adopt_creates_the_program_and_watches_its_contracts(tmp_path, monkeypatch):
