@@ -19,8 +19,11 @@ echo "=== $(date '+%Y-%m-%d %H:%M:%S') kb cycle"
 
 notify() { osascript -e "display notification \"$1\" with title \"Onchain Guard AI knowledge\"" >/dev/null 2>&1 || true; }
 
+# API keys (Etherscan for the BSC radar, Solodit...) live outside the repo, as start.sh loads them.
+[ -f "$HOME_DIR/secrets.env" ] && { set -a; . "$HOME_DIR/secrets.env"; set +a; }
 .venv/bin/scsi kb refresh || { notify "Knowledge refresh failed: see $LOG"; exit 1; }
 .venv/bin/scsi discover --refresh --scan 300 --top 5 || echo "discover refresh failed (non-fatal)"
+.venv/bin/scsi leads --radar 40000 --classify 300 --top 5 || echo "BSC radar failed (non-fatal)"
 
 queued=$(.venv/bin/python -c "import json; print(len(json.load(open('knowledge/heuristics/proposals/queue.json'))['exploits']))")
 echo "queued exploits: $queued"

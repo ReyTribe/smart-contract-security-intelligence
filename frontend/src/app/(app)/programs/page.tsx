@@ -7,6 +7,7 @@ import { AppBody, AppHeader } from "@/components/app-page";
 import { Badge } from "@/components/badge";
 import { PLATFORMS, ProgramStatusBadge } from "@/components/bounty";
 import { Discover } from "@/components/discover";
+import { LeadsPanel } from "@/components/leads";
 import { Button } from "@/components/button";
 import { IconPlus, IconX } from "@/components/icons";
 import { EmptyState, ErrorState, Loadable, SkeletonRows } from "@/components/states";
@@ -38,6 +39,7 @@ export default function ProgramsPage() {
       <AppBody className="space-y-6">
         {creating && <NewProgram onCancel={() => setCreating(false)} />}
         <Discover />
+        <LeadsPanel />
         <h2 className="text-sm font-semibold">Your programs</h2>
         <Loadable state={programs} skeleton={<SkeletonRows rows={4} />} errorTitle="Could not load programs">
           {(list) =>

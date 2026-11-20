@@ -340,3 +340,25 @@ async def discover_import_immunefi(file: UploadFile) -> dict:
         _bad_request(exc)
     discover.refresh(platforms=False)
     return summary
+
+
+# Leads: funds at risk, no bug bounty anywhere (unpaid; sales leads and monitoring) ---------
+
+@router.get("/api/leads")
+def leads_list(chain: str = "Binance") -> dict:
+    from scsi import leads
+    return leads.leads(chain)
+
+
+class LeadContracts(BaseModel):
+    slug: str
+
+
+@router.post("/api/leads/contracts")
+def leads_contracts(request: LeadContracts) -> dict:
+    """Contracts and repos for a listed lead, read from the protocol's own pages."""
+    from scsi import leads
+    try:
+        return leads.find_contracts(request.slug)
+    except KeyError:
+        raise HTTPException(404, "protocol not found on DeFiLlama") from None
