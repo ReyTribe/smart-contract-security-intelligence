@@ -40,8 +40,10 @@ AUDIT_TOOLS = ["Glob", "Grep", "Agent", "Bash(forge:*)",
                "Bash(go:*)", "Bash(cargo:*)", "Bash(anchor:*)", "Bash(scarb:*)", "Bash(snforge:*)", "Bash(sui:*)",
                "Bash(aptos:*)"]
 # The repo is the working directory (the skill and the knowledge bank live there) but never writable,
-# and sealed evaluation answers are never readable.
-AUDIT_DENY = ["Edit(./**)", "Read(./data/eval/*/grading/**)", "Read(~/.ssh/**)", "Read(~/.aws/**)",
+# and sealed evaluation answers are never readable. Absolute paths: since Claude Code 2.1.329 a `./**`
+# rule denies writes everywhere, the target folder included, which stopped audits after recon.
+_REPO = PROJECT_ROOT.resolve()
+AUDIT_DENY = [f"Edit(/{_REPO}/**)", f"Read(/{_REPO}/data/eval/*/grading/**)","Read(~/.ssh/**)", "Read(~/.aws/**)",
               "Read(~/.config/**)", "Read(~/.claude/**)", "Read(~/.scsi/settings.json)", "Read(~/.scsi/programs/**)"]
 
 
