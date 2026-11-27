@@ -207,6 +207,13 @@ variants:
   - >-
     redeem/staking-exit path that converts a staked token into USD with a DEX router's getAmountsOut over
     a WETH/USDC pair and pays out treasury stablecoins on that quote
+  - >-
+    token or protocol price() function returning getReserves() ratio of its own PancakeSwap pair, consumed
+    by an interest or reward claim that pays out in the quote asset
+  - >-
+    claimInterest() style payout that sizes the reward from an order's notional valued at spot and funds
+    it by removing the protocol's own LP position (removeLiquidity) and forwarding most of the proceeds
+    to the caller
   questions:
   - >-
     For each price used in borrow, mint, redeem, liquidate or rebalance, which contract and function does
@@ -346,6 +353,12 @@ variants:
   - >-
     Does the redemption value of staked tokens depend on a spot DEX quote that a flash swap in the same
     transaction can move?
+  - >-
+    Can the pair's reserves be moved by a donation plus sync() or a flash-funded swap immediately before
+    a claim that values interest at the spot price?
+  - >-
+    Is a single claim bounded by the interest actually accrued in the quote asset, or can it unwind the
+    protocol's entire LP position?
   invariant: >
     No value the protocol releases or credits can be changed by trades the caller makes earlier in the
     same transaction.
@@ -376,6 +389,9 @@ variants:
   - >-
     The redemption rate comes from a Chainlink feed or a TWAP of sufficient length, with a deviation check
     against spot.
+  - >-
+    Interest is denominated and accrued in the quote asset at the time of the order (or priced by a TWAP),
+    and per-claim payouts are capped by recorded accruals rather than by a live valuation.
   exploit_scenario: >
     A stablecoin rebalancer reads the DAI-USSD price from slot0. The attacker flash-borrows DAI, buys
     USSD to push its price above peg, calls rebalance(), which sells protocol collateral into the skewed
@@ -460,6 +476,7 @@ variants:
   - defihacklabs:20240223:Zoomer
   - defihacklabs:20240205:BurnsDefi
   - defihacklabs:20240127:CitadelFinance
+  - defimon:20260802:LpdFi
   incidents:
   - uid: defihacklabs:20261015:KolanHook
     note: >-
@@ -667,6 +684,11 @@ variants:
       Citadel Finance's redeem priced CIT's USD value off Camelot's live WETH/USDC quote, so the attacker
       skewed that pool with a flash-loaned 4,500 WETH and redeemed staked CIT for excess treasury USDC
       (~$93K).
+  - uid: defimon:20260802:LpdFi
+    note: >-
+      LpdFi priced LPD from the spot reserves of its PancakeSwap LPD/USDC pair; after a donate-and-sync
+      skew, claimInterest() valued an order's interest far above its collateral and paid it by burning
+      the protocol's own LP, handing ~693K USDC to the attacker in one transaction.
 - id: MEV-02
   name: LP token or liquidity position valued from manipulable reserves or composition
   severity: high
@@ -743,6 +765,13 @@ variants:
   - >-
     managed-liquidity Hypervisor whose deposit mints shares from the pool's current spot price (globalState/slot0),
     guarded only by a proxy-level spot-vs-TWAP deviation threshold that governance set wide
+  - >-
+    leveraged-trading or isolated-lending module that values its own Uniswap V3 concentrated-liquidity
+    position (and the collateral backed by it) from slot0 / current sqrtPrice of the same pool it provides
+    liquidity to
+  - >-
+    unwind or withdraw path that pays out the position's value computed at the current pool price, with
+    no TWAP, oracle cross-check or deviation bound, in the same call that removes liquidity
   questions:
   - >-
     Does the LP or position valuation use current reserves or spot-derived amounts, or a fair-reserves
@@ -805,6 +834,12 @@ variants:
   - >-
     Can a trader move the pool price to just inside the deviation threshold, deposit, move it back and
     withdraw, and does each loop extract value because shares are priced at spot?
+  - >-
+    When the position is unwound, is its token split and value computed from a manipulation-resistant
+    price, or from the pool's current tick that a flash-funded swap can move just before the call?
+  - >-
+    Can a user withdraw more than they deposited if the pool price is pushed away and back within one
+    transaction around the unwind?
   invariant: >
     The valuation of one LP token or position stays within fee-sized bounds when anyone swaps through
     the underlying pool.
@@ -832,6 +867,9 @@ variants:
   - >-
     Deposits are priced at the TWAP or rejected when spot deviates beyond a tight, regularly reviewed
     threshold, and deposit/withdraw in the same block is blocked.
+  - >-
+    Position value and withdrawal amounts are computed from a TWAP or external oracle price, and the call
+    reverts when the pool's spot price deviates from it beyond a small bound.
   exploit_scenario: >
     A lending market accepts LP tokens as collateral and values them as reserve0*p0 + reserve1*p1 over
     supply. The attacker flash-borrows token0, dumps it into the pool, deposits the LP (now valued higher
@@ -880,6 +918,7 @@ variants:
   - defihacklabs:20240531:Liquiditytokens
   - defihacklabs:20240328:LavaLending
   - defihacklabs:20240104:Gamma
+  - defimon:20260807:atomic.green
   incidents:
   - uid: defihacklabs:20260831:FloatProtocol
     note: >-
@@ -960,6 +999,12 @@ variants:
       Gamma's UniProxy priced Hypervisor deposits at the Algebra pool's spot price with a loosened deviation
       threshold; the attacker looped flash-funded swap/deposit/withdraw on the USDT/USDC.e vault to extract
       ~$6.3M.
+  - uid: defimon:20260807:atomic.green
+    note: >-
+      Atomic (leveraged trading with an isolated lending module on Arbitrum) valued its concentrated-liquidity
+      position and lending collateral from the spot price of the ARB/USDC.e pool; a flash-loan-skewed
+      price let the attacker unwind liquidity and withdraw more than deposited (~$30K; root cause per
+      the Defimon alert, contracts unverified).
 - id: MEV-03
   name: Value derived from protocol state the caller can change instantly (TVL, share rate, supply)
   severity: high

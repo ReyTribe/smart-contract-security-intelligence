@@ -1,36 +1,35 @@
 family: account-abstraction
 version: 1
 summary: >
-  Bugs in smart accounts and the machinery around them: ERC-4337 accounts, EntryPoint integration,
-  paymasters and bundler-facing validation, modular accounts (ERC-7579 / ERC-6900 validators, executors,
-  hooks, fallback handlers), session keys and policies, account recovery, Safe modules and guards, and
-  EIP-7702 delegated EOAs. The recurring failures are that the account or one of its modules trusts the
-  wrong caller or an identity taken from calldata, that the validation phase approves something narrower
-  or different from what the execution phase does, that gas/prefund accounting between validation and
-  postOp leaks value, and that lifecycle operations (deploy, initialize, install, uninstall, revoke,
-  recover) leave the account hijackable, bricked or with stale permissions.
+  Bugs in smart accounts and the machinery around them: ERC-4337 accounts, EntryPoint integration, paymasters
+  and bundler-facing validation, modular accounts (ERC-7579 / ERC-6900 validators, executors, hooks, fallback
+  handlers), session keys and policies, account recovery, Safe modules and guards, and EIP-7702 delegated
+  EOAs. The recurring failures are that the account or one of its modules trusts the wrong caller or an
+  identity taken from calldata, that the validation phase approves something narrower or different from
+  what the execution phase does, that gas/prefund accounting between validation and postOp leaks value,
+  and that lifecycle operations (deploy, initialize, install, uninstall, revoke, recover) leave the account
+  hijackable, bricked or with stale permissions.
 specialist_brief: >
   Before hunting, build four maps. (1) Entry points of the account: validateUserOp, execute / executeBatch
-  / executeUserOp / executeFromExecutor, fallback() dispatch, isValidSignature, installModule /
-  uninstallModule, initialize / initializeAccount, upgradeToAndCall, and for each the exact caller gate
-  (EntryPoint, self, owner, installed executor, nobody). Note which functions the EntryPoint must reach and
-  which must be unreachable from anything but self. (2) Validation pipeline: how validateUserOp selects a
-  validator (nonce key, signature prefix, enable-mode), what the validator binds (full userOpHash vs a
-  sub-struct of callData), what it writes during validation, how ValidationData (sigFailed, validAfter,
-  validUntil, aggregator) is packed and combined across policies/hooks, and whether the selected
-  validation is allowed to call the selector actually executed (including inner calls of executeBatch
-  and self-calls). (3) Module and permission state: per-account storage of validators, executors, hooks,
-  session keys, spend limits, guardians and pending recoveries; for every function on a module ask whether
-  it authenticates msg.sender as an account that installed it, and what happens to that state on
-  uninstall/reinstall. For Safes: enabled modules, guard, fallback handler, and which paths bypass the guard
-  (module execution does on Safe <= 1.4). (4) Money flows: prefund (missingAccountFunds), paymaster deposit,
-  context passed to postOp, ERC-20 charge and refund math, EntryPoint penalties, and anything a validator
-  checks against a balance that a later op in the same bundle can consume. Treat every module that holds
-  execTransactionFromModule power on many Safes or accounts as a confused-deputy candidate. Ignore pure
-  ERC-4337 spec-style nits (missing events, gas micro-optimisations) unless they lead to bundler rejection
-  of all ops, stuck funds or lost value. Generic signature replay/encoding bugs belong to
-  signatures-and-proofs; tx.origin as authority belongs to access-control (ACL-17); hunt the AA-specific
-  angle here.
+  / executeUserOp / executeFromExecutor, fallback() dispatch, isValidSignature, installModule / uninstallModule,
+  initialize / initializeAccount, upgradeToAndCall, and for each the exact caller gate (EntryPoint, self,
+  owner, installed executor, nobody). Note which functions the EntryPoint must reach and which must be
+  unreachable from anything but self. (2) Validation pipeline: how validateUserOp selects a validator
+  (nonce key, signature prefix, enable-mode), what the validator binds (full userOpHash vs a sub-struct
+  of callData), what it writes during validation, how ValidationData (sigFailed, validAfter, validUntil,
+  aggregator) is packed and combined across policies/hooks, and whether the selected validation is allowed
+  to call the selector actually executed (including inner calls of executeBatch and self-calls). (3) Module
+  and permission state: per-account storage of validators, executors, hooks, session keys, spend limits,
+  guardians and pending recoveries; for every function on a module ask whether it authenticates msg.sender
+  as an account that installed it, and what happens to that state on uninstall/reinstall. For Safes: enabled
+  modules, guard, fallback handler, and which paths bypass the guard (module execution does on Safe <=
+  1.4). (4) Money flows: prefund (missingAccountFunds), paymaster deposit, context passed to postOp, ERC-20
+  charge and refund math, EntryPoint penalties, and anything a validator checks against a balance that
+  a later op in the same bundle can consume. Treat every module that holds execTransactionFromModule power
+  on many Safes or accounts as a confused-deputy candidate. Ignore pure ERC-4337 spec-style nits (missing
+  events, gas micro-optimisations) unless they lead to bundler rejection of all ops, stuck funds or lost
+  value. Generic signature replay/encoding bugs belong to signatures-and-proofs; tx.origin as authority
+  belongs to access-control (ACL-17); hunt the AA-specific angle here.
 triggers:
 - validateUserOp(
 - PackedUserOperation / UserOperation calldata
@@ -38,10 +37,12 @@ triggers:
 - missingAccountFunds / _payPrefund
 - validatePaymasterUserOp( / postOp( / PostOpMode / paymasterAndData
 - SIG_VALIDATION_FAILED / ValidationData / _packValidationData / validAfter / validUntil
-- installModule( / uninstallModule( / MODULE_TYPE_VALIDATOR / MODULE_TYPE_EXECUTOR / onInstall( / onUninstall(
+- >-
+  installModule( / uninstallModule( / MODULE_TYPE_VALIDATOR / MODULE_TYPE_EXECUTOR / onInstall( / onUninstall(
 - executeFromExecutor( / executeFromPlugin / preCheck( / postCheck(
 - sessionKey / SessionKeyValidator / enableSession / policies / permissionId
-- execTransactionFromModule( / enableModule( / isModuleEnabled( / setGuard( / checkTransaction( / checkAfterExecution(
+- >-
+  execTransactionFromModule( / enableModule( / isModuleEnabled( / setGuard( / checkTransaction( / checkAfterExecution(
 - isValidSignature( inside an account contract / ERC1271Handler
 - createAccount( / getAddress( counterfactual / initCode / factory with create2
 - recovery / guardian / scheduleRecovery / executeRecovery
@@ -51,39 +52,59 @@ variants:
   name: Account entry points not restricted to the EntryPoint, self or owner
   severity: critical
   root_cause: >
-    A smart account exposes validateUserOp, execute/executeBatch, a fallback dispatcher or another
-    privileged entry point without checking msg.sender against the configured EntryPoint (or self /
-    owner / installed executor). validateUserOp is especially dangerous: it verifies a signature, bumps
-    the nonce and pays missingAccountFunds to msg.sender, so an unrestricted copy can be called by anyone
-    with a mempool-observed userOp and an inflated missingAccountFunds, siphoning the account balance. The
-    inverse mistake (onlyOwner on functions the EntryPoint must call) makes the account unusable via 4337.
+    A smart account exposes validateUserOp, execute/executeBatch, a fallback dispatcher or another privileged
+    entry point without checking msg.sender against the configured EntryPoint (or self / owner / installed
+    executor). validateUserOp is especially dangerous: it verifies a signature, bumps the nonce and pays
+    missingAccountFunds to msg.sender, so an unrestricted copy can be called by anyone with a mempool-observed
+    userOp and an inflated missingAccountFunds, siphoning the account balance. The inverse mistake (onlyOwner
+    on functions the EntryPoint must call) makes the account unusable via 4337.
   preconditions:
-  - The account implements its own validateUserOp / execute / fallback rather than inheriting a vetted BaseAccount.
+  - >-
+    The account implements its own validateUserOp / execute / fallback rather than inheriting a vetted
+    BaseAccount.
   - At least one value-moving or state-changing entry point lacks a caller check, or has the wrong one.
   code_signals:
-  - "function validateUserOp(...) external returns (uint256) with no _requireFromEntryPoint / onlyEntryPoint"
-  - "_payPrefund(missingAccountFunds) / payable(msg.sender).call{value: missingAccountFunds}"
-  - "fallback() external { address handler = _fallbackHandlers[msg.sig]; ... call(handler) } with no caller gate"
-  - "execute / executeBatch guarded by onlyOwner while EntryPoint is expected to call them"
-  - "_requireFromEntryPointOrOwner() combined with a modifier that contradicts it"
+  - >-
+    function validateUserOp(...) external returns (uint256) with no _requireFromEntryPoint / onlyEntryPoint
+  - '_payPrefund(missingAccountFunds) / payable(msg.sender).call{value: missingAccountFunds}'
+  - >-
+    fallback() external { address handler = _fallbackHandlers[msg.sig]; ... call(handler) } with no caller
+    gate
+  - execute / executeBatch guarded by onlyOwner while EntryPoint is expected to call them
+  - _requireFromEntryPointOrOwner() combined with a modifier that contradicts it
   questions:
-  - Which addresses can call validateUserOp, and does it pay missingAccountFunds to msg.sender regardless of who that is?
-  - For execute, executeBatch, executeFromExecutor and the fallback dispatcher, what is the exact caller gate, and does it match the intended set (EntryPoint, self, installed executor)?
-  - Can an observed userOp (signature, nonce) be submitted directly to the account outside the EntryPoint, and what does that call change?
-  - Does any function the EntryPoint must call carry onlyOwner or a self-only check that makes the 4337 path always revert?
-  - Does the fallback forward msg.sender (ERC-2771 style) so the handler can authenticate, or does it run handler logic for any caller?
+  - >-
+    Which addresses can call validateUserOp, and does it pay missingAccountFunds to msg.sender regardless
+    of who that is?
+  - >-
+    For execute, executeBatch, executeFromExecutor and the fallback dispatcher, what is the exact caller
+    gate, and does it match the intended set (EntryPoint, self, installed executor)?
+  - >-
+    Can an observed userOp (signature, nonce) be submitted directly to the account outside the EntryPoint,
+    and what does that call change?
+  - >-
+    Does any function the EntryPoint must call carry onlyOwner or a self-only check that makes the 4337
+    path always revert?
+  - >-
+    Does the fallback forward msg.sender (ERC-2771 style) so the handler can authenticate, or does it
+    run handler logic for any caller?
   invariant: >
     Only the configured EntryPoint (after successful validation), the account itself, its owner or an
     installed executor can trigger validation side effects or execution from the account.
   false_positive_guards:
-  - validateUserOp checks msg.sender == entryPoint (directly or via modifier) before any state write or payment.
-  - The fallback handler is view-only (e.g. token receiver callbacks returning a selector) and moves nothing.
-  - missingAccountFunds is always paid to the EntryPoint address, not msg.sender, and nonce is managed by the EntryPoint.
+  - >-
+    validateUserOp checks msg.sender == entryPoint (directly or via modifier) before any state write or
+    payment.
+  - >-
+    The fallback handler is view-only (e.g. token receiver callbacks returning a selector) and moves nothing.
+  - >-
+    missingAccountFunds is always paid to the EntryPoint address, not msg.sender, and nonce is managed
+    by the EntryPoint.
   exploit_scenario: >
-    A wallet's validateUserOp verifies the owner's signature over userOpHash and then sends
-    missingAccountFunds to msg.sender. An attacker copies a pending userOp from the alt-mempool, calls
-    validateUserOp directly with a huge missingAccountFunds, and receives the wallet's ETH; the
-    legitimate op then fails on a consumed nonce.
+    A wallet's validateUserOp verifies the owner's signature over userOpHash and then sends missingAccountFunds
+    to msg.sender. An attacker copies a pending userOp from the alt-mempool, calls validateUserOp directly
+    with a huge missingAccountFunds, and receives the wallet's ETH; the legitimate op then fails on a
+    consumed nonce.
   poc_recipe:
   - Deploy the account with an owner key and fund it with ETH.
   - Build and sign a valid userOp for the owner; compute userOpHash as the EntryPoint would.
@@ -98,40 +119,56 @@ variants:
   - wallet
   examples:
   - x23:x23:2163:3:smartwallet-validateuserop-missing-authorization-allows-front-running-and-fund-theft
-  - x23:x23:2900:17:smartwallet-validateuserop-missing-authorization-in-validateuserop-allows-front-running-and-fund-theft
+  - >-
+    x23:x23:2900:17:smartwallet-validateuserop-missing-authorization-in-validateuserop-allows-front-running-and-fund-theft
   - x23:x23:1296:14:anyone-can-call-the-fallbackfunction-because-of-missing-authorization-control
   - code4rena:2023-01-biconomy-findings:0:10:M-04
 - id: AA-02
-  name: Module trusts an account identity taken from calldata instead of msg.sender (unauthenticated module state)
+  name: >-
+    Module trusts an account identity taken from calldata instead of msg.sender (unauthenticated module
+    state)
   severity: critical
   root_cause: >
-    Validator, hook and executor modules are singletons shared by many accounts and keep per-account
-    state keyed by the account address. When a module function reads the account from a parameter
-    (userOp.sender, data-decoded wallet, a 'sender' argument) instead of msg.sender, or does not check that
-    msg.sender has actually installed the module, anyone can call the module directly and install,
-    uninstall, consume sessions or mutate validation state for any account. Validators that do not tie
-    userOpHash to the userOp they parse let a caller pair a valid hash with different op contents.
+    Validator, hook and executor modules are singletons shared by many accounts and keep per-account state
+    keyed by the account address. When a module function reads the account from a parameter (userOp.sender,
+    data-decoded wallet, a 'sender' argument) instead of msg.sender, or does not check that msg.sender
+    has actually installed the module, anyone can call the module directly and install, uninstall, consume
+    sessions or mutate validation state for any account. Validators that do not tie userOpHash to the
+    userOp they parse let a caller pair a valid hash with different op contents.
   preconditions:
   - A module function changes per-account state or validates something on behalf of an account.
-  - The account identity comes from calldata, or msg.sender is not checked against an installed/initialized flag.
+  - >-
+    The account identity comes from calldata, or msg.sender is not checked against an installed/initialized
+    flag.
   code_signals:
-  - "onInstall/onUninstall(bytes data) that decodes (address sender, ...) = abi.decode(data, ...)"
-  - "validateUserOp on a module that writes storage and never checks moduleInitialized[msg.sender]"
-  - "preCheck/postCheck in a hook that does not check the hook was installed by msg.sender"
-  - "module public helper (validateSessionKeyParams, claim) that writes state and is public/external"
-  - "userOpHash passed in alongside userOp with no recomputation or binding"
+  - onInstall/onUninstall(bytes data) that decodes (address sender, ...) = abi.decode(data, ...)
+  - validateUserOp on a module that writes storage and never checks moduleInitialized[msg.sender]
+  - preCheck/postCheck in a hook that does not check the hook was installed by msg.sender
+  - module public helper (validateSessionKeyParams, claim) that writes state and is public/external
+  - userOpHash passed in alongside userOp with no recomputation or binding
   questions:
-  - In every external function of the module, where does the account address come from, and can a non-account caller choose it?
-  - Does each state-changing module function require that msg.sender installed the module (and in which role, validator vs hook)?
-  - Can a third party call the module's validateUserOp / preCheck directly and change state (spent limits, session status) for another account?
-  - Is userOpHash recomputed from, or otherwise bound to, the userOp fields the module parses and acts on?
-  - Are helper functions that mutate validation state declared public/external when they should be internal?
+  - >-
+    In every external function of the module, where does the account address come from, and can a non-account
+    caller choose it?
+  - >-
+    Does each state-changing module function require that msg.sender installed the module (and in which
+    role, validator vs hook)?
+  - >-
+    Can a third party call the module's validateUserOp / preCheck directly and change state (spent limits,
+    session status) for another account?
+  - >-
+    Is userOpHash recomputed from, or otherwise bound to, the userOp fields the module parses and acts
+    on?
+  - >-
+    Are helper functions that mutate validation state declared public/external when they should be internal?
   invariant: >
     Every per-account state transition in a shared module is initiated by that account (msg.sender ==
     account) and only after the account installed the module for that role.
   false_positive_guards:
   - State is keyed by msg.sender and the account parameter is ignored or required to equal msg.sender.
-  - The direct call path writes only to msg.sender's own slot, so a stranger can only affect their own state.
+  - >-
+    The direct call path writes only to msg.sender's own slot, so a stranger can only affect their own
+    state.
   - The function is view/pure and its result is consumed only by the account itself.
   exploit_scenario: >
     A session-key validator's onUninstall decodes the wallet address from data and clears that wallet's
@@ -139,13 +176,15 @@ variants:
     victim's validator is removed and its userOps fail, or a lock the module enforced is lifted.
   poc_recipe:
   - Deploy the account, install the module legitimately and enable some state (session, limit).
-  - From an attacker address, call the module's onInstall/onUninstall/validateUserOp/preCheck directly with the victim encoded.
+  - >-
+    From an attacker address, call the module's onInstall/onUninstall/validateUserOp/preCheck directly
+    with the victim encoded.
   - Assert the victim's module state changed (uninstalled, session consumed, limit reset).
   - Optionally show the victim's next userOp now fails or bypasses a restriction.
   fix: >
     Key all per-account module state by msg.sender, require msg.sender to have installed the module in
-    the relevant role, make internal helpers internal, and validate or recompute userOpHash from the
-    userOp the module inspects.
+    the relevant role, make internal helpers internal, and validate or recompute userOpHash from the userOp
+    the module inspects.
   protocol_types:
   - account-abstraction
   - modular-account
@@ -161,42 +200,52 @@ variants:
   root_cause: >
     A verifying paymaster sponsors userOps signed off-chain by a verifyingSigner. If the signed hash omits
     the sender's EntryPoint nonce, chain id, the paymaster address, validity window or the paymaster gas
-    limits embedded in paymasterAndData (v0.7), the user (or anyone who sees the op) can reuse the
-    sponsorship for other ops, raise gas limits after signing, or have a malicious account that ignores
-    nonces replay it to drain the paymaster's EntryPoint deposit. Sponsorship-based withdraw paths that
-    accept the same signature outside the EntryPoint can be front-run.
+    limits embedded in paymasterAndData (v0.7), the user (or anyone who sees the op) can reuse the sponsorship
+    for other ops, raise gas limits after signing, or have a malicious account that ignores nonces replay
+    it to drain the paymaster's EntryPoint deposit. Sponsorship-based withdraw paths that accept the same
+    signature outside the EntryPoint can be front-run.
   preconditions:
   - The paymaster accepts ops based on a signature from an off-chain signer.
-  - Some field that affects cost or replay (nonce, sender, chainId, paymaster gas limits, validUntil) is not in the signed hash.
+  - >-
+    Some field that affects cost or replay (nonce, sender, chainId, paymaster gas limits, validUntil)
+    is not in the signed hash.
   code_signals:
-  - "getHash(userOp, validUntil, validAfter) that omits userOp.nonce, block.chainid or address(this)"
-  - "paymasterAndData[20:52] gas limits (v0.7) not included in the signed hash"
-  - "no per-sender nonce or used-hash mapping in the paymaster, relying on the account to manage nonces"
-  - "withdraw(WithdrawRequest) callable directly with the same signature used in validatePaymasterUserOp"
+  - getHash(userOp, validUntil, validAfter) that omits userOp.nonce, block.chainid or address(this)
+  - paymasterAndData[20:52] gas limits (v0.7) not included in the signed hash
+  - no per-sender nonce or used-hash mapping in the paymaster, relying on the account to manage nonces
+  - withdraw(WithdrawRequest) callable directly with the same signature used in validatePaymasterUserOp
   questions:
-  - Which userOp fields are in the verifyingSigner's hash, and can the sender change paymasterVerificationGasLimit, postOpGasLimit or callGasLimit after signing?
-  - What prevents a sponsored op from being replayed if the sender account is upgraded to ignore EntryPoint nonces?
+  - >-
+    Which userOp fields are in the verifyingSigner's hash, and can the sender change paymasterVerificationGasLimit,
+    postOpGasLimit or callGasLimit after signing?
+  - >-
+    What prevents a sponsored op from being replayed if the sender account is upgraded to ignore EntryPoint
+    nonces?
   - Is the signature bound to this paymaster address and chain id?
-  - Can the same signed request be consumed both through validatePaymasterUserOp and through a direct function (withdraw), and who benefits if it is front-run?
+  - >-
+    Can the same signed request be consumed both through validatePaymasterUserOp and through a direct
+    function (withdraw), and who benefits if it is front-run?
   invariant: >
-    Each paymaster signature sponsors exactly one userOp from one sender on one chain with the signed gas
-    limits, and its maximum cost to the paymaster is fixed at signing time.
+    Each paymaster signature sponsors exactly one userOp from one sender on one chain with the signed
+    gas limits, and its maximum cost to the paymaster is fixed at signing time.
   false_positive_guards:
-  - The hash includes userOp.sender and userOp.nonce and the EntryPoint enforces the nonce for any account.
+  - >-
+    The hash includes userOp.sender and userOp.nonce and the EntryPoint enforces the nonce for any account.
   - The paymaster's per-op cost is capped by a per-sender budget that is debited in validation.
   exploit_scenario: >
-    A user receives sponsorship signature X once, upgrades their account to an implementation that does not
-    check nonces, and resubmits the same op with signature X repeatedly; the paymaster's EntryPoint deposit
-    pays gas for every replay until drained.
+    A user receives sponsorship signature X once, upgrades their account to an implementation that does
+    not check nonces, and resubmits the same op with signature X repeatedly; the paymaster's EntryPoint
+    deposit pays gas for every replay until drained.
   poc_recipe:
-  - Deploy the EntryPoint, paymaster with a verifyingSigner, and an account whose nonce the attacker controls.
+  - >-
+    Deploy the EntryPoint, paymaster with a verifyingSigner, and an account whose nonce the attacker controls.
   - Sign a sponsorship for one op with vm.sign(signerPk, paymaster.getHash(op, ...)).
   - Submit handleOps with the same op/signature multiple times (or with raised gas limits).
   - Assert the paymaster's deposit decreases on every replay or by more than the signed maximum.
   fix: >
-    Sign a hash that covers sender, EntryPoint nonce, chain id, paymaster address, validity window and all
-    gas limits (including paymaster gas limits from paymasterAndData); track used sponsorships or budgets
-    per sender inside the paymaster.
+    Sign a hash that covers sender, EntryPoint nonce, chain id, paymaster address, validity window and
+    all gas limits (including paymaster gas limits from paymasterAndData); track used sponsorships or
+    budgets per sender inside the paymaster.
   protocol_types:
   - account-abstraction
   - paymaster
@@ -209,41 +258,56 @@ variants:
   name: Paymaster charge and refund accounting between validation and postOp leaks value
   severity: high
   root_cause: >
-    The paymaster's economics are split across validatePaymasterUserOp (pre-charge, reserve, context) and
-    postOp (final charge, refund). Bugs arise when units are mixed (gas units added to wei), EntryPoint
+    The paymaster's economics are split across validatePaymasterUserOp (pre-charge, reserve, context)
+    and postOp (final charge, refund). Bugs arise when units are mixed (gas units added to wei), EntryPoint
     penalties (10% unused-gas penalty in v0.7) or postOp gas are not charged to the user, a refund/excess
     record is not cleared after paying, a balance check done at validation is not reserved and is consumed
-    by another op in the same bundle, or postOp can revert (user revoked allowance, token blocklist) so the
-    paymaster pays but never collects.
+    by another op in the same bundle, or postOp can revert (user revoked allowance, token blocklist) so
+    the paymaster pays but never collects.
   preconditions:
-  - The paymaster charges users in ERC-20 or internal balance, or pays out excess, based on actualGasCost.
+  - >-
+    The paymaster charges users in ERC-20 or internal balance, or pays out excess, based on actualGasCost.
   - Validation and postOp read or write shared accounting state.
   code_signals:
-  - "actualGasCost + refundPostOpCost (gas units) without multiplying by actualUserOpFeePerGas"
-  - "postOp(mode, context, actualGasCost, actualUserOpFeePerGas) with transferFrom(user, ...) that can revert"
-  - "_gasMaxCostExcess / excess mapping paid in postOp and also withdrawable via a separate function"
-  - "if (address(this).balance < withdrawAmount) revert in validation, transfer later in postOp"
-  - "large callGasLimit / postOpGasLimit accepted without penalty accounting"
+  - actualGasCost + refundPostOpCost (gas units) without multiplying by actualUserOpFeePerGas
+  - >-
+    postOp(mode, context, actualGasCost, actualUserOpFeePerGas) with transferFrom(user, ...) that can
+    revert
+  - _gasMaxCostExcess / excess mapping paid in postOp and also withdrawable via a separate function
+  - if (address(this).balance < withdrawAmount) revert in validation, transfer later in postOp
+  - large callGasLimit / postOpGasLimit accepted without penalty accounting
   questions:
-  - Are all terms of the final charge in the same unit (wei vs gas vs token), and does the charge include postOp gas and the EntryPoint unused-gas penalty?
-  - If postOp reverts (allowance revoked, token transfer fails), who ends up paying and is the user still charged?
+  - >-
+    Are all terms of the final charge in the same unit (wei vs gas vs token), and does the charge include
+    postOp gas and the EntryPoint unused-gas penalty?
+  - >-
+    If postOp reverts (allowance revoked, token transfer fails), who ends up paying and is the user still
+    charged?
   - After an excess or refund is paid in postOp, is the record cleared so it cannot be claimed again?
-  - Can two ops in one bundle each pass a balance or budget check in validation that only covers one of them?
+  - >-
+    Can two ops in one bundle each pass a balance or budget check in validation that only covers one of
+    them?
   - Can the user inflate gas limits so the paymaster pays penalties larger than what it recovers?
   invariant: >
     For every sponsored op, the amount the paymaster collects (or debits from the user) is at least the
-    amount the EntryPoint debits from the paymaster's deposit, and every reserved or excess amount is paid
-    out at most once.
+    amount the EntryPoint debits from the paymaster's deposit, and every reserved or excess amount is
+    paid out at most once.
   false_positive_guards:
-  - The user's charge is taken (or locked) during validation, and postOp only refunds, so a postOp revert cannot lose funds.
+  - >-
+    The user's charge is taken (or locked) during validation, and postOp only refunds, so a postOp revert
+    cannot lose funds.
   - Per-op reservations are debited in validation so later ops in the bundle see the reduced balance.
   exploit_scenario: >
     A paymaster records excess ETH owed to a user during validation, pays it out automatically in postOp
     but never resets the record; the user then calls withdrawGasExcess() and receives it a second time,
     repeating with each op to drain the paymaster.
   poc_recipe:
-  - Deploy EntryPoint v0.7 (or the targeted version), the paymaster and a user account; fund the paymaster deposit.
-  - Submit a userOp through handleOps that exercises the charge/refund path (oversized gas limits, excess, revoking approval mid-op).
+  - >-
+    Deploy EntryPoint v0.7 (or the targeted version), the paymaster and a user account; fund the paymaster
+    deposit.
+  - >-
+    Submit a userOp through handleOps that exercises the charge/refund path (oversized gas limits, excess,
+    revoking approval mid-op).
   - Compare the EntryPoint's debit of the paymaster deposit with what the paymaster collected or paid.
   - Assert a net loss for the paymaster or a double payout to the user.
   fix: >
@@ -259,48 +323,66 @@ variants:
   - x23:x23:1770:6:postop-reverts-can-lead-to-uncompleted-repayment-of-paymaster-and-stuck-funds
   - code4rena:2024-03-coinbase-findings:0:1:M-01
 - id: AA-05
-  name: Validation phase violates ERC-4337 / ERC-7562 semantics (reverts, early returns, banned storage or opcodes)
+  name: >-
+    Validation phase violates ERC-4337 / ERC-7562 semantics (reverts, early returns, banned storage or
+    opcodes)
   severity: medium
   root_cause: >
     Bundlers simulate validateUserOp and validatePaymasterUserOp under ERC-7562 rules and the EntryPoint
-    expects specific return semantics. Validation that reverts on an expired or invalid signature instead of
-    returning SIG_VALIDATION_FAILED / time bounds, returns early before paying the prefund, reads storage
-    not associated with the sender, calls external contracts that use banned opcodes or self-destructed code,
-    or behaves differently in simulation and on-chain causes ops to be dropped, paymasters or factories to
-    be throttled/banned, or a bundle-wide revert that a bundler or attacker can trigger.
+    expects specific return semantics. Validation that reverts on an expired or invalid signature instead
+    of returning SIG_VALIDATION_FAILED / time bounds, returns early before paying the prefund, reads storage
+    not associated with the sender, calls external contracts that use banned opcodes or self-destructed
+    code, or behaves differently in simulation and on-chain causes ops to be dropped, paymasters or factories
+    to be throttled/banned, or a bundle-wide revert that a bundler or attacker can trigger.
   preconditions:
   - The account, validator, paymaster or factory runs custom logic in the validation phase.
-  - That logic depends on non-associated storage, environment opcodes, external contracts, or reverts on business conditions.
+  - >-
+    That logic depends on non-associated storage, environment opcodes, external contracts, or reverts
+    on business conditions.
   code_signals:
-  - "require(block.timestamp <= expiry) inside validateUserOp instead of packing validUntil"
-  - "return SIG_VALIDATION_FAILED before _payPrefund"
-  - "validation reading a global mapping keyed by something other than userOp.sender"
-  - "isValidSignature / external oracle calls during validation"
-  - "postOp that can revert under v0.6 (whole bundle revert bug)"
+  - require(block.timestamp <= expiry) inside validateUserOp instead of packing validUntil
+  - return SIG_VALIDATION_FAILED before _payPrefund
+  - validation reading a global mapping keyed by something other than userOp.sender
+  - isValidSignature / external oracle calls during validation
+  - postOp that can revert under v0.6 (whole bundle revert bug)
   questions:
-  - On an invalid or expired signature, does validation return a failure code (with time bounds) rather than revert, and does it still pay the prefund?
-  - Which storage slots and external contracts does validation touch, and are all of them associated with the sender under ERC-7562?
-  - Can a third party change state between simulation and inclusion so that validation passes in simulation and fails on-chain (bundler griefing, paymaster reputation loss)?
-  - Can an unprivileged user make postOp or validation revert in a way that reverts the whole bundle on the targeted EntryPoint version?
+  - >-
+    On an invalid or expired signature, does validation return a failure code (with time bounds) rather
+    than revert, and does it still pay the prefund?
+  - >-
+    Which storage slots and external contracts does validation touch, and are all of them associated with
+    the sender under ERC-7562?
+  - >-
+    Can a third party change state between simulation and inclusion so that validation passes in simulation
+    and fails on-chain (bundler griefing, paymaster reputation loss)?
+  - >-
+    Can an unprivileged user make postOp or validation revert in a way that reverts the whole bundle on
+    the targeted EntryPoint version?
   invariant: >
-    Validation is deterministic with respect to sender-associated state, reports failure through
-    ValidationData rather than reverting, and cannot be made to differ between simulation and execution by
-    a third party.
+    Validation is deterministic with respect to sender-associated state, reports failure through ValidationData
+    rather than reverting, and cannot be made to differ between simulation and execution by a third party.
   false_positive_guards:
-  - The account is used only through a private bundler that whitelists its behaviour, and no third party can affect validation state.
-  - The non-associated storage access is by a staked entity (staked paymaster/factory) where ERC-7562 allows it.
+  - >-
+    The account is used only through a private bundler that whitelists its behaviour, and no third party
+    can affect validation state.
+  - >-
+    The non-associated storage access is by a staked entity (staked paymaster/factory) where ERC-7562
+    allows it.
   exploit_scenario: >
     A paymaster validates by reading a global allowlist that anyone can modify cheaply. An attacker flips
-    the entry between bundler simulation and inclusion, making ops fail on-chain; the paymaster's
-    reputation drops and bundlers throttle it, denying service to all its users.
+    the entry between bundler simulation and inclusion, making ops fail on-chain; the paymaster's reputation
+    drops and bundlers throttle it, denying service to all its users.
   poc_recipe:
   - Deploy EntryPoint, account/paymaster and a userOp that passes simulateValidation.
-  - Change the state the validation depends on (expiry, third-party storage) or provide an expired signature.
-  - Call handleOps and assert revert of the whole bundle or FailedOp where a SIG_VALIDATION_FAILED return was expected.
+  - >-
+    Change the state the validation depends on (expiry, third-party storage) or provide an expired signature.
+  - >-
+    Call handleOps and assert revert of the whole bundle or FailedOp where a SIG_VALIDATION_FAILED return
+    was expected.
   - Optionally run the bundler's ERC-7562 tracer to show the rule violation.
   fix: >
-    Return packed ValidationData (sigFailed, validAfter, validUntil) instead of reverting, always pay the
-    prefund, restrict validation to sender-associated storage (or stake the entity), and avoid external
+    Return packed ValidationData (sigFailed, validAfter, validUntil) instead of reverting, always pay
+    the prefund, restrict validation to sender-associated storage (or stake the entity), and avoid external
     calls whose results third parties can change.
   protocol_types:
   - account-abstraction
@@ -310,7 +392,8 @@ variants:
   - shieldify-pdf:reports/Rewardy-Dual-Entry-SA-Security-Review.pdf:0:0:M-01
   - x23:x23:1287:5:violations-of-erc-7562-rules
   - x23:x23:874:0:bundler-may-drop-userops-if-owner-violates-erc-4337-validation-in-isvalidsignature
-  - x23:x23:1770:4:paymaster-can-accidentally-cause-the-whole-bundle-to-revert-due-to-bug-in-entrypointv06
+  - >-
+    x23:x23:1770:4:paymaster-can-accidentally-cause-the-whole-bundle-to-revert-due-to-bug-in-entrypointv06
   - code4rena:2023-01-biconomy-findings:0:11:M-05
 - id: AA-06
   name: ValidationData or policy results combined incorrectly (time window or failure lost)
@@ -319,31 +402,36 @@ variants:
     Accounts with several validators, policies or hooks must intersect their ValidationData: any failure
     must fail the op, validAfter must be the max and validUntil the min. Code that overwrites the running
     result with the latest policy result, intersects a value with itself, treats validUntil == 0 incorrectly,
-    ignores validAfter (not-yet-active sessions accepted), or packs fields in the wrong order lets an op pass
-    when one of its policies said no or outside its validity window.
+    ignores validAfter (not-yet-active sessions accepted), or packs fields in the wrong order lets an
+    op pass when one of its policies said no or outside its validity window.
   preconditions:
   - More than one component contributes to validation, or a time window is enforced via ValidationData.
   code_signals:
-  - "vd = policyResult; vd = vd.intersectValidationData(vd)"
-  - "userOpValidation = actionPolicyResult (overwrite instead of intersect)"
-  - "_packValidationData(false, validUntil, validAfter) with arguments swapped"
-  - "session validity checks using only validUntil and not validAfter"
-  - "validUntil == 0 treated as expired or as infinite inconsistently"
+  - vd = policyResult; vd = vd.intersectValidationData(vd)
+  - userOpValidation = actionPolicyResult (overwrite instead of intersect)
+  - _packValidationData(false, validUntil, validAfter) with arguments swapped
+  - session validity checks using only validUntil and not validAfter
+  - validUntil == 0 treated as expired or as infinite inconsistently
   questions:
-  - When several policies or hooks return ValidationData, is each result intersected with the accumulated one, and is any sigFailed propagated?
+  - >-
+    When several policies or hooks return ValidationData, is each result intersected with the accumulated
+    one, and is any sigFailed propagated?
   - Is the order of validAfter/validUntil in the packed value the one the EntryPoint expects?
-  - Can a session or permission with validAfter in the future, or validUntil in the past, still validate?
+  - >-
+    Can a session or permission with validAfter in the future, or validUntil in the past, still validate?
   - Are association/ownership checks performed on every path, or only inside a conditional branch?
   invariant: >
     The returned ValidationData is the intersection of all component results: it fails if any component
     fails and its window is the overlap of all windows.
   false_positive_guards:
   - Only one validator contributes and its window is checked explicitly in code before returning.
-  - Policies revert on failure (so overwrite cannot hide a failure) and windows are enforced with block.timestamp checks during execution.
+  - >-
+    Policies revert on failure (so overwrite cannot hide a failure) and windows are enforced with block.timestamp
+    checks during execution.
   exploit_scenario: >
-    A smart-session validator checks a userOp policy (expired, returns validUntil in the past) and then an
-    action policy whose result overwrites the first; the op is accepted with the action policy's open window
-    and the expired session key keeps spending.
+    A smart-session validator checks a userOp policy (expired, returns validUntil in the past) and then
+    an action policy whose result overwrites the first; the op is accepted with the action policy's open
+    window and the expired session key keeps spending.
   poc_recipe:
   - Install a session with two policies, one of which returns an expired window or failure.
   - Submit a userOp signed by the session key through the EntryPoint.
@@ -363,43 +451,54 @@ variants:
   name: Session key or spend-limit scope bypassed through calldata the policy does not model
   severity: critical
   root_cause: >
-    A session key or permission module restricts what a delegated signer may do (tokens, spenders,
-    amounts, selectors, native value) by inspecting the calls it will execute. The restriction fails when
-    it reads mutable on-chain state (current allowance) instead of charging the requested amount, checks
-    the selector but not the spender/recipient argument, validates each call in a batch independently so
-    batched consumption doubles a limit, allows zero-amount permit/approve as a free action, keys the limit
-    on the presence of a paymaster that can be faked (all-zero paymasterAndData), or truncates the session
-    id in the storage key so many sessions share one permission slot.
+    A session key or permission module restricts what a delegated signer may do (tokens, spenders, amounts,
+    selectors, native value) by inspecting the calls it will execute. The restriction fails when it reads
+    mutable on-chain state (current allowance) instead of charging the requested amount, checks the selector
+    but not the spender/recipient argument, validates each call in a batch independently so batched consumption
+    doubles a limit, allows zero-amount permit/approve as a free action, keys the limit on the presence
+    of a paymaster that can be faked (all-zero paymasterAndData), or truncates the session id in the storage
+    key so many sessions share one permission slot.
   preconditions:
   - A delegated signer (session key, plugin, limited validator) can trigger execution from the account.
   - The permission check parses the intended calls or account state to decide what is allowed.
   code_signals:
-  - "approveAmount - currentAllowance used as the spend amount"
-  - "allowed selectors {approve, transfer, claim} without checking spender == expected contract"
-  - "_validateBatchCall iterating calls and checking each against the full locked amount"
-  - "payingPaymaster = address(bytes20(paymasterAndData[:20])) with a 52-byte all-zero payload accepted"
-  - "bytes32(abi.encodePacked(PREFIX, sessionKeyId)) storage key truncating the id"
-  - "ERC-20 contract allowed for a session with no explicit spend limit means unlimited"
+  - approveAmount - currentAllowance used as the spend amount
+  - allowed selectors {approve, transfer, claim} without checking spender == expected contract
+  - _validateBatchCall iterating calls and checking each against the full locked amount
+  - payingPaymaster = address(bytes20(paymasterAndData[:20])) with a 52-byte all-zero payload accepted
+  - bytes32(abi.encodePacked(PREFIX, sessionKeyId)) storage key truncating the id
+  - ERC-20 contract allowed for a session with no explicit spend limit means unlimited
   questions:
-  - For each allowed selector, which arguments (spender, recipient, amount, token) does the policy check, and can an unchecked one redirect value?
-  - Does the spend accounting charge the requested amount, or derive it from state another call in the same batch can change first?
-  - In a batch, is the cumulative amount across all calls checked against the limit, or each call separately?
-  - Can the limit be bypassed by changing a field the policy keys on (paymaster present, native value in a nested call, zero-amount permit)?
+  - >-
+    For each allowed selector, which arguments (spender, recipient, amount, token) does the policy check,
+    and can an unchecked one redirect value?
+  - >-
+    Does the spend accounting charge the requested amount, or derive it from state another call in the
+    same batch can change first?
+  - >-
+    In a batch, is the cumulative amount across all calls checked against the limit, or each call separately?
+  - >-
+    Can the limit be bypassed by changing a field the policy keys on (paymaster present, native value
+    in a nested call, zero-amount permit)?
   - Does every session id map to its own storage slot, or can ids collide after packing/truncation?
   invariant: >
-    The total value a session key can move from the account, across all calls and batches during its
-    lifetime, never exceeds the limits configured for that key, and it can only reach the configured
-    targets, selectors and counterparties.
+    The total value a session key can move from the account, across all calls and batches during its lifetime,
+    never exceeds the limits configured for that key, and it can only reach the configured targets, selectors
+    and counterparties.
   false_positive_guards:
   - The policy charges approve(X) at full X and restricts spender to an allowlist.
   - Limits are checked post-execution against actual balance deltas of the account and revert on excess.
   exploit_scenario: >
-    A session key allowed approve() and claim() is meant to approve only the protocol's module. Because the
-    spender argument is unchecked, the key approves its own address for the wallet's full token balance and
-    pulls everything with transferFrom outside the account.
+    A session key allowed approve() and claim() is meant to approve only the protocol's module. Because
+    the spender argument is unchecked, the key approves its own address for the wallet's full token balance
+    and pulls everything with transferFrom outside the account.
   poc_recipe:
-  - Install the session-key module and enable a key with a small limit on token T and specific allowed calls.
-  - Build a userOp (or batch) signed by the session key that uses the unchecked path (approve to self, chained approve+drain, all-zero paymasterAndData).
+  - >-
+    Install the session-key module and enable a key with a small limit on token T and specific allowed
+    calls.
+  - >-
+    Build a userOp (or batch) signed by the session key that uses the unchecked path (approve to self,
+    chained approve+drain, all-zero paymasterAndData).
   - Execute through the EntryPoint.
   - Assert the account lost more than the configured limit or to a non-allowed counterparty.
   fix: >
@@ -415,37 +514,48 @@ variants:
   - shieldify:Etherspot-CredibleAccountModule-Mitigation-Security-Review.md:0:0:C-01
   - x23:x23:1601:15:nativetokenlimitmodule-can-be-bypassed
   - x23:x23:1939:11:msca-2-session-keys-share-and-overwrite-each-others-permissions
-  - x23:x23:1939:26:msca-33-session-keys-require-explicitly-specifying-a-spend-limit-for-callable-erc-20-contract
+  - >-
+    x23:x23:1939:26:msca-33-session-keys-require-explicitly-specifying-a-spend-limit-for-callable-erc-20-contract
   - x23:x23:1991:25:session-key-operators-can-execute-unlimited-account-actions-via-zero-amount-permit
 - id: AA-08
   name: Session key ownership, uniqueness or revocation not enforced
   severity: critical
   root_cause: >
     Session keys are registered per account but often indexed globally by key. Enabling a key without
-    checking it is not already live for this or another account overwrites the existing session or
-    reassigns it to the attacker's wallet; consuming a session without checking that the recovered signer
-    owns that session lets one key spend another key's (or another wallet's) allowance; disabling checks
-    the wrong wallet's session; removal loops over unbounded arrays or leaves policy data behind, so
-    revoked keys stay usable after uninstall/reinstall.
+    checking it is not already live for this or another account overwrites the existing session or reassigns
+    it to the attacker's wallet; consuming a session without checking that the recovered signer owns that
+    session lets one key spend another key's (or another wallet's) allowance; disabling checks the wrong
+    wallet's session; removal loops over unbounded arrays or leaves policy data behind, so revoked keys
+    stay usable after uninstall/reinstall.
   preconditions:
-  - Session keys are stored in mappings indexed by key and/or wallet, with enable, consume and disable flows.
+  - >-
+    Session keys are stored in mappings indexed by key and/or wallet, with enable, consume and disable
+    flows.
   code_signals:
-  - "sessionKeyToWallet[sessionKey] = msg.sender with no existing-entry check"
-  - "enableSessionKey overwriting sessionData[key][wallet] while still live"
-  - "disableSessionKey checking sessionData[key][msg.sender] when msg.sender is a disabler role"
-  - "claim(sessionKey) not checking the recovered signer equals sessionKey"
-  - "removeSession / _removeSessionKey iterating an unbounded array; onUninstall leaving policy storage"
+  - sessionKeyToWallet[sessionKey] = msg.sender with no existing-entry check
+  - enableSessionKey overwriting sessionData[key][wallet] while still live
+  - disableSessionKey checking sessionData[key][msg.sender] when msg.sender is a disabler role
+  - claim(sessionKey) not checking the recovered signer equals sessionKey
+  - removeSession / _removeSessionKey iterating an unbounded array; onUninstall leaving policy storage
   questions:
-  - When a session key is enabled, is it rejected if it is already active for this account or registered to another account?
-  - When a session is consumed, is the recovered signer checked to be the session's key, and the session checked to belong to msg.sender / op.sender?
+  - >-
+    When a session key is enabled, is it rejected if it is already active for this account or registered
+    to another account?
+  - >-
+    When a session is consumed, is the recovered signer checked to be the session's key, and the session
+    checked to belong to msg.sender / op.sender?
   - In disable/revoke paths used by privileged roles, whose session data is read and written?
-  - After revocation or module uninstall, can any stored permission, policy or counter make the key valid again on reinstall?
+  - >-
+    After revocation or module uninstall, can any stored permission, policy or counter make the key valid
+    again on reinstall?
   - Can revocation be made to run out of gas (unbounded arrays), leaving a key impossible to remove?
   invariant: >
     A session key acts only for the account that enabled it, only within its own session, and once revoked
     (or the module uninstalled) it can never validate again.
   false_positive_guards:
-  - Sessions are keyed by (account, permissionId) derived from msg.sender, so collisions across accounts are impossible.
+  - >-
+    Sessions are keyed by (account, permissionId) derived from msg.sender, so collisions across accounts
+    are impossible.
   - Uninstall bumps a per-account epoch that every lookup includes, invalidating all old sessions.
   exploit_scenario: >
     An attacker enables, on their own wallet, the session key already active for a victim wallet. The
@@ -478,55 +588,93 @@ variants:
   root_cause: >
     Modular accounts decide which validation, pre-validation hooks and execution hooks apply from the
     outer selector and the chosen validation. Paths that run inner calls without re-applying the pipeline
-    (executeBatch self-call into protected selectors, plugins calling the account's owner-only functions via
-    executeFromPluginExternal, deferred actions in the signature validated only with signature validation,
-    enable-mode installs whose signed hash omits moduleType) let a lower-privilege validator or relayer reach
-    functions or module roles it was never granted. Code-less modules (EOAs, incl. 7702) make low-level
+    (executeBatch self-call into protected selectors, plugins calling the account's owner-only functions
+    via executeFromPluginExternal, deferred actions in the signature validated only with signature validation,
+    enable-mode installs whose signed hash omits moduleType) let a lower-privilege validator or relayer
+    reach functions or module roles it was never granted. Code-less modules (EOAs, incl. 7702) make low-level
     hook calls succeed silently.
   preconditions:
   - The account has more than one validation/permission level, or hooks enforcing restrictions.
   - Some path executes calls from the account without running the checks the direct path runs.
   code_signals:
-  - "executeBatch / multicall where target == address(this) skips per-selector validation"
-  - "executeFromPluginExternal allowing target == account"
-  - "deferred action / enable-mode data inside userOp.signature"
-  - "_getEnableModeDataHash(module, initData) without moduleType"
-  - "low-level call to a module/hook with no extcodesize or return-size check"
+  - executeBatch / multicall where target == address(this) skips per-selector validation
+  - executeFromPluginExternal allowing target == account
+  - deferred action / enable-mode data inside userOp.signature
+  - _getEnableModeDataHash(module, initData) without moduleType
+  - low-level call to a module/hook with no extcodesize or return-size check
+  - >-
+    _validateSignature for a session-execution selector returning success whenever the declared sessionKey
+    equals the recovered signer, with the proof that authorises adding the session checked only later
+    in the execution phase
+  - >-
+    signer recovery that accepts an ERC-1271 contract signer chosen in the userOp, so an attacker contract
+    that always returns the magic value satisfies validation
   questions:
-  - When the account calls itself (batch, multicall, plugin external call), which validation and hooks run for the inner selector?
-  - Does every installation path (enable-mode in validateUserOp, bootstrap, createAccount) apply the same type checks, registry checks and owner binding as installModule?
-  - Is the module type, init data and account bound in the signature that authorises an enable-mode install?
+  - >-
+    When the account calls itself (batch, multicall, plugin external call), which validation and hooks
+    run for the inner selector?
+  - >-
+    Does every installation path (enable-mode in validateUserOp, bootstrap, createAccount) apply the same
+    type checks, registry checks and owner binding as installModule?
+  - >-
+    Is the module type, init data and account bound in the signature that authorises an enable-mode install?
   - Can a module or hook address without code be installed so that hook calls always 'succeed'?
-  - Are deferred actions validated with the full pipeline (pre-validation hooks, permission checks), not only signature validation?
+  - >-
+    Are deferred actions validated with the full pipeline (pre-validation hooks, permission checks), not
+    only signature validation?
+  - >-
+    Is every authorisation needed for a session or deferred action verified inside validateUserOp, or
+    can a userOp pass validation and then fail in execution after the EntryPoint has already charged the
+    account's deposit?
+  - >-
+    Can an unauthorised party submit userOps for accounts it does not own with an inflated maxFeePerGas
+    and zero callGasLimit, so the account pays the bundler's prefund for a no-op?
   invariant: >
-    Every call executed by the account passes the same validation and hook checks that apply to that
-    selector when called directly, regardless of batching, self-calls or installation route.
+    Every call executed by the account passes the same validation and hook checks that apply to that selector
+    when called directly, regardless of batching, self-calls or installation route.
   false_positive_guards:
   - Self-calls are rejected in batches, or the account re-runs validation per inner selector.
-  - The only validation able to reach executeBatch is the owner's global validation, which already has full authority.
+  - >-
+    The only validation able to reach executeBatch is the owner's global validation, which already has
+    full authority.
+  - >-
+    The session-enable proof is verified during validation (bound to the account and session key) and
+    validation fails for any session not already registered by the account owner.
   exploit_scenario: >
-    A session-key validation granted only executeBatch for swaps includes, as an inner call, a self-call to
-    upgradeToAndCall; the account authorises it because the outer selector is allowed, and the key upgrades
-    the account to attacker code.
+    A session-key validation granted only executeBatch for swaps includes, as an inner call, a self-call
+    to upgradeToAndCall; the account authorises it because the outer selector is allowed, and the key
+    upgrades the account to attacker code.
   poc_recipe:
-  - Install a restricted validation (session key/plugin) allowed only specific selectors or executeBatch.
-  - Craft a userOp whose inner call targets the account's protected function (or an enable-mode install with altered moduleType).
+  - >-
+    Install a restricted validation (session key/plugin) allowed only specific selectors or executeBatch.
+  - >-
+    Craft a userOp whose inner call targets the account's protected function (or an enable-mode install
+    with altered moduleType).
   - Execute through the EntryPoint.
   - Assert the protected function ran (owner changed, module installed as executor, hook skipped).
   fix: >
     Re-validate inner selectors for self-calls (or forbid self-targeting in batches/plugins), bind moduleType
-    and account in enable-mode signatures, run the full pipeline for deferred actions, and require code at
-    module/hook addresses.
+    and account in enable-mode signatures, run the full pipeline for deferred actions, and require code
+    at module/hook addresses.
   protocol_types:
   - account-abstraction
   - modular-account
   examples:
-  - x23:x23:1601:22:validation-modules-validation-can-be-fully-bypassed-if-signature-validation-is-also-enabled
+  - >-
+    x23:x23:1601:22:validation-modules-validation-can-be-fully-bypassed-if-signature-validation-is-also-enabled
   - x23:x23:1601:4:executebatch-can-be-used-to-bypass-other-selectors-validation-hook-execution
   - x23:x23:1939:22:msca-3-access-control-bypass-on-owner-only-function-calls
   - x23:x23:1296:2:H-03
   - x23:x23:1601:0:code-less-pre-signature-validation-modules-may-result-in-always-passing-validations
   - pashov:team/md/BiconomyNexus-security-review_2025-03-21.md:0:10:L-10
+  - defimon:20260712:Sodium Wallet
+  incidents:
+  - uid: defimon:20260712:Sodium Wallet
+    note: >-
+      Sodium (ERC-4337 smart wallet) treated a session userOp as valid when the session key matched the
+      signer, deferring the session-add proof to execution; the attacker submitted ops for 300+ wallets
+      with an always-true ERC-1271 signer and a fee near 400,000 times normal, so the EntryPoint paid
+      each wallet's gas deposit to the attacker as beneficiary (~$21.2K).
 - id: AA-10
   name: Module install/uninstall lifecycle bricks the account or leaves stale authority
   severity: medium
@@ -534,38 +682,45 @@ variants:
     Accounts keep linked lists/sets of validators, executors, hooks and fallback handlers. Uninstall paths
     that let the last validator be removed, call onUninstall in an order that reverts, ignore the boolean
     from EnumerableSet add/remove, or let a module installed in two roles block removal leave the account
-    without a working validator (bricked) or with a module that cannot be removed. Modules that do not clear
-    their per-account data on onUninstall resurrect old permissions or pending operations when reinstalled.
+    without a working validator (bricked) or with a module that cannot be removed. Modules that do not
+    clear their per-account data on onUninstall resurrect old permissions or pending operations when reinstalled.
   preconditions:
   - The account supports runtime install/uninstall of modules or plugins.
   code_signals:
-  - "uninstallModule(MODULE_TYPE_VALIDATOR, ...) with no 'at least one validator remains' check"
-  - "EnumerableSet.add/remove return value ignored"
-  - "onUninstall that only flips an installed flag and leaves mappings intact"
-  - "module allowed to install as both validator and hook"
-  - "try/catch or ordering around onUninstall that can make uninstall revert"
+  - uninstallModule(MODULE_TYPE_VALIDATOR, ...) with no 'at least one validator remains' check
+  - EnumerableSet.add/remove return value ignored
+  - onUninstall that only flips an installed flag and leaves mappings intact
+  - module allowed to install as both validator and hook
+  - try/catch or ordering around onUninstall that can make uninstall revert
   questions:
   - Can an uninstall leave the account with zero usable validators or a broken fallback/validation path?
-  - Does onUninstall delete all per-account state (sessions, guardians, pending recoveries, limits), and what happens on reinstall?
+  - >-
+    Does onUninstall delete all per-account state (sessions, guardians, pending recoveries, limits), and
+    what happens on reinstall?
   - Can a malicious or buggy module make its own uninstall revert, so it can never be removed?
-  - Are set insert/remove results checked so a duplicate or missing entry cannot corrupt the module list?
+  - >-
+    Are set insert/remove results checked so a duplicate or missing entry cannot corrupt the module list?
   invariant: >
     After any sequence of installs and uninstalls the account retains at least one working validation,
     every installed module can be removed, and an uninstalled module carries no residual authority.
   false_positive_guards:
-  - Uninstall of the last validator reverts, and emergency uninstall exists with a timelock for misbehaving hooks.
+  - >-
+    Uninstall of the last validator reverts, and emergency uninstall exists with a timelock for misbehaving
+    hooks.
   - The module stores data under a per-install nonce so reinstall starts clean.
   exploit_scenario: >
-    A guardian-recovery validator's onUninstall removes guardian links but keeps pendingRecoveryData. Later
-    the owner reinstalls the validator and a stale, already-matured recovery from before the uninstall is
-    executed immediately, adding the attacker's key.
+    A guardian-recovery validator's onUninstall removes guardian links but keeps pendingRecoveryData.
+    Later the owner reinstalls the validator and a stale, already-matured recovery from before the uninstall
+    is executed immediately, adding the attacker's key.
   poc_recipe:
   - Install the module, create state (pending recovery, session, second role).
   - Uninstall (and optionally reinstall) the module, or uninstall the last validator.
-  - Assert the account cannot validate any further op, or the stale state is still usable after reinstall.
+  - >-
+    Assert the account cannot validate any further op, or the stale state is still usable after reinstall.
   fix: >
     Enforce minimum-validator invariants, check set operation results, prevent multi-role installs that
-    block removal, provide an emergency uninstall, and fully clear or epoch-invalidate module state on uninstall.
+    block removal, provide an emergency uninstall, and fully clear or epoch-invalidate module state on
+    uninstall.
   protocol_types:
   - account-abstraction
   - modular-account
@@ -580,45 +735,61 @@ variants:
   name: Account deployment or initialization hijack (counterfactual address, factory, init flag)
   severity: critical
   root_cause: >
-    Users fund counterfactual account addresses before deployment. If the CREATE2 salt does not commit to
-    every initialization parameter (EntryPoint, handler, validators, bootstrap), anyone can deploy the
-    address with their own EntryPoint/handler and take control. If deployment and initialization are
-    separate transactions, initialize can be front-run. If the "initializable" gate is transient storage or
-    a flag that outlives construction, initializeAccount can be called again later in the same transaction
-    (or forever) with a malicious bootstrap. An uninitialized implementation can be initialized and made to
-    delegatecall selfdestruct (pre-Cancun), bricking every proxy.
+    Users fund counterfactual account addresses before deployment. If the CREATE2 salt does not commit
+    to every initialization parameter (EntryPoint, handler, validators, bootstrap), anyone can deploy
+    the address with their own EntryPoint/handler and take control. If deployment and initialization are
+    separate transactions, initialize can be front-run. If the "initializable" gate is transient storage
+    or a flag that outlives construction, initializeAccount can be called again later in the same transaction
+    (or forever) with a malicious bootstrap. An uninitialized implementation can be initialized and made
+    to delegatecall selfdestruct (pre-Cancun), bricking every proxy.
   preconditions:
-  - Accounts are created by a factory or proxy with an initializer, and funds may arrive before or during initialization.
+  - >-
+    Accounts are created by a factory or proxy with an initializer, and funds may arrive before or during
+    initialization.
   code_signals:
-  - "salt = keccak256(owner, index) while init also takes entryPoint/handler/modules"
-  - "deployCounterFactualWallet(...) followed by init(...) with caller-chosen params"
-  - "tstore(INIT_SLOT, 1) / requireInitializable() using transient storage"
-  - "initializeAccount / initialize with no 'already initialized' check"
-  - "implementation contract without _disableInitializers()"
+  - salt = keccak256(owner, index) while init also takes entryPoint/handler/modules
+  - deployCounterFactualWallet(...) followed by init(...) with caller-chosen params
+  - tstore(INIT_SLOT, 1) / requireInitializable() using transient storage
+  - initializeAccount / initialize with no 'already initialized' check
+  - implementation contract without _disableInitializers()
   questions:
-  - Does the CREATE2 salt (or init-code hash) commit to every parameter that grants control of the account?
-  - Can anyone other than the factory call the account's initializer, and can it be called a second time?
-  - If the initializable flag is transient, which other calls in the same transaction can still see it set?
-  - Is the implementation itself initialised or locked so nobody can take it over or delegatecall from it?
-  - For ERC-6551/token-bound or similar accounts, is the account actually deployed at the address users were told to fund?
+  - >-
+    Does the CREATE2 salt (or init-code hash) commit to every parameter that grants control of the account?
+  - >-
+    Can anyone other than the factory call the account's initializer, and can it be called a second time?
+  - >-
+    If the initializable flag is transient, which other calls in the same transaction can still see it
+    set?
+  - >-
+    Is the implementation itself initialised or locked so nobody can take it over or delegatecall from
+    it?
+  - >-
+    For ERC-6551/token-bound or similar accounts, is the account actually deployed at the address users
+    were told to fund?
   invariant: >
     The account at a counterfactual address can only ever be initialised once, by the factory, with the
     parameters the owner committed to in the address derivation.
   false_positive_guards:
-  - The factory derives the salt from keccak256 of the full initialization calldata and calls initialize atomically.
-  - The initializer can only be called during the proxy constructor and a persistent initialized flag is set.
+  - >-
+    The factory derives the salt from keccak256 of the full initialization calldata and calls initialize
+    atomically.
+  - >-
+    The initializer can only be called during the proxy constructor and a persistent initialized flag
+    is set.
   exploit_scenario: >
-    A factory derives the account address from (owner, index) but lets the caller pass the EntryPoint. An
-    attacker deploys the victim's prefunded counterfactual address with an EntryPoint they control and uses
-    it to execute transfers out of the account.
+    A factory derives the account address from (owner, index) but lets the caller pass the EntryPoint.
+    An attacker deploys the victim's prefunded counterfactual address with an EntryPoint they control
+    and uses it to execute transfers out of the account.
   poc_recipe:
   - Compute the victim's counterfactual address and fund it.
-  - As attacker, call the factory with the victim owner but attacker-chosen EntryPoint/handler/bootstrap (or call initialize again in the same tx).
+  - >-
+    As attacker, call the factory with the victim owner but attacker-chosen EntryPoint/handler/bootstrap
+    (or call initialize again in the same tx).
   - Execute a transfer through the attacker-controlled path.
   - Assert the funds left the victim's account.
   fix: >
-    Commit all init parameters to the salt, initialize atomically in the factory, use a persistent
-    initialized flag (not transient), and lock implementations with _disableInitializers.
+    Commit all init parameters to the salt, initialize atomically in the factory, use a persistent initialized
+    flag (not transient), and lock implementations with _disableInitializers.
   protocol_types:
   - account-abstraction
   - wallet
@@ -632,50 +803,60 @@ variants:
   incidents:
   - uid: defihacklabs:20260916:Startale
     note: >-
-      The ERC-7579 account factory set an "initializable" flag in transient storage during deployment and
-      initializeAccount only checked that flag (no already-initialized guard). Transient storage lasts for
-      the whole transaction, so a contract that deployed/touched victim accounts in the same transaction could
-      call initializeAccount again with its own bootstrap/validator and drain prefunded accounts.
+      The ERC-7579 account factory set an "initializable" flag in transient storage during deployment
+      and initializeAccount only checked that flag (no already-initialized guard). Transient storage lasts
+      for the whole transaction, so a contract that deployed/touched victim accounts in the same transaction
+      could call initializeAccount again with its own bootstrap/validator and drain prefunded accounts.
 - id: AA-12
   name: Account-level signature replay across chains or across accounts sharing an owner
   severity: high
   root_cause: >
     Smart accounts deliberately offer chain-agnostic operations (e.g. owner management replayable on every
-    chain) and validate ERC-1271 signatures for many owners. When a cross-chain-replayable operation
-    references mutable per-chain state (owner index), the same signature does different things on different
-    chains or can be replayed on chains the user never intended. When isValidSignature forwards the raw hash
-    to the owner validator without binding the account address (and chain), a signature an owner made for one
-    account is valid for every account that owner controls.
+    chain) and validate ERC-1271 signatures for many owners. When a cross-chain-replayable operation references
+    mutable per-chain state (owner index), the same signature does different things on different chains
+    or can be replayed on chains the user never intended. When isValidSignature forwards the raw hash
+    to the owner validator without binding the account address (and chain), a signature an owner made
+    for one account is valid for every account that owner controls.
   preconditions:
   - The account supports chain-agnostic userOps/selectors, or the same signer owns several accounts.
   code_signals:
-  - "executeWithoutChainIdValidation / REPLAYABLE_NONCE_KEY / getUserOpHashWithoutChainId"
-  - "removeOwnerAtIndex(index) allowed in cross-chain replayable calls"
-  - "isValidSignature(hash, sig) { return validator.validate(hash, sig) } with no account-bound rehash (ERC-7739)"
-  - "userOpHash computed without chainid or EntryPoint address"
+  - executeWithoutChainIdValidation / REPLAYABLE_NONCE_KEY / getUserOpHashWithoutChainId
+  - removeOwnerAtIndex(index) allowed in cross-chain replayable calls
+  - >-
+    isValidSignature(hash, sig) { return validator.validate(hash, sig) } with no account-bound rehash
+    (ERC-7739)
+  - userOpHash computed without chainid or EntryPoint address
   questions:
-  - Which operations can be replayed across chains, and do any of them depend on state that differs per chain (indexes, nonces, balances)?
-  - Can a replayable operation remove the last owner or otherwise brick the account on a chain where state differs?
-  - Does isValidSignature wrap the hash with the account address and chain id before checking the owner's signature?
+  - >-
+    Which operations can be replayed across chains, and do any of them depend on state that differs per
+    chain (indexes, nonces, balances)?
+  - >-
+    Can a replayable operation remove the last owner or otherwise brick the account on a chain where state
+    differs?
+  - >-
+    Does isValidSignature wrap the hash with the account address and chain id before checking the owner's
+    signature?
   - If the same EOA owns two accounts, is a signature accepted by account A also accepted by account B?
   invariant: >
     A signature authorises exactly the action the owner signed, on the account and chain(s) they intended,
     with an effect that does not depend on unsigned per-chain state.
   false_positive_guards:
-  - Cross-chain replayable selectors are limited to idempotent, state-independent actions (e.g. add owner by address).
+  - >-
+    Cross-chain replayable selectors are limited to idempotent, state-independent actions (e.g. add owner
+    by address).
   - isValidSignature uses ERC-7739-style nested typed data or rehashes with address(this) and chain id.
   exploit_scenario: >
     An owner signs a chain-agnostic removeOwnerAtIndex(0) intending to drop an old key. On another chain,
-    index 0 is a different owner (or the only owner); anyone replays the signature there and removes the wrong
-    owner, bricking or weakening the account.
+    index 0 is a different owner (or the only owner); anyone replays the signature there and removes the
+    wrong owner, bricking or weakening the account.
   poc_recipe:
   - Deploy the account on two forks with diverging owner arrays.
   - Sign a chain-agnostic owner-management op on fork A and replay it on fork B.
   - For 1271, deploy two accounts with the same owner and verify one signature against both.
   - Assert the unintended owner was removed or the second account accepted the signature.
   fix: >
-    Restrict replayable selectors to state-independent actions with address-based parameters, prevent removal
-    of the last owner, and bind ERC-1271 hashes to the account address and chain id.
+    Restrict replayable selectors to state-independent actions with address-based parameters, prevent
+    removal of the last owner, and bind ERC-1271 hashes to the account address and chain id.
   protocol_types:
   - account-abstraction
   - wallet
@@ -685,44 +866,58 @@ variants:
   - x23:x23:906:15:isvalidsignature-signature-replay-in-accounts-with-shared-owners
   - x23:x23:2969:23:potential-signature-replay-attack-in-erc1271handler
 - id: AA-13
-  name: Safe module or wallet adapter acts as a confused deputy (weak caller authentication plus arbitrary calls)
+  name: >-
+    Safe module or wallet adapter acts as a confused deputy (weak caller authentication plus arbitrary
+    calls)
   severity: critical
   root_cause: >
-    A Safe module (or executor/adapter enabled on many wallets) holds execTransactionFromModule power on
-    every Safe that enabled it. If it authenticates its caller by asking the caller (isModuleEnabled on
-    msg.sender), by a caller-supplied identifier string, or by an authorization check a router bypasses via
-    self-referential multicall, and then makes calls to caller-chosen targets with caller-chosen data, an
-    attacker can point it at a real victim Safe and have the Safe execute arbitrary calls (transfers,
+    A Safe module (or executor/adapter enabled on many wallets) holds execTransactionFromModule power
+    on every Safe that enabled it. If it authenticates its caller by asking the caller (isModuleEnabled
+    on msg.sender), by a caller-supplied identifier string, or by an authorization check a router bypasses
+    via self-referential multicall, and then makes calls to caller-chosen targets with caller-chosen data,
+    an attacker can point it at a real victim Safe and have the Safe execute arbitrary calls (transfers,
     approvals, delegatecalls) as itself.
   preconditions:
   - A module/adapter is enabled on third-party Safes or accounts.
-  - Its entry point is reachable by untrusted callers through some path, and it can call caller-supplied targets or forward caller-supplied data to the Safe.
+  - >-
+    Its entry point is reachable by untrusted callers through some path, and it can call caller-supplied
+    targets or forward caller-supplied data to the Safe.
   code_signals:
-  - "ISafe(msg.sender).isModuleEnabled(address(this)) used as authentication"
-  - "router.call(data) / target.call(data) with router and data from the caller"
-  - "require(srcAddress == trustedString) where srcAddress is a parameter"
-  - "multicall(address _contract, bytes[] data) where _isAuthorized returns true if _contract == address(this)"
-  - "execTransactionFromModule(to, value, data, Enum.Operation.DelegateCall) with parameters from the caller"
+  - ISafe(msg.sender).isModuleEnabled(address(this)) used as authentication
+  - router.call(data) / target.call(data) with router and data from the caller
+  - require(srcAddress == trustedString) where srcAddress is a parameter
+  - >-
+    multicall(address _contract, bytes[] data) where _isAuthorized returns true if _contract == address(this)
+  - >-
+    execTransactionFromModule(to, value, data, Enum.Operation.DelegateCall) with parameters from the caller
   questions:
-  - How does the module decide which Safe it is acting for, and can an attacker contract impersonate a Safe to pass that check?
-  - Can the caller choose any call target or calldata the module (or the Safe through the module) executes, including the victim Safe itself?
-  - Which upstream routers/executors does the module trust as caller, and can their authorization be bypassed by nesting calls through themselves?
+  - >-
+    How does the module decide which Safe it is acting for, and can an attacker contract impersonate a
+    Safe to pass that check?
+  - >-
+    Can the caller choose any call target or calldata the module (or the Safe through the module) executes,
+    including the victim Safe itself?
+  - >-
+    Which upstream routers/executors does the module trust as caller, and can their authorization be bypassed
+    by nesting calls through themselves?
   - Does the module ever execute with Operation.DelegateCall on the Safe, and into which contracts?
   invariant: >
-    A module only executes on a Safe when that Safe (or its authorised operator) requested it, and only the
-    calls the Safe's owners approved for that module.
+    A module only executes on a Safe when that Safe (or its authorised operator) requested it, and only
+    the calls the Safe's owners approved for that module.
   false_positive_guards:
-  - The module binds each Safe to its owners via stored configuration set by the Safe itself and checks msg.sender against it.
+  - >-
+    The module binds each Safe to its owners via stored configuration set by the Safe itself and checks
+    msg.sender against it.
   - Targets and selectors are allowlisted and the victim Safe cannot be a target.
   exploit_scenario: >
-    A leverage-loop adapter is enabled as a module on several Safes. Its open() accepts any msg.sender that
-    answers true to isModuleEnabled and later calls a caller-supplied router with caller-supplied data. The
-    attacker's fake Safe passes the check and sets router = victim Safe, data =
-    execTransactionFromModule(token.transfer(attacker, all)); the victim Safe executes it because the adapter
-    is a genuinely enabled module.
+    A leverage-loop adapter is enabled as a module on several Safes. Its open() accepts any msg.sender
+    that answers true to isModuleEnabled and later calls a caller-supplied router with caller-supplied
+    data. The attacker's fake Safe passes the check and sets router = victim Safe, data = execTransactionFromModule(token.transfer(attacker,
+    all)); the victim Safe executes it because the adapter is a genuinely enabled module.
   poc_recipe:
   - Fork the chain (or deploy a Safe) with the module enabled on a victim Safe holding funds.
-  - Deploy a minimal contract that satisfies the module's caller check (e.g. returns true for isModuleEnabled).
+  - >-
+    Deploy a minimal contract that satisfies the module's caller check (e.g. returns true for isModuleEnabled).
   - From it, invoke the module with target/data that route into victimSafe.execTransactionFromModule.
   - Assert the victim Safe's assets moved to the attacker.
   fix: >
@@ -741,8 +936,9 @@ variants:
   - uid: defihacklabs:20261001:FlashLoopAdapter
     note: >-
       The adapter authenticated callers with ISafe(msg.sender).isModuleEnabled(address(this)) (self-attestation)
-      and then called a caller-supplied swap router with caller-supplied calldata; a fake Safe pointed the router
-      at real Safes that had enabled the adapter and drained them via execTransactionFromModule (~$305k).
+      and then called a caller-supplied swap router with caller-supplied calldata; a fake Safe pointed
+      the router at real Safes that had enabled the adapter and drained them via execTransactionFromModule
+      (~$305k).
   - uid: defihacklabs:20260915:RsETHSafeModule
     note: >-
       A private router's multicall(address,bytes[]) treated calls targeting itself as authorized; nesting
@@ -750,51 +946,61 @@ variants:
       delegatecalled into the Safe and pulled ~$7.8M of rsETH collateral.
   - uid: defihacklabs:20260525:New Market Trading
     note: >-
-      A Safe module receiving bridge messages compared a caller-supplied source-address string to the trusted
-      router instead of authenticating the actual caller, letting anyone run approve/swap actions on ~88 Safes
-      (~$3.98M).
+      A Safe module receiving bridge messages compared a caller-supplied source-address string to the
+      trusted router instead of authenticating the actual caller, letting anyone run approve/swap actions
+      on ~88 Safes (~$3.98M).
 - id: AA-14
   name: Safe guard or signer-gate checks bypassable via module execution, reentrancy or wrong decoding
   severity: high
   root_cause: >
     Guards (checkTransaction / checkAfterExecution) and signer-gate contracts enforce invariants on Safe
-    transactions. On Safe <= 1.4, module executions skip the guard entirely, so if signers can enable a module
-    (or another module adds one) the guard is moot. Guards that snapshot state in checkTransaction and compare
-    in checkAfterExecution break under nested/reentrant execTransaction. Guards that decode calldata at fixed
-    offsets (e.g. disableModule parameters) check the wrong argument. Owner/threshold changes made through
-    modules are not reflected in the guard's own bookkeeping.
+    transactions. On Safe <= 1.4, module executions skip the guard entirely, so if signers can enable
+    a module (or another module adds one) the guard is moot. Guards that snapshot state in checkTransaction
+    and compare in checkAfterExecution break under nested/reentrant execTransaction. Guards that decode
+    calldata at fixed offsets (e.g. disableModule parameters) check the wrong argument. Owner/threshold
+    changes made through modules are not reflected in the guard's own bookkeeping.
   preconditions:
-  - A Safe relies on a guard or signer-gate to restrict what owners can do (modules, threshold, owners, targets).
+  - >-
+    A Safe relies on a guard or signer-gate to restrict what owners can do (modules, threshold, owners,
+    targets).
   code_signals:
-  - "setGuard / checkTransaction / checkAfterExecution implementations"
-  - "guard blocks enableModule only via execTransaction, while execTransactionFromModule is not guarded"
-  - "state snapshot (owners hash, threshold, module count) stored in checkTransaction, compared after"
-  - "assembly mload(add(data, OFFSET)) decoding of Safe self-call parameters"
-  - "liveness/guard mappings updated only from execTransaction paths"
+  - setGuard / checkTransaction / checkAfterExecution implementations
+  - guard blocks enableModule only via execTransaction, while execTransactionFromModule is not guarded
+  - state snapshot (owners hash, threshold, module count) stored in checkTransaction, compared after
+  - assembly mload(add(data, OFFSET)) decoding of Safe self-call parameters
+  - liveness/guard mappings updated only from execTransaction paths
   questions:
-  - Can owners or an existing module add a new module, and would transactions from that module bypass the guard on this Safe version?
-  - If execTransaction is reentered from within a guarded transaction, do the guard's before/after snapshots still correspond to the same call?
-  - For every Safe self-call the guard inspects, does the decoding offset point at the intended parameter?
+  - >-
+    Can owners or an existing module add a new module, and would transactions from that module bypass
+    the guard on this Safe version?
+  - >-
+    If execTransaction is reentered from within a guarded transaction, do the guard's before/after snapshots
+    still correspond to the same call?
+  - >-
+    For every Safe self-call the guard inspects, does the decoding offset point at the intended parameter?
   - Are owner/threshold changes performed by modules reflected in the guard's state?
   invariant: >
     No sequence of Safe transactions, module calls or reentrant executions can change modules, owners,
     threshold, guard or restricted targets without passing the guard's checks.
   false_positive_guards:
   - Safe version >= 1.5 with a module guard that also checks module transactions.
-  - The guard forbids enableModule/setGuard/setFallbackHandler and no module with execTransactionFromModule power is enabled.
+  - >-
+    The guard forbids enableModule/setGuard/setFallbackHandler and no module with execTransactionFromModule
+    power is enabled.
   exploit_scenario: >
     Signers constrained by a signer-gate guard call execTransaction which, inside its execution, reenters
-    execTransaction to enableModule; the inner call's checks run against a snapshot taken by the outer call,
-    so the new module passes, and the signers use it to move funds without the guard.
+    execTransaction to enableModule; the inner call's checks run against a snapshot taken by the outer
+    call, so the new module passes, and the signers use it to move funds without the guard.
   poc_recipe:
   - Deploy a Safe with the guard (and signer-gate) configured as in production.
-  - Sign a transaction that reenters execTransaction / enables a module / uses the mis-decoded parameter.
+  - >-
+    Sign a transaction that reenters execTransaction / enables a module / uses the mis-decoded parameter.
   - Execute it and then perform a restricted action through the new path.
   - Assert the restricted action succeeded without guard rejection.
   fix: >
     Forbid module, guard and fallback-handler changes in the guard, use a module guard or Safe >= 1.5,
-    guard against reentrant execTransaction, decode parameters with abi.decode, and update guard state from
-    all paths.
+    guard against reentrant execTransaction, decode parameters with abi.decode, and update guard state
+    from all paths.
   protocol_types:
   - safe-module
   - multisig
@@ -809,39 +1015,53 @@ variants:
   name: EIP-7702 breaks EOA assumptions or delegate-contract safety
   severity: high
   root_cause: >
-    With EIP-7702 an EOA can carry code: tx.origin == msg.sender and code.length == 0 no longer prove "not a
-    contract", a delegated EOA can run arbitrary logic on ETH/NFT receipt (reentrancy, griefing a batch by
-    reverting), and it can re-delegate to different implementations that share its storage. Delegate
-    contracts written like ordinary accounts may leave initialize callable by anyone on the delegated EOA,
-    use non-namespaced storage that collides across re-delegations, or assume a fresh nonce/state at first
-    delegation.
+    With EIP-7702 an EOA can carry code: tx.origin == msg.sender and code.length == 0 no longer prove
+    "not a contract", a delegated EOA can run arbitrary logic on ETH/NFT receipt (reentrancy, griefing
+    a batch by reverting), and it can re-delegate to different implementations that share its storage.
+    Delegate contracts written like ordinary accounts may leave initialize callable by anyone on the delegated
+    EOA, use non-namespaced storage that collides across re-delegations, or assume a fresh nonce/state
+    at first delegation.
   preconditions:
-  - The protocol gates behaviour on EOA-ness, sends value or callbacks to user addresses, or the code under audit is itself a 7702 delegate.
+  - >-
+    The protocol gates behaviour on EOA-ness, sends value or callbacks to user addresses, or the code
+    under audit is itself a 7702 delegate.
   code_signals:
-  - "require(msg.sender == tx.origin) / extcodesize(x) == 0 / isContract used as a safety gate"
-  - "_is7702DelegatedWallet / code prefix 0xef0100 checks"
-  - "unwrap WETH and .call{value:} to a user address treated as an EOA"
-  - "delegate contract with initialize() not restricted to address(this) / msg.sender == address(this)"
-  - "storage at low slots (no ERC-7201 namespace) in a 7702 delegate"
+  - require(msg.sender == tx.origin) / extcodesize(x) == 0 / isContract used as a safety gate
+  - _is7702DelegatedWallet / code prefix 0xef0100 checks
+  - unwrap WETH and .call{value:} to a user address treated as an EOA
+  - delegate contract with initialize() not restricted to address(this) / msg.sender == address(this)
+  - storage at low slots (no ERC-7201 namespace) in a 7702 delegate
   questions:
-  - Which checks in the codebase assume a caller or recipient with tx.origin == msg.sender or no code cannot execute logic, and what do they protect?
-  - When value or tokens are sent to a user address, can a delegated EOA reenter or revert to grief the batch?
-  - If this contract is a 7702 delegate, who can call its initializer and setters on the delegated EOA, and is that restricted to the EOA itself or a signature from it?
-  - Does the delegate use namespaced storage, and what happens if the EOA previously delegated to a different implementation?
+  - >-
+    Which checks in the codebase assume a caller or recipient with tx.origin == msg.sender or no code
+    cannot execute logic, and what do they protect?
+  - >-
+    When value or tokens are sent to a user address, can a delegated EOA reenter or revert to grief the
+    batch?
+  - >-
+    If this contract is a 7702 delegate, who can call its initializer and setters on the delegated EOA,
+    and is that restricted to the EOA itself or a signature from it?
+  - >-
+    Does the delegate use namespaced storage, and what happens if the EOA previously delegated to a different
+    implementation?
   - Do nonces, sessions or owners assume a clean state on first delegation?
   invariant: >
     Security does not depend on an address being code-less; a delegated EOA's account state can only be
     configured by the EOA's own key.
   false_positive_guards:
   - The EOA check is only an anti-bot heuristic with no value at stake.
-  - The delegate's initializer requires a signature by the EOA's key over the init data (or msg.sender == address(this)).
+  - >-
+    The delegate's initializer requires a signature by the EOA's key over the init data (or msg.sender
+    == address(this)).
   exploit_scenario: >
     A token release contract lets anyone with tx.origin == msg.sender call settle() to latch a spot price,
-    assuming only EOAs (without flash-loan logic) can do so. A 7702-delegated EOA runs a flash-loan
-    manipulation and calls settle() within one transaction, latching an inflated price and over-minting.
+    assuming only EOAs (without flash-loan logic) can do so. A 7702-delegated EOA runs a flash-loan manipulation
+    and calls settle() within one transaction, latching an inflated price and over-minting.
   poc_recipe:
   - Use Foundry's vm.signDelegation / vm.attachDelegation (Prague EVM) to give an attacker EOA code.
-  - From the delegated EOA, call the EOA-gated function in the same transaction as a manipulation or reentrant callback.
+  - >-
+    From the delegated EOA, call the EOA-gated function in the same transaction as a manipulation or reentrant
+    callback.
   - For delegate contracts, call initialize on a delegated victim EOA from another address.
   - Assert the EOA-only invariant broke (manipulated state latched, batch reverted, account taken over).
   fix: >
@@ -868,33 +1088,42 @@ variants:
   severity: high
   root_cause: >
     Recovery (guardian, DKIM/email, social) lets a third party replace the account's keys after a delay.
-    Bugs: the replay key for a recovery is derived from fields an attacker can perturb (so it can be
-    replayed), cancellation does not bump the nonce so the cancelled recovery can be resubmitted, the
-    validator records a recovery as used when anyone calls it with an arbitrary account address (front-run
-    blocks the real one), guardians can be changed or recovery overwritten while one is in progress, and
-    pending recoveries survive module removal.
+    Bugs: the replay key for a recovery is derived from fields an attacker can perturb (so it can be replayed),
+    cancellation does not bump the nonce so the cancelled recovery can be resubmitted, the validator records
+    a recovery as used when anyone calls it with an arbitrary account address (front-run blocks the real
+    one), guardians can be changed or recovery overwritten while one is in progress, and pending recoveries
+    survive module removal.
   preconditions:
-  - The account or a module supports key recovery by guardians or alternative proofs, usually with a timelock.
+  - >-
+    The account or a module supports key recovery by guardians or alternative proofs, usually with a timelock.
   code_signals:
-  - "recoveries[keccak256(...)] = true with identifier built from partially validated fields"
-  - "cancelRecovery clearing scheduledRecoveries without incrementing nonce"
-  - "validateSig(accountAddress, ...) where accountAddress is a parameter, not msg.sender"
-  - "updateGuardian / initiateRecovery callable while a recovery is pending"
+  - recoveries[keccak256(...)] = true with identifier built from partially validated fields
+  - cancelRecovery clearing scheduledRecoveries without incrementing nonce
+  - validateSig(accountAddress, ...) where accountAddress is a parameter, not msg.sender
+  - updateGuardian / initiateRecovery callable while a recovery is pending
   questions:
-  - What uniquely identifies a recovery, and can an attacker produce a different identifier for the same authorisation?
+  - >-
+    What uniquely identifies a recovery, and can an attacker produce a different identifier for the same
+    authorisation?
   - After cancellation, can the original recovery request be resubmitted?
-  - Can a third party mark a recovery as used (or start a competing one) to block or overwrite the legitimate one?
-  - Can guardians or recovery config be changed mid-recovery, and is pending recovery state cleared on uninstall?
+  - >-
+    Can a third party mark a recovery as used (or start a competing one) to block or overwrite the legitimate
+    one?
+  - >-
+    Can guardians or recovery config be changed mid-recovery, and is pending recovery state cleared on
+    uninstall?
   invariant: >
-    Each recovery authorisation can be executed at most once, only for the account it was made for, and a
-    cancelled or superseded recovery can never execute.
+    Each recovery authorisation can be executed at most once, only for the account it was made for, and
+    a cancelled or superseded recovery can never execute.
   false_positive_guards:
-  - The recovery identifier is the hash of the full signed payload plus the account nonce, and cancellation increments the nonce.
+  - >-
+    The recovery identifier is the hash of the full signed payload plus the account nonce, and cancellation
+    increments the nonce.
   - The validator keys recovery state by msg.sender.
   exploit_scenario: >
-    An owner cancels a malicious recovery queued by a compromised recovery key. Because the nonce was not
-    incremented, the attacker resubmits the same signed recovery bundle, restarts the timelock and, if the
-    owner is not watching, takes over the account.
+    An owner cancels a malicious recovery queued by a compromised recovery key. Because the nonce was
+    not incremented, the attacker resubmits the same signed recovery bundle, restarts the timelock and,
+    if the owner is not watching, takes over the account.
   poc_recipe:
   - Configure the account with a recovery key/guardian and queue a recovery.
   - Cancel it (or front-run the recovery with the same args from another address).
@@ -902,7 +1131,8 @@ variants:
   - Assert it is accepted (or the legitimate recovery is permanently blocked).
   fix: >
     Derive recovery ids from the complete signed payload and account nonce, increment the nonce on cancel,
-    key recovery state by msg.sender, freeze guardian changes during recovery and clear pending recoveries on uninstall.
+    key recovery state by msg.sender, freeze guardian changes during recovery and clear pending recoveries
+    on uninstall.
   protocol_types:
   - account-abstraction
   - wallet
@@ -914,53 +1144,76 @@ variants:
   - x23:x23:906:6:disallow-changing-cloud-guardian-during-recovery
   - x23:x23:1735:6:guardian-can-overwrite-recovery-process-and-render-it-useless
 - id: AA-17
-  name: Account, factory or validateUserOp deviates from the ERC-4337 semantics the EntryPoint and bundlers rely on
+  name: >-
+    Account, factory or validateUserOp deviates from the ERC-4337 semantics the EntryPoint and bundlers
+    rely on
   severity: medium
   root_cause: >
-    ERC-4337 fixes behaviour that off-chain bundlers and the EntryPoint depend on, and an account that claims
-    4337 support but deviates breaks a supported path for every user of it. Typical deviations: the factory
-    reverts (CREATE2 collision) instead of returning the existing account address, so initCode simulation and
-    getSenderAddress fail and anyone can front-run the deployment to make the user's operation revert;
-    validateUserOp reverts on a bad or expired signature instead of returning SIG_VALIDATION_FAILED or packing
-    validUntil/validAfter, so bundlers drop the operation or the whole bundle; validation reads
+    ERC-4337 fixes behaviour that off-chain bundlers and the EntryPoint depend on, and an account that
+    claims 4337 support but deviates breaks a supported path for every user of it. Typical deviations:
+    the factory reverts (CREATE2 collision) instead of returning the existing account address, so initCode
+    simulation and getSenderAddress fail and anyone can front-run the deployment to make the user's operation
+    revert; validateUserOp reverts on a bad or expired signature instead of returning SIG_VALIDATION_FAILED
+    or packing validUntil/validAfter, so bundlers drop the operation or the whole bundle; validation reads
     block.timestamp or other banned opcodes/storage (ERC-7562); and validation reaches the signature check
-    through an external self-call (this.isValidSignature), so msg.sender inside it is the account itself and any
-    check bound to the caller (a static or pre-approved signature bound to the EntryPoint) can never pass.
+    through an external self-call (this.isValidSignature), so msg.sender inside it is the account itself
+    and any check bound to the caller (a static or pre-approved signature bound to the EntryPoint) can
+    never pass.
   preconditions:
-  - The account, factory or module states ERC-4337 support (implements validateUserOp, has a 4337 factory, documents EntryPoint use).
+  - >-
+    The account, factory or module states ERC-4337 support (implements validateUserOp, has a 4337 factory,
+    documents EntryPoint use).
   code_signals:
-  - "factory deploy/createAccount with create2 that reverts (DeployFailed / CreateCollision) when code already exists at the address"
-  - "validateUserOp calling this.isValidSignature(...) or another external self-call before checking a caller-bound condition"
-  - "revert / require inside validateUserOp for expiry or a bad signature instead of returning 1 or packed validation data"
-  - "block.timestamp, block.number or external storage reads in the validation path"
+  - >-
+    factory deploy/createAccount with create2 that reverts (DeployFailed / CreateCollision) when code
+    already exists at the address
+  - >-
+    validateUserOp calling this.isValidSignature(...) or another external self-call before checking a
+    caller-bound condition
+  - >-
+    revert / require inside validateUserOp for expiry or a bad signature instead of returning 1 or packed
+    validation data
+  - block.timestamp, block.number or external storage reads in the validation path
   questions:
-  - When the account already exists, does the factory return its address (as the spec requires) or revert, and can a front-runner deploy it first to make the user's userOp fail?
-  - Inside the validation path, what is msg.sender at each signature check, and does any check compare it to the EntryPoint or another expected caller?
-  - On an invalid or expired signature, does validateUserOp return SIG_VALIDATION_FAILED / packed validUntil, or revert?
+  - >-
+    When the account already exists, does the factory return its address (as the spec requires) or revert,
+    and can a front-runner deploy it first to make the user's userOp fail?
+  - >-
+    Inside the validation path, what is msg.sender at each signature check, and does any check compare
+    it to the EntryPoint or another expected caller?
+  - >-
+    On an invalid or expired signature, does validateUserOp return SIG_VALIDATION_FAILED / packed validUntil,
+    or revert?
   - Does validation touch banned opcodes or storage not associated with the account (ERC-7562)?
-  - Which signature modes the docs advertise (static, pre-approved, session, nested) can actually pass under the 4337 path?
+  - >-
+    Which signature modes the docs advertise (static, pre-approved, session, nested) can actually pass
+    under the 4337 path?
   invariant: >
     Every signature mode the account supports works the same through validateUserOp as through direct
-    execution, the factory is idempotent for an existing account, and validation reports failure through its
-    return value rather than a revert.
+    execution, the factory is idempotent for an existing account, and validation reports failure through
+    its return value rather than a revert.
   false_positive_guards:
   - The factory checks code.length and returns the existing address before calling create2.
-  - The signature check is an internal call (msg.sender is still the EntryPoint) or the expected caller is passed explicitly.
+  - >-
+    The signature check is an internal call (msg.sender is still the EntryPoint) or the expected caller
+    is passed explicitly.
   - The project documents that it does not support ERC-4337 or the affected mode.
   exploit_scenario: >
-    A user binds a pre-approved signature to the EntryPoint and submits a userOp. validateUserOp checks it via
-    this.isValidSignature, so the caller seen by the check is the wallet, the binding never matches and every
-    such userOp reverts; separately, a griefer deploys the user's counterfactual wallet first, and the factory
-    call in the user's initCode reverts instead of returning the address.
+    A user binds a pre-approved signature to the EntryPoint and submits a userOp. validateUserOp checks
+    it via this.isValidSignature, so the caller seen by the check is the wallet, the binding never matches
+    and every such userOp reverts; separately, a griefer deploys the user's counterfactual wallet first,
+    and the factory call in the user's initCode reverts instead of returning the address.
   poc_recipe:
   - Deploy the EntryPoint (or prank as it), the factory and an account through the factory.
   - Call the factory again with the same salt and assert it reverts instead of returning the address.
-  - Configure a caller-bound signature for the EntryPoint and call validateUserOp as the EntryPoint; assert the revert.
+  - >-
+    Configure a caller-bound signature for the EntryPoint and call validateUserOp as the EntryPoint; assert
+    the revert.
   - Control case - the same signature through direct execution passes.
   fix: >
     Return the existing address from the factory when code is present, run caller-bound checks with the
-    original caller (internal call or explicit parameter), and report validation failure and validity windows
-    through validateUserOp's return value.
+    original caller (internal call or explicit parameter), and report validation failure and validity
+    windows through validateUserOp's return value.
   protocol_types:
   - account-abstraction
   - wallet
@@ -971,52 +1224,68 @@ variants:
   - x23:x23:874:0:bundler-may-drop-userops-if-owner-violates-erc-4337-validation-in-isvalidsignature
   - x23:x23:1286:5:sig_validation_failed-returned-in-incorrect-cases
 - id: AA-18
-  name: Wallet acting as a signer for another wallet (ERC-1271, nested or "sapient" signer) returns what its caller cannot use
+  name: >-
+    Wallet acting as a signer for another wallet (ERC-1271, nested or "sapient" signer) returns what its
+    caller cannot use
   severity: medium
   root_cause: >
     Smart wallets can sign for other wallets: ERC-1271 isValidSignature, nested multisig owners, or a
     signer interface whose return value the parent folds into its own configuration hash. The interface
     defines what must come back (the magic value, the signer's own image or config hash, a failure value
-    instead of a revert). Implementations drift from it: they return a constant placeholder instead of the
-    computed hash, revert where the caller expects a failure value, mutate the payload (append the parent, re-hash)
-    before looking up a stored signature that was made over the original, or check msg.sender while being
-    reached through an extra hop. The parent then rejects every valid signature, so the advertised nested-signer
-    configuration can never authorise anything.
+    instead of a revert). Implementations drift from it: they return a constant placeholder instead of
+    the computed hash, revert where the caller expects a failure value, mutate the payload (append the
+    parent, re-hash) before looking up a stored signature that was made over the original, or check msg.sender
+    while being reached through an extra hop. The parent then rejects every valid signature, so the advertised
+    nested-signer configuration can never authorise anything.
   preconditions:
-  - The wallet implements a signer interface used by other wallets (isValidSignature, recoverSapientSignature, a nested signer hook).
+  - >-
+    The wallet implements a signer interface used by other wallets (isValidSignature, recoverSapientSignature,
+    a nested signer hook).
   code_signals:
-  - "return bytes32(uint256(1)) or another constant from a function whose interface comment says it returns a computed hash"
-  - "payload.parentWallets.push(msg.sender) / payload re-encoded before hashing or looking up a stored signature"
-  - "isValidSignature that reverts on an invalid signature instead of returning 0xffffffff"
-  - "parent folding a child's return value into a Merkle leaf or config hash"
+  - >-
+    return bytes32(uint256(1)) or another constant from a function whose interface comment says it returns
+    a computed hash
+  - >-
+    payload.parentWallets.push(msg.sender) / payload re-encoded before hashing or looking up a stored
+    signature
+  - isValidSignature that reverts on an invalid signature instead of returning 0xffffffff
+  - parent folding a child's return value into a Merkle leaf or config hash
   questions:
-  - What does the interface (NatSpec, standard) say this function returns, and does every branch return exactly that?
-  - How does the parent use the returned value, and would a constant or wrong hash ever match the parent's stored configuration?
-  - Does the wallet change the payload before hashing it, and do stored or pre-approved signatures cover the changed or the original payload?
-  - Is there a test where this wallet signs for another wallet end to end, or only unit tests of the function?
+  - >-
+    What does the interface (NatSpec, standard) say this function returns, and does every branch return
+    exactly that?
+  - >-
+    How does the parent use the returned value, and would a constant or wrong hash ever match the parent's
+    stored configuration?
+  - >-
+    Does the wallet change the payload before hashing it, and do stored or pre-approved signatures cover
+    the changed or the original payload?
+  - >-
+    Is there a test where this wallet signs for another wallet end to end, or only unit tests of the function?
   invariant: >
-    A configuration in which this wallet is a signer of another wallet can authorise exactly the operations the
-    child's own signers approve.
+    A configuration in which this wallet is a signer of another wallet can authorise exactly the operations
+    the child's own signers approve.
   false_positive_guards:
   - The parent explicitly expects the constant (documented sentinel) and compares against it.
   - The nested-signer mode is documented as unsupported for this wallet type.
   exploit_scenario: >
-    A team configures wallet B as a signer of wallet A. B's recoverSapientSignature validates the signature but
-    returns bytes32(1) instead of B's image hash; A builds its configuration leaf from that value, the root never
-    matches A's stored image hash, and every operation that needs B's approval fails.
+    A team configures wallet B as a signer of wallet A. B's recoverSapientSignature validates the signature
+    but returns bytes32(1) instead of B's image hash; A builds its configuration leaf from that value,
+    the root never matches A's stored image hash, and every operation that needs B's approval fails.
   poc_recipe:
   - Deploy two wallets and configure the second as a signer of the first.
   - Produce a valid signature from the child's real signer for a payload of the parent.
   - Call the parent's signature validation and assert it fails (or the child returns a constant).
   - Control case - the same payload signed by a plain EOA signer of the parent passes.
   fix: >
-    Return exactly what the interface defines (the computed image hash or magic value), report failure through
-    the return value, and hash the payload the stored signature was made over.
+    Return exactly what the interface defines (the computed image hash or magic value), report failure
+    through the return value, and hash the payload the stored signature was made over.
   protocol_types:
   - account-abstraction
   - wallet
   - multisig
   examples:
   - code4rena:2023-01-biconomy-findings:0:12:M-06
-  - x23:x23:1196:1:eip-1271-non-compliance-and-denial-of-service-risk-for-account-abstraction-wallets-in-council-safe
+  - >-
+    x23:x23:1196:1:eip-1271-non-compliance-and-denial-of-service-risk-for-account-abstraction-wallets-in-council-safe
   - x23:x23:874:0:bundler-may-drop-userops-if-owner-violates-erc-4337-validation-in-isvalidsignature

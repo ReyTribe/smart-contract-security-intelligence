@@ -1594,6 +1594,13 @@ variants:
   - >-
     anti-flash or anti-bot guard (e.g. a WBNB-above-reserve check) applied only to the buy branch while
     the sell branch, which shrinks the reserve, is unguarded
+  - >-
+    auxiliary sell or buyback contract that holds the token's onlyOwner burn role and whose public sell()
+    swaps into the pair, adds liquidity, then burns a fixed large amount directly from the pair's balance
+    and calls sync()
+  - >-
+    burn-from-pair routine reachable by any caller and repeatable within one transaction, with the burn
+    size fixed rather than proportional to the caller's sale
   questions:
   - >-
     Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
@@ -1746,6 +1753,12 @@ variants:
     reserve fall while the quote reserve stays flat, and is the per-sell burn bounded by the sell size
     rather than by a global target?
   - Do the token's anti-manipulation guards cover the sell path that debits the pair, or only buys?
+  - >-
+    Which external contracts hold the token's burn or owner role, and can any of their public functions
+    reduce the pair's token balance and sync?
+  - >-
+    If the routine is called repeatedly in one transaction, how far does the pair's token reserve fall
+    relative to the quote reserve, and who can sell into that price?
   invariant: >
     Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
     its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
@@ -1796,6 +1809,9 @@ variants:
   - >-
     The burn is taken from the seller's transferred amount (never from balanceOf(pair)) and the token
     never calls sync() itself.
+  - >-
+    No contract holding the burn role can burn from the pair, or the routine is restricted to a keeper
+    and rate-limited per block.
   exploit_scenario: >
     An attacker flash-borrows the quote asset and buys most of the token reserve. It then triggers the
     pair-debit path: a small sell whose hook burns the pair's remaining tokens and syncs (CrowdRingCircle,
@@ -1912,6 +1928,7 @@ variants:
   - defihacklabs:20261104:TENDRIL
   - defimon:20261021:Newmont (NEM)
   - defimon:20261126:SVT (星瀚)
+  - defimon:20260719:RWT Token
   incidents:
   - uid: defihacklabs:20260930:SKYDAO
     note: >-
@@ -2252,6 +2269,11 @@ variants:
       SVT (2026, a separate incident from the 2023 SVT exploit) burned tokens from its own PancakeSwap
       pair and synced on every sell; a flash-funded loop of tiny sells cut the pair's SVT reserve from
       ~75K to ~128 while WBNB stayed flat, and the pre-bought SVT was sold into the inflated price (~$56.7K).
+  - uid: defimon:20260719:RWT Token
+    note: >-
+      RWT's unverified sell contract held the token's burn role and exposed a public sell() that burned
+      ~72M RWT from the RWT/USDT pair and synced on every call; a flash-loaned loop of 18 calls collapsed
+      the RWT reserve and extracted ~$118K USDT from the pair.
 - id: TKN-18
   name: >-
     Rebasing token's rebasing/non-rebasing mode switch (lazy code-detected migration, opt-out, supply

@@ -4,31 +4,31 @@ summary: >
   Bugs in auction houses (English, Dutch, sealed/batch, rolling), marketplaces (listings, offers, buy-now,
   private sales), order books and signed-order exchanges, and primary sale/mint flows. The recurring failures
   are lifecycle bugs (bidding, cancelling or settling at the wrong time or more than once; a filled, cancelled
-  or settled record that stays usable), refund and settlement paths that one participant can block, price and
-  reserve logic that lets a lot sell below the intended price, order identity and matching checks that let an
-  order be filled for the wrong items, by the wrong party or twice, and proceeds/refund accounting that pays the
-  wrong party or locks escrow.
+  or settled record that stays usable), refund and settlement paths that one participant can block, price
+  and reserve logic that lets a lot sell below the intended price, order identity and matching checks
+  that let an order be filled for the wrong items, by the wrong party or twice, and proceeds/refund accounting
+  that pays the wrong party or locks escrow.
 specialist_brief: >
-  Build three maps before hunting. (1) The lifecycle of every auction, listing, offer and order: list every
-  state (created, not-started, active, extended, ended, settled/claimed, cancelled, expired, filled, partially
-  filled) and, for each external function (createAuction, bid, cancelBid, settle, claim, claimProceeds,
+  Build three maps before hunting. (1) The lifecycle of every auction, listing, offer and order: list
+  every state (created, not-started, active, extended, ended, settled/claimed, cancelled, expired, filled,
+  partially filled) and, for each external function (createAuction, bid, cancelBid, settle, claim, claimProceeds,
   cancelAuction, list, delist, buy, makeOffer, acceptOffer, createOrder, fillOrder, modifyOrder, cancelOrder,
-  matchOrders), the exact time/state guard it applies (compare < vs <= at start and end) and the state it
-  writes. Check every boundary second, every terminal write (is it on every path, before external calls, in
-  storage not memory?) and whether a record can be re-entered, re-filled or re-created for the same lot.
-  (2) The escrow: what each bidder/maker/seller has deposited, where it sits, every path that releases it
-  (refund on outbid, cancel, claim, settle, no-bid end, admin cancel), and whether the sum paid out can exceed
-  or fall short of what was escrowed; mark every push transfer (ETH call, ERC20 safeTransfer to a blacklistable
-  address, safeTransferFrom of an NFT with onERC721Received) that sits on a path other users depend on.
-  (3) The order/bid identity and matching rules: how ids/hashes are derived (collisions, reuse after removal,
-  missing fields), who must authorise a fill, what makes an order unusable after fill or cancel (nonce, filled
-  amount, status), and how a matcher checks that items, quantities, token ids, prices, sides and complications
-  of both legs agree. Then ask for every actor (bidder, winner, seller, maker, taker, keeper, fee receiver):
-  can they block others, sell/buy below the intended price, take funds or items twice, or change terms after the
-  counterparty committed? Liquidation auctions of debt positions belong to the liquidation specialist, generic
-  signature replay to signatures-and-proofs and fee math to fees; keep auction/order-book-specific angles here.
-  Pure gas notes, equal-bid tie rules and "owner can bid on own auction via another address" are low/info unless
-  a concrete loss is shown.
+  matchOrders), the exact time/state guard it applies (compare < vs <= at start and end) and the state
+  it writes. Check every boundary second, every terminal write (is it on every path, before external calls,
+  in storage not memory?) and whether a record can be re-entered, re-filled or re-created for the same
+  lot. (2) The escrow: what each bidder/maker/seller has deposited, where it sits, every path that releases
+  it (refund on outbid, cancel, claim, settle, no-bid end, admin cancel), and whether the sum paid out
+  can exceed or fall short of what was escrowed; mark every push transfer (ETH call, ERC20 safeTransfer
+  to a blacklistable address, safeTransferFrom of an NFT with onERC721Received) that sits on a path other
+  users depend on. (3) The order/bid identity and matching rules: how ids/hashes are derived (collisions,
+  reuse after removal, missing fields), who must authorise a fill, what makes an order unusable after
+  fill or cancel (nonce, filled amount, status), and how a matcher checks that items, quantities, token
+  ids, prices, sides and complications of both legs agree. Then ask for every actor (bidder, winner, seller,
+  maker, taker, keeper, fee receiver): can they block others, sell/buy below the intended price, take
+  funds or items twice, or change terms after the counterparty committed? Liquidation auctions of debt
+  positions belong to the liquidation specialist, generic signature replay to signatures-and-proofs and
+  fee math to fees; keep auction/order-book-specific angles here. Pure gas notes, equal-bid tie rules
+  and "owner can bid on own auction via another address" are low/info unless a concrete loss is shown.
 triggers:
 - auction / Auction / AuctionHouse / createAuction / startAuction
 - bid( / placeBid / createBid / commitBid / revealBid / cancelBid / highestBid / highestBidder
@@ -45,42 +45,66 @@ variants:
   name: Outbid refund pushed to the previous bidder lets one bidder freeze the auction
   severity: high
   root_cause: >
-    bid() refunds the previous highest bidder inline (ETH call/transfer, ERC20 transfer) before accepting the new
-    bid. If that refund can revert or consume all gas (contract bidder with a reverting or gas-burning receive,
-    blacklisted USDC address, paused token, rejecting hook), every later bid reverts, so the current high bidder
-    wins at their price. The same applies to refund loops over all losing bidders at the end.
+    bid() refunds the previous highest bidder inline (ETH call/transfer, ERC20 transfer) before accepting
+    the new bid. If that refund can revert or consume all gas (contract bidder with a reverting or gas-burning
+    receive, blacklisted USDC address, paused token, rejecting hook), every later bid reverts, so the
+    current high bidder wins at their price. The same applies to refund loops over all losing bidders
+    at the end.
   preconditions:
-  - Accepting a new bid synchronously refunds the displaced bidder, or settlement refunds all losers in one loop.
-  - The displaced bidder controls whether the transfer succeeds (contract receiver, blacklistable/pausable token, unbounded gas forward).
+  - >-
+    Accepting a new bid synchronously refunds the displaced bidder, or settlement refunds all losers in
+    one loop.
+  - >-
+    The displaced bidder controls whether the transfer succeeds (contract receiver, blacklistable/pausable
+    token, unbounded gas forward).
   code_signals:
-  - 'payable(highestBidder).transfer(highestBid) / .call{value: prevBid}("") with require(success) inside bid()'
+  - >-
+    payable(highestBidder).transfer(highestBid) / .call{value: prevBid}("") with require(success) inside
+    bid()
   - token.safeTransfer(previousBidder, previousAmount) inside placeBid/createBid
-  - call with no gas limit to an arbitrary bidder (gas griefing) and no fallback to WETH or a pending-withdrawal mapping
+  - >-
+    call with no gas limit to an arbitrary bidder (gas griefing) and no fallback to WETH or a pending-withdrawal
+    mapping
   - processRefunds() / refundAll() looping over bidders with a push transfer
   questions:
-  - When a higher bid arrives, does the refund to the previous bidder happen in the same call, and can that bidder make it revert?
-  - If the payment token is USDC/USDT or another blacklistable or pausable token, what happens to bid() when the previous bidder is blacklisted?
-  - Is there a fallback (wrap to WETH, credit a pendingReturns mapping) when the refund fails, or does the whole bid revert?
-  - Does a refund loop at settlement stop on the first failing recipient, blocking every other refund and the seller's proceeds?
+  - >-
+    When a higher bid arrives, does the refund to the previous bidder happen in the same call, and can
+    that bidder make it revert?
+  - >-
+    If the payment token is USDC/USDT or another blacklistable or pausable token, what happens to bid()
+    when the previous bidder is blacklisted?
+  - >-
+    Is there a fallback (wrap to WETH, credit a pendingReturns mapping) when the refund fails, or does
+    the whole bid revert?
+  - >-
+    Does a refund loop at settlement stop on the first failing recipient, blocking every other refund
+    and the seller's proceeds?
   invariant: >
     A higher valid bid can always be placed while the auction is active, and every losing bidder can always
     recover their escrow, regardless of how any other bidder's address behaves.
   false_positive_guards:
   - Refunds are credited to a withdrawable balance (pull pattern) and the bidder withdraws separately.
-  - A failed ETH refund falls back to WETH (Nouns-style _safeTransferETHWithFallback) with a bounded gas stipend.
-  - The bid token is a known, non-blacklistable token and bidders cannot be contracts with custom receive logic (e.g. bids are internal balance moves).
+  - >-
+    A failed ETH refund falls back to WETH (Nouns-style _safeTransferETHWithFallback) with a bounded gas
+    stipend.
+  - >-
+    The bid token is a known, non-blacklistable token and bidders cannot be contracts with custom receive
+    logic (e.g. bids are internal balance moves).
   exploit_scenario: >
-    An attacker bids through a contract whose receive() reverts. When an honest user outbids, bid() tries to
-    refund the attacker, the call fails and the honest bid reverts. No one can outbid; the attacker settles and
-    wins the lot at their low price. In a refund loop variant, one reverting bidder blocks all other refunds and
-    the project's withdrawal of proceeds.
+    An attacker bids through a contract whose receive() reverts. When an honest user outbids, bid() tries
+    to refund the attacker, the call fails and the honest bid reverts. No one can outbid; the attacker
+    settles and wins the lot at their low price. In a refund loop variant, one reverting bidder blocks
+    all other refunds and the project's withdrawal of proceeds.
   poc_recipe:
   - Deploy a bidder contract with receive() { revert(); } (or blacklist the bidder on a mock USDC).
-  - Place the attacker's bid through the contract, then attempt a higher bid from an honest EOA and expect a revert.
+  - >-
+    Place the attacker's bid through the contract, then attempt a higher bid from an honest EOA and expect
+    a revert.
   - Warp past the end, settle, and assert the attacker received the lot at the lower bid.
   fix: >
-    Use pull-based refunds (credit pendingReturns and let bidders withdraw), or fall back to WETH with a fixed gas
-    stipend when an ETH refund fails; never let a refund to one participant gate another participant's action.
+    Use pull-based refunds (credit pendingReturns and let bidders withdraw), or fall back to WETH with
+    a fixed gas stipend when an ETH refund fails; never let a refund to one participant gate another participant's
+    action.
   protocol_types:
   - nft-marketplace
   - auction
@@ -95,49 +119,70 @@ variants:
   incidents:
   - uid: defihacklabs:20220423:Akutar NFT
     note: >-
-      The Dutch-auction refund routine pushed ETH to bidders in order, so a bidder contract that reverted on receipt
-      halted all refunds; a separate wrong counter comparison then locked the project's 34M USD of proceeds forever.
+      The Dutch-auction refund routine pushed ETH to bidders in order, so a bidder contract that reverted
+      on receipt halted all refunds; a separate wrong counter comparison then locked the project's 34M
+      USD of proceeds forever.
 - id: AUC-02
-  name: Settlement or claim pushes the lot or payment through a recipient-controlled hook, blocking everyone else
+  name: >-
+    Settlement or claim pushes the lot or payment through a recipient-controlled hook, blocking everyone
+    else
   severity: high
   root_cause: >
     One settlement function transfers the lot to the winner (safeTransferFrom with onERC721Received, ERC1155
     hook, ERC777), pays the seller and refunds losers in the same transaction. The winner (or a blacklisted
-    seller/bidder) can make that transaction revert, so the seller is never paid, other bidders are never refunded,
-    and the next auction cannot start; the blocker can also hold the system to ransom or force a fallback branch
-    (e.g. auction marked failed so the lot moves to a different, cheaper sale path).
+    seller/bidder) can make that transaction revert, so the seller is never paid, other bidders are never
+    refunded, and the next auction cannot start; the blocker can also hold the system to ransom or force
+    a fallback branch (e.g. auction marked failed so the lot moves to a different, cheaper sale path).
   preconditions:
-  - Settlement bundles transfers to several parties, at least one of whom controls a callback or can be blacklisted.
+  - >-
+    Settlement bundles transfers to several parties, at least one of whom controls a callback or can be
+    blacklisted.
   - The auction house cannot progress (next auction, refunds, proceeds) until settlement succeeds.
   code_signals:
-  - _settleAuction() calling nft.safeTransferFrom(address(this), winner, id) and paying the seller in the same function
-  - claimAuction() that refunds all other bidders and pays the owner after transferring the token to the winner
-  - try/catch around the auction end that treats a failed transfer as "no sale" and moves to another stage
+  - >-
+    _settleAuction() calling nft.safeTransferFrom(address(this), winner, id) and paying the seller in
+    the same function
+  - >-
+    claimAuction() that refunds all other bidders and pays the owner after transferring the token to the
+    winner
+  - >-
+    try/catch around the auction end that treats a failed transfer as "no sale" and moves to another stage
   - one settlement transaction transferring to a pre-funding bidder (pfBidder) in a blacklistable token
   questions:
-  - Which recipients receive a transfer or callback during settlement, and can any one of them make the whole settlement revert?
-  - If settlement reverts permanently, can the seller still get paid, can losing bidders still be refunded, and can the next auction start?
-  - Is there a branch (try/catch, return false) that turns a failed transfer into a different outcome the blocker benefits from?
+  - >-
+    Which recipients receive a transfer or callback during settlement, and can any one of them make the
+    whole settlement revert?
+  - >-
+    If settlement reverts permanently, can the seller still get paid, can losing bidders still be refunded,
+    and can the next auction start?
+  - >-
+    Is there a branch (try/catch, return false) that turns a failed transfer into a different outcome
+    the blocker benefits from?
   - Are the winner's item and the other parties' payments claimable separately?
   invariant: >
-    No single participant can prevent other participants from receiving the funds or items they are owed at
-    settlement.
+    No single participant can prevent other participants from receiving the funds or items they are owed
+    at settlement.
   false_positive_guards:
   - The lot is transferred with transferFrom (no hook) or is claimable by the winner in a separate call.
   - Proceeds and refunds are credited to pull balances before any transfer to the winner.
-  - The only party who can block settlement is the one who loses by blocking (e.g. a single-party sale with no other escrow).
+  - >-
+    The only party who can block settlement is the one who loses by blocking (e.g. a single-party sale
+    with no other escrow).
   exploit_scenario: >
-    The winner of an NFT auction is a contract whose onERC721Received reverts. _settleAuction() reverts every time,
-    the seller's proceeds and the winning bid remain stuck, and because a new auction is created only after
-    settlement, the auction house stops entirely.
+    The winner of an NFT auction is a contract whose onERC721Received reverts. _settleAuction() reverts
+    every time, the seller's proceeds and the winning bid remain stuck, and because a new auction is created
+    only after settlement, the auction house stops entirely.
   poc_recipe:
-  - Win the auction with a contract whose onERC721Received returns a wrong selector or reverts conditionally.
+  - >-
+    Win the auction with a contract whose onERC721Received returns a wrong selector or reverts conditionally.
   - Warp past the end and call settle/claim from any account; assert it reverts.
-  - Assert the seller's balance, the other bidders' balances and the auction id are unchanged (or that a fallback stage was taken).
+  - >-
+    Assert the seller's balance, the other bidders' balances and the auction id are unchanged (or that
+    a fallback stage was taken).
   fix: >
-    Separate settlement into per-party claims (winner claims the item, seller claims proceeds, losers withdraw),
-    transfer the lot with transferFrom or let the winner pull it, and never convert a failed transfer into a
-    different auction outcome.
+    Separate settlement into per-party claims (winner claims the item, seller claims proceeds, losers
+    withdraw), transfer the lot with transferFrom or let the winner pull it, and never convert a failed
+    transfer into a different auction outcome.
   protocol_types:
   - nft-marketplace
   - auction
@@ -148,53 +193,84 @@ variants:
   - sherlock:2024-03-axis-finance-judging:0:11:M-2
   - code4rena:2022-09-party-findings:0:2:H-03
 - id: AUC-03
-  name: Bid, purchase, cancel or settle allowed in the wrong phase (boundary overlap or missing lifecycle gate)
+  name: >-
+    Bid, purchase, cancel or settle allowed in the wrong phase (boundary overlap or missing lifecycle
+    gate)
   severity: high
   root_cause: >
-    The "not started", "active", "ended" and "finalized" predicates use inconsistent comparisons (< in one place,
-    <= in another), check only one side of a window, or are missing from some entry points. At the exact
-    start/end timestamp, before start, or after launch/finalize, two mutually exclusive actions are both allowed:
-    the seller cancels at conclusion after seeing the bids, a bidder bids after auctionEnd was called, settlement
-    runs before the auction started or before the period is over, purchases/commits continue after launch or the
-    deadline, or anyone can finalize the sale early. In multi-state auctions the state is derived from timestamps
-    and stored flags that disagree.
+    The "not started", "active", "ended" and "finalized" predicates use inconsistent comparisons (< in
+    one place, <= in another), check only one side of a window, or are missing from some entry points.
+    At the exact start/end timestamp, before start, or after launch/finalize, two mutually exclusive actions
+    are both allowed: the seller cancels at conclusion after seeing the bids, a bidder bids after auctionEnd
+    was called, settlement runs before the auction started or before the period is over, purchases/commits
+    continue after launch or the deadline, or anyone can finalize the sale early. In multi-state auctions
+    the state is derived from timestamps and stored flags that disagree.
   preconditions:
-  - The auction or sale phase is derived from block.timestamp comparisons and/or a stored status across several functions.
-  - At least one boundary second, pre-start period or post-finalize period is accepted by a function with conflicting effects, or a phase-changing function lacks a caller/time check.
+  - >-
+    The auction or sale phase is derived from block.timestamp comparisons and/or a stored status across
+    several functions.
+  - >-
+    At least one boundary second, pre-start period or post-finalize period is accepted by a function with
+    conflicting effects, or a phase-changing function lacks a caller/time check.
   code_signals:
-  - 'if (conclusion < block.timestamp) revert in one guard, and if (block.timestamp < conclusion) in another'
-  - settle()/endAuction() checking block.timestamp > epoch_end || block.timestamp < start (true before start)
+  - >-
+    if (conclusion < block.timestamp) revert in one guard, and if (block.timestamp < conclusion) in another
+  - >-
+    settle()/endAuction() checking block.timestamp > epoch_end || block.timestamp < start (true before
+    start)
   - auctionEnd() callable at endTime while bid() still accepts block.timestamp <= endTime
-  - atState(...) modifier deriving state from timestamps while a stored status (finalized/cancelled) is ignored
+  - >-
+    atState(...) modifier deriving state from timestamps while a stored status (finalized/cancelled) is
+    ignored
   - purchase()/commit()/mint() without require(!launched) or require(block.timestamp < endTime)
   - public finalize()/testFinalizeSettlement() with no access or time check
   questions:
-  - For start and end, list every function's comparison operator; is there a second where both bid() and settle()/cancel() succeed?
-  - Can settle/finalize be called before the auction started (start time unset or in the future), and who may call it?
-  - After settle/auctionEnd/launch/finalize has executed, can bid/commit/purchase/claim still be called and change the outcome?
-  - Does the phase check combine the timestamp and the stored status, or can a finalized/cancelled auction look "active" by time?
-  - Can the seller/creator stop a running sale after buyers paid (cancel at the boundary, revoke the minter role)?
+  - >-
+    For start and end, list every function's comparison operator; is there a second where both bid() and
+    settle()/cancel() succeed?
+  - >-
+    Can settle/finalize be called before the auction started (start time unset or in the future), and
+    who may call it?
+  - >-
+    After settle/auctionEnd/launch/finalize has executed, can bid/commit/purchase/claim still be called
+    and change the outcome?
+  - >-
+    Does the phase check combine the timestamp and the stored status, or can a finalized/cancelled auction
+    look "active" by time?
+  - >-
+    Can the seller/creator stop a running sale after buyers paid (cancel at the boundary, revoke the minter
+    role)?
   invariant: >
-    At any timestamp exactly one phase holds, each action (bid, purchase, cancel, settle, claim, finalize) is
-    allowed only in the phases the specification lists, and only the authorised party can move the phase.
+    At any timestamp exactly one phase holds, each action (bid, purchase, cancel, settle, claim, finalize)
+    is allowed only in the phases the specification lists, and only the authorised party can move the
+    phase.
   false_positive_guards:
   - All guards use the same helper, and the boundary second falls consistently into one phase.
-  - Settlement/finalization writes a terminal status that every bid/purchase/cancel path checks in addition to time.
+  - >-
+    Settlement/finalization writes a terminal status that every bid/purchase/cancel path checks in addition
+    to time.
   - Post-deadline purchases are intended (open edition) and priced correctly.
   exploit_scenario: >
-    A batch auction forbids cancelling once active and once concluded, but the concluded check is
-    conclusion < now and the active check is now < conclusion. At now == conclusion the seller sees the bids,
-    cancels, and leaves bidders' funds locked. In another design, anyone calls settle() before start_auction()
-    has been called and starts the auction immediately; in a token sale, a leftover public finalize function lets
-    anyone freeze allocations and block all further purchases.
+    A batch auction forbids cancelling once active and once concluded, but the concluded check is conclusion
+    < now and the active check is now < conclusion. At now == conclusion the seller sees the bids, cancels,
+    and leaves bidders' funds locked. In another design, anyone calls settle() before start_auction()
+    has been called and starts the auction immediately; in a token sale, a leftover public finalize function
+    lets anyone freeze allocations and block all further purchases.
   poc_recipe:
-  - Create an auction/sale and place bids or purchases, then vm.warp to start - 1, exactly end, end + 1, and after finalize.
-  - At each point call bid/purchase, cancel, settle and finalize from an arbitrary account; record which succeed.
-  - Assert that a forbidden action succeeds and show the resulting loss (locked bids, extra tokens, early start, frozen sale).
+  - >-
+    Create an auction/sale and place bids or purchases, then vm.warp to start - 1, exactly end, end +
+    1, and after finalize.
+  - >-
+    At each point call bid/purchase, cancel, settle and finalize from an arbitrary account; record which
+    succeed.
+  - >-
+    Assert that a forbidden action succeeds and show the resulting loss (locked bids, extra tokens, early
+    start, frozen sale).
   fix: >
     Define phase predicates once (e.g. active: start <= now < end; ended: now >= end) and apply one lifecycle
-    modifier to every entry point; store a terminal status at settlement/cancel/finalize and check it everywhere;
-    restrict finalize to the authorised role and time; require start to be set and reached before settlement.
+    modifier to every entry point; store a terminal status at settlement/cancel/finalize and check it
+    everywhere; restrict finalize to the authorised role and time; require start to be set and reached
+    before settlement.
   protocol_types:
   - auction
   - batch-auction
@@ -204,7 +280,8 @@ variants:
   - sherlock:2024-03-axis-finance-judging:0:3:H-4
   - sherlock:2023-02-fair-funding-judging:0:4:M-3
   - sherlock:2023-04-ajna-judging:0:3:H-4
-  - x23:x23:1339:2:fjordauction-incorrect-block-timestamp-check-allows-users-to-bid-after-calling-auctionend-to-claim-more-tokens-than-they-should
+  - >-
+    x23:x23:1339:2:fjordauction-incorrect-block-timestamp-check-allows-users-to-bid-after-calling-auctionend-to-claim-more-tokens-than-they-should
   - code4rena:2022-11-size-findings:0:1:H-02
   - x23:x23:116:14:purchasing-and-committing-still-possible-after-launch
   - shieldify:HarmonixFinance-TokenSale-Hyperliquid-Security-Review.md:0:0:H-01
@@ -214,39 +291,48 @@ variants:
   name: Anti-sniping extension or auction duration computed wrongly
   severity: medium
   root_cause: >
-    The end-time extension for late bids adds the whole existing duration instead of the time buffer, caps at a
-    max duration in a way that makes late bids revert, or is ignored by downstream code that assumes the auction
-    ends at start + duration (epoch accounting, claims, withdrawals). Bids are cut off early, auctions run far
-    too long, or other modules settle against the wrong end time.
+    The end-time extension for late bids adds the whole existing duration instead of the time buffer,
+    caps at a max duration in a way that makes late bids revert, or is ignored by downstream code that
+    assumes the auction ends at start + duration (epoch accounting, claims, withdrawals). Bids are cut
+    off early, auctions run far too long, or other modules settle against the wrong end time.
   preconditions:
   - Bids within timeBuffer of the end extend the auction, or the duration is capped by a maximum.
   - Other components read the auction end from a fixed duration rather than the live endTime.
   code_signals:
   - newDuration = duration + (block.timestamp + timeBuffer - endTime) style arithmetic
   - if (newDuration > maxDuration) revert instead of clamping to maxDuration
-  - downstream timeToEpochEnd() <= auctionWindow() checks or finalAuctionEnd = auctionWindow (a duration, not a timestamp)
+  - >-
+    downstream timeToEpochEnd() <= auctionWindow() checks or finalAuctionEnd = auctionWindow (a duration,
+    not a timestamp)
   questions:
-  - When a bid lands inside the buffer, what is the new end time exactly, and does it equal max(end, now + buffer)?
-  - What happens to a bid inside the buffer once the auction has reached its maximum duration - is it clamped or reverted?
-  - Which other contracts assume the auction ends at start + duration, and do they account for extensions?
+  - >-
+    When a bid lands inside the buffer, what is the new end time exactly, and does it equal max(end, now
+    + buffer)?
+  - >-
+    What happens to a bid inside the buffer once the auction has reached its maximum duration - is it
+    clamped or reverted?
+  - >-
+    Which other contracts assume the auction ends at start + duration, and do they account for extensions?
   - Is a stored end value a timestamp or a duration where it is compared with block.timestamp?
   invariant: >
-    After a late bid the auction ends at max(previous end, now + buffer) (capped as specified, never reverting a
-    valid bid), and every consumer uses that live end time.
+    After a late bid the auction ends at max(previous end, now + buffer) (capped as specified, never reverting
+    a valid bid), and every consumer uses that live end time.
   false_positive_guards:
-  - Extension is computed as endTime = max(endTime, block.timestamp + timeBuffer) and no other module depends on the end time.
+  - >-
+    Extension is computed as endTime = max(endTime, block.timestamp + timeBuffer) and no other module
+    depends on the end time.
   - Max-duration clamping is documented and clamps rather than reverting.
   exploit_scenario: >
-    A bid in the last 15 minutes extends the auction by the full original duration instead of 15 minutes, pushing
-    settlement into the next vault epoch, where the vault has already paid withdrawers assuming the auction
-    proceeds would arrive in the current one; withdrawers are underpaid.
+    A bid in the last 15 minutes extends the auction by the full original duration instead of 15 minutes,
+    pushing settlement into the next vault epoch, where the vault has already paid withdrawers assuming
+    the auction proceeds would arrive in the current one; withdrawers are underpaid.
   poc_recipe:
   - Create an auction, warp to end - buffer/2 and place a bid.
   - Assert the new end time against the expected end + extension and against any cap.
   - Show a downstream effect (bid revert at max duration, settlement in the wrong epoch, early claim).
   fix: >
-    Compute the extension from the current timestamp and buffer, clamp to the maximum instead of reverting, and
-    propagate the live end time to every component that depends on it.
+    Compute the extension from the current timestamp and buffer, clamp to the maximum instead of reverting,
+    and propagate the live end time to every component that depends on it.
   protocol_types:
   - auction
   - nft-lending
@@ -259,39 +345,50 @@ variants:
   name: Dutch-auction price curve wrong, reaches zero, or is used after the sale window
   severity: medium
   root_cause: >
-    The descending-price function hits the reserve too early or too late (wrong duration in the slope), mis-handles
-    windows/elapsed time, returns 0 after the end (free items), or decays to 0 where a zero-value transfer reverts.
-    Buyers pay a price the seller did not intend, or the lot becomes unbuyable.
+    The descending-price function hits the reserve too early or too late (wrong duration in the slope),
+    mis-handles windows/elapsed time, returns 0 after the end (free items), or decays to 0 where a zero-value
+    transfer reverts. Buyers pay a price the seller did not intend, or the lot becomes unbuyable.
   preconditions:
   - Price is computed from elapsed time and start/end prices or a decay rate.
   - The computed price is used directly to charge buyers or to decide whether the lot can be bought.
   code_signals:
-  - price = startPrice - (startPrice - endPrice) * elapsed / DURATION with a different constant than the real duration
+  - >-
+    price = startPrice - (startPrice - endPrice) * elapsed / DURATION with a different constant than the
+    real duration
   - getPrice() returning 0 once block.timestamp > endTime instead of reverting
   - elapsedTime() / windowElapsedTime branching on == between two elapsed values
   - payment transfer of the computed price in a token that reverts on 0 amount
   questions:
-  - At t = start, t = end and t > end, what does the price function return, and does it match the spec (reserve exactly at end)?
+  - >-
+    At t = start, t = end and t > end, what does the price function return, and does it match the spec
+    (reserve exactly at end)?
   - If the price reaches 0, can the item still be bought (zero-amount transfer, division by price)?
-  - Can the price function be called after the sale ends, and does buy() still accept purchases at that price?
+  - >-
+    Can the price function be called after the sale ends, and does buy() still accept purchases at that
+    price?
   - Is any intermediate (windows, epochs, rounding) able to produce a jump or underflow in the curve?
   invariant: >
-    The charged price follows the intended curve, never goes below the reserve during the sale, and no purchase
-    is possible outside the sale window.
+    The charged price follows the intended curve, never goes below the reserve during the sale, and no
+    purchase is possible outside the sale window.
   false_positive_guards:
-  - The function clamps elapsed time to the duration and floors at the reserve, and buy() requires the sale to be active.
+  - >-
+    The function clamps elapsed time to the duration and floors at the reserve, and buy() requires the
+    sale to be active.
   - Price reaching 0 is intended (free claim) and the payment path skips zero transfers.
   exploit_scenario: >
-    A covered-call vault's Dutch auction is meant to decay from 55 to the 13.5 reserve over 24 hours, but the
-    curve reaches the reserve after about 12 hours, so the option sells at the floor for half the auction. In an
-    NFT drop, getPrice() returns 0 after the sale ends and a bot mints the remaining supply for free.
+    A covered-call vault's Dutch auction is meant to decay from 55 to the 13.5 reserve over 24 hours,
+    but the curve reaches the reserve after about 12 hours, so the option sells at the floor for half
+    the auction. In an NFT drop, getPrice() returns 0 after the sale ends and a bot mints the remaining
+    supply for free.
   poc_recipe:
-  - Deploy with known start/end prices and duration; sample the price at several timestamps including end and end + 1.
+  - >-
+    Deploy with known start/end prices and duration; sample the price at several timestamps including
+    end and end + 1.
   - Assert deviations from the specified curve (early reserve, 0 price, revert).
   - Buy at the faulty price and assert the seller's loss or the stuck item.
   fix: >
-    Compute price with elapsed = min(now - start, duration), floor at the reserve, revert outside the sale window,
-    and skip zero-amount transfers.
+    Compute price with elapsed = min(now - start, duration), floor at the reserve, revert outside the
+    sale window, and skip zero-amount transfers.
   protocol_types:
   - auction
   - nft-mint
@@ -307,34 +404,44 @@ variants:
   name: Reserve price or minimum sale value not enforced at settlement or bypassable
   severity: high
   root_cause: >
-    The reserve or minimum is checked against the wrong quantity (contract balance instead of the winning bid),
-    only at bid time but not at settlement after the reserve changed, not on an alternative purchase path
-    (buy-now on an auction-with-bids listing), or it is derived from a value that can be zero or manipulated
-    (treasury floor value, liquidation initial ask), so the lot sells below the intended floor.
+    The reserve or minimum is checked against the wrong quantity (contract balance instead of the winning
+    bid), only at bid time but not at settlement after the reserve changed, not on an alternative purchase
+    path (buy-now on an auction-with-bids listing), or it is derived from a value that can be zero or
+    manipulated (treasury floor value, liquidation initial ask), so the lot sells below the intended floor.
   preconditions:
   - A reserve/minimum exists and is meant to protect the seller or the protocol.
-  - Settlement or an alternative sale path relies on a quantity that does not equal the winning bid, or the reserve source can be zero/stale.
+  - >-
+    Settlement or an alternative sale path relies on a quantity that does not equal the winning bid, or
+    the reserve source can be zero/stale.
   code_signals:
   - if (address(this).balance < reservePrice) at settlement
   - setReservePrice() callable during an active auction with no re-check at settlement
   - buyItNow() path on a listing type that also has a reserve, without a reserve check
   - reservePrice = f(treasury.realFloorValue()) or liquidationInitialAsk without lower bounds
   questions:
-  - At settlement, which variable is compared with the reserve, and can it differ from the recorded winning bid (donations, selfdestruct)?
+  - >-
+    At settlement, which variable is compared with the reserve, and can it differ from the recorded winning
+    bid (donations, selfdestruct)?
   - If the reserve can change mid-auction, is the new value enforced at settlement?
-  - Does every path that sells the lot (buy-now, accept offer, private sale, settlement) enforce the reserve?
+  - >-
+    Does every path that sells the lot (buy-now, accept offer, private sale, settlement) enforce the reserve?
   - Can the reserve evaluate to zero or be manipulated just before the auction is created?
   invariant: >
-    A lot is transferred only if the price recorded for the buyer is at least the reserve in force at sale time.
+    A lot is transferred only if the price recorded for the buyer is at least the reserve in force at
+    sale time.
   false_positive_guards:
-  - Settlement compares the stored highest bid with the stored reserve and the reserve is immutable per auction.
+  - >-
+    Settlement compares the stored highest bid with the stored reserve and the reserve is immutable per
+    auction.
   - A zero reserve is intended and documented (no-reserve auction) and the seller opted in.
   exploit_scenario: >
-    The owner raises the reserve mid-auction above the current top bid. The top bidder force-sends ETH to the
-    auction house so that address(this).balance meets the new reserve and calls settle; settlement passes and the
-    winner takes the token while creators are paid from the lower recorded bid.
+    The owner raises the reserve mid-auction above the current top bid. The top bidder force-sends ETH
+    to the auction house so that address(this).balance meets the new reserve and calls settle; settlement
+    passes and the winner takes the token while creators are paid from the lower recorded bid.
   poc_recipe:
-  - Create an auction and bid below the eventual reserve; raise the reserve (or construct the zero/manipulated reserve).
+  - >-
+    Create an auction and bid below the eventual reserve; raise the reserve (or construct the zero/manipulated
+    reserve).
   - Donate ETH via a selfdestruct helper (or use the alternative path) and settle.
   - Assert the lot was transferred while the recorded price is below the reserve.
   fix: >
@@ -350,44 +457,56 @@ variants:
   - pashov:team/md/apDAO-security-review_2024-10-03.md:0:7:M-01
   - code4rena:2023-01-astaria-findings:0:22:M-02
   - sherlock:2022-10-astaria-judging:0:40:M-4
-  - x23:x23:1195:2:automatically-fulfilled-token-sales-can-be-created-due-to-missing-objectminimumsell-checks
+  - >-
+    x23:x23:1195:2:automatically-fulfilled-token-sales-can-be-created-due-to-missing-objectminimumsell-checks
 - id: AUC-07
   name: No-bid, cancelled or paused auction leaves the lot or the highest bid stranded
   severity: high
   root_cause: >
     The terminal paths other than a normal sale (ended with no bids, cancelled by the seller/borrower/admin,
-    paused and restarted, completed with zero supply left) do not return the lot to the seller and the escrow to
-    the bidders: the highest bid is reset without a refund, tokens for sale have no recovery function, a
-    cancellation pays less than required, or completion divides by zero.
+    paused and restarted, completed with zero supply left) do not return the lot to the seller and the
+    escrow to the bidders: the highest bid is reset without a refund, tokens for sale have no recovery
+    function, a cancellation pays less than required, or completion divides by zero.
   preconditions:
   - An auction can end in a state other than "sold to highest bidder".
   - That path does not release every escrowed asset to its owner.
   code_signals:
   - cancelAuction() that deletes auction data without refunding highestBidder
   - auctionEnd() with totalBids == 0 that does nothing with the auctioned tokens
-  - unpause() / _createAuction() resetting highestBid/highestBidder when the current auction was never settled
+  - >-
+    unpause() / _createAuction() resetting highestBid/highestBidder when the current auction was never
+    settled
   - completion that computes an exchange rate or share price dividing by a supply that may be 0
   questions:
-  - For each terminal path (no bids, cancel, pause/unpause, emergency stop), where do the lot and the current highest bid go?
+  - >-
+    For each terminal path (no bids, cancel, pause/unpause, emergency stop), where do the lot and the
+    current highest bid go?
   - Can a new auction be created over an unsettled one, resetting the bidder and amount fields?
-  - On cancel with debt or fees attached, does the amount collected cover everything the auction was meant to repay?
+  - >-
+    On cancel with debt or fees attached, does the amount collected cover everything the auction was meant
+    to repay?
   - Can the completion path revert (division by zero, empty supply) and leave the auction unfinishable?
   invariant: >
-    Every asset escrowed for an auction (lot and bids) is releasable to its rightful owner on every terminal path.
+    Every asset escrowed for an auction (lot and bids) is releasable to its rightful owner on every terminal
+    path.
   false_positive_guards:
-  - A no-bid end returns the lot to the seller (or burns it by design) and cancel refunds the highest bidder in the same call.
+  - >-
+    A no-bid end returns the lot to the seller (or burns it by design) and cancel refunds the highest
+    bidder in the same call.
   - A generic rescue function can recover unsold tokens and is restricted to the rightful owner.
   exploit_scenario: >
-    An auction contract sells a fixed token amount; it ends with zero bids and auctionEnd() just marks it ended.
-    No function returns the tokens, so they are locked forever. In another protocol, pausing and unpausing the
-    first auction creates a new auction that overwrites highestBidder, stranding the first bid and token #0.
+    An auction contract sells a fixed token amount; it ends with zero bids and auctionEnd() just marks
+    it ended. No function returns the tokens, so they are locked forever. In another protocol, pausing
+    and unpausing the first auction creates a new auction that overwrites highestBidder, stranding the
+    first bid and token #0.
   poc_recipe:
-  - Create an auction and drive it to the alternative terminal path (no bids; cancel with a bid; pause/unpause).
+  - >-
+    Create an auction and drive it to the alternative terminal path (no bids; cancel with a bid; pause/unpause).
   - Call every available claim/withdraw/rescue function for the seller and bidders.
   - Assert at least one escrowed asset is permanently unreachable or underpaid.
   fix: >
-    Implement explicit no-bid and cancel branches that return the lot and refund the highest bidder, refuse to
-    create a new auction over an unsettled one, and guard completion math against empty supply.
+    Implement explicit no-bid and cancel branches that return the lot and refund the highest bidder, refuse
+    to create a new auction over an unsettled one, and guard completion math against empty supply.
   protocol_types:
   - auction
   - nft-lending
@@ -400,49 +519,70 @@ variants:
   - sherlock:2022-10-astaria-judging:0:6:H-7
   - pashov:team/md/Increment-security-review.md:0:5:H-05
 - id: AUC-08
-  name: Live auction, listing, order or bid record overwritten (duplicate lot sale, id collision, unbound escrow)
+  name: >-
+    Live auction, listing, order or bid record overwritten (duplicate lot sale, id collision, unbound
+    escrow)
   severity: high
   root_cause: >
-    Creation writes to a storage record without guaranteeing it is free and that the escrowed asset belongs only
-    to that record: the owner can create several auctions for the same NFT, a callback overwrites the single
-    current-auction slot while one is live, ids are derived from repeating values (user + block.number, same
-    submission inputs, array length after a removal, a generator shared across contracts), or the escrowed item can
-    leave through another path because ownership is inferred from "the contract holds it". The overwritten
-    record's escrow becomes unclaimable, is refunded twice, or the lot goes to the wrong party.
+    Creation writes to a storage record without guaranteeing it is free and that the escrowed asset belongs
+    only to that record: the owner can create several auctions for the same NFT, a callback overwrites
+    the single current-auction slot while one is live, ids are derived from repeating values (user + block.number,
+    same submission inputs, array length after a removal, a generator shared across contracts), or the
+    escrowed item can leave through another path because ownership is inferred from "the contract holds
+    it". The overwritten record's escrow becomes unclaimable, is refunded twice, or the lot goes to the
+    wrong party.
   preconditions:
   - Records are keyed by a computed id or a single global slot, or by a key not unique per lot.
-  - Creation does not check that the key is unused / the previous record is terminal, or the escrow is not tied to a specific record.
+  - >-
+    Creation does not check that the key is unused / the previous record is terminal, or the escrow is
+    not tied to a specific record.
   code_signals:
   - createReserveAuction() not checking for an existing auction for (nftContract, tokenId)
-  - auctionStorage = Auction({...}) written from a VRF/entropy callback or admin path without checking the previous one is settled
+  - >-
+    auctionStorage = Auction({...}) written from a VRF/entropy callback or admin path without checking
+    the previous one is settled
   - orderId = uint96(uint256(keccak256(abi.encodePacked(block.number, user))))
   - index.length - 1 on remove and id = index.length + 1 on insert
   - _generateBidId(submission, user) without an exists check
-  - _isListingValid() returning true because the contract holds the NFT, regardless of which listing escrowed it
+  - >-
+    _isListingValid() returning true because the contract holds the NFT, regardless of which listing escrowed
+    it
   questions:
-  - How is each new id/key derived, and can two live records (same user, same block, different contract, after a removal, same lot) get the same one?
+  - >-
+    How is each new id/key derived, and can two live records (same user, same block, different contract,
+    after a removal, same lot) get the same one?
   - Does creation check that the slot is empty or the previous auction settled before writing?
   - Can any callback (VRF, entropy, hook) create a new auction while the current one is unsettled?
-  - Is the escrowed item tied to a specific sale record, or can another sale path, mint path or offer move it, including items held with no sale record?
+  - >-
+    Is the escrowed item tied to a specific sale record, or can another sale path, mint path or offer
+    move it, including items held with no sale record?
   invariant: >
-    Each live record has a unique key, creating a record never modifies another live record, and each escrowed
-    lot is movable only by the settlement or cancellation of the one record that escrowed it.
+    Each live record has a unique key, creating a record never modifies another live record, and each
+    escrowed lot is movable only by the settlement or cancellation of the one record that escrowed it.
   false_positive_guards:
-  - Ids come from a monotonically increasing counter that is never decremented, or creation reverts if the id exists.
-  - The lot is escrowed in a per-auction vault, or the mapping key is (nftContract, tokenId) with an existence check.
-  - New auctions are only created after settlement in the same function that marks the previous one settled.
+  - >-
+    Ids come from a monotonically increasing counter that is never decremented, or creation reverts if
+    the id exists.
+  - >-
+    The lot is escrowed in a per-auction vault, or the mapping key is (nftContract, tokenId) with an existence
+    check.
+  - >-
+    New auctions are only created after settlement in the same function that marks the previous one settled.
   exploit_scenario: >
-    Order ids are hash(block.number, user) from a generator shared by two order contracts. A user creates an
-    order on each in one block; the second overwrites the first and the user cancels both, receiving the escrow
-    twice. In a VRF-driven auction house, a late entropy callback overwrites the live auction's storage, losing the
-    previous bidder's ETH and the NFT.
+    Order ids are hash(block.number, user) from a generator shared by two order contracts. A user creates
+    an order on each in one block; the second overwrites the first and the user cancels both, receiving
+    the escrow twice. In a VRF-driven auction house, a late entropy callback overwrites the live auction's
+    storage, losing the previous bidder's ETH and the NFT.
   poc_recipe:
   - Create a record with escrow (auction with a bid, order with deposit).
-  - Trigger a second creation that maps to the same key or slot (same block, remove-then-insert, second auction for the lot, callback).
+  - >-
+    Trigger a second creation that maps to the same key or slot (same block, remove-then-insert, second
+    auction for the lot, callback).
   - Assert the first record was overwritten and its escrow is stranded or refunded twice.
   fix: >
-    Use strictly increasing ids (or include a nonce and contract salt), reject creation when the key is in use or
-    the previous auction is unsettled, and record which sale escrowed each item and validate it on every transfer path.
+    Use strictly increasing ids (or include a nonce and contract salt), reject creation when the key is
+    in use or the previous auction is unsettled, and record which sale escrowed each item and validate
+    it on every transfer path.
   protocol_types:
   - nft-marketplace
   - auction
@@ -462,36 +602,41 @@ variants:
   name: Bid cancellation or replacement allowed when it breaks the auction's price discovery
   severity: high
   root_cause: >
-    A bidder can withdraw the bid that currently determines the outcome: the highest bidder cancels via a sibling
-    path that lacks the "not highest bidder" check, bids are cancellable right up to the end (suppress competition
-    with a high bid then cancel), or the top bidder can cancel the next bidder's bid to keep a low-rent position.
+    A bidder can withdraw the bid that currently determines the outcome: the highest bidder cancels via
+    a sibling path that lacks the "not highest bidder" check, bids are cancellable right up to the end
+    (suppress competition with a high bid then cancel), or the top bidder can cancel the next bidder's
+    bid to keep a low-rent position.
   preconditions:
   - Bids are cancellable during the auction.
   - Cancellation of the current best bid, or of a competitor's bid, is not blocked on every path.
   code_signals:
   - _cancelBid() requires bidder != highestBids[...].bidder but _cancelAllBids() does not
   - cancelBid() allowed until listingEnd (no buffer window)
-  - cancelNextBid() callable by someone other than the next bidder, or blocked by a condition the top bidder controls
+  - >-
+    cancelNextBid() callable by someone other than the next bidder, or blocked by a condition the top
+    bidder controls
   questions:
   - On every cancel path (single, all, batch, admin), can the current highest/winning bid be withdrawn?
   - Can a bidder place an outsized bid to deter others and cancel it just before the end?
   - Can one bidder cancel, or block the cancellation of, another bidder's bid?
   invariant: >
-    The bid that currently determines the outcome cannot be withdrawn, and no participant can remove or lock a
-    competitor's bid.
+    The bid that currently determines the outcome cannot be withdrawn, and no participant can remove or
+    lock a competitor's bid.
   false_positive_guards:
   - Bids are irrevocable once placed (refund only when outbid or at settlement).
-  - Cancellation is forbidden within a buffer window before the end and for the current top bid on all paths.
+  - >-
+    Cancellation is forbidden within a buffer window before the end and for the current top bid on all
+    paths.
   exploit_scenario: >
-    In a periodic English auction the highest bidder calls cancelAllBids(), which lacks the highest-bidder check,
-    withdraws the collateral and still wins the auction for free.
+    In a periodic English auction the highest bidder calls cancelAllBids(), which lacks the highest-bidder
+    check, withdraws the collateral and still wins the auction for free.
   poc_recipe:
   - Place a winning bid from the attacker and a lower bid from a victim.
   - Call the unguarded cancel path as the attacker; assert collateral is released.
   - Settle and assert the attacker wins without paying, or the auction settles at reserve.
   fix: >
-    Apply the "not current best bid" check on every cancel path, forbid cancellations near the end, and let only
-    the bid owner cancel their own bid.
+    Apply the "not current best bid" check on every cancel path, forbid cancellations near the end, and
+    let only the bid owner cancel their own bid.
   protocol_types:
   - auction
   - amamm
@@ -504,9 +649,10 @@ variants:
   name: Filled, settled or cancelled record stays usable (no terminal state, written late or in memory)
   severity: critical
   root_cause: >
-    After an order is filled, a listing sold, a bid settled or a game cancelled, the record is not marked terminal
-    on every path, the mark is written to a memory copy, or it is written after external calls that allow
-    reentry. The same record can then be filled, refunded, modified or settled again, paying out escrow twice.
+    After an order is filled, a listing sold, a bid settled or a game cancelled, the record is not marked
+    terminal on every path, the mark is written to a memory copy, or it is written after external calls
+    that allow reentry. The same record can then be filled, refunded, modified or settled again, paying
+    out escrow twice.
   preconditions:
   - The record carries escrow or authorises a transfer.
   - At least one completing path does not persist a terminal state before any external interaction.
@@ -514,31 +660,57 @@ variants:
   - fillOrder/acceptOffer/settleAuction with transfers before status = Filled / delete orders[id]
   - Order memory order = orders[id]; order.status = Cancelled; (never written back)
   - modifyOrder() not checking the order is still pending
-  - Dutch/instant purchase storing bestBid[listingId] that is never deleted, with a later cancelBid refunding it
+  - >-
+    Dutch/instant purchase storing bestBid[listingId] that is never deleted, with a later cancelBid refunding
+    it
   - amount == 0 or special-case branch that returns before cleaning up the offer
+  - >-
+    buyNow / completeAuction that pays the seller from escrowed bid value without clearing the listing's
+    paid or highest-bid fields or setting a terminal status
+  - >-
+    delist / cancelListing that refunds the recorded bid or payment from the shared escrow balance whenever
+    one is recorded, without checking that the listing was already settled
   questions:
-  - For each completing function, which storage write makes a second call with the same id fail, and is it executed on every branch (including amount == 0 / early returns)?
-  - Is that write done before external calls (token transfers, NFT hooks, arbitrary target.call(txData))?
+  - >-
+    For each completing function, which storage write makes a second call with the same id fail, and is
+    it executed on every branch (including amount == 0 / early returns)?
+  - >-
+    Is that write done before external calls (token transfers, NFT hooks, arbitrary target.call(txData))?
   - Can a cancelled or filled order still be modified, re-cancelled or refunded?
-  - Does an "is matched" check rely on a field the user can reset (e.g. position owner == address(0) after transferring to zero)?
+  - >-
+    Does an "is matched" check rely on a field the user can reset (e.g. position owner == address(0) after
+    transferring to zero)?
+  - >-
+    After a listing is settled, can delist, cancel or refund still be called on it, and does it refund
+    a payment that settlement already paid out?
+  - >-
+    Can the same account be seller and buyer of a self-minted throwaway NFT, and if so what does a settle-then-cancel
+    sequence pay out of other users' escrow?
   invariant: >
-    Each order, listing, offer or bid moves to a terminal state at most once, and no escrow is released twice for
-    the same record.
+    Each order, listing, offer or bid moves to a terminal state at most once, and no escrow is released
+    twice for the same record.
   false_positive_guards:
-  - The terminal flag is set (or the record deleted) before external calls and every entry point checks it.
+  - >-
+    The terminal flag is set (or the record deleted) before external calls and every entry point checks
+    it.
   - nonReentrant covers all functions that touch the record, and the status check precedes any payout.
+  - >-
+    Settlement sets a terminal status and zeroes the recorded payment before any transfer, and every cancel
+    or refund path requires an active, unsettled listing.
   exploit_scenario: >
-    A marketplace's acceptOffer pays the seller from escrow but on the path where the NFT amount is zero it skips
-    deleting the offer. The attacker makes an offer to themselves and calls acceptOffer twice with identical
-    arguments, receiving the escrowed payment twice. Elsewhere, a user cancels an order (refund) and then calls
-    modifyOrder on the cancelled order, withdrawing the same tokens again.
+    A marketplace's acceptOffer pays the seller from escrow but on the path where the NFT amount is zero
+    it skips deleting the offer. The attacker makes an offer to themselves and calls acceptOffer twice
+    with identical arguments, receiving the escrowed payment twice. Elsewhere, a user cancels an order
+    (refund) and then calls modifyOrder on the cancelled order, withdrawing the same tokens again.
   poc_recipe:
   - Create the record (order/offer/listing) with escrow from the attacker.
-  - Complete it once (fill, cancel, settle), then call the same or a sibling function again with the same id (or re-enter from a hook).
+  - >-
+    Complete it once (fill, cancel, settle), then call the same or a sibling function again with the same
+    id (or re-enter from a hook).
   - Assert the escrow paid out exceeds what was deposited.
   fix: >
-    Persist a terminal status (or delete the record) in storage before any external call on every path, check it
-    in every entry point, and add nonReentrant to fill/modify/cancel/settle.
+    Persist a terminal status (or delete the record) in storage before any external call on every path,
+    check it in every entry point, and add nonReentrant to fill/modify/cancel/settle.
   protocol_types:
   - nft-marketplace
   - order-book
@@ -555,22 +727,30 @@ variants:
   - sherlock:2022-11-bullvbear-judging:0:1:H-2
   - code4rena:2024-01-init-capital-invitational-findings:0:4:M-02
   - defihacklabs:20260921:DoinGud
+  - defimon:20260719:BSC NFT Auction Marketplace
   incidents:
   - uid: defihacklabs:20260921:DoinGud
     note: >-
-      The marketplace's acceptOffer paid the offer price out of escrow but did not clear the offer on the amount = 0
-      path, so two identical acceptOffer calls each paid the full escrowed amount (~35k USDC drained).
+      The marketplace's acceptOffer paid the offer price out of escrow but did not clear the offer on
+      the amount = 0 path, so two identical acceptOffer calls each paid the full escrowed amount (~35k
+      USDC drained).
+  - uid: defimon:20260719:BSC NFT Auction Marketplace
+    note: >-
+      An unverified BSC NFT auction marketplace let a listing be settled with buyNow/completeAuction and
+      then delisted, which refunded the same ~2.2 BNB payment again from the shared escrow; with a self-minted
+      NFT and a flash loan the attacker was both seller and buyer (~$8.3K).
 - id: AUC-11
   name: Cancellation, delisting or expiry does not stop the order from being filled
   severity: high
   root_cause: >
-    The cancel/delist/expiry state exists but the fill paths do not consult it, a sibling fill path skips it,
-    approvals or permits granted for the order survive cancellation, or cancel succeeds on an order that was
-    already filled (both the original and the replacement order get filled). The maker loses the asset on terms
-    they withdrew.
+    The cancel/delist/expiry state exists but the fill paths do not consult it, a sibling fill path skips
+    it, approvals or permits granted for the order survive cancellation, or cancel succeeds on an order
+    that was already filled (both the original and the replacement order get filled). The maker loses
+    the asset on terms they withdrew.
   preconditions:
   - Makers can cancel/delist/edit orders or orders expire.
-  - Fill/buy/match paths do not all check the cancel/expiry state, or cancellation leaves a live approval/permit.
+  - >-
+    Fill/buy/match paths do not all check the cancel/expiry state, or cancellation leaves a live approval/permit.
   code_signals:
   - mapping(bytes32 => bool) cancelled written in cancelOrder but not read in fillOrder/matchOrders
   - setbidtobuy()/buy() not checking listing.isListed
@@ -580,26 +760,32 @@ variants:
   - matching loop that ignores per-order expiry (GTT) until a cleanup job runs
   questions:
   - Does every fill/buy/match path read the cancelled/delisted/expired state before transferring?
-  - After cancellation, does any approval, permit or operator right created for this order still allow the counterparty to pull the asset?
-  - Can cancel succeed on an already-filled order, and does a "replace order" flow then fill both orders?
+  - >-
+    After cancellation, does any approval, permit or operator right created for this order still allow
+    the counterparty to pull the asset?
+  - >-
+    Can cancel succeed on an already-filled order, and does a "replace order" flow then fill both orders?
   - Are expired orders excluded from matching at match time, or only when a cleanup runs?
   invariant: >
-    Once a maker's cancel/delist transaction is mined or an order expires, no path can fill that order or move
-    the maker's assets under it.
+    Once a maker's cancel/delist transaction is mined or an order expires, no path can fill that order
+    or move the maker's assets under it.
   false_positive_guards:
   - The cancel state is checked in a shared _validateOrder used by every fill path.
-  - The only residual risk is a mempool race of a valid fill before cancel (inherent; low unless the protocol promises otherwise).
+  - >-
+    The only residual risk is a mempool race of a valid fill before cancel (inherent; low unless the protocol
+    promises otherwise).
   exploit_scenario: >
-    A seller lists an NFT with auto-approve, a buyer bids (and is approved), then cancels the bid and gets the
-    funds back but keeps the approval; the buyer then calls transfer_nft and takes the NFT without paying. In an
-    exchange, cancelOrder records the hash, but no trade function checks it, so cancelled orders keep filling.
+    A seller lists an NFT with auto-approve, a buyer bids (and is approved), then cancels the bid and
+    gets the funds back but keeps the approval; the buyer then calls transfer_nft and takes the NFT without
+    paying. In an exchange, cancelOrder records the hash, but no trade function checks it, so cancelled
+    orders keep filling.
   poc_recipe:
   - Create and sign/list an order, then cancel or delist it (or warp past expiry).
   - Call each fill/buy/match entry point with the cancelled order.
   - Assert the maker's asset moved after cancellation.
   fix: >
-    Check cancel/delist/expiry in one validation routine used by all fill paths, revoke approvals and permits on
-    cancel, and make cancel revert for already-filled orders.
+    Check cancel/delist/expiry in one validation routine used by all fill paths, revoke approvals and
+    permits on cancel, and make cancel revert for already-filled orders.
   protocol_types:
   - nft-marketplace
   - order-book
@@ -615,10 +801,11 @@ variants:
   name: Order cancellation unavailable, blockable or usable against other makers
   severity: medium
   root_cause: >
-    Makers cannot reliably cancel: there is no cancel for signed orders, cancel loops over an unbounded array,
-    cancel requires a token transfer that can be paused, the cancel hash is computed differently from the order
-    hash, or cancellation of future orders is irreversible. Conversely, anyone can invalidate other makers' orders
-    or requests (cancel/nonce-burn without an owner check), breaking batch auctions that depend on them.
+    Makers cannot reliably cancel: there is no cancel for signed orders, cancel loops over an unbounded
+    array, cancel requires a token transfer that can be paused, the cancel hash is computed differently
+    from the order hash, or cancellation of future orders is irreversible. Conversely, anyone can invalidate
+    other makers' orders or requests (cancel/nonce-burn without an owner check), breaking batch auctions
+    that depend on them.
   preconditions:
   - Orders/signed intents/requests are cancellable or invalidatable.
   - The cancel path depends on something the maker does not control, or lacks a caller == maker check.
@@ -630,25 +817,34 @@ variants:
   - cancelRequest(account, id) with no msg.sender == account check
   - cancelOrdersUpTo(targetEpoch) accepting arbitrarily large values
   questions:
-  - Can a maker cancel a signed order without it being executed, and is the cancel identifier computed exactly as the order hash?
+  - >-
+    Can a maker cancel a signed order without it being executed, and is the cancel identifier computed
+    exactly as the order hash?
   - Can a third party grow the array or state that cancel iterates over until cancel runs out of gas?
   - Does cancel depend on a transfer that can revert (paused token, blacklisted maker)?
-  - Can any caller cancel, consume the nonce of, or invalidate another maker's order, and does a batch settle revert on one invalid order?
+  - >-
+    Can any caller cancel, consume the nonce of, or invalidate another maker's order, and does a batch
+    settle revert on one invalid order?
   invariant: >
-    Only the maker (or an authorised agent) can invalidate an order, and the maker can always do so at bounded cost.
+    Only the maker (or an authorised agent) can invalidate an order, and the maker can always do so at
+    bounded cost.
   false_positive_guards:
   - Cancellation is per-order by index/hash, owner-checked, and refunds are claimable separately.
   - Batch execution skips invalid orders rather than reverting.
   exploit_scenario: >
-    A market maker front-runs the owner's batch auction transaction by calling the public checkOrder() on another
-    maker's order, marking its nonce used; the batch reverts on that order and the auction cannot complete.
+    A market maker front-runs the owner's batch auction transaction by calling the public checkOrder()
+    on another maker's order, marking its nonce used; the batch reverts on that order and the auction
+    cannot complete.
   poc_recipe:
   - Create several orders; as a non-maker call the invalidation/cancel function on one.
-  - Run the batch settle/auction and assert it reverts, or show the maker's own cancel exceeding the gas limit after spam.
+  - >-
+    Run the batch settle/auction and assert it reverts, or show the maker's own cancel exceeding the gas
+    limit after spam.
   - For irreversible cancels, call cancelUpTo(max - 1) and assert no future order can be created.
   fix: >
-    Provide owner-only, O(1) cancellation by id/hash with the same hashing as the order, separate refund claims
-    from cancellation, make verification views non-mutating, and skip rather than revert on invalid orders in batches.
+    Provide owner-only, O(1) cancellation by id/hash with the same hashing as the order, separate refund
+    claims from cancellation, make verification views non-mutating, and skip rather than revert on invalid
+    orders in batches.
   protocol_types:
   - order-book
   - exchange
@@ -668,39 +864,48 @@ variants:
   severity: high
   root_cause: >
     The match/take function checks aggregate counts or loose intersections instead of exact item equality:
-    duplicated token ids satisfy a quantity, an empty "any token" list matches nothing, one leg's complication or
-    order type is never checked, seller == buyer is allowed, or the fill price and execution parameters are taken
-    from the wrong order. A maker receives less than signed or pays for items not delivered.
+    duplicated token ids satisfy a quantity, an empty "any token" list matches nothing, one leg's complication
+    or order type is never checked, seller == buyer is allowed, or the fill price and execution parameters
+    are taken from the wrong order. A maker receives less than signed or pays for items not delivered.
   preconditions:
   - The protocol matches maker orders against taker items or other maker orders.
-  - Validation compares summaries (counts, intersections, collections) rather than the exact list of transferred items.
+  - >-
+    Validation compares summaries (counts, intersections, collections) rather than the exact list of transferred
+    items.
   code_signals:
   - doTokenIdsIntersect() / canExecTakeOrder() comparing numItems and membership but not uniqueness
   - takeMultipleOneOrders() not calling the complication's canExec for each order
   - matchOrders() without require(sell.signer != buy.signer)
-  - '_validateOrdersAndDetermineFillPrice choosing price from the later order without bounds'
+  - _validateOrdersAndDetermineFillPrice choosing price from the later order without bounds
   questions:
-  - Does the matcher compare the exact multiset of items transferred with what each maker signed (duplicates, empty lists, ERC1155 amounts)?
+  - >-
+    Does the matcher compare the exact multiset of items transferred with what each maker signed (duplicates,
+    empty lists, ERC1155 amounts)?
   - Is the order-type/complication rule checked on every match entry point, not only the main one?
-  - Can a maker be matched against themselves, or a seller-side order against a buyer-side order of the wrong side?
+  - >-
+    Can a maker be matched against themselves, or a seller-side order against a buyer-side order of the
+    wrong side?
   - Which order's price is used, and is it within both makers' limits?
   invariant: >
-    For every match, each maker receives at least what their order specifies and gives at most what it specifies,
-    item by item.
+    For every match, each maker receives at least what their order specifies and gives at most what it
+    specifies, item by item.
   false_positive_guards:
   - Items are hashed into a canonical list and compared for equality, with duplicate ids rejected.
   - A single validation routine (including complication checks) is used by all match/take functions.
   exploit_scenario: >
-    A maker buy order lists no token ids (meaning any id in the collection). A matcher pairs it with a sell order
-    whose ids are already satisfied by other buy orders, so the empty buy order pays but receives no NFT. In a
-    take order, the taker repeats one ERC1155 id to satisfy a quantity of distinct ids.
+    A maker buy order lists no token ids (meaning any id in the collection). A matcher pairs it with a
+    sell order whose ids are already satisfied by other buy orders, so the empty buy order pays but receives
+    no NFT. In a take order, the taker repeats one ERC1155 id to satisfy a quantity of distinct ids.
   poc_recipe:
-  - Sign maker orders with the edge case (empty id list, duplicate ids, wrong complication, same signer on both sides).
+  - >-
+    Sign maker orders with the edge case (empty id list, duplicate ids, wrong complication, same signer
+    on both sides).
   - Call the vulnerable match/take function.
   - Assert a maker paid without receiving the items, or a seller sold the same id more than once.
   fix: >
-    Validate exact item lists (unique ids, amounts) for each leg, run complication/order-type checks in every
-    match path, forbid self-matching where it harms a party, and bound the execution price by both orders.
+    Validate exact item lists (unique ids, amounts) for each leg, run complication/order-type checks in
+    every match path, forbid self-matching where it harms a party, and bound the execution price by both
+    orders.
   protocol_types:
   - nft-marketplace
   - order-book
@@ -717,11 +922,12 @@ variants:
   name: Order created or filled on behalf of a maker/buyer without binding their authorisation
   severity: critical
   root_cause: >
-    A fill or order-creation entry point lets the caller act for someone else: only the seller's signature is
-    checked while the buyer (whose approvals pay) is caller-chosen, an order is created for an arbitrary buyer and
-    funded from their deposited balance, the order hash does not cover every field (collisions in packed dynamic
-    bytes, wrong encoding), a treasury-signed order leaves taker/sender fields open, or the receiver/owner of a
-    listing can be the same party as the request owner. Signature re-validation can also be skipped after a partial fill.
+    A fill or order-creation entry point lets the caller act for someone else: only the seller's signature
+    is checked while the buyer (whose approvals pay) is caller-chosen, an order is created for an arbitrary
+    buyer and funded from their deposited balance, the order hash does not cover every field (collisions
+    in packed dynamic bytes, wrong encoding), a treasury-signed order leaves taker/sender fields open,
+    or the receiver/owner of a listing can be the same party as the request owner. Signature re-validation
+    can also be skipped after a partial fill.
   preconditions:
   - Orders move funds or items of a party other than msg.sender.
   - Not every such party's consent is bound by a signature, caller check or exact hash.
@@ -732,26 +938,30 @@ variants:
   - _validateOrder() that does not constrain takerAddress/senderAddress
   - _doesSignatureRequireRegularValidation() short-circuiting on fills after the first
   questions:
-  - For every address whose funds or items move in a fill, what proves that address agreed to this exact order?
+  - >-
+    For every address whose funds or items move in a fill, what proves that address agreed to this exact
+    order?
   - Does the order hash cover every field that affects execution, with an unambiguous encoding?
   - Can the caller choose the buyer/recipient/payer, and are approvals of that party then used?
   - On partial fills, is the signature (and its type) re-checked consistently on every fill?
-  invariant: >
-    No asset moves from a party unless that party signed or sent the exact order being executed.
+  invariant: 'No asset moves from a party unless that party signed or sent the exact order being executed.
+
+    '
   false_positive_guards:
   - The paying party is always msg.sender, or its signature over the full order hash is verified.
   - The hash uses EIP-712 struct hashing with fixed-length encodings of dynamic fields.
   exploit_scenario: >
-    An NFT marketplace's fillSellOrder verifies only the seller's signature and takes the payment from a buyer
-    address supplied by the caller. The attacker signs a sell order for a worthless NFT and names as buyer every
-    victim with an outstanding ERC20 approval to the marketplace, draining them.
+    An NFT marketplace's fillSellOrder verifies only the seller's signature and takes the payment from
+    a buyer address supplied by the caller. The attacker signs a sell order for a worthless NFT and names
+    as buyer every victim with an outstanding ERC20 approval to the marketplace, draining them.
   poc_recipe:
   - Have a victim approve the marketplace or deposit into it.
-  - As the attacker, sign/create an order naming the victim as buyer/payer (or craft colliding hash parameters).
+  - >-
+    As the attacker, sign/create an order naming the victim as buyer/payer (or craft colliding hash parameters).
   - Fill it and assert the victim's funds moved without any victim action.
   fix: >
-    Require msg.sender to be the paying party or verify each paying party's signature over a complete EIP-712
-    order hash; validate taker/sender fields; re-validate signatures on every fill.
+    Require msg.sender to be the paying party or verify each paying party's signature over a complete
+    EIP-712 order hash; validate taker/sender fields; re-validate signatures on every fill.
   protocol_types:
   - nft-marketplace
   - exchange
@@ -768,20 +978,22 @@ variants:
   incidents:
   - uid: defihacklabs:20220701:Quixotic
     note: >-
-      fillSellOrder checked only the seller's signature while pulling payment from a caller-supplied buyer, so the
-      attacker sold a worthless NFT to victims who had approved the marketplace (~$100K).
+      fillSellOrder checked only the seller's signature while pulling payment from a caller-supplied buyer,
+      so the attacker sold a worthless NFT to victims who had approved the marketplace (~$100K).
   - uid: defihacklabs:20260908:OrderFactory
     note: >-
-      Anyone could create an order for an arbitrary buyer with an attacker-chosen seller; the factory moved the
-      buyer's deposited ETH into the order, which the "seller" then aborted to itself (~24.7 ETH).
+      Anyone could create an order for an arbitrary buyer with an attacker-chosen seller; the factory
+      moved the buyer's deposited ETH into the order, which the "seller" then aborted to itself (~24.7
+      ETH).
 - id: AUC-15
-  name: Partial-fill and remaining-quantity accounting broken (fractions, rounding, bit packing, budget loops)
+  name: >-
+    Partial-fill and remaining-quantity accounting broken (fractions, rounding, bit packing, budget loops)
   severity: high
   root_cause: >
-    Orders that can be partially filled track filled/remaining amounts with fractions that truncate or overflow,
-    with packed fields cleared by a too-narrow mask, or with loops that keep consuming orders after the budget
-    can no longer cover a full fill. The filled amount resets or drifts, letting an order be filled more than its
-    size, wrong orders be cleared, or remainders be lost.
+    Orders that can be partially filled track filled/remaining amounts with fractions that truncate or
+    overflow, with packed fields cleared by a too-narrow mask, or with loops that keep consuming orders
+    after the budget can no longer cover a full fill. The filled amount resets or drifts, letting an order
+    be filled more than its size, wrong orders be cleared, or remainders be lost.
   preconditions:
   - Orders support partial fills or market orders walk several resting orders.
   - Fill state is stored as fractions, packed bits or derived from rounded conversions.
@@ -792,26 +1004,36 @@ variants:
   - quote2size/size2quote conversions in the fill planner
   - zero-amount fills accepted and leaving dust unsettleable
   questions:
-  - Can the stored filled fraction or quantity be reset, wrapped or truncated by choosing unusual fill sizes?
+  - >-
+    Can the stored filled fraction or quantity be reset, wrapped or truncated by choosing unusual fill
+    sizes?
   - Is every bit of a packed quantity field cleared before rewriting?
-  - When the remaining budget cannot cover the next full order, does the loop stop exactly after the partial fill?
+  - >-
+    When the remaining budget cannot cover the next full order, does the loop stop exactly after the partial
+    fill?
   - Can a fill of 0 (or a tiny amount) be executed, and what happens to rounding remainders?
   invariant: >
-    For each order, the sum of all fills never exceeds its size, remaining = size - filled exactly, and each fill
-    transfers amounts consistent with that delta.
+    For each order, the sum of all fills never exceeds its size, remaining = size - filled exactly, and
+    each fill transfers amounts consistent with that delta.
   false_positive_guards:
-  - Filled amount is stored as an absolute quantity with checked math and fills are rounded against the taker.
+  - >-
+    Filled amount is stored as an absolute quantity with checked math and fills are rounded against the
+    taker.
   - Packed field writes use the full-width mask from a tested library.
   exploit_scenario: >
     A partially fillable order is filled with fraction 2^118/2^119, then with 1/10; the fraction arithmetic
     truncates and resets the filled amount, letting the attacker buy far more than the maker offered.
   poc_recipe:
   - Create a partially fillable order of size N.
-  - Execute a sequence of fills with crafted sizes (huge fractions, tiny amounts, budget just below a full order).
-  - Assert total filled > N, a wrong order was cleared, or the maker's balance deviates from the filled amount.
+  - >-
+    Execute a sequence of fills with crafted sizes (huge fractions, tiny amounts, budget just below a
+    full order).
+  - >-
+    Assert total filled > N, a wrong order was cleared, or the maker's balance deviates from the filled
+    amount.
   fix: >
-    Track absolute filled quantities with overflow checks, reject fraction updates that lose precision, use
-    full-width masks for packed fields, and stop matching as soon as a partial fill occurs.
+    Track absolute filled quantities with overflow checks, reject fraction updates that lose precision,
+    use full-width masks for packed fields, and stop matching as soon as a partial fill occurs.
   protocol_types:
   - order-book
   - nft-marketplace
@@ -819,7 +1041,8 @@ variants:
   examples:
   - code4rena:2022-05-opensea-seaport-findings:0:0:H-01
   - x23:x23:1708:33:segment-incorrectly-updated-with-a-normalised-quantity
-  - x23:x23:1813:6:isbudgetconstrainedbuyinglimitreached-should-be-set-as-soon-as-the-remaining-budget-cannot-afford-the-full-order-cost
+  - >-
+    x23:x23:1813:6:isbudgetconstrainedbuyinglimitreached-should-be-set-as-soon-as-the-remaining-budget-cannot-afford-the-full-order-cost
   - x23:x23:1314:18:incorrect-planning-of-orders-to-fill-can-crash-the-nord-server
   - x23:x23:1314:11:fill-or-kill-order-crashes-the-nord-server
   - x23:x23:1920:3:zero-amount-settlements-and-permanent-loss-of-quote-remainders
@@ -827,10 +1050,10 @@ variants:
   name: Maker or seller can change terms under a pending taker, or set terms that trap the counterparty
   severity: medium
   root_cause: >
-    Order/listing/auction parameters (price, premium, side, duration, reserve, increment) can be edited while
-    takers' transactions are pending or while an auction is running, and the fill does not bind the taker to the
-    terms they observed (no expected-hash/nonce/max-price). Makers can also set degenerate terms (zero duration,
-    tiny minimums) that make filling a guaranteed loss for the taker.
+    Order/listing/auction parameters (price, premium, side, duration, reserve, increment) can be edited
+    while takers' transactions are pending or while an auction is running, and the fill does not bind
+    the taker to the terms they observed (no expected-hash/nonce/max-price). Makers can also set degenerate
+    terms (zero duration, tiny minimums) that make filling a guaranteed loss for the taker.
   preconditions:
   - Makers/sellers/admins can update live orders or auction parameters.
   - Fills/bids do not include the observed version or a price/slippage bound.
@@ -840,10 +1063,16 @@ variants:
   - setReservePrice()/setDuration()/setMinimumBidIncrement() callable during an active auction
   - order.duration accepted as 0
   questions:
-  - Can the maker change price, side or size of a live order, and does the taker's fill bind to the version they saw?
+  - >-
+    Can the maker change price, side or size of a live order, and does the taker's fill bind to the version
+    they saw?
   - Can auction parameters change mid-auction, and do they apply to the running auction?
-  - Are maker-chosen parameters (duration, minimums) bounded so the taker cannot be forced into a no-value fill?
-  - When the taker uses a "max"/"all" option, can the meaning change between submission and execution (new epoch, refill)?
+  - >-
+    Are maker-chosen parameters (duration, minimums) bounded so the taker cannot be forced into a no-value
+    fill?
+  - >-
+    When the taker uses a "max"/"all" option, can the meaning change between submission and execution
+    (new epoch, refill)?
   invariant: >
     A taker's fill executes only on the terms they observed (or better), and running auctions keep the
     parameters they started with.
@@ -851,8 +1080,8 @@ variants:
   - Fills include the order hash/version or a maximum price and revert on mismatch.
   - Parameter setters only affect auctions created after the change.
   exploit_scenario: >
-    A taker submits matchOrder on an option order with an attractive premium; the maker front-runs with an edit
-    that lowers the premium and flips the position, and the taker is matched on the new terms.
+    A taker submits matchOrder on an option order with an attractive premium; the maker front-runs with
+    an edit that lowers the premium and flips the position, and the taker is matched on the new terms.
   poc_recipe:
   - Create an order; prepare the taker's fill with the observed parameters.
   - Before the fill, execute the maker's edit (or admin parameter change) in the same test.
@@ -869,7 +1098,8 @@ variants:
   - x23:x23:1682:6:frontrunning-attack-leading-to-fund-theft
   - x23:x23:1971:4:debitaV2offer-editoffer-front-running-advantage
   - x23:x23:1971:5:debitav2offer-canceloffer-front-running-accept-before-cancel
-  - x23:x23:1547:11:potential-price-manipulation-in-updatelistingprice-can-lead-to-frontrunning-and-overpayment
+  - >-
+    x23:x23:1547:11:potential-price-manipulation-in-updatelistingprice-can-lead-to-frontrunning-and-overpayment
   - code4rena:2022-06-putty-findings:0:16:M-13
   - code4rena:2022-09-nouns-builder-findings:0:20:M-16
   - code4rena:2023-03-mute-findings:0:0:H-01
@@ -877,10 +1107,11 @@ variants:
   name: Attacker-inflatable bids, orders or dust block settlement, refunds or ending
   severity: medium
   root_cause: >
-    Settlement, refund or cancel iterates over attacker-growable state (many minimum bids, spam orders), or the
-    end condition depends on a quantity the attacker can inflate or keep non-zero (huge sell amount, donated dust,
-    1-wei front-run bid that makes a full-inventory purchase revert). Honest participants cannot settle, get
-    refunded or complete the auction, or the auction is extended to keep buying at a discount.
+    Settlement, refund or cancel iterates over attacker-growable state (many minimum bids, spam orders),
+    or the end condition depends on a quantity the attacker can inflate or keep non-zero (huge sell amount,
+    donated dust, 1-wei front-run bid that makes a full-inventory purchase revert). Honest participants
+    cannot settle, get refunded or complete the auction, or the auction is extended to keep buying at
+    a discount.
   preconditions:
   - The amount of work or the end condition is controlled by permissionless inputs.
   - No minimum size, cap, pagination or tolerance limits the attacker's influence.
@@ -892,25 +1123,28 @@ variants:
   - totalSellReserveAmount += buyAmount with no bound before end
   questions:
   - What does settlement/refund iterate over, and how cheaply can an attacker grow it?
-  - Does the end condition depend on an exact balance or total that anyone can nudge (donation, dust, inflated bid)?
+  - >-
+    Does the end condition depend on an exact balance or total that anyone can nudge (donation, dust,
+    inflated bid)?
   - Can a tiny front-run bid make a larger honest purchase revert?
   - Is there pagination, a minimum bid size, or a cap that bounds the work?
   invariant: >
-    The cost of settling, refunding and ending an auction is bounded independently of attacker input, and the end
-    condition cannot be held open by dust or inflated values.
+    The cost of settling, refunding and ending an auction is bounded independently of attacker input,
+    and the end condition cannot be held open by dust or inflated values.
   false_positive_guards:
-  - Minimum bid size and a maximum number of bids make spam uneconomic and fit within the block gas limit.
+  - >-
+    Minimum bid size and a maximum number of bids make spam uneconomic and fit within the block gas limit.
   - Settlement and claims are paginated or per-bid.
   exploit_scenario: >
-    An attacker submits thousands of minimum-size encrypted bids right after a batch auction opens; settlement must
-    decrypt and process them all and exceeds the block gas limit, locking every bidder's funds.
+    An attacker submits thousands of minimum-size encrypted bids right after a batch auction opens; settlement
+    must decrypt and process them all and exceeds the block gas limit, locking every bidder's funds.
   poc_recipe:
   - Place N minimum bids (or donate dust, or front-run with a 1-wei bid) as the attacker.
   - Call settle/refund/buy-all from an honest account with a realistic gas limit.
   - Assert it reverts or the auction stays open, and compute the attacker's cost.
   fix: >
-    Enforce minimum bid sizes and caps, paginate settlement and refunds, end auctions on a dust threshold, and let
-    buyers request "all remaining" instead of an exact amount.
+    Enforce minimum bid sizes and caps, paginate settlement and refunds, end auctions on a dust threshold,
+    and let buyers request "all remaining" instead of an exact amount.
   protocol_types:
   - batch-auction
   - auction
@@ -926,13 +1160,15 @@ variants:
   name: Sale proceeds, refunds and claims paid to the wrong party, twice, or locked by claim ordering
   severity: high
   root_cause: >
-    The split of escrow between seller, fee receivers, winners and refunded bidders is not partitioned: the seller
-    or fee receiver can withdraw the funds reserved for buyer refunds, one party's claim flips a status that blocks
-    the others, a zero-amount refund reverts and blocks proceeds, an offer made after the auction ended is paid to
-    the winner, or a bidder can win with insufficient balance.
+    The split of escrow between seller, fee receivers, winners and refunded bidders is not partitioned:
+    the seller or fee receiver can withdraw the funds reserved for buyer refunds, one party's claim flips
+    a status that blocks the others, a zero-amount refund reverts and blocks proceeds, an offer made after
+    the auction ended is paid to the winner, or a bidder can win with insufficient balance.
   preconditions:
   - Several parties claim from one escrow after the sale.
-  - Claims are not individually accounted (per-party owed amounts), or depend on order or on a shared status.
+  - >-
+    Claims are not individually accounted (per-party owed amounts), or depend on order or on a shared
+    status.
   code_signals:
   - LPDA refund() alongside a seller withdraw of address(this).balance
   - claimProceeds() setting status = Claimed while claimBids() requires status == Settled
@@ -940,25 +1176,32 @@ variants:
   - _acceptOffer() calling _transferFromEscrow on an ended but unfinalised auction
   - executeBid adjusting bidder cash without a non-negative balance check
   questions:
-  - What does each party (seller, fee receiver, winner, each loser, buyer owed a refund) receive, and does the sum equal the escrow?
-  - Can any party claim before another and reduce or block the other's claim (status flips, balance-based withdrawals)?
+  - >-
+    What does each party (seller, fee receiver, winner, each loser, buyer owed a refund) receive, and
+    does the sum equal the escrow?
+  - >-
+    Can any party claim before another and reduce or block the other's claim (status flips, balance-based
+    withdrawals)?
   - Do zero-amount refunds/proceeds revert for some tokens?
   - Can a buyer/bidder win while not actually holding or paying the amount bid?
   invariant: >
-    After settlement, each party can claim exactly its share, in any order, and the shares sum to the escrow.
+    After settlement, each party can claim exactly its share, in any order, and the shares sum to the
+    escrow.
   false_positive_guards:
-  - Proceeds and refunds are tracked per party and the seller can only withdraw the recorded sold amount.
+  - >-
+    Proceeds and refunds are tracked per party and the seller can only withdraw the recorded sold amount.
   - Status transitions allow all parties to claim after any one has claimed.
   exploit_scenario: >
-    In a lowest-price Dutch auction buyers overpay early and are entitled to refunds at the final price; the sale
-    receiver and fee receiver withdraw the whole contract balance at the end, so buyers' refunds revert.
+    In a lowest-price Dutch auction buyers overpay early and are entitled to refunds at the final price;
+    the sale receiver and fee receiver withdraw the whole contract balance at the end, so buyers' refunds
+    revert.
   poc_recipe:
   - Run a sale with several buyers/bidders and settle.
   - Have the seller/fee receiver (or one party) claim first, then attempt every other party's claim.
   - Assert a claim reverts or pays less than owed, or one party received more than its share.
   fix: >
-    Keep per-party owed amounts, let the seller withdraw only proceeds at the final price, allow claims in any
-    order, skip zero transfers, and verify bidder funds at bid time.
+    Keep per-party owed amounts, let the seller withdraw only proceeds at the final price, allow claims
+    in any order, skip zero transfers, and verify bidder funds at bid time.
   protocol_types:
   - auction
   - batch-auction

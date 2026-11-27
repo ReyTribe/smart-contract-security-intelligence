@@ -835,6 +835,11 @@ variants:
   - >-
     VaultRouter.deposit accepts a locked/bond token (USD0++) and converts it to the base stable at 1:1
     using a privileged unwrap, then swaps via caller-supplied ParaSwap calldata with caller-chosen minAmountOut
+  - >-
+    stablecoin redeem or burn path computing collateral out as amount * TARGET_PRICE / reservePrice with
+    no check that the stablecoin's market price is near TARGET_PRICE, while the mint path does enforce
+    a peg check
+  - arbitrage module whose mint and burn branches apply different peg validations
   questions:
   - Which assets are priced by a constant or admin-set value, and can their market price move?
   - Can a user deposit asset A and withdraw asset B where both are treated as $1?
@@ -846,6 +851,12 @@ variants:
     Does a public router expose a privileged at-par conversion of an asset that trades below par, and
     can the caller route the converted value through a pool they control?
   - Is the swap leg's route and minimum bound to an oracle rather than chosen by the depositor?
+  - >-
+    Do mint and redeem both require the stablecoin to be at peg (or price it at market), or can a depegged
+    coin bought cheaply be redeemed at the target price?
+  - >-
+    How thin is the liquidity of the stablecoin's main pool, and can a flash loan buy enough of it below
+    peg to drain the reserve through the par redemption path?
   invariant: >
     The value the protocol assigns to any asset tracks its market price within a bounded tolerance, including
     during depeg events.
@@ -854,6 +865,9 @@ variants:
     The asset is redeemable 1:1 on-chain by the protocol itself (e.g. its own stablecoin's internal accounting)
     and the assumption is only used where that redemption applies.
   - A feed is used and the constant is only a sanity cap.
+  - >-
+    Redemption at par is the intended peg-defence mechanism and is backed by an over-collateralised reserve
+    with a redemption fee that exceeds the expected depeg, or redemption uses the market price.
   exploit_scenario: >
     A multi-stablecoin vault values USDC, USDT and DAI at $1 each. USDT trades at $0.95; an attacker flash-loans
     USDT, deposits it, withdraws USDC at par and repays, extracting 5% of the deposit from LPs on every
@@ -885,12 +899,18 @@ variants:
   - pashov:team/md/LayerZeroZROClaim-security-review.md:0:6:M-03
   - code4rena:2022-09-y2k-finance-findings:0:2:H-03
   - defihacklabs:20250527:UsualMoney
+  - defimon:20260713:chiprotocol.io
   incidents:
   - uid: defihacklabs:20250527:UsualMoney
     note: >-
       The vault router unwrapped USD0++ at par for any depositor and executed an attacker-chosen swap
       through the attacker's own tiny pool, so the attacker harvested par USD0 and sold it against the
       depegged USD0++ market.
+  - uid: defimon:20260713:chiprotocol.io
+    note: >-
+      Chi Protocol's ArbitrageV5.burn() redeemed USC against reserve collateral at the hardcoded $1 target
+      with no peg check (mint had one), so depegged USC bought from a thin pool was redeemed for full-value
+      WETH, weETH and stETH (~$8.5K).
 - id: ORC-13
   name: Mint/redeem at oracle price without fees covering feed deviation threshold
   severity: high

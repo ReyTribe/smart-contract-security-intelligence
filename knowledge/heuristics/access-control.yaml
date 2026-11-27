@@ -729,6 +729,12 @@ variants:
     game/referral pool with an external calcStepIncome(pid, value, account) style accounting helper that
     credits a player's income or withdrawable balance and has no onlyInternal/onlyOwner modifier, followed
     by withdraw() paying that balance
+  - >-
+    OrderBook (or similar internal book-keeping contract) exposing updateFundingGrowthAndLiquidityCoefficientInFundingPayment()
+    as external without the onlyClearingHouse guard its sibling state-updating functions use
+  - >-
+    external function that takes a funding growth or premium accumulator value (twPremiumX96) as an argument
+    and writes it into a user's cached order state
   questions:
   - >-
     Which functions have a comment or naming convention implying a single intended caller, and does each
@@ -773,6 +779,12 @@ variants:
   - >-
     Can any user call the income/settlement helper directly with arbitrary player id and value to credit
     themselves before withdraw()?
+  - >-
+    For every external function on the internal contracts, does it carry the same caller restriction as
+    its siblings, and can a direct call write cached accumulator state from caller-supplied values?
+  - >-
+    Is the cached funding growth bounded or recomputed from the authoritative global accumulator before
+    it is used to settle PnL?
   invariant: >
     State that is only meant to change as part of flow F changes only when F executes; direct calls by
     other addresses revert.
@@ -783,6 +795,9 @@ variants:
     truth) and cannot be used to set arbitrary values.
   - The caller check is in a modifier on an overriding implementation that is the deployed one.
   - Router/pair are immutable and the helper is owner-only.
+  - >-
+    The function only reads state, or it recomputes the accumulators from global state and ignores caller-supplied
+    growth values.
   exploit_scenario: >
     A stability pool's receiveCollateral(tokens, amounts) is meant to be called by the active pool when
     collateral is sent, but has no caller check. An attacker calls it with large amounts, inflating the
@@ -823,6 +838,7 @@ variants:
   - defihacklabs:20240601:VeloCore
   - defihacklabs:20240306:ALP
   - defihacklabs:20240202:ADC
+  - defimon:20260716:perp.com
   incidents:
   - uid: defihacklabs:20260716:PerpetualProtocol
     note: >-
@@ -871,6 +887,11 @@ variants:
     note: >-
       ADC's main pool exposed calcStepIncome externally, so a freshly joined helper credited itself an
       arbitrary step income and withdrew it (~20 ETH).
+  - uid: defimon:20260716:perp.com
+    note: >-
+      Perpetual Protocol's OrderBook left one funding-update function without the clearing-house guard,
+      so an attacker wrote a fabricated funding growth into their own order's cache and settled an absurd
+      funding payment as realised PnL, withdrawing ~$3K USDC from the vault.
 - id: ACL-04
   name: Caller-chosen payer address spends other users' allowances
   severity: critical
@@ -1828,6 +1849,11 @@ variants:
   - >-
     zapper taking a caller-supplied _aggregator address and _aggregatorData and executing _aggregator.call(_aggregatorData)
     from the contract that users have approved, with no aggregator allowlist or selector filter
+  - >-
+    privately deployed arbitrage or MEV bot with an unguarded external function that executes a caller-supplied
+    target and calldata (only some sibling selectors are owner-gated), while the owner has granted the
+    bot a standing ERC20 allowance
+  - bot that forwards any output or balance it holds to msg.sender at the end of a generic execute path
   questions:
   - >-
     Which addresses have approved this contract or granted it a role, and can any user-reachable function
@@ -1976,6 +2002,12 @@ variants:
   - >-
     Can the aggregator target be a token that users approved to this zapper, and the data a transferFrom
     from a victim?
+  - >-
+    Which selectors of the bot or executor are callable by anyone, and can any of them make the contract
+    call an arbitrary token with arbitrary calldata such as transferFrom(owner, ...)?
+  - >-
+    Does the owner hold a standing allowance to the bot, so that a confused-deputy call can pull the owner's
+    funds rather than only the bot's balance?
   invariant: >
     Calls made by the deputy can only exercise authority belonging to the user who triggered them, never
     the deputy's own approvals or roles.
@@ -2015,6 +2047,9 @@ variants:
     Multicall that only delegatecalls into address(this) and preserves msg.sender checks in each inner
     function.
   - dexRouter is whitelisted and the router holds no user approvals (Permit2 / exact pull per swap).
+  - >-
+    Every function that performs a caller-directed call is restricted to the owner or an allow-listed
+    executor, and the owner approves the bot only per transaction (or not at all).
   exploit_scenario: >
     A swap helper holds max approvals from users and executes `zrxTo.call(zrxData)` for the 0x quote.
     The attacker sets zrxTo to USDC and zrxData to transferFrom(victim, attacker, balance); the helper
@@ -2085,6 +2120,7 @@ variants:
   - defihacklabs:20240309:UnizenIO
   - defihacklabs:20240228:Seneca
   - defihacklabs:20240117:BmiZapper
+  - defimon:20260730:Private MEV/Arb Bot (0xa317…c170)
   incidents:
   - uid: defihacklabs:20261006:MakerDAOFlipKeeper
     note: >-
@@ -2257,6 +2293,11 @@ variants:
     note: >-
       BMI's zapper executed caller-chosen calldata against a caller-chosen 'aggregator', so the attacker
       set the target to USDC and the data to transferFrom from a user who had approved the zapper (~$114K).
+  - uid: defimon:20260730:Private MEV/Arb Bot (0xa317…c170)
+    note: >-
+      A private Uniswap V3 arbitrage bot on Base exposed an unguarded function that executes caller-supplied
+      target and calldata; the attacker used it to call WETH.transferFrom against the owner's standing
+      allowance to the bot and swept ~16.6 WETH (~$31.7K).
 - id: ACL-11
   name: Authorization derived from caller-controlled data
   severity: critical

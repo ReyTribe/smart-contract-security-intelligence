@@ -971,6 +971,12 @@ variants:
   - >-
     replay or consumed-message key built from a dynamic ABI-encoded struct or bytes argument that has
     several valid encodings (different length splits of the same payload) for the same logical transfer
+  - >-
+    bridge import entry point (submitImports) that accepts a notarization or import proof plus a separately
+    supplied list of reserve transfers, and releases reserves for the transfers after the proof verifies
+  - >-
+    proof verifier library patched after an earlier incident on the same entry point, with the binding
+    between the proven component and the executed transfer list implemented by bespoke serialisation code
   questions:
   - >-
     List every parameter of the executing function; which ones are inside the attested digest/proof, and
@@ -992,6 +998,14 @@ variants:
   - >-
     Can the same logical transfer be encoded in more than one way (field length splits, padding, offsets)
     so that a non-canonical encoding yields a new dedup key?
+  - >-
+    After a fix to the import verifier, has every field the payout reads (transfer list, amounts, currencies,
+    recipients) been shown to be derived from or hashed into the proven component, including through alternate
+    serialisations?
+  - >-
+    Is there an independent on-chain check that the reserves being released were locked on the source
+    chain (per-currency outflow cap, rate limit or conservation check) that would stop a forged import
+    even if proof binding fails again?
   invariant: >
     Every input that influences the destination effect is either committed to by the attestation/proof
     or derived deterministically from committed data.
@@ -1004,6 +1018,9 @@ variants:
   - >-
     The consumed mapping is keyed on the signed digest (or on the source transaction id that the signatures
     cover) and that digest is checked before any payout.
+  - >-
+    The executed transfer list is reconstructed from the proven data itself (not accepted alongside it)
+    and outflows per currency are rate-limited or capped against recorded inflows.
   exploit_scenario: >
     An atomic-swap bridge verifies a signature over the secret and hash but not over msg.sender. An attacker
     copies a pending provisionHTLC call from the mempool and submits it first, becoming the recipient
@@ -1031,6 +1048,7 @@ variants:
   - x23:x23:2020:3:dos-in-solana-when-filling-orders
   - defihacklabs:20260517:VerusBridge
   - defihacklabs:20261121:Aramid
+  - defimon:20260723:verus.io
   incidents:
   - uid: defihacklabs:20260517:VerusBridge
     note: >-
@@ -1042,6 +1060,12 @@ variants:
       Aramid's Algorand/Voi to Base bridge keyed its duplicate guard on an unsigned proof tuple; resubmitting
       one authorised transfer with 16 re-encoded proofs and the same two public validator signatures released
       ~1.6B locked aVOI to the signed recipient (loss reported in the millions across chains).
+  - uid: defimon:20260723:verus.io
+    note: >-
+      The Verus to Ethereum bridge was drained a second time (after the May 2026 VerusBridge incident)
+      through submitImports() with forged import and notarization proofs that passed verification, releasing
+      reserves never locked on the Verus side (~$7.33M; exact verifier flaw not established in the Defimon
+      alert).
 - id: XCH-16
   name: Bridge or compose message executes arbitrary calls with the bridge's or another user's authority
   severity: critical
