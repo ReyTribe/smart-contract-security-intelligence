@@ -582,6 +582,13 @@ variants:
     exchange redeemAtomic(order, secret) moving the signer's internal balance to a receiver (allowed to
     go negative as a liability) without a position health check that excludes stake already counted or
     released
+  - >-
+    Aave v3 fork where setUserEMode(category) validates only the post-change health factor and is callable
+    from inside a flashLoan executeOperation callback, before flash-loan mode 1/2 debt is opened
+  - >-
+    correlated e-mode category with LTV and liquidation threshold far above the asset's non-e-mode threshold
+    (e.g. 97% LTV versus 81% threshold outside e-mode) plus a liquidation bonus, so leaving the category
+    flips a fresh position to unhealthy
   questions:
   - >-
     For every path that increases debt or removes collateral, where is the solvency check and does it
@@ -609,6 +616,12 @@ variants:
     Can an internal transfer, atomic-swap redeem or stake release push an account into liability without
     re-running the margin/health check, and is locked stake counted both as collateral and as transferable
     balance?
+  - >-
+    Can a user change their e-mode (or any risk category) while a flash loan with debt-opening mode is
+    in progress, so the health check sees collateral without the debt that is about to be created?
+  - >-
+    Is the health factor re-checked when flash-loan debt is opened, using the user's category at that
+    moment rather than the one in force when the flash loan started?
   invariant: >
     After any borrow or collateral removal completes, the account's risk-adjusted collateral value is
     at least its total debt across all markets and chains.
@@ -617,6 +630,9 @@ variants:
   - The unchecked path can only add collateral or reduce debt.
   - The cross-chain message also carries the current debt and the destination subtracts it.
   - A per-function liquidity check exists, or donation is restricted to accounts with no debt.
+  - >-
+    Category changes are blocked while the account is inside a flash-loan callback, or opening flash-loan
+    debt runs a full health-factor validation that would revert for the downgraded category.
   exploit_scenario: >
     An omnichain lender's borrowCrossChain sends only the user's raw collateral value to the destination
     chain. A user with 100 collateral borrows 70 on chain A, then borrows 70 again on chain B against
@@ -653,6 +669,7 @@ variants:
   - defihacklabs:20251004:MIMSpell3
   - defihacklabs:20230313:- EulerFinance
   - defihacklabs:20240528:Tradeonorion
+  - defihacklabs:20261116:MOREDeFi
   incidents:
   - uid: defihacklabs:20250112:Unilend
     note: >-
@@ -673,6 +690,11 @@ variants:
       Orion's exchange let redeemAtomic and stake release move the same staked ORN twice and push accounts
       into unchecked liabilities, so the attacker created debt-free balances and withdrew BUSD, ORN, BNB
       and XRP (~$645K).
+  - uid: defihacklabs:20261116:MOREDeFi
+    note: >-
+      MORE Markets (Aave v3 fork on Flow EVM) let a position leave the ankrFLOW/WFLOW e-mode inside a
+      nested flash-loan callback before its borrow was registered, then self-liquidate at the 6% bonus
+      and leave the WFLOW borrow as unbacked debt, draining ~5.9M WFLOW (~$308K).
 - id: LND-08
   name: Decimal or unit mismatch in collateral and debt valuation
   severity: high
@@ -1762,71 +1784,109 @@ variants:
     note: >-
       Uni V3 collateral was valued by vault minter rather than by vault, so one deposited position backed
       borrows from every vault the attacker owned (~$57K).
-
 - id: LND-23
-  name: Sub-pools (tranches, markets, facilities) that share one cash balance but limit draws by their own bookkeeping, which a self-created sub-pool can reset without paying
+  name: >-
+    Sub-pools (tranches, markets, facilities) that share one cash balance but limit draws by their own
+    bookkeeping, which a self-created sub-pool can reset without paying
   severity: critical
   root_cause: >
-    One contract holds several lending sub-pools (tranches, credit lines, isolated markets) and pays all of them
-    from a single token balance, while each sub-pool's borrow limit is computed only from its own ledger
-    (deposits minus outstanding debt). Three weaknesses then compose. First, creating a sub-pool is
-    permissionless or gated only by a role the caller names in the configuration it supplies (the config is
-    passed in on every call and checked only against a stored hash), so one actor can be lender, borrower,
-    admin and hook of its own sub-pool and every hook check returns true. Second, a state transition driven by
-    time or by an admin-scheduled event (a repayment that falls due, a period roll-over) changes the debt
-    ledger as if value moved, booking principal as repaid when nothing was paid. Third, the draw cap and the
-    withdrawal cap use different formulas: one subtracts principal that fell due unpaid, the other does not.
-    The self-dealing sub-pool reopens its own borrow limit without repaying, and because cash is pooled, the
-    second draw is paid with another sub-pool's lenders' money.
+    One contract holds several lending sub-pools (tranches, credit lines, isolated markets) and pays all
+    of them from a single token balance, while each sub-pool's borrow limit is computed only from its
+    own ledger (deposits minus outstanding debt). Three weaknesses then compose. First, creating a sub-pool
+    is permissionless or gated only by a role the caller names in the configuration it supplies (the config
+    is passed in on every call and checked only against a stored hash), so one actor can be lender, borrower,
+    admin and hook of its own sub-pool and every hook check returns true. Second, a state transition driven
+    by time or by an admin-scheduled event (a repayment that falls due, a period roll-over) changes the
+    debt ledger as if value moved, booking principal as repaid when nothing was paid. Third, the draw
+    cap and the withdrawal cap use different formulas: one subtracts principal that fell due unpaid, the
+    other does not. The self-dealing sub-pool reopens its own borrow limit without repaying, and because
+    cash is pooled, the second draw is paid with another sub-pool's lenders' money.
   preconditions:
-  - Several sub-pools are paid out of one shared token balance, with no per-sub-pool cash ledger checked on payout.
-  - A caller can create a sub-pool, or act as its admin/borrower/hook, by supplying the configuration itself.
-  - A scheduled or time-based event can reduce recorded debt (or raise availability) without a matching token transfer in.
+  - >-
+    Several sub-pools are paid out of one shared token balance, with no per-sub-pool cash ledger checked
+    on payout.
+  - >-
+    A caller can create a sub-pool, or act as its admin/borrower/hook, by supplying the configuration
+    itself.
+  - >-
+    A scheduled or time-based event can reduce recorded debt (or raise availability) without a matching
+    token transfer in.
   - Borrow-limit and withdrawal-limit formulas disagree about overdue or scheduled principal.
   code_signals:
-  - "a struct of roles/hook/asset/params passed as calldata on every call and authenticated only by keccak256(abi.encode(config)) == storedHash[id], with create() requiring msg.sender == config.admin"
-  - "a hook address taken from caller-supplied config whose return value gates draws, deposits or repayments"
-  - "draw/borrow cap = deposits - outstandingPrincipal while withdraw/redeem cap also subtracts duePrincipal (or vice versa)"
-  - "a repayment schedule entry whose due date passing marks principal repaid / moves it out of outstanding without a transferFrom"
-  - "IERC20(asset).transfer(...) from the contract's whole balance with no per-tranche cash or reserved-balance check"
+  - >-
+    a struct of roles/hook/asset/params passed as calldata on every call and authenticated only by keccak256(abi.encode(config))
+    == storedHash[id], with create() requiring msg.sender == config.admin
+  - >-
+    a hook address taken from caller-supplied config whose return value gates draws, deposits or repayments
+  - >-
+    draw/borrow cap = deposits - outstandingPrincipal while withdraw/redeem cap also subtracts duePrincipal
+    (or vice versa)
+  - >-
+    a repayment schedule entry whose due date passing marks principal repaid / moves it out of outstanding
+    without a transferFrom
+  - >-
+    IERC20(asset).transfer(...) from the contract's whole balance with no per-tranche cash or reserved-balance
+    check
   questions:
-  - Who can create a sub-pool, and can one address hold every role in it (lender, borrower, admin, hook)? What stops that sub-pool from drawing more cash than its own lenders put in?
-  - Is every payout capped by the sub-pool's own cash (deposits + repayments - draws), or only by bookkeeping limits that never look at cash?
-  - Which events change debt or availability without tokens moving in (due dates passing, schedules, write-offs, roll-overs)? Can the borrower or a self-appointed admin trigger or schedule them?
-  - Written side by side, do the borrow-limit and withdrawal-limit formulas agree on overdue, scheduled and written-off principal?
-  - If roles and parameters come from caller-supplied calldata checked by hash, which fields can a creator choose freely, and which external contracts (hooks) does the pool then trust?
+  - >-
+    Who can create a sub-pool, and can one address hold every role in it (lender, borrower, admin, hook)?
+    What stops that sub-pool from drawing more cash than its own lenders put in?
+  - >-
+    Is every payout capped by the sub-pool's own cash (deposits + repayments - draws), or only by bookkeeping
+    limits that never look at cash?
+  - >-
+    Which events change debt or availability without tokens moving in (due dates passing, schedules, write-offs,
+    roll-overs)? Can the borrower or a self-appointed admin trigger or schedule them?
+  - >-
+    Written side by side, do the borrow-limit and withdrawal-limit formulas agree on overdue, scheduled
+    and written-off principal?
+  - >-
+    If roles and parameters come from caller-supplied calldata checked by hash, which fields can a creator
+    choose freely, and which external contracts (hooks) does the pool then trust?
   protocol_types:
   - lending
   - credit
   invariant: >
     The total paid out of a sub-pool never exceeds what its own lenders deposited plus what its borrower
-    repaid; recorded debt only falls when tokens actually arrive; and no sub-pool can spend another
-    sub-pool's cash.
+    repaid; recorded debt only falls when tokens actually arrive; and no sub-pool can spend another sub-pool's
+    cash.
   false_positive_guards:
-  - Each sub-pool keeps its own cash ledger and every draw checks it, or each sub-pool holds its assets in a separate vault/escrow.
-  - Sub-pool creation and the admin/borrower/hook roles are restricted to a trusted factory or governance, and the README lists those roles as trusted.
-  - Debt only decreases inside the function that pulls the repayment tokens, and due dates only mark principal as overdue (reducing availability), never as repaid.
+  - >-
+    Each sub-pool keeps its own cash ledger and every draw checks it, or each sub-pool holds its assets
+    in a separate vault/escrow.
+  - >-
+    Sub-pool creation and the admin/borrower/hook roles are restricted to a trusted factory or governance,
+    and the README lists those roles as trusted.
+  - >-
+    Debt only decreases inside the function that pulls the repayment tokens, and due dates only mark principal
+    as overdue (reducing availability), never as repaid.
   exploit_scenario: >
-    An attacker flash-borrows an amount equal to another tranche's idle cash, opens a new tranche naming itself
-    admin, borrower and hook, deposits the loan as lender, schedules a principal repayment due at the next day
-    boundary and draws the deposit back to repay the flash loan. After the boundary passes it draws again: the
-    pool books the scheduled principal as repaid, the draw cap (deposits minus outstanding debt) reopens in
-    full, and the payout comes from the shared balance, i.e. from the other tranche's lenders.
+    An attacker flash-borrows an amount equal to another tranche's idle cash, opens a new tranche naming
+    itself admin, borrower and hook, deposits the loan as lender, schedules a principal repayment due
+    at the next day boundary and draws the deposit back to repay the flash loan. After the boundary passes
+    it draws again: the pool books the scheduled principal as repaid, the draw cap (deposits minus outstanding
+    debt) reopens in full, and the payout comes from the shared balance, i.e. from the other tranche's
+    lenders.
   poc_recipe:
   - Deploy the pool with one honest tranche funded by lenders and partly drawn, so it has idle cash.
-  - From an attacker contract, create a second tranche with the attacker as every role and a hook that always approves.
+  - >-
+    From an attacker contract, create a second tranche with the attacker as every role and a hook that
+    always approves.
   - Deposit, schedule a repayment, draw it back; vm.warp past the due date; draw again without repaying.
-  - Assert the attacker received more than it deposited and the honest tranche's lenders can no longer withdraw.
+  - >-
+    Assert the attacker received more than it deposited and the honest tranche's lenders can no longer
+    withdraw.
   fix: >
     Track cash per sub-pool and cap every payout by it; reduce debt only when repayment tokens are received;
-    use one availability formula for draws and withdrawals that treats overdue principal as still owed; and
-    restrict sub-pool creation and role assignment to trusted parties (or make hooks unable to approve their
-    own sub-pool's draws).
+    use one availability formula for draws and withdrawals that treats overdue principal as still owed;
+    and restrict sub-pool creation and role assignment to trusted parties (or make hooks unable to approve
+    their own sub-pool's draws).
   incidents:
   - uid: defihacklabs:20261027:FenceTranchePool
     note: >-
-      Self-created tranche with the attacker as every role, a scheduled principal repayment booked as paid at the
-      UTC day rollover, and a draw cap blind to overdue principal drained ~$1.013M of another tranche's USDC.
+      Self-created tranche with the attacker as every role, a scheduled principal repayment booked as
+      paid at the UTC day rollover, and a draw cap blind to overdue principal drained ~$1.013M of another
+      tranche's USDC.
   references:
   - https://snowtrace.io/tx/0x19ab145e7f771549ca2f1da4b1768d7f728834015b2480ddb5be19c9769899fd
   - https://snowtrace.io/tx/0x3f6b23292a2e9c2956c7ac56d0b1f79b0271b49edec2156d2675ddf1de058c77

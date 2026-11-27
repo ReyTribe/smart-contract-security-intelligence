@@ -1,2 +1,94 @@
 unresolved_sharpen: []
-new: []
+new:
+- family: derivatives-perps
+  uids:
+  - defihacklabs:20261101:Premia
+  - sherlock-reports:audits/2022.06.30 - Final - Hook Audit Report.pdf:0:3:H-04
+  - code4rena:2022-11-stakehouse-findings:0:16:H-17
+  - pashov:team/md/Saffron-security-review_2026-03-06.md:0:8:L-02
+  name: Protocol liquidity can be forced to trade into a caller-chosen market that the caller created and controls
+  severity: critical
+  root_cause: 'A vault, underwriter, market maker or treasury that commits pooled funds resolves the counterparty
+    market (option pool, AMM pool, sub-vault, strike/maturity series) from parameters the caller supplies, and only
+    checks that the market belongs to the right asset pair or factory. Because market creation is permissionless,
+    the caller can deploy a fresh market with chosen parameters, pre-seed its internal state (range orders, fee
+    accounting, liquidity at one tick, oracle or strike settings) and then call the permissionless trade entry point
+    so the vault posts its collateral into that market. The caller recovers the posted collateral through the market''s
+    own mechanics (fee claims, settlement, skewed pricing) for only a small premium.
+
+    '
+  preconditions:
+  - The vault or pool trades, underwrites or deposits on a permissionless call (trade, buy, rebalance) without an
+    operator choosing the market.
+  - The target market is looked up from caller-supplied parameters (strike, maturity, fee tier, salt) rather than
+    from an allow-list curated by governance.
+  - Anyone can deploy a market for the vault's asset pair, and the deployer can shape its state before the vault
+    enters.
+  - The market has a path (fee growth, claim, settlement, price) through which value the vault posted can reach
+    other participants in that market.
+  code_signals:
+  - UnderwriterVault.trade(strike, maturity, isCall, size, isBuy) calling _getPoolAddress(base, quote, oracle, strike,
+    maturity) with base, quote and oracle fixed but strike and maturity from the caller, then writeFrom(pool, ...)
+    posting full collateral
+  - factory.deployPool(key) public and permissionless while the vault accepts any pool the factory reports for its
+    market
+  - vault check limited to factory.isPool(pool) / pool.token0() == asset, with no allow-list of strikes, maturities
+    or pool ids and no minimum age or liquidity for the pool
+  - vault prices the trade with its own model (Black Scholes, curve) but the collateral then sits in a pool whose
+    fee or settlement accounting is driven by other participants
+  - mintWithEntitledVault / deposit(vault) style entry points that take an arbitrary strike or vault address and
+    commit protocol funds
+  questions:
+  - Which market does the vault trade into on a permissionless call, and could the caller have created that market
+    in the same or a previous transaction?
+  - What state of the target market (liquidity at one tick, fee growth, oracle, strike, maturity) can its creator
+    control before the vault posts collateral, and can that state route the vault's collateral to the creator?
+  - Does the vault restrict strikes, maturities and pools to a governance-approved list or band (for example near
+    the money, standard expiries), or does it accept any series the factory can deploy?
+  - Is there a minimum pool age, minimum independent liquidity or delay between pool creation and the vault's first
+    trade into it?
+  - If the vault's premium is computed off-pool, what bounds the loss when the pool's own accounting (fees, settlement)
+    behaves adversarially?
+  invariant: 'Pooled vault funds are only committed to markets that were approved independently of the caller, and
+    the collateral the vault posts can only leave the market through settlement of the position it underwrote.
+
+    '
+  false_positive_guards:
+  - Only an operator or keeper role can make the vault trade, and that role picks markets from a governance list.
+  - The vault maintains an on-chain allow-list of strikes and maturities (or pool ids) and reverts for any market
+    not on it.
+  - Market creation is restricted to governance, or new markets cannot receive vault liquidity until a delay has
+    passed.
+  exploit_scenario: 'An options vault underwrites calls on a permissionless trade() and resolves the option pool
+    from the caller''s strike and maturity. An attacker deploys a new pool for the vault''s market at an unusual
+    strike, places small range orders across several accounts at a single tick, and then buys from the vault so
+    it posts nearly all of its collateral into that pool for a small premium. Wash trades across the tick inflate
+    the per-tick fee growth, and the attacker''s range order claims fees roughly equal to the pool''s collateral,
+    which is mostly the vault''s. The vault is left holding a short position with its collateral gone.
+
+    '
+  poc_recipe:
+  - Fork at a block where the vault holds collateral and confirm the trade and pool-deployment entry points are
+    callable by a fresh account.
+  - As a fresh account, deploy a market for the vault's asset pair with parameters the vault has never traded, and
+    give it a controlled initial state.
+  - Call the vault's permissionless trade so it posts collateral into that market; record the vault's collateral
+    before and after.
+  - Using only the market's public functions, show whether value the vault posted can be claimed by the market's
+    creator, and assert the vault's loss exceeds the premium it received.
+  - 'Negative control: repeat with a governance-approved market and show the same sequence does not move the vault''s
+    collateral.'
+  fix: 'Keep an on-chain allow-list of markets (or strike and maturity bands) that the vault may trade, set by governance
+    or a keeper, and revert otherwise. Do not let permissionless calls choose the market, or require a minimum age
+    and independent liquidity for any market before the vault enters. Bound the share of vault collateral any one
+    market can receive, and review the market''s fee and settlement accounting for ways collateral can leave other
+    than through settlement of the underwritten position.
+
+    '
+  protocol_types:
+  - options
+  - option-vaults
+  - structured-products
+  - market-making-vaults
+  - yield-aggregators
+  batch: exploits-26

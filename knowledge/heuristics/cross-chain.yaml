@@ -964,6 +964,13 @@ variants:
   - >-
     custom varint / serializer decoding (readVarInt, CCurrencyValueMap) of transfer payloads next to an
     MMR / Merkle proof struct
+  - >-
+    claim(id, srcTx, proof, chainId, token, amount, recipient, note, signatures) where the validator digest
+    covers the transfer fields but not the proof tuple, while the duplicate-claim key is derived from
+    the decoded proof
+  - >-
+    replay or consumed-message key built from a dynamic ABI-encoded struct or bytes argument that has
+    several valid encodings (different length splits of the same payload) for the same logical transfer
   questions:
   - >-
     List every parameter of the executing function; which ones are inside the attested digest/proof, and
@@ -979,6 +986,12 @@ variants:
   - >-
     Can the importer supply additional transfer entries, larger amounts or a different destination while
     reusing a proof for a legitimately confirmed cross-chain export?
+  - >-
+    Is the replay key derived only from signed fields (or from the signed digest itself), or can an unsigned
+    argument change the key while the same signatures still verify?
+  - >-
+    Can the same logical transfer be encoded in more than one way (field length splits, padding, offsets)
+    so that a non-canonical encoding yields a new dedup key?
   invariant: >
     Every input that influences the destination effect is either committed to by the attestation/proof
     or derived deterministically from committed data.
@@ -988,6 +1001,9 @@ variants:
   - >-
     The executor decodes only from bytes whose keccak/sha256 is the proven leaf (hash(serializedTransfers)
     == provenComponentHash).
+  - >-
+    The consumed mapping is keyed on the signed digest (or on the source transaction id that the signatures
+    cover) and that digest is checked before any payout.
   exploit_scenario: >
     An atomic-swap bridge verifies a signature over the secret and hash but not over msg.sender. An attacker
     copies a pending provisionHTLC call from the mempool and submits it first, becoming the recipient
@@ -1014,12 +1030,18 @@ variants:
     x23:x23:1475:0:anyone-can-arbitrarily-set-provenstates-chainid-blocknumber-in-proveworldstatecannon-to-prevent-proving-of-all-intents
   - x23:x23:2020:3:dos-in-solana-when-filling-orders
   - defihacklabs:20260517:VerusBridge
+  - defihacklabs:20261121:Aramid
   incidents:
   - uid: defihacklabs:20260517:VerusBridge
     note: >-
       The bridge verified proof elements against a confirmed state root but did not bind the serialized
       transfer list to the proven component, so an importer could attach arbitrary transfer entries to
       a valid proof and release ~$11.6M of bridged assets.
+  - uid: defihacklabs:20261121:Aramid
+    note: >-
+      Aramid's Algorand/Voi to Base bridge keyed its duplicate guard on an unsigned proof tuple; resubmitting
+      one authorised transfer with 16 re-encoded proofs and the same two public validator signatures released
+      ~1.6B locked aVOI to the signed recipient (loss reported in the millions across chains).
 - id: XCH-16
   name: Bridge or compose message executes arbitrary calls with the bridge's or another user's authority
   severity: critical
@@ -1294,6 +1316,13 @@ variants:
   - >-
     minSignatures threshold counted over distinct caller-supplied signatories without requiring each to
     be an authorised validator
+  - >-
+    Hyperlane warp route (HypERC20 / HypERC20Collateral) configured with a TrustedRelayerIsm, a single-key
+    or 1-of-1 multisig ISM, or a NullIsm as its interchainSecurityModule, so one relayer key can deliver
+    any message that mints
+  - >-
+    warp-route handle() minting on the destination with no rate limit, per-message cap or check that the
+    origin router actually locked or burned the amount
   questions:
   - Who can change the validator set or threshold, and can it become empty or below a safe minimum?
   - Does verification bind to the currently active set, and can a compromised set be revoked?
@@ -1308,6 +1337,12 @@ variants:
   - >-
     Does the threshold count only members of an on-chain validator set, so freshly generated keys cannot
     satisfy it?
+  - >-
+    Which ISM does each warp route resolve to (including the mailbox default), and how many independent
+    keys must sign before handle() can mint?
+  - >-
+    Is there a mint rate limit, supply cap per origin, or pause path that bounds the damage if the ISM
+    is satisfied by a compromised or rogue relayer?
   invariant: >
     A message is accepted only with a threshold of distinct, currently authorised validators (or a complete
     valid proof) attesting to it.
@@ -1316,6 +1351,9 @@ variants:
     The bridge uses a canonical, audited verifier (e.g. Wormhole core, LayerZero DVNs, rollup proofs)
     and the app only consumes its result.
   - Set changes require the existing quorum's signatures.
+  - >-
+    The route uses a multisig or aggregation ISM with a threshold over independently operated validators,
+    enforced on-chain, plus a rate-limited mint.
   exploit_scenario: >
     setValidators() is public and accepts an empty array; verifyMessage() passes with zero signatures
     for an empty set. An attacker installs an empty set and withdraws all funds held by the bridge.
@@ -1338,6 +1376,7 @@ variants:
   - defihacklabs:20220624:Harmony's Horizon Bridge
   - defihacklabs:20220329:Ronin Network
   - defihacklabs:20210702:Chainswap
+  - defimon:20261012:Autheo.com
   incidents:
   - uid: defihacklabs:20220624:Harmony's Horizon Bridge
     note: >-
@@ -1351,64 +1390,105 @@ variants:
     note: >-
       The first Chainswap incident exploited the same receive() verification: distinct but unregistered
       signatories satisfied the minimum-signatures check, letting the attacker mint bridged tokens (~$0.8M).
+  - uid: defimon:20261012:Autheo.com
+    note: >-
+      Autheo's THEO warp-route token trusted a TrustedRelayerIsm, so a single relayer key delivered a
+      message that minted 19M unbacked THEO with no lock on the origin chain; the THEO was dumped for
+      WETH, USDC and cbBTC (~$1.7M; root cause per the Defimon alert, whether the relayer key was compromised
+      or misused is not established).
 - id: XCH-21
-  name: Key or validator-set rotation mis-handles assets and in-flight operations bound to the previous key (no overlap/pin window)
+  name: >-
+    Key or validator-set rotation mis-handles assets and in-flight operations bound to the previous key
+    (no overlap/pin window)
   severity: high
   root_cause: >
     A bridge or external vault rotates its signing identity every epoch (an aggregate key, a validator/relayer
-    set, a committee pubkey). Coins and in-flight operations stay bound to the key that created them, so the
-    rotation window needs the previous and current identity handled distinctly. A recurring defect is that code
-    recognises both identities when matching but then records or acts under a single fixed one: a predicate
-    accepts a deposit or change output paying either the previous or the current vault address, yet the record
-    is stamped with the current key regardless of which actually matched, so an asset locked to the previous key
-    is accounted as current. The forged record then poisons later batches: selection spends real vault coins
-    into a transaction that commits to the wrong script and is signed with the wrong key, so it can never
-    confirm, and the abort path neither restores the consumed coins nor re-queues the obligations. Related
-    shapes: rotating a seated key with no pin/overlap window invalidates in-flight attested proofs, and
-    rotation with no active-set guard lets a stale or re-seated key act.
+    set, a committee pubkey). Coins and in-flight operations stay bound to the key that created them,
+    so the rotation window needs the previous and current identity handled distinctly. A recurring defect
+    is that code recognises both identities when matching but then records or acts under a single fixed
+    one: a predicate accepts a deposit or change output paying either the previous or the current vault
+    address, yet the record is stamped with the current key regardless of which actually matched, so an
+    asset locked to the previous key is accounted as current. The forged record then poisons later batches:
+    selection spends real vault coins into a transaction that commits to the wrong script and is signed
+    with the wrong key, so it can never confirm, and the abort path neither restores the consumed coins
+    nor re-queues the obligations. Related shapes: rotating a seated key with no pin/overlap window invalidates
+    in-flight attested proofs, and rotation with no active-set guard lets a stale or re-seated key act.
   preconditions:
-  - The protocol rotates a signing key or validator/relayer set on an epoch or event, with a window where previous and current both exist.
-  - Assets or in-flight messages are bound to the identity at creation time and must be spent/verified under that same identity.
-  - A permissionless actor can create an asset or operation bound to the previous identity (e.g. a deposit or payment to the previous vault address).
+  - >-
+    The protocol rotates a signing key or validator/relayer set on an epoch or event, with a window where
+    previous and current both exist.
+  - >-
+    Assets or in-flight messages are bound to the identity at creation time and must be spent/verified
+    under that same identity.
+  - >-
+    A permissionless actor can create an asset or operation bound to the previous identity (e.g. a deposit
+    or payment to the previous vault address).
   code_signals:
-  - "a predicate that matches previous-or-current (key, set, address) but passes a fixed current value to the record/spend (the matched branch is discarded)"
-  - "change/deposit recorded with a hardcoded current key or salt rather than the key that actually matched the output"
-  - "key/set rotation (updateKey, rotate, new epoch) with no overlap window, active-set guard, or in-flight pin"
-  - "an abort/failure path that handles only some message types and does not restore consumed inputs or re-queue obligations"
+  - >-
+    a predicate that matches previous-or-current (key, set, address) but passes a fixed current value
+    to the record/spend (the matched branch is discarded)
+  - >-
+    change/deposit recorded with a hardcoded current key or salt rather than the key that actually matched
+    the output
+  - >-
+    key/set rotation (updateKey, rotate, new epoch) with no overlap window, active-set guard, or in-flight
+    pin
+  - >-
+    an abort/failure path that handles only some message types and does not restore consumed inputs or
+    re-queue obligations
   questions:
-  - During a rotation window, is an asset or proof bound to the previous identity recorded and later spent/verified under that same identity, or is a fixed current one substituted?
-  - When a predicate accepts either the previous or current identity, is the branch that actually matched the one used downstream?
-  - Can a permissionless deposit or payment to a previous-epoch address be injected into the current accounting as if it were current?
-  - If a batch built from mis-recorded inputs fails, are the consumed vault coins restored and the user obligations re-queued, or are they lost?
-  - Is there a bounded window after which assets bound to a retired key become unspendable through the normal path?
+  - >-
+    During a rotation window, is an asset or proof bound to the previous identity recorded and later spent/verified
+    under that same identity, or is a fixed current one substituted?
+  - >-
+    When a predicate accepts either the previous or current identity, is the branch that actually matched
+    the one used downstream?
+  - >-
+    Can a permissionless deposit or payment to a previous-epoch address be injected into the current accounting
+    as if it were current?
+  - >-
+    If a batch built from mis-recorded inputs fails, are the consumed vault coins restored and the user
+    obligations re-queued, or are they lost?
+  - >-
+    Is there a bounded window after which assets bound to a retired key become unspendable through the
+    normal path?
   invariant: >
-    An asset or operation created under one key or validator set is always recorded, selected, signed and
-    verified under that same identity for its whole lifetime, across any rotation.
+    An asset or operation created under one key or validator set is always recorded, selected, signed
+    and verified under that same identity for its whole lifetime, across any rotation.
   false_positive_guards:
   - The record carries the exact key/address that matched, and spending re-derives the script from it.
-  - Rotation keeps an overlap/pin window and an active-set guard so in-flight operations complete under their original identity.
-  - A failed outbound batch restores its inputs to the spendable set and re-queues the obligations it served.
+  - >-
+    Rotation keeps an overlap/pin window and an active-set guard so in-flight operations complete under
+    their original identity.
+  - >-
+    A failed outbound batch restores its inputs to the spendable set and re-queues the obligations it
+    served.
   exploit_scenario: >
-    A cross-chain vault's change hook accepts an output paying either the previous or the current aggregate key
-    but always tags it with the current key. Anyone sends a dust payment to the previous-epoch vault address; it
-    is recorded as a current-key coin, selected first into the next outbound batch, and drags real vault UTXOs
-    into a transaction whose commitment and signatures are for the wrong key. The batch can never be mined, the
-    consumed coins are not restored, and every outbound transfer halts network-wide until a migration re-derives
-    the set.
+    A cross-chain vault's change hook accepts an output paying either the previous or the current aggregate
+    key but always tags it with the current key. Anyone sends a dust payment to the previous-epoch vault
+    address; it is recorded as a current-key coin, selected first into the next outbound batch, and drags
+    real vault UTXOs into a transaction whose commitment and signatures are for the wrong key. The batch
+    can never be mined, the consumed coins are not restored, and every outbound transfer halts network-wide
+    until a migration re-derives the set.
   poc_recipe:
   - Seed the real rotation state so previous and current identities differ (distinct epoch keys / sets).
-  - As an unprivileged actor, create an asset or operation bound to the previous identity (a payment to the previous vault address) and run the real recording hook.
-  - Assert the record is stamped with the wrong (current) identity, and that the next real selection/build consumes genuine funds into an output that cannot be validly signed.
+  - >-
+    As an unprivileged actor, create an asset or operation bound to the previous identity (a payment to
+    the previous vault address) and run the real recording hook.
+  - >-
+    Assert the record is stamped with the wrong (current) identity, and that the next real selection/build
+    consumes genuine funds into an output that cannot be validly signed.
   fix: >
-    Record and spend each asset under the identity that actually created or matched it (carry the matched key,
-    not a fixed current one); keep an explicit overlap/pin window with an active-set guard across rotations;
-    and give the failure path a route that restores consumed inputs and re-queues in-flight obligations.
+    Record and spend each asset under the identity that actually created or matched it (carry the matched
+    key, not a fixed current one); keep an explicit overlap/pin window with an active-set guard across
+    rotations; and give the failure path a route that restores consumed inputs and re-queues in-flight
+    obligations.
   protocol_types:
   - bridge
   - cross-chain
   - app-chain
   references:
-  - "https://gist.github.com/blessingblockchain/f7cae8b15858ac8c46dbaa1be10e0e41"
+  - https://gist.github.com/blessingblockchain/f7cae8b15858ac8c46dbaa1be10e0e41
   examples:
   - cyfrin:reports_md/2026-09-29-cyfrin-highway-evm-v2.1.md:0:3:M-03
   - cyfrin:reports_md/2026-09-29-cyfrin-highway-substrate-v2.1.md:0:27:L-22

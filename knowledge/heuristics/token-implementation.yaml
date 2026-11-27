@@ -1588,6 +1588,12 @@ variants:
   - >-
     permissionless flush function (flushLpSellRecycle-style) that burns a percentage of the pair's token
     balance to dead and calls pair.sync(), callable repeatedly in one transaction
+  - >-
+    sell path _takeFeeAndBurn() calling _burnFromPool(pair, x) and pair.sync() on every sell, bounded
+    only by a cumulative BURN_TARGET, so many tiny sells each burn a slice of the pair's token reserve
+  - >-
+    anti-flash or anti-bot guard (e.g. a WBNB-above-reserve check) applied only to the buy branch while
+    the sell branch, which shrinks the reserve, is unguarded
   questions:
   - >-
     Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
@@ -1735,6 +1741,11 @@ variants:
   - >-
     Can a single taxed sell make the token or its controller burn the pair's own reserve and sync, so
     the rest of the sell trades against a near-empty reserve?
+  - >-
+    If one account makes hundreds of minimum-size sells in one transaction, how far does the pair's token
+    reserve fall while the quote reserve stays flat, and is the per-sell burn bounded by the sell size
+    rather than by a global target?
+  - Do the token's anti-manipulation guards cover the sell path that debits the pair, or only buys?
   invariant: >
     Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
     its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
@@ -1782,6 +1793,9 @@ variants:
   - >-
     No transfer-triggered path ever debits the pair's balance; tax proceeds are sold only through the
     router with a bounded size, outside the user's swap.
+  - >-
+    The burn is taken from the seller's transferred amount (never from balanceOf(pair)) and the token
+    never calls sync() itself.
   exploit_scenario: >
     An attacker flash-borrows the quote asset and buys most of the token reserve. It then triggers the
     pair-debit path: a small sell whose hook burns the pair's remaining tokens and syncs (CrowdRingCircle,
@@ -1897,6 +1911,7 @@ variants:
   - defihacklabs:20240130:XSIJ
   - defihacklabs:20261104:TENDRIL
   - defimon:20261021:Newmont (NEM)
+  - defimon:20261126:SVT (星瀚)
   incidents:
   - uid: defihacklabs:20260930:SKYDAO
     note: >-
@@ -2232,6 +2247,11 @@ variants:
     note: >-
       NEM's permissionless LP sell-destroy burned up to 20% of the pair's NEM per call and synced; looping
       it with skim/sync left ~29 NEM in reserve and a tiny sell drained ~$821K USDT (net ~$726K).
+  - uid: defimon:20261126:SVT (星瀚)
+    note: >-
+      SVT (2026, a separate incident from the 2023 SVT exploit) burned tokens from its own PancakeSwap
+      pair and synced on every sell; a flash-funded loop of tiny sells cut the pair's SVT reserve from
+      ~75K to ~128 while WBNB stayed flat, and the pre-bought SVT was sold into the inflated price (~$56.7K).
 - id: TKN-18
   name: >-
     Rebasing token's rebasing/non-rebasing mode switch (lazy code-detected migration, opt-out, supply

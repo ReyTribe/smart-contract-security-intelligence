@@ -950,6 +950,12 @@ variants:
   - >-
     token transfer that subtracts from the sender inside unchecked or without a balance check, so a contract
     holding zero (a router's sweep/transfer command) can send any amount and its balance wraps
+  - >-
+    pre-0.8 Uniswap V2 fork swap() with require(balance0 * balance1 >= reserve0 * reserve1) where reserve0/reserve1
+    are uint112, so the right-hand product is computed (and wraps) in uint112 instead of uint(_reserve0).mul(_reserve1)
+  - >-
+    K check in a forked pair that drops SafeMath or the explicit widening cast of the reserves that the
+    upstream pair uses
   questions:
   - >-
     For each unchecked/assembly operation, what is the maximum input size, and is it constrained before
@@ -992,6 +998,12 @@ variants:
   - >-
     Is a count-times-amount product computed unchecked before the balance check, while each receiver is
     credited the unmultiplied value?
+  - >-
+    In each invariant check, what is the type of the product expression, and can reserve0 * reserve1 exceed
+    that type's maximum for reachable reserves?
+  - >-
+    Does a differential test against the upstream pair with large reserves (product above 2^112) give
+    the same maximum output?
   invariant: >
     For all inputs accepted without revert, the wide-math or assembly result equals the mathematically
     exact result (or the code reverts).
@@ -1002,6 +1014,9 @@ variants:
   - >-
     The library is a verbatim copy of an audited version for the same compiler semantics (e.g., Uniswap
     0.8 branch, solady).
+  - >-
+    The reserves are widened to uint256 before multiplication (uint(_reserve0).mul(_reserve1)) or the
+    contract compiles with Solidity >= 0.8 outside unchecked blocks.
   exploit_scenario: >
     A pool updates liquidity with addSignedDelta(uint128 liq, int128 delta) in Yul and checks slt(output,
     input) for overflow. Because Yul works on 256-bit words, liq + delta above 2**128 never wraps at 256
@@ -1033,6 +1048,7 @@ variants:
   - defihacklabs:20180424:SmartMesh
   - defihacklabs:20180422:Beauty Chain
   - defihacklabs:20240529:SCROLL
+  - defihacklabs:20261009:EtherVista
   incidents:
   - uid: defihacklabs:20260903:NotionalFinance
     note: >-
@@ -1074,6 +1090,12 @@ variants:
       The SCROLL token let an underflowing balance subtraction pass, so transfers out of Uniswap's Universal
       Router (holding none) minted huge amounts into the pair that the attacker swapped for WETH (~76
       ETH).
+  - uid: defihacklabs:20261009:EtherVista
+    note: >-
+      EtherVista's 0.5.16 pair multiplied its two uint112 reserves in the K check, so the product wrapped
+      modulo 2^112 and a 1 wei input passed the check for ~21.4 WETH; the swap gate was the factory router,
+      which the routerSetter had just pointed at the attacker's contract (~7.48 WETH and 43.9K VISTA,
+      ~$18.6K).
 - id: MTH-14
   name: Library ported to Solidity 0.8 that relies on intentional wraparound
   severity: high
@@ -1458,9 +1480,9 @@ variants:
   severity: high
   root_cause: >
     One stored parameter (fee, tax, rate, cut) is consumed in several places that disagree on its meaning:
-    percent in one, basis points in another, a divisor (amount / cut) in a third. The default value often hides
-    it because both readings agree at that value; the first parameter change makes one consumer charge or pay
-    a very different amount.
+    percent in one, basis points in another, a divisor (amount / cut) in a third. The default value often
+    hides it because both readings agree at that value; the first parameter change makes one consumer
+    charge or pay a very different amount.
   preconditions:
   - A parameter is read by two or more functions or contracts.
   - At least two reads apply different arithmetic or scale to it.
@@ -1478,15 +1500,16 @@ variants:
   - An explicit conversion is applied at every module boundary.
   - The consumers never share the value (separate storage set separately).
   exploit_scenario: >
-    taxCut defaults to 10 and one contract takes amount / taxCut (10 percent) while another takes
-    amount * taxCut / 100 (also 10 percent). Governance sets taxCut to 5: the first now takes 20 percent and
+    taxCut defaults to 10 and one contract takes amount / taxCut (10 percent) while another takes amount
+    * taxCut / 100 (also 10 percent). Governance sets taxCut to 5: the first now takes 20 percent and
     the second 5 percent, so users routed through the first lose funds.
   poc_recipe:
   - Set the parameter to its default and assert both consumers agree.
   - Call the documented setter with another value and run each consumer with the same amount.
   - Assert the outputs differ from the documented fee and from each other.
-  fix: >
-    Store the parameter in one documented unit with a bounded setter and read it through one helper.
+  fix: 'Store the parameter in one documented unit with a bounded setter and read it through one helper.
+
+    '
   protocol_types:
   - any
   examples:
