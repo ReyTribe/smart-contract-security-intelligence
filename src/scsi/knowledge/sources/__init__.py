@@ -1,4 +1,5 @@
 from scsi.knowledge.sources.alerts import DefimonSource, DeFiLlamaHacksSource
+from scsi.knowledge.sources.bounty_writeups import BountyWriteupsSource
 from scsi.knowledge.sources.c4_reports import Code4renaReportsSource
 from scsi.knowledge.sources.checklists import CyfrinChecklistSource
 from scsi.knowledge.sources.contests import Code4renaSource, SherlockSource
@@ -31,6 +32,7 @@ SOURCES = {
     "code4rena-reports": Code4renaReportsSource,
     "defihacklabs": DeFiHackLabsSource,
     "defimon": DefimonSource,
+    "bounty-writeups": BountyWriteupsSource,
     "defillama-hacks": DeFiLlamaHacksSource,
     "x23": X23Source,
     "solodit": SoloditSource,

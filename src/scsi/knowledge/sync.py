@@ -306,7 +306,7 @@ def sync(conn, names: list[str] | None = None, limit: int | None = None, reparse
             if not offline:
                 try:
                     fetch_source(conn, http, source, stats, limit,
-                                 1 if source.name == "solodit" else workers, refetch)
+                                 1 if source.name == "solodit" else getattr(source, "workers", workers), refetch)
                 except Exception as exc:
                     stats.failed.append(f"discover/fetch aborted: {exc}")
             parse_source(conn, source, stats, reparse)
