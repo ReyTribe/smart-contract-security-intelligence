@@ -1453,3 +1453,42 @@ variants:
       Disclosure: a subtraction of unvested rewards from the asset balance can underflow after queued
       redemptions sized against the pre-reward balance, freezing withdrawals for the vesting period; independent
       price and amount tolerances also compound to ~33% extractable value.
+- id: MTH-19
+  name: Shared parameter interpreted in different units or scale by different consumers
+  severity: high
+  root_cause: >
+    One stored parameter (fee, tax, rate, cut) is consumed in several places that disagree on its meaning:
+    percent in one, basis points in another, a divisor (amount / cut) in a third. The default value often hides
+    it because both readings agree at that value; the first parameter change makes one consumer charge or pay
+    a very different amount.
+  preconditions:
+  - A parameter is read by two or more functions or contracts.
+  - At least two reads apply different arithmetic or scale to it.
+  code_signals:
+  - amount / param in one place and amount * param / 100 (or / 10000) in another
+  - setter with no bound or a bound that matches only one reading
+  - magic 100, 1000, 10000, 1e18 next to the same parameter in different files
+  questions:
+  - List every read of this parameter; what unit does each expression assume?
+  - At which values do the readings agree, and is the default one of them?
+  - What does each consumer charge or pay after a routine setter call to another value?
+  invariant: >
+    Every consumer of a parameter applies the same unit and scale, so a change moves all of them consistently.
+  false_positive_guards:
+  - An explicit conversion is applied at every module boundary.
+  - The consumers never share the value (separate storage set separately).
+  exploit_scenario: >
+    taxCut defaults to 10 and one contract takes amount / taxCut (10 percent) while another takes
+    amount * taxCut / 100 (also 10 percent). Governance sets taxCut to 5: the first now takes 20 percent and
+    the second 5 percent, so users routed through the first lose funds.
+  poc_recipe:
+  - Set the parameter to its default and assert both consumers agree.
+  - Call the documented setter with another value and run each consumer with the same amount.
+  - Assert the outputs differ from the documented fee and from each other.
+  fix: >
+    Store the parameter in one documented unit with a bounded setter and read it through one helper.
+  protocol_types:
+  - any
+  examples:
+  - code4rena:2024-07-traitforge-findings:0:2:H-03
+  - x23:x23:2015:22:multiple-percentage-conventions-reduce-numeric-consistency

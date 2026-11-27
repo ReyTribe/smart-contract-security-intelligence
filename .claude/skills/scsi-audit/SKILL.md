@@ -213,6 +213,12 @@ team acknowledged is a known issue, not a finding). A project's own security pol
 Read PROJECT's README/docs AND every README in the folders above PROJECT up to the target folder (a
 contest repo keeps its Q&A, trust and severity rules in the top README, e.g. `../README.md` above
 `orderbook-solidity/`), `AUDIT/system-map.md` and the mappers' surprises, then the hot code yourself.
+Then write `AUDIT/money-map.md` and give it to every hunter: pick the values the system must get
+right (balances, totals, accumulators, roots, queues, counters, roles); for each, every writer with
+its direction (`+=`, `-=`, `=`, push, delete) and every reader, from the map notes, then checked by
+hand; and an asymmetry table of functions that move the underlying asset or authority without the
+matching write, or write it in one branch only. Add a "last user out" invariant to the ledger: every
+user exits in the worst order and the last one is still paid in full.
 Write `AUDIT/context.md` with:
 
 - **Purpose**: what the protocol does, in 3-6 sentences.
@@ -296,6 +302,14 @@ and drop ones that clearly do not apply. Add the gap hunters:
   values are not resynced, which checks become stale, and which admin or
   lifecycle calls a permissionless user can make revert first (front-running a
   setter, a dust donation that blocks remove/unregister: DOS-17).
+  Also an **orphan state census** from the map notes' reads/writes: state written but never read
+  in scope, read but never written, and append-only collections (push, enqueue, mapping insert)
+  with no remover; include non-entry writers (hooks, listeners, keepers, callbacks, fallback).
+  Explain every row: dead remnant, cost or gas growth, or a value a later upgrade or an off-chain
+  consumer reads stale (LOG-21: Alpenglow's old vote listener kept filling a queue nothing drained).
+  When docs, history or merged PRs show a migration or a v1/v2 split, add a **takeover table**:
+  old component, new component, takeover point (file:line), old code still executing after it,
+  state each era writes and reads, exit path for old-era assets.
 - `gap-spec`: spec and reference conformance. Reads `{KNOWLEDGE}/specs/conformance.md`
   (and `{KNOWLEDGE}/specs/defi-reference.md` for AMM, lending, vault, proxy, staking and prediction-market math) and checks every function against what it is promised to do: its interface
   NatSpec (read the interface files), README security properties, the standards
@@ -376,6 +390,10 @@ Hunter prompt (fill the placeholders):
 >    `attack_path` (ordered steps), `preconditions` (list), `impact`, `poc_plan`
 >    (how a Foundry test would prove it), `related_findings` (uids, may be empty),
 >    and `recommendation` (the concrete fix, one or two sentences).
+>    Start `description` with a value trace: concrete inputs, intermediate values and the resulting
+>    state, each step with file:line, then three to five plain sentences a non-Solidity reader can
+>    check against those lines. An idea you cannot trace that far is not a hypothesis: list it in
+>    your reply as a lead with the next check it needs, instead of dropping it.
 >    If `{AUDIT}/program-rules.md` exists (read it before the code), also: `attacker_position` (one of
 >    its positions: the WEAKEST position that can run the attack; an attack that needs a cluster
 >    member, peer, relay or leader is not an outsider attack), `impact_class` (slashing|key-exposure|
@@ -576,6 +594,9 @@ launch one chainer:
 > parts, write a hypothesis (same schema; id "CHN-H{n}", family "chain",
 > variant "novel"; name the constituent ids in `description` and
 > `preconditions`) to `{AUDIT}/hypotheses/chain.json`. Write `[]` if none.
+> Then saturate: for every valid or needs-poc root cause, search every in-scope contract and
+> sibling branch for the same code shape (by function name and by pattern). Each further instance
+> is its own CHN hypothesis naming the parent id in `description` ("same root cause as X at ...").
 
 Then rerun merge and send one skeptic for the CHN ids.
 
@@ -597,6 +618,15 @@ finding; only a passing PoC (and a skeptic's re-grade) changes anything.
 > executes the attack path, then asserts the IMPACT (attacker profit, victim
 > loss, broken invariant, permanent DoS), not just that a call succeeds.
 > Include a control case that shows the expected behaviour without the attack.
+> Prove the full consequence, not its first step: for a liveness or DoS claim, show the honest
+> action failing AFTER the attack, advance time or retry the normal recovery path, and assert it
+> still fails (a forged input being accepted is not the impact; the honest input being rejected is).
+> Enter through public or external functions only. No `vm.store`, no `deal` into a protocol
+> contract, no prank of a keeper or admin to skip a step the claim depends on, no mocks of in-scope
+> contracts; name any unavoidable shortcut in a comment. Say in the notes whether the damage is
+> already-frozen state or a forward risk. Then apply the hypothesis's `recommendation` in a scratch
+> copy, rerun, and record in the notes whether the test then fails. A test that only reads state
+> and asserts no harm done is `failed` ("surface only"), never `confirmed`.
 > Run `forge test --root {AUDIT}/workspace --match-path test/scsi/{ID}.t.sol -vvv`
 > as one command: every Bash call starts with the program name and spells out
 > absolute paths (no `VAR=...;` prefix, no `cd`, `&&`, `;` or `$(...)`), or it is denied.

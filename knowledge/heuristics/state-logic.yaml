@@ -1351,3 +1351,61 @@ variants:
   - sherlock:2023-02-gmx-judging:0:50:M-30
   - code4rena:2023-11-zetachain-findings:0:12:H-13
   - pashov:team/md/Fyde-security-review.md:0:9:M-08
+- id: LOG-21
+  name: Superseded state still written after a migration or refactor but no longer read or drained
+  severity: medium
+  root_cause: >
+    An upgrade, migration or refactor moves the main logic to new state or a new component, but an old writer
+    (listener, hook, callback, keeper, admin path or internal helper) still runs and keeps writing the old
+    state. Nothing reads, drains or bounds it any more, so it grows without limit, costs gas or memory on every
+    write, or sits stale until a later version or an off chain consumer trusts it again.
+  preconditions:
+  - Two generations of a mechanism exist in the code (v1/v2 storage, old and new queue, legacy and new handler).
+  - At least one writer of the old state is still reachable after the cut over.
+  - The reader, consumer or cleanup of that state was removed, disabled or moved to the new mechanism.
+  code_signals:
+  - variable or collection with writers but no in scope reader (see the Orphan state section of system-map.md)
+  - push / enqueue / insert into a queue, array or mapping whose pop, dequeue or delete was removed
+  - comments "deprecated", "legacy", "no longer used", "kept for compatibility" next to live writes
+  - an event listener, hook or callback registered before the migration and never unregistered
+  - feature flag or era check that gates the reader but not the writer
+  - unbounded channel or buffer whose consumer stopped (node code)
+  questions:
+  - For every variable the migration made obsolete, which functions still write it, and are any reachable by
+    users, keepers or callbacks after the cut over?
+  - Does any growing collection have a remover or consumer on the live path; if not, what does each write
+    cost and who pays (gas, memory, iteration in another function)?
+  - Can the stale old state be read again by a future upgrade, a view used by integrators, or an off chain
+    service, and would it be wrong then?
+  - Is the old writer disabled atomically with the new reader taking over, or is there a window or a path
+    (admin, emergency, retry) that keeps it alive?
+  invariant: >
+    After a migration, every state the system writes has a live reader or a bound on its size, and no
+    superseded state keeps changing.
+  false_positive_guards:
+  - The write is bounded (fixed size ring buffer, overwritten slot) and nothing will read it again.
+  - The old writer is unreachable (removed selector, revert guard, onlyLegacy modifier that can no longer pass).
+  - The state is read off chain by a documented consumer that still exists (an event or indexer feed).
+  exploit_scenario: >
+    A consensus upgrade replaces the vote processing pipeline. The old listener still pushes every vote notice
+    into a queue that only the old voting logic drained. Each vote now adds an entry that is never removed, so
+    memory grows until the node restarts; an attacker can speed it up by sending cheap valid votes. In a
+    contract, the same shape makes every deposit append to a deprecated array that a later sweep iterates.
+  poc_recipe:
+  - Deploy or fork the post migration system and record the size of the old state (length, counter, mapping entries).
+  - Drive the normal user or keeper path that triggers the old writer N times.
+  - Assert the old state grew by N and that no call on the live path shrinks it.
+  - Assert the impact - gas of the affected call grows linearly, a function iterating it reverts past the gas
+    limit, or a view or later upgrade returns a wrong value derived from it.
+  fix: >
+    Remove or gate the old writer in the same change that removes its reader, bound the collection, or keep a
+    consumer that drains it; add a test that the old state is unchanged after post migration flows.
+  protocol_types:
+  - any
+  - bridge
+  - node
+  examples:
+  - pashov:solo/md/GMD-security-review.md:0:8:L-02
+  - cyfrin:reports_md/2023-10-13-cyfrin-beanstalk-bip-38.md:0:7:I-05
+  - oak:Anoma/2023-03-28 Audit Report - Namada Ethereum Bridge v1.0.pdf:0:3:4
+  - x23:x23:950:19:users-cannot-claim-rewards-from-old-versions
