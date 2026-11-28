@@ -1,4 +1,5 @@
 from scsi.knowledge.sources.alerts import DefimonSource, DeFiLlamaHacksSource
+from scsi.knowledge.sources.audit_archive import AuditArchiveSource
 from scsi.knowledge.sources.bounty_writeups import BountyWriteupsSource
 from scsi.knowledge.sources.c4_reports import Code4renaReportsSource
 from scsi.knowledge.sources.checklists import CyfrinChecklistSource
@@ -25,6 +26,7 @@ SOURCES = {
     "sherlock-reports": SherlockReportsSource,
     "trailofbits": TrailOfBitsSource,
     "informal": InformalSource,
+    "audit-archive": AuditArchiveSource,
     "oak": OakSource,
     "osv": OsvSource,
     "sherlock": SherlockSource,
