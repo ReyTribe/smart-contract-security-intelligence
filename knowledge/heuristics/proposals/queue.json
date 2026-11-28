@@ -1,54 +1,5 @@
 {
- "updated_at": "2026-11-28T08:52:02+00:00",
- "pending": 8,
- "exploits": [
-  {
-   "uid": "defimon:20260311:DBXen",
-   "date": "2026-03-11",
-   "name": "DBXen",
-   "loss": "$133K"
-  },
-  {
-   "uid": "defimon:20260310:Movie Token (MT)",
-   "date": "2026-03-10",
-   "name": "Movie Token (MT)",
-   "loss": "$242K"
-  },
-  {
-   "uid": "defimon:20260310:Planet.finance",
-   "date": "2026-03-10",
-   "name": "Planet.finance",
-   "loss": "$50K"
-  },
-  {
-   "uid": "defimon:20260303:Inugami",
-   "date": "2026-03-03",
-   "name": "Inugami",
-   "loss": "$8.75K"
-  },
-  {
-   "uid": "defimon:20260303:V4 Swap Router by z0r0z",
-   "date": "2026-03-03",
-   "name": "V4 Swap Router by z0r0z",
-   "loss": "$42.6K"
-  },
-  {
-   "uid": "defimon:20260225:HedgePay",
-   "date": "2026-02-25",
-   "name": "HedgePay",
-   "loss": "$15.7K"
-  },
-  {
-   "uid": "defimon:20260223:STO Protocol",
-   "date": "2026-02-23",
-   "name": "STO Protocol",
-   "loss": "$16.1K"
-  },
-  {
-   "uid": "defimon:20260220:Veil Cash",
-   "date": "2026-02-20",
-   "name": "Veil Cash",
-   "loss": "$5.69K"
-  }
- ]
+ "updated_at": "2026-11-28T09:29:56+00:00",
+ "pending": 0,
+ "exploits": []
 }
