@@ -70,8 +70,11 @@ Search filters: `--severity`, `--category`, `--language`, `--chain`, `--firm`, `
 - Contests: Sherlock judging repos, reports and the contest API (newer contests publish their report
   only there), Code4rena findings repos and code4rena.com reports.
 - Datasets: x23 (CC-BY-4.0; Hacken, Hashlock, Cantina/Spearbit, OpenZeppelin, ...) and the
-  Hugging Face audit-report archive. The archive covers PeckShield, ChainSecurity, OtterSec,
-  Halborn and MixBytes; other firms there are disabled until their parser passes the quality gate.
+  Hugging Face audit-report archive. The archive covers PeckShield, ChainSecurity, OtterSec, Halborn,
+  MixBytes, Cantina, OpenZeppelin, ABDK, Nethermind, Dedaub, Certora and Bailsec. Quantstamp, Runtime
+  Verification and Omniscia stay disabled: their archived copies hold no findings lists.
+- Move (Sui, Aptos): MoveBit's sampled PDF reports, and the Move Vulnerability Database (entries whose
+  report already reaches the bank through another source are skipped).
 - Advisories and writeups: OSV/GitHub advisories, and public bug-bounty writeups. Immunefi
   and Medium pages are never fetched automatically.
 - Exploits: DeFiHackLabs incidents with PoC code (Apache-2.0), and Defimon and DeFiLlama

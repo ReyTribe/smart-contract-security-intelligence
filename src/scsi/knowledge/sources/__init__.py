@@ -9,6 +9,8 @@ from scsi.knowledge.sources.incidents import DeFiHackLabsSource
 from scsi.knowledge.sources.markdown_repos import (CyfrinSource, PashovSource, ShieldifyPdfSource, ShieldifySource,
                                                     SherlockReportsSource, ZellicSource)
 from scsi.knowledge.sources.informal import InformalSource
+from scsi.knowledge.sources.move_vuln_db import MoveVulnDbSource
+from scsi.knowledge.sources.movebit import MoveBitSource
 from scsi.knowledge.sources.oak import OakSource
 from scsi.knowledge.sources.osv import OsvSource
 from scsi.knowledge.sources.trailofbits import TrailOfBitsSource
@@ -27,6 +29,8 @@ SOURCES = {
     "trailofbits": TrailOfBitsSource,
     "informal": InformalSource,
     "audit-archive": AuditArchiveSource,
+    "movebit": MoveBitSource,  # before move-vuln-db: it owns the MoveBit reports the database also lists
+    "move-vuln-db": MoveVulnDbSource,
     "oak": OakSource,
     "osv": OsvSource,
     "sherlock": SherlockSource,
