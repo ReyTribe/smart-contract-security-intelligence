@@ -1,2 +1,80 @@
 unresolved_sharpen: []
-new: []
+new:
+- family: lending-borrowing
+  uids:
+  - defimon:20260310:Planet.finance
+  - sherlock-reports:audits/2023.07.11 - Final - GLIF Audit Report.pdf:0:15:M-15
+  - audit-archive:reports/ottersec/view-pdf_4d31e4f1.pdf:0:8:OS-ADR-ADV-08
+  name: Accrued interest derived from a baseline that is not checkpointed when principal changes (new principal
+    counted as interest, or accrued interest lost)
+  severity: high
+  root_cause: 'The protocol computes a position''s accrued interest as a difference against a stored baseline (interest
+    = currentBorrowBalance minus lastBorrowAmountDiscountGiven, principal times blocks since epochsPaid, current
+    cumulative index minus a snapshot) and uses the result for a discount, rebate, fee or payment. When principal
+    changes (new borrow, increase, partial repay) the baseline is not re-checkpointed consistently: either it is
+    not updated, so freshly borrowed principal is counted as interest (or interest is charged on new principal from
+    an old start point), or it is reset to the current value without first settling what had accrued, so earned
+    interest is discarded. Anything keyed on that interest figure (a discount that forgives a share of interest
+    from debt and reserves, a borrow fee, an interest payment) is then mis-sized and can be farmed by repeated borrow
+    and update cycles.'
+  preconditions:
+  - Interest for a position is derived from a stored baseline (balance snapshot, last paid epoch, cumulative index
+    snapshot) rather than from a per-position index applied to principal.
+  - At least one path that changes principal (borrow, increase position, repay) does not settle accrued interest
+    and re-checkpoint the baseline in the same step.
+  - 'The derived interest drives a value transfer: a discount or rebate deducted from debt or reserves, a fee, or
+    a required payment.'
+  - For the farming form, the user can trigger the interest-dependent update (updateUserDiscount, poke, accrue)
+    themselves, repeatedly, in one transaction.
+  code_signals:
+  - interest = borrowBalanceCurrent(user) - lastBorrowAmountDiscountGiven[user] with lastBorrowAmountDiscountGiven
+    only written inside the discount routine, not on borrow or repay
+  - discount = interest * discountRate applied as accountBorrows[user] -= discount; totalBorrows -= discount; totalReserves
+    -= discount
+  - interest = principal * (block.number - account.epochsPaid) * rate where borrow() increases principal without
+    updating epochsPaid
+  - position.cumulative_interest_snapshot = current cumulative interest on increase_position without first adding
+    the accrued fee to the position
+  - public updateUserDiscount(user) / changeUserBorrowDiscount() callable after every borrow within the same transaction
+  questions:
+  - When principal increases, is interest accrued up to that moment settled and the baseline moved to the new balance
+    in the same call, so new principal never appears as interest?
+  - When the baseline is reset (increase, refinance), is the interest accrued before the reset added to the position's
+    owed fees first?
+  - Can a user alternate borrow and the interest-dependent update (discount, rebate, poke) in a loop, and does each
+    iteration create a fresh interest figure that is forgiven or credited?
+  - Does the discount or rebate reduce totalBorrows and totalReserves by an amount that is bounded by interest actually
+    accrued at the market's index?
+  invariant: For every position, the interest figure used for discounts, fees or payments equals principal times
+    the growth of the market's interest index since the position's last checkpoint, and is never larger than total
+    interest actually accrued; changes to principal neither add to nor erase that figure.
+  false_positive_guards:
+  - Interest is computed from a per-position index snapshot (principal * borrowIndex / userIndex) and every borrow,
+    repay and increase path settles accrued interest before updating the snapshot.
+  - The interest-dependent update is called atomically inside borrow and repay (the baseline moves with principal),
+    and cannot be invoked separately.
+  - The derived figure only affects a cosmetic value (an event or view) and moves no funds.
+  exploit_scenario: A Compound fork adds a borrow discount that forgives a share of each borrower's accrued interest
+    from their debt and from the market's reserves. The discount routine measures interest as the current borrow
+    balance minus the balance recorded the last time a discount was given, but borrowing does not refresh that record.
+    A borrower who borrows and then triggers the discount update sees the fresh principal treated as interest and
+    has part of it forgiven; repeating the cycle many times in one flash-funded transaction lowers the debt far
+    below what was borrowed, and the borrower repays only the reduced amount while reserves and total borrows fall
+    with it.
+  poc_recipe:
+  - Fork the market, open a borrow position with collateral and record the debt, reserves and the stored interest
+    baseline.
+  - Borrow an additional amount, then call the interest-dependent update (discount, rebate or fee accrual) without
+    advancing time.
+  - Assert whether the position's debt, the reserves or the computed fee changed although no interest accrued (index
+    unchanged).
+  - Repeat borrow and update N times and compare the final debt with the sum of amounts borrowed.
+  fix: Derive interest only from index growth (principal times currentIndex over the position's stored index), settle
+    accrued interest and move the baseline in every path that changes principal, cap any discount or rebate at interest
+    actually accrued since the last checkpoint, and run the interest-dependent update inside borrow and repay rather
+    than as a separately callable function.
+  protocol_types:
+  - lending
+  - cdp
+  - perpetuals
+  batch: exploits-30

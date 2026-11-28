@@ -127,6 +127,13 @@ variants:
     Polygon ValidatorShare-style restake()/withdrawRewards() paying (rewardPerShare - initialRewardPerShare[user])
     * balanceOf(user), where the share token is a transferable ERC20 and _transfer does not settle or
     set initialRewardPerShare for the receiver
+  - >-
+    _updateUserDebt() (rewardDebt = amount * accRewardPerShare) guarded by if (block.timestamp <= endRewardTimestamp),
+    so deposits made after the reward period ends keep rewardDebt == 0 while accRewardPerShare retains
+    its historical value
+  - >-
+    permissionless streamReward() / notifyRewardAmount() accepting any amount (even 1 wei) that reopens
+    the reward window without rebasing existing users' debt
   questions:
   - >-
     For every function that changes balanceOf/stake/totalSupply (including token transfers, mint to a
@@ -195,6 +202,12 @@ variants:
   - >-
     When stake shares are transferred to a fresh address, is the receiver's reward checkpoint set to the
     current rewardPerShare, or does it start at 0 and claim every reward accrued since the validator started?
+  - >-
+    Is a depositor's reward snapshot set to the current accumulator on every deposit, including deposits
+    made while the reward period is inactive or expired?
+  - >-
+    Can anyone restart an expired reward period with a dust amount, and what does claim() pay a position
+    whose debt was never initialised once the period restarts?
   invariant: >
     The sum of all users' earned rewards for any interval equals the rewards emitted in that interval,
     and each user's share uses the balance they held during that interval.
@@ -226,6 +239,9 @@ variants:
   - >-
     The share token is non-transferable, or _transfer settles both sides and writes initialRewardPerShare[to]
     = rewardPerShare before the balance moves.
+  - >-
+    rewardDebt is written unconditionally on every balance change, or accRewardPerShare is reset when
+    a new reward period starts and rewards are computed only from that period's index.
   exploit_scenario: >
     A staking vault calls the gauge's userCheckpoint() in every function except transfer(), where it runs
     after balances are updated. Alice stakes once, waits, then transfers her vault tokens to a fresh address
@@ -278,6 +294,7 @@ variants:
   - code4rena-reports:2026-04-k2:0:18:M-01
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:1:H-02
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:7:M-05
+  - defimon:20260303:Inugami
   incidents:
   - uid: defihacklabs:20260609:NovaBox
     note: >-
@@ -355,6 +372,11 @@ variants:
       Chain Games' fork of Polygon delegated staking let shares transferred to a new contract restake
       with a zero reward checkpoint, compounding 1,000 CHAIN of stake into 36M phantom shares and draining
       the shared pool (~$20K).
+  - uid: defimon:20260303:Inugami
+    note: >-
+      InugamiStaking skipped debt initialisation for stakes made while rewards were expired; after staking
+      LP and restarting the stream with 1 wei, the attacker claimed pending rewards against the full historical
+      accRewardPerShare and drained the ~13.9 WBNB reserve (~$8.75K).
 - id: RWD-02
   name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
   severity: medium

@@ -78,6 +78,12 @@ variants:
     token locker withdrawTokens(lockIndex) that only removes the index from ownerToIndex (removeLockOwnership)
     after a full withdrawal and leaves locks[lockIndex].owner and locks[lockIndex].amount intact
   - lock creation that accepts a zero or past unlock time, so a fresh lock is immediately withdrawable
+  - >-
+    forceExit() / emergencyExit() that calls stakingToken.transfer(msg.sender, _balances[msg.sender])
+    and never sets _balances[msg.sender] = 0 or reduces _totalSupply
+  - >-
+    exit function with no reentrancy or one-shot guard that can be called repeatedly in a loop from a
+    contract within one transaction
   questions:
   - >-
     Which storage write makes a second identical call to this payout function revert or pay zero, and
@@ -112,6 +118,10 @@ variants:
   - >-
     Can a lock be created with an unlock time that has already passed, letting the creator reach the withdraw
     path in the same transaction?
+  - >-
+    Does every exit path (normal, forced, emergency) zero or decrease the caller's staked balance and
+    the total supply before or in the same call as the transfer?
+  - Calling the forced exit twice in a row, does the second call revert or pay zero?
   invariant: >
     For any user, the sum of all payouts across all exit functions never exceeds that user's recorded
     entitlement.
@@ -125,6 +135,9 @@ variants:
   - >-
     withdrawTokens decrements locks[index].amount by the amount paid (or deletes the entry) before the
     transfer, so a repeat call pays zero or reverts.
+  - >-
+    The exit path calls the same internal _withdraw that decrements balances, or deletes the user's record
+    before transferring.
   exploit_scenario: >
     A rollup enters exit mode; users withdraw by proving their balance at the last settled block. withdrawExodus
     verifies the proof and pays, but never records the withdrawal. An attacker with a 1 ETH balance calls
@@ -154,6 +167,7 @@ variants:
   - defihacklabs:20240913:OTSeaStaking
   - defihacklabs:20240611:JokInTheBox
   - defimon:20260314:RisingSun (RSunTokenLocker)
+  - defimon:20260225:HedgePay
   incidents:
   - uid: defihacklabs:20250817:AutoPooledTradingBot
     note: >-
@@ -182,6 +196,10 @@ variants:
       RSunTokenLocker never cleared the lock entry after a full withdrawal; the attacker created a zero-duration
       lock and called withdrawTokens twice on it, draining every user's BUSD in the locker (~$1.5K; same
       pattern as the disclosed DX.app locker issue).
+  - uid: defimon:20260225:HedgePay
+    note: >-
+      HedgePay's staking forceExit() transferred the caller's staked HPAY without clearing _balances,
+      so 54 calls in one transaction withdrew the same stake repeatedly and drained ~57.5M HPAY (~$15.7K).
 - id: WDR-02
   name: Emergency or rescue exit cannot actually pay out
   severity: high

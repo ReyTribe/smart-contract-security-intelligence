@@ -882,6 +882,13 @@ variants:
   - >-
     resolver contract whose fill callback only checks msg.sender == settlement and then trusts the order/resolver
     fields decoded from the suffix
+  - >-
+    authorisation check reads a field of a dynamic bytes argument at a hardcoded absolute calldata offset
+    (calldataload(164), calldataload(0x44 + k)) instead of following the ABI head offset, while the function
+    body decodes the same bytes with abi.decode
+  - >-
+    router with standing user approvals whose payer == msg.sender check is done in inline assembly on
+    raw calldata
   questions:
   - >-
     For each offset/length computation, what happens for a full-width argument, a zero length, or extra
@@ -897,6 +904,13 @@ variants:
   - >-
     Does any contract with standing approvals authenticate callbacks only by msg.sender == trusted router,
     when that router can be made to forward attacker-shaped data?
+  - >-
+    For a function taking bytes or another dynamic argument, does any check assume the head offset is
+    the canonical value (0x40, 0x20) rather than reading it from calldata, and does a non-canonical offset
+    make the check and abi.decode read different bytes?
+  - >-
+    If the checked field (payer, owner, recipient) is spoofed this way, can the function spend allowances
+    that third parties granted to the contract?
   invariant: >
     The bytes inspected by the validator are exactly the bytes that determine the callee's behaviour,
     for every well-formed and malformed input.
@@ -904,6 +918,9 @@ variants:
   - The calldata is decoded with abi.decode into typed parameters and compared field by field.
   - Inputs come only from trusted admins and malformed data has no security effect.
   - Lengths are bounds-checked against calldatasize before use, or the payload is built with abi.encode.
+  - >-
+    The check runs on the value returned by abi.decode (or on bytes located via the calldata head offset
+    with bounds checks), so the checked and executed fields are the same bytes.
   exploit_scenario: >
     A governor classifies proposals as high-risk by checking calldata length equals the expected ABI size.
     The attacker appends 32 zero bytes to a high-risk call; the callee ignores the padding and executes,
@@ -928,12 +945,18 @@ variants:
   - pashov:team/md/Enclave-security-review_2025-10-25.md:0:1:C-02
   - x23:x23:2973:21:swap1inchhook-incorrectly-encodes-selector-when-useprevhookamount-true
   - defihacklabs:20250305:1inch FusionV1 Settlement
+  - defimon:20260303:V4 Swap Router by z0r0z
   incidents:
   - uid: defihacklabs:20250305:1inch FusionV1 Settlement
     note: >-
       1inch Fusion V1's Settlement built a call suffix in Yul using an attacker-controlled interaction
       length; an underflow let the attacker forge the resolver field, and a resolver that trusted any
       call from Settlement had its approved funds pulled (~$4.5M).
+  - uid: defimon:20260303:V4 Swap Router by z0r0z
+    note: >-
+      UniswapV4Router04 verified payer == msg.sender by loading a fixed calldata offset that assumed standard
+      ABI layout; non-canonical encoding put the caller's address at that offset while the decoded swap
+      data named a victim that had approved the router, draining 42,607 USDC (~$42.6K).
 - id: EXT-12
   name: msg.value reused across multicall or delegatecall batch iterations
   severity: high

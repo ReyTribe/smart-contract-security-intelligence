@@ -1638,6 +1638,17 @@ variants:
   - >-
     the defence branch runs on any transfer, including zero-value EOA self-transfers via transferFrom(sender,
     sender, 0), so an unprivileged caller chooses when and how often the pair is burned
+  - >-
+    pendingBurnAmount += netAmount on sells with no cap relative to the pair balance, executed later by
+    a separate permissionless entry point on another contract (LP mining distributeDailyRewards -> token.extractFromPoolForLpMining
+    -> _executePendingBurn) that burns from the pair and syncs
+  - >-
+    a MIN_LP_SUPPLY or reserve floor as the only bound on the pair burn, so the burn may remove nearly
+    all of the token reserve in one call
+  - >-
+    _update on a sell first executes the burn accumulated by the previous sell (pendingBurnFromSell) from
+    the pair and syncs, then records the current sell as the next pending burn, so repeated sells in one
+    transaction compound the reserve drain
   questions:
   - >-
     Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
@@ -1803,6 +1814,17 @@ variants:
   - >-
     Does an isContract() gate actually restrict who can trigger the burn, given constructor-time calls
     and EOAs that can sequence swaps and transfers through a flash loan provider?
+  - >-
+    Is a pending or deferred pair burn capped per call, per block and as a fraction of the pair's current
+    balance, and can its accumulator be inflated by a sell made in the same transaction (for example from
+    a flash swap callback)?
+  - >-
+    Which external contracts (reward distributors, LP mining, keepers) can trigger the pair burn, and
+    are those triggers permissionless?
+  - >-
+    If one account sells N times in one transaction, does each sell shrink the token reserve by the previous
+    sell's amount before its own swap, and what is the cumulative price impact compared with a single
+    sell of the same total size?
   invariant: >
     Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
     its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
@@ -1859,6 +1881,12 @@ variants:
   - >-
     The pair is never debited by the token; price support is done by buying back with treasury funds through
     a normal swap, or the trigger is restricted to a keeper with a per-period limit.
+  - >-
+    The deferred burn takes tokens only from a treasury or the token contract's own balance, never from
+    the pair, or it is executed only by a privileged keeper with a per call cap well below the reserve.
+  - >-
+    The pending burn is settled at most once per block (or only by a time-gated keeper), so it cannot
+    be cycled within a single transaction.
   exploit_scenario: >
     An attacker flash-borrows the quote asset and buys most of the token reserve. It then triggers the
     pair-debit path: a small sell whose hook burns the pair's remaining tokens and syncs (CrowdRingCircle,
@@ -1977,6 +2005,8 @@ variants:
   - defimon:20261126:SVT (星瀚)
   - defimon:20260719:RWT Token
   - defimon:20260708:BFB
+  - defimon:20260310:Movie Token (MT)
+  - defimon:20260223:STO Protocol
   incidents:
   - uid: defihacklabs:20260930:SKYDAO
     note: >-
@@ -2328,6 +2358,16 @@ variants:
       below a stored price; zero-value EOA self-transfers triggered it about 151 times between flash-funded
       swaps, collapsing the BFB reserve so dust bought ~350.6 WBNB (~$198K; root cause per the Defimon
       alert).
+  - uid: defimon:20260310:Movie Token (MT)
+    note: >-
+      MT recorded uncapped sell amounts as pending burn; after a flash-funded buy and a sell back into
+      the pair inflated the counter, a permissionless LP mining reward call burned most of the pair's
+      MT and synced, collapsing the MT reserve to its floor so the remaining MT bought ~1,198 WBNB (~$242K).
+  - uid: defimon:20260223:STO Protocol
+    note: >-
+      STO burned the previous sell's pending amount from its PancakeSwap pair and synced at the start
+      of each new sell; a flash-funded loop of 45 sells compounded the reserve shrinkage and extracted
+      ~26.6 BNB of excess WBNB (~$16.1K).
 - id: TKN-18
   name: >-
     Rebasing token's rebasing/non-rebasing mode switch (lazy code-detected migration, opt-out, supply

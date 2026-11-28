@@ -2893,6 +2893,12 @@ variants:
   - >-
     token inheriting ERC2771Context (trusted forwarder) and Multicall: multicall delegatecalls self with
     abi.encodePacked(burn.selector, amount, victim) so _msgSender() reads the appended last 20 bytes
+  - >-
+    function body checks and burns the payment token from msg.sender (balanceOf(msg.sender), burnFrom(msg.sender,
+    ...)) while a modifier on the same function credits rewards, cycle counters or fee shares to _msgSender()
+  - >-
+    ERC2771Context contract whose trusted forwarder is a public, permissionless forwarder that itself
+    holds a balance of (or approval for) the token the function consumes
   questions:
   - >-
     For each privileged function, which identity does the guard use (msg.sender, _msgSender(), EVC owner),
@@ -2921,6 +2927,13 @@ variants:
   - >-
     If the contract trusts a forwarder and also exposes multicall/delegatecall-to-self, can a forwarded
     request embed sub-calls whose trailing 20 bytes spoof _msgSender()?
+  - >-
+    Within one function and its modifiers, is the account that pays (balance check, burn, transferFrom)
+    the same identity as the account that is credited, for both direct calls and calls relayed by the
+    trusted forwarder?
+  - >-
+    When called through the forwarder, whose tokens are consumed, and can a signer obtain credits that
+    are paid for from the forwarder's own balance?
   invariant: >
     The identity used for authorisation and accounting is the end user who authorised the action, consistently
     across every layer.
@@ -2930,6 +2943,9 @@ variants:
   - >-
     Multicall is the ERC2771-aware OZ version (>=4.9.5/5.0.1) that re-appends the real sender context
     to each sub-call.
+  - >-
+    Every msg.sender in the function and its modifiers has been replaced by _msgSender(), or the contract
+    does not trust any forwarder (trustedForwarder is unset or immutable zero).
   exploit_scenario: >
     A payout vault authorises setMerkleRoots via msg.sender being a payout manager. The team grants the
     batch router that role so it can batch updates; the router has no caller check, so anyone calls the
@@ -2960,6 +2976,7 @@ variants:
   - defihacklabs:20260916:Nimiq
   - defihacklabs:20250506:Crosswise
   - defihacklabs:20231228:DominoTT
+  - defimon:20260311:DBXen
   incidents:
   - uid: defihacklabs:20260901:ReflexerGEB
     note: >-
@@ -2981,6 +2998,11 @@ variants:
       ERC2771 + Multicall address spoofing: a forwarded multicall carried burn(amount) with the AMM pair's
       address appended, so _msgSender() resolved to the pair and its tokens were burned, after which sync()
       let the attacker sell into a depleted reserve.
+  - uid: defimon:20260311:DBXen
+    note: >-
+      DBXen's burnBatch() checked and burned XEN from msg.sender while its gasWrapper modifier credited
+      accCycleBatchesBurned to _msgSender(), so relayed meta-transactions burned the forwarder's XEN while
+      the signer accrued protocol fee shares over several cycles, later claimed as ~65 ETH (~$133K).
 - id: ACL-19
   name: >-
     Per-address limit, eligibility or EOA-only check used as a value control is bypassed with fresh or
