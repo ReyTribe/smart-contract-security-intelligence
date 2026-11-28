@@ -415,10 +415,14 @@ def fetch_known_libraries(project: Path, before: str | None, pins: dict[str, str
         folder = project / path
         if url is None or (folder.exists() and any(p.name != ".git" for p in folder.iterdir())):
             continue
-        shutil.rmtree(folder, ignore_errors=True)
         pin = (pins or {}).get(path) or _companion_release(project, path)
-        if _clone_at_pinned_commit(project, path, url, folder, before, pin):
-            fetched.append(path)
+        for _attempt in range(2):  # a dropped connection mid-checkout leaves only .git: clear it and retry once
+            shutil.rmtree(folder, ignore_errors=True)
+            if _clone_at_pinned_commit(project, path, url, folder, before, pin):
+                fetched.append(path)
+                break
+        else:
+            shutil.rmtree(folder, ignore_errors=True)
     return fetched
 
 
@@ -858,12 +862,21 @@ def hardhat_solc(root: Path) -> tuple[str | None, bool]:
 
 
 def write_foundry_config(root: Path) -> None:
-    """Forge config for a Hardhat/plain project so recon and PoCs work."""
-    sources = "contracts" if (root / "contracts").is_dir() else "src" if (root / "src").is_dir() else "."
+    """Forge config for a Hardhat/plain project so recon and PoCs work. A nested Foundry layout without its
+    own foundry.toml (contracts/src, contracts/test, contracts/script) keeps tests and scripts out of src."""
+    nested = root / "contracts" / "src"
+    if nested.is_dir():
+        sources = "contracts/src"
+        tests = "contracts/test" if (root / "contracts" / "test").is_dir() else "test-foundry"
+    else:
+        sources = "contracts" if (root / "contracts").is_dir() else "src" if (root / "src").is_dir() else "."
+        tests = "test-foundry"
     version, via_ir = hardhat_solc(root)
     lines = ["# Added by SCSI: build this project with forge.", "[profile.default]",
-             f'src = "{sources}"', 'test = "test-foundry"', 'out = "out"', 'libs = ["node_modules", "lib"]',
+             f'src = "{sources}"', f'test = "{tests}"', 'out = "out"', 'libs = ["node_modules", "lib"]',
              "optimizer = true"]
+    if nested.is_dir() and (root / "contracts" / "script").is_dir():
+        lines.append('script = "contracts/script"')
     if version:
         lines.append(f'solc_version = "{version}"')
     if via_ir:
@@ -901,7 +914,16 @@ def _prepare(target: Target, install: bool) -> Target:
     if install and (root / "package.json").exists() and not (root / "node_modules").exists():
         install_js_dependencies(root, target)
     install_soldeer_dependencies(root, target)
+    known: list[str] = []
+    if install:
+        # Projects that import well-known libraries but declare neither submodules nor packages (a GitLab
+        # repo with no lib/ and no package.json): clone them as they were at the audited commit's date.
+        known = fetch_known_libraries(root, _commit_date(root))
+        if known:
+            target.notes.append(f"fetched libraries the sources import but the repo does not include: {', '.join(known)}")
     build = _build_with_inferred_remappings(root, target)
+    if build.returncode != 0 and known:
+        build = _step_back_fetched_libraries(root, target, known, build)
     target.build_ok = build.returncode == 0
     target.build_log = (build.stdout + build.stderr)[-3000:]
     if not target.build_ok:
@@ -911,6 +933,44 @@ def _prepare(target: Target, install: bool) -> Target:
                             "the contracts themselves do not compile (not only the tests): see the build log")
     target.save()
     return target
+
+
+LIB_ERROR_RE = re.compile(r"-->\s*(lib/[\w.-]+)/")
+
+
+def _step_back_fetched_libraries(root: Path, target: Target, fetched: list[str],
+                                 build: subprocess.CompletedProcess, tries: int = 6) -> subprocess.CompletedProcess:
+    """A library we guessed by date can be newer than the code (OpenZeppelin 5.5 made DOMAIN_SEPARATOR
+    non-virtual; a token written for 5.4 overrides it). When compile errors point into a library we fetched,
+    check out its earlier stable releases, newest first, until the project builds."""
+    for _ in range(len(fetched)):
+        culprits = [lib for lib in dict.fromkeys(LIB_ERROR_RE.findall(build.stdout + build.stderr)) if lib in fetched]
+        if not culprits:
+            return build
+        folder = root / culprits[0]
+        current = _run(["git", "describe", "--tags", "--abbrev=0"], cwd=folder).stdout.strip()
+        tags = [t for t in _run(["git", "tag", "--sort=-v:refname"], cwd=folder).stdout.split()
+                if STABLE_TAG_RE.fullmatch(t)]
+        older = tags[tags.index(current) + 1:] if current in tags else []
+        for tag in older[:tries]:
+            if _run(["git", "checkout", "-q", tag], cwd=folder).returncode != 0:
+                continue
+            build = _run(["forge", "build"], cwd=root, timeout=1800, sandboxed=True)
+            culprit_still = culprits[0] in LIB_ERROR_RE.findall(build.stdout + build.stderr)
+            if build.returncode == 0 or not culprit_still:
+                target.notes.append(f"{culprits[0]} {current} did not compile with this code; using {tag}")
+                break
+        else:
+            return build
+        if build.returncode == 0:
+            return build
+    return build
+
+
+def _commit_date(root: Path) -> str | None:
+    """ISO date of the checked-out commit, so fetched libraries match the code's era; None without git."""
+    found = _run(["git", "-C", str(root), "log", "-1", "--format=%cI"], cwd=root, timeout=30)
+    return found.stdout.strip() or None if found.returncode == 0 else None
 
 
 MISSING_SOURCE_RE = re.compile(r'Source "([^"]+)" not found')

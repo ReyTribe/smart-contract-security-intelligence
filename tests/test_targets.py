@@ -36,6 +36,16 @@ def test_hardhat_project_gets_foundry_config(tmp_path):
     assert 'src = "contracts"' in config and 'solc_version = "0.8.24"' in config and "via_ir = true" in config
 
 
+def test_plain_project_with_nested_foundry_layout_keeps_tests_out_of_src(tmp_path):
+    root = tmp_path / "plain"
+    for folder in ("contracts/src", "contracts/test", "contracts/script"):
+        (root / folder).mkdir(parents=True)
+    ingest.write_foundry_config(root)
+    config = (root / "foundry.toml").read_text()
+    assert 'src = "contracts/src"' in config and 'test = "contracts/test"' in config
+    assert 'script = "contracts/script"' in config
+
+
 def test_project_root_is_the_shallowest_marker(tmp_path):
     (tmp_path / "repo" / "pkg" / "lib" / "dep").mkdir(parents=True)
     (tmp_path / "repo" / "pkg" / "foundry.toml").write_text("")
@@ -356,3 +366,33 @@ def test_date_guess_takes_the_highest_release_tag_before_the_date(tmp_path, monk
     # 2026-11-09: v6.0.0 is later, the rc is not stable, and the 4.9 backport is a lower version
     assert ingest._release_before(tmp_path, "2026-11-09T10:48:50") == "v5.7.0"
     assert ingest._release_before(tmp_path, "2020-01-01T00:00:00") is None
+
+
+def test_fetched_library_steps_back_a_release_when_the_code_needs_an_older_one(tmp_path, monkeypatch):
+    import subprocess
+
+    calls = []
+    state = {"tag": "v5.7.0"}
+
+    def fake_run(command, cwd=None, timeout=900, sandboxed=False, env=None):
+        calls.append(command)
+        out = ""
+        if command[:2] == ["git", "describe"]:
+            out = state["tag"]
+        elif command[:2] == ["git", "tag"]:
+            out = "v5.7.0\nv5.6.1\nv5.5.0-rc.1\nv5.5.0\nv5.4.0\n"
+        elif command[:2] == ["git", "checkout"]:
+            state["tag"] = command[-1]
+        elif command[0] == "forge":
+            ok = state["tag"] == "v5.4.0"
+            out = "" if ok else "Error (4334)\n  --> lib/openzeppelin-contracts/contracts/token/ERC20/extensions/ERC20Permit.sol:74:5:"
+            return subprocess.CompletedProcess(command, 0 if ok else 1, out, "")
+        return subprocess.CompletedProcess(command, 0, out, "")
+
+    monkeypatch.setattr(ingest, "_run", fake_run)
+    target = ingest.Target(id="t", kind="github", origin="o", root=str(tmp_path), created_at="now")
+    failing = fake_run(["forge", "build"])
+    build = ingest._step_back_fetched_libraries(tmp_path, target, ["lib/openzeppelin-contracts"], failing)
+    assert build.returncode == 0 and state["tag"] == "v5.4.0"
+    assert ["git", "checkout", "-q", "v5.5.0-rc.1"] not in calls  # release candidates are skipped
+    assert target.notes[-1] == "lib/openzeppelin-contracts v5.7.0 did not compile with this code; using v5.4.0"
