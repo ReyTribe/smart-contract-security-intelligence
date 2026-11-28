@@ -199,6 +199,17 @@ def test_triage_status_is_recorded_with_history(client, tmp_path, monkeypatch):
     assert client.post(f"/api/runs/{run_id}/findings/NOPE/triage", json={"status": "fixed"}).status_code == 404
 
 
+def test_findings_carry_a_review_lane_and_a_recheck_can_be_requested(client, tmp_path, monkeypatch):
+    run_id = _eval_run(tmp_path, monkeypatch)
+    row = client.get(f"/api/runs/{run_id}/findings").json()[0]
+    assert row["lane"] in {"submit", "recheck", "lead", "rejected"} and isinstance(row["recheck_reasons"], list)
+    entry = client.post(f"/api/runs/{run_id}/findings/VLT-H1/recheck", json={"note": "check the router path"}).json()
+    assert entry["note"] == "check the router path" and entry["done_at"] is None
+    row = client.get(f"/api/runs/{run_id}/findings").json()[0]
+    assert row["lane"] == "recheck" and row["recheck_reasons"][0].startswith("requested by a reviewer")
+    assert client.post(f"/api/runs/{run_id}/findings/NOPE/recheck", json={}).status_code == 404
+
+
 def test_cors_allows_any_local_origin(client):
     for origin in ("http://localhost:3000", "http://127.0.0.1:3100", "http://localhost:5173"):
         response = client.get("/api/health", headers={"Origin": origin})

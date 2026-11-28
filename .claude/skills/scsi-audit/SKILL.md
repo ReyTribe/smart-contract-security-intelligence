@@ -647,6 +647,13 @@ If budget allows, also attempt a PoC for each hypothesis on the advisory
 results rates likely real. The list is advisory: it never drops or regrades a
 finding; only a passing PoC (and a skeptic's re-grade) changes anything.
 
+Also run `scsi learn judged score {AUDIT}` if a validity model exists (writes
+`{AUDIT}/validity-model.json`; skip if none is trained). It scores how likely
+each hypothesis's write-up is to be judged valid, from a text model trained on
+Sherlock judged submissions, and lists the terms that pulled it down. A low
+validity score is a reason for the skeptic to look harder at that finding, never
+a reason to drop or regrade it without the PoC or skeptic process.
+
 > Prove or refute hypothesis {ID} from `{AUDIT}/merged.json` (read it and
 > `{AUDIT}/context.md`). Work ONLY in `{AUDIT}/workspace`. Write a Foundry test
 > `test/scsi/{ID}.t.sol` that deploys/sets up the system realistically and
@@ -707,6 +714,41 @@ code in `src/<Name>/` or a bytecode dump. `fork-poc/README.md` maps them and quo
 impacts and out-of-scope rules: put those in context.md **Scope** / **Severity rules**. Hunt the calls
 between the contracts too; a PoC may use any of them. For funds at risk pass every in-scope address.
 
+## Phase 8b: recheck round (nothing is dropped)
+
+Run `SCSI audit recheck "AUDIT"`. It puts every finding in a review lane:
+- **submit:** proven.
+- **recheck:** the signals disagree, or a reportable finding is not proven yet.
+- **lead:** low or informational, kept.
+- **rejected:** refuted, with the reason kept.
+
+It then prints the recheck queue with each finding's reasons. The reasons cover:
+- a contested finding;
+- a disputed severity;
+- a medium or higher finding with no passing PoC;
+- a high finding with only one skeptic review;
+- a finding the skeptic rejected but the noise filter or triage ranker rates likely real, or the
+  reverse;
+- a reviewer's request.
+
+For each queued id, in one wave:
+1. **Skeptic:** a fresh skeptic that has not seen the earlier verdict. Use the Phase 6 prompt
+   plus "Recheck: the reasons were {reasons}; look first for the reason a contest judge would
+   reject it, then for the reason it is real". Write `verdicts/recheck-{ID}.json`.
+2. **PoC writer:** a Phase 8 PoC writer for the same id when no PoC passed yet. Write
+   `pocs/{ID}.json`.
+
+Then run `SCSI audit recheck "AUDIT" --done <ids>`. Do only ONE round per audit: findings that
+still have a reason are reported as "rechecked, still unresolved", which is honest and leaves
+them for a human.
+
+## Recheck mode (the web app's "Run recheck round", or the user asks to recheck)
+
+The audit already exists. Do not re-run recon, mapping or hunting:
+1. Read `AUDIT/context.md` and `merged.json`.
+2. Run Phase 8b for the ids named in the prompt, or the whole queue when none are named.
+3. Run Phase 9.
+
 ## Phase 9: report
 
 For a deployed target (an address on a chain), first record what is at stake:
@@ -716,8 +758,9 @@ a "Funds at risk" section and the value on every medium-or-higher finding.
 
 `SCSI audit report "AUDIT"` (the argument is the `.scsi-audit` folder) applies
 verdicts and PoC results and writes `AUDIT/report.md`: tiers Confirmed /
-Likely / Informational / Rejected (appendix) plus the invariant appendix.
-Fix any reported errors and rerun. Then give the user: counts per tier, the
+Likely / Informational / Rejected (appendix), the review lanes with the recheck
+queue, and the invariant appendix.
+Fix any reported errors and rerun. Then give the user: counts per tier and per lane, the
 confirmed and likely findings (severity, title, location), where the report
 and PoC tests are, the invariants that were fuzzed and their status, and
 what was not covered (families skipped, unexplained entry points, build problems).

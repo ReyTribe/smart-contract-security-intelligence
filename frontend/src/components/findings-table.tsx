@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { TRIAGE_LABEL } from "@/components/triage-panel";
+import { LaneBadge } from "@/components/recheck-panel";
 import { PocBadge, SEVERITY_ORDER, SeverityBadge, TIER_ORDER, TierBadge, VerificationBadge, normalizeSeverity } from "@/components/badge";
 import { TABLE } from "@/components/app-page";
 import { IconSort } from "@/components/icons";
@@ -128,7 +129,10 @@ export function FindingsTable({
                 {f.severity_disputed && <div className="mt-1 text-xs text-faint">disputed</div>}
               </td>
               <td className={TABLE.td}>
-                <TierBadge tier={f.tier} />
+                <div className="flex flex-wrap gap-1">
+                  <TierBadge tier={f.tier} />
+                  {f.lane === "recheck" && <LaneBadge lane={f.lane} />}
+                </div>
               </td>
               <td className={TABLE.td}>
                 <VerificationBadge state={f.verification} />

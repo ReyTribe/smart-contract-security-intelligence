@@ -126,6 +126,21 @@ def triage_finding(run_id: str, finding_id: str, request: TriageRequest) -> dict
         raise HTTPException(400, str(exc)) from None
 
 
+class RecheckRequest(BaseModel):
+    note: str = ""
+
+
+@router.post("/api/runs/{run_id}/findings/{finding_id}/recheck")
+def request_recheck(run_id: str, finding_id: str, request: RecheckRequest) -> dict:
+    """Queue one finding for a recheck round (a fresh skeptic and a PoC attempt). Nothing is dropped or regraded."""
+    from scsi.audit import recheck
+
+    run = _run_or_404(run_id)
+    if finding_id not in {row["id"] for row in runs.findings(run)}:
+        raise HTTPException(404, "finding not found")
+    return recheck.request(run.audit_dir, finding_id, request.note.strip()[:2000])
+
+
 @router.get("/api/runs/{run_id}/assurance")
 def run_assurance(run_id: str) -> dict:
     """What backs the findings: the invariant ledger with fuzzing and symbolic/property

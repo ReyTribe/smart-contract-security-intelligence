@@ -105,6 +105,14 @@ def add_commands(sub) -> None:
     research_cmd.add_argument("action", choices=["status", "render"])
     research_cmd.add_argument("path", help="status: the project root; render: the audit directory")
 
+    recheck_cmd = audit_sub.add_parser("recheck", help="Review lanes (submit / recheck / lead / rejected): list the "
+                                                       "recheck queue, record a reviewer request or a finished round")
+    recheck_cmd.add_argument("audit_dir")
+    recheck_cmd.add_argument("--json", action="store_true", help="Print every finding's lane and reasons as JSON")
+    recheck_cmd.add_argument("--request", metavar="ID", help="Ask for a recheck of one finding")
+    recheck_cmd.add_argument("--note", default="", help="With --request: why")
+    recheck_cmd.add_argument("--done", nargs="+", metavar="ID", help="Record that a recheck round covered these ids")
+
     report_cmd = audit_sub.add_parser("report", help="Apply verdicts and PoC results, write report.md")
     report_cmd.add_argument("audit_dir")
     report_cmd.add_argument("--project-name", default=None)
@@ -280,6 +288,40 @@ def run(args) -> int:
         release.write(audit_dir, result)
         print(f"commit {str(result['commit'])[:12]} tag {result['tag'] or '-'} (nearest {result['nearest_tag'] or '-'})")
         print("\n".join(result["notes"]) or "tagged release; no upstream-only security docs")
+        return 0
+
+    if args.audit_cmd == "recheck":
+        from scsi.audit import recheck
+        from scsi.audit.hypotheses import apply_program_rules, apply_results
+        audit_dir = Path(args.audit_dir)
+        hypotheses, errors = load_hypotheses(audit_dir)
+        merged = merge(hypotheses)
+        errors += apply_results(audit_dir, merged)
+        apply_program_rules(audit_dir, merged)
+        known = {h.id for h in merged}
+        if args.request:
+            if args.request not in known:
+                print(f"unknown finding id {args.request}")
+                return 1
+            recheck.request(audit_dir, args.request, args.note)
+        if args.done:
+            unknown = [hid for hid in args.done if hid not in known]
+            if unknown:
+                print("unknown finding ids: " + ", ".join(unknown))
+                return 1
+            recheck.finish_round(audit_dir, args.done)
+            print(f"recorded a recheck round for {len(args.done)} findings")
+        rows = recheck.classify(audit_dir, merged)
+        if args.json:
+            print(json.dumps(rows, indent=1))
+            return 0
+        pending = recheck.queue(rows)
+        counts = ", ".join(f"{lane} {sum(r['lane'] == lane for r in rows)}" for lane in recheck.LANES)
+        print(f"lanes: {counts}")
+        print(f"recheck queue: {len(pending)}" + "".join(f"\n  {r['id']} ({r['severity']}, {r['tier']}): "
+                                                        + "; ".join(r["reasons"]) for r in pending))
+        for error in errors:
+            print(f"  warning: {error}")
         return 0
 
     if args.audit_cmd == "research":

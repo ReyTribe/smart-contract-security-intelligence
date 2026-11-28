@@ -289,10 +289,14 @@ def set_triage(run: Run, finding_id: str, status: str, note: str = "") -> dict:
 def findings(run: Run) -> list[dict]:
     if not (run.audit_dir / "hypotheses").exists():
         return []
+    from scsi.audit import recheck
+
     _, _, hypotheses = build_report(run.audit_dir, run.label)
     triage = load_triage(run)
+    lanes = {row["id"]: row for row in recheck.classify(run.audit_dir, hypotheses)}
     rows = []
     for h in hypotheses:
+        lane = lanes.get(h.id, {})
         rows.append(asdict(h) | {
             "tier": h.tier, "final_severity": h.final_severity, "severity_disputed": h.severity_disputed,
             "contested": h.contested, "verification": _verification_state(h),
@@ -300,6 +304,8 @@ def findings(run: Run) -> list[dict]:
             "poc_status": (h.poc or {}).get("status", "not-attempted"),
             "run_id": run.id, "run_label": run.label, "run_kind": run.kind,
             "triage": triage.get(h.id, {"status": "open", "note": "", "updated_at": None, "history": []}),
+            "lane": lane.get("lane", "lead"), "recheck_reasons": lane.get("reasons", []),
+            "rechecked": lane.get("rechecked", False), "validity": lane.get("validity"),
         })
     return rows
 

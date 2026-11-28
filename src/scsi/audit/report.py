@@ -312,7 +312,12 @@ def full_report(audit_dir: Path, project: str) -> tuple[str, list[str], list[Hyp
     merged = merge(hypotheses)
     errors += apply_results(audit_dir, merged)
     info = provenance(audit_dir)
-    text = render_report(project, merged, load_impact(audit_dir), summary=executive_summary(merged))
+    from scsi.audit import recheck
+
+    rows = recheck.classify(audit_dir, merged)
+    summary = executive_summary(merged) + [""] + recheck.render(rows).rstrip("\n").split("\n")
+    text = render_report(project, merged, load_impact(audit_dir), summary=summary,
+                         lanes={row["id"]: row for row in rows})
     text += "\n".join(provenance_section(info) + research_section(audit_dir)
                       + second_look_section(audit_dir, merged) + limitations_section(audit_dir, merged, info)) + "\n"
     text += _invariant_section(audit_dir)

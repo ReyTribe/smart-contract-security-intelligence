@@ -524,6 +524,41 @@ def reaudit(target_id: str, request: ReauditRequest) -> JSONResponse:
     return accepted(job)
 
 
+@router.post("/api/targets/{target_id}/recheck")
+def recheck_findings(target_id: str) -> JSONResponse:
+    """One recheck round: every finding in the recheck lane (signals disagree, not proven yet, or asked for by a
+    reviewer) gets a fresh skeptic and a PoC attempt, then the report is rewritten. Nothing is dropped."""
+    from scsi.audit import recheck
+    from scsi.audit.hypotheses import apply_program_rules, apply_results, load_hypotheses, merge
+
+    target = _target_or_404(target_id)
+    audit_dir = _audit_dir(target)
+    if not (audit_dir / "merged.json").exists():
+        raise HTTPException(400, "no finished audit to recheck: run an audit first")
+    hypotheses, _ = load_hypotheses(audit_dir)
+    merged = merge(hypotheses)
+    apply_results(audit_dir, merged)
+    apply_program_rules(audit_dir, merged)
+    pending = recheck.queue(recheck.classify(audit_dir, merged))
+    if not pending:
+        raise HTTPException(400, "the recheck queue is empty: every finding's signals agree")
+    if not shutil.which("claude"):
+        raise HTTPException(503, "Claude Code CLI not found; install it and log in to run audits")
+    ids = [row["id"] for row in pending]
+
+    def work(job: jobs.Job) -> dict:
+        started = time.time()
+        job.log(f"recheck round for {len(ids)} findings: {', '.join(ids)}")
+        _headless_audit(job, f"/scsi-audit {target.root}\n\nRecheck mode: follow the skill's recheck mode for "
+                             f"these findings only: {', '.join(ids)}. Do not re-run recon, mapping or hunting.",
+                       target)
+        _require_report(target, started)
+        return {"rechecked": ids} | _audit_summary(target)
+
+    job = jobs.start("audit", {"recheck": ids}, work, target_id=target_id, conflict=_target_busy(target_id, audit=True))
+    return accepted(job)
+
+
 def _summarize_stream_line(line: str) -> str:
     """Keep the job log readable: one short line per meaningful stream-json event, "" to skip one."""
     try:

@@ -9,6 +9,7 @@ import { Badge, HeldOutBadge, StatusBadge } from "@/components/badge";
 import { Button } from "@/components/button";
 import { LogBlock } from "@/components/card";
 import { FindingsTable, sortFindings } from "@/components/findings-table";
+import { RecheckRound, pendingRecheck } from "@/components/recheck-panel";
 import { IconStop } from "@/components/icons";
 import { Markdown } from "@/components/markdown";
 import { PipelineStepper } from "@/components/pipeline-stepper";
@@ -274,6 +275,15 @@ function Workspace() {
               <ImpactPanel key={assurance.data?.impact?.at ?? "none"} runId={r.id} impact={assurance.data?.impact ?? null} onDone={assurance.reload} />
             </div>
           </section>
+
+          {isTarget && t && pendingRecheck(findings.data ?? []).length > 0 && (
+            <section>
+              <SectionTitle title="Recheck round" hint="Findings whose signals disagree or are not proven yet" />
+              <div className="rounded-lg border border-line bg-surface p-4">
+                <RecheckRound targetId={t.id} pending={pendingRecheck(findings.data ?? [])} onStarted={setStartedJobId} />
+              </div>
+            </section>
+          )}
 
           {(assurance.data?.diff || (isTarget && t?.kind === "github" && t.audit.recon)) && (
             <section>

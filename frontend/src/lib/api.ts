@@ -182,7 +182,15 @@ export type FindingRow = Hypothesis & {
   run_id: string;
   run_label: string;
   run_kind: RunKind;
+  /** Review lane on top of the tier: nothing is dropped; "recheck" gets a fresh skeptic and a PoC attempt. */
+  lane?: Lane;
+  recheck_reasons?: string[];
+  rechecked?: boolean;
+  /** Noise filter: probability a judge would call it valid (advisory; absent without a trained model). */
+  validity?: number | null;
 };
+
+export type Lane = "submit" | "recheck" | "lead" | "rejected";
 
 /** GET /api/system */
 export type SystemInfo = {

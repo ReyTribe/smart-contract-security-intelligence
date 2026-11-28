@@ -339,7 +339,7 @@ def finding_labels(hypotheses: list[Hypothesis]) -> dict[str, str]:
 
 
 def render_report(project: str, hypotheses: list[Hypothesis], impact: dict | None = None,
-                  summary: list[str] | None = None) -> str:
+                  summary: list[str] | None = None, lanes: dict[str, dict] | None = None) -> str:
     from scsi.audit.impact import section, usd
 
     ordered = ordered_findings(hypotheses)
@@ -367,6 +367,9 @@ def render_report(project: str, hypotheses: list[Hypothesis], impact: dict | Non
                   + (f" (contested: skeptic rejected, {1 + len(h.also_found_by)} hunters agree; needs PoC)"
                      if h.contested and not (h.poc and h.poc.get("status") == "confirmed") else ""),
                   f"- **Family / variant:** {h.family} / {h.variant}",
+                  *([f"- **Lane:** {lanes[h.id]['lane']}" + (f" ({'; '.join(lanes[h.id]['reasons'])})"
+                                                             if lanes[h.id]["reasons"] else "")]
+                    if lanes and h.id in lanes else []),
                   f"- **Locations:** {', '.join(h.locations)}"]
         if h.attacker_position:
             lines += [f"- **Attacker position:** {h.attacker_position} ({h.impact_class}); entry: {h.entry_path}",
@@ -400,9 +403,14 @@ def build_report(audit_dir: Path, project: str) -> tuple[str, list[str], list[Hy
     merged = merge(hypotheses)
     errors += apply_results(audit_dir, merged)
     errors += apply_program_rules(audit_dir, merged)
+    from scsi.audit import recheck
     from scsi.audit.impact import load as load_impact
 
-    return render_report(project, merged, load_impact(audit_dir)) + _invariant_section(audit_dir), errors, merged
+    rows = recheck.classify(audit_dir, merged)
+    lanes = {row["id"]: row for row in rows}
+    report = render_report(project, merged, load_impact(audit_dir), summary=recheck.render(rows).rstrip("\n").split("\n"),
+                           lanes=lanes)
+    return report + _invariant_section(audit_dir), errors, merged
 
 
 def _invariant_section(audit_dir: Path) -> str:

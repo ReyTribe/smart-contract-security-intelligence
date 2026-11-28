@@ -13,6 +13,7 @@ import { STAGE_TITLE } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
 import { SubmitToProgram } from "@/components/submit-to-program";
 import { TriagePanel } from "@/components/triage-panel";
+import { RecheckPanel } from "@/components/recheck-panel";
 
 function Block({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -215,6 +216,7 @@ export default function FindingPage() {
           </Block>
         </div>
         <aside className="min-w-0 space-y-4">
+          <RecheckPanel key={`recheck/${f.run_id}/${f.id}/${f.lane}/${(f.recheck_reasons ?? []).length}`} finding={f} onSaved={rows.reload} />
           <TriagePanel key={`${f.run_id}/${f.id}/${f.triage?.updated_at ?? ""}`} finding={f} onSaved={rows.reload} />
           {f.tier !== "rejected" && <SubmitToProgram finding={f} />}
           <section>
