@@ -28,7 +28,7 @@ TITLE_SIMILAR = 0.55
 DESCRIPTION_SIMILAR = 0.35
 
 # Richer, more direct sources win when choosing the canonical copy.
-SOURCE_PRIORITY = {"code4rena": 5, "sherlock": 5, "pashov": 5, "shieldify": 5, "solodit": 3, "x23": 1}
+SOURCE_PRIORITY = {"code4rena": 5, "sherlock": 5, "pashov": 5, "shieldify": 5, "x23": 1}
 
 # Leading finding ids: "[M-01]", "M-01:", "L-16.", "QA-03", "F-2023-0413 -".
 # Unbracketed ids need an uppercase 1-2 letter prefix and a hyphen so that

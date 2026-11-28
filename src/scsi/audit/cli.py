@@ -254,6 +254,9 @@ def run(args) -> int:
                 data = json.loads(path.read_text())
                 print(f"{path.stem}: {data.get('program')} (applies to {', '.join(data.get('applies_to') or [])})")
             return 0
+        if not args.audit_dir:
+            print(f"scsi audit rules {args.action}: give the audit directory, e.g. PROJECT/.scsi-audit")
+            return 2
         audit_dir = Path(args.audit_dir)
         if args.action == "install":
             print(f"wrote {program_rules.install(audit_dir, args.program)} and program-rules.md")

@@ -32,15 +32,6 @@ export function Card({
 }
 
 /** Small key/value line used inside cards. */
-export function Meta({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-xs text-faint">{label}</dt>
-      <dd className="mt-0.5 truncate text-sm">{children}</dd>
-    </div>
-  );
-}
-
 export function Notice({ tone = "info", children }: { tone?: "info" | "error"; children: ReactNode }) {
   return (
     <div

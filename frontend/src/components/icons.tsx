@@ -140,11 +140,6 @@ export const IconX = (p: IconProps) => (
     <path d="m4.5 4.5 7 7M11.5 4.5l-7 7" />
   </Icon>
 );
-export const IconDot = (p: IconProps) => (
-  <Icon {...p}>
-    <circle cx="8" cy="8" r="2.5" fill="currentColor" stroke="none" />
-  </Icon>
-);
 export const IconAlert = (p: IconProps) => (
   <Icon {...p}>
     <path d="M8 2 14.5 13.5h-13Z" />

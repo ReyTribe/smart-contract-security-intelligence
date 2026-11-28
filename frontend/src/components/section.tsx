@@ -78,6 +78,3 @@ export function PageHeader({
   );
 }
 
-export function PageBody({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <Container className={`py-8 sm:py-10 ${className}`}>{children}</Container>;
-}

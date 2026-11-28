@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { EvaluationResult, StageStatus, Tier } from "@/lib/api";
+import type { EvaluationResult, Tier } from "@/lib/api";
 
 export type Tone =
   | "critical"
@@ -140,12 +140,6 @@ export function StatusBadge({ status }: { status: string }) {
       {label}
     </Badge>
   );
-}
-
-export const JobStatus = StatusBadge;
-
-export function StageStatusBadge({ status }: { status: StageStatus }) {
-  return <StatusBadge status={status} />;
 }
 
 export const RESULT_LABEL: Record<EvaluationResult, string> = {

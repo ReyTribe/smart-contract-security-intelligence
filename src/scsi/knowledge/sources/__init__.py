@@ -10,7 +10,6 @@ from scsi.knowledge.sources.markdown_repos import (CyfrinSource, PashovSource, S
 from scsi.knowledge.sources.informal import InformalSource
 from scsi.knowledge.sources.oak import OakSource
 from scsi.knowledge.sources.osv import OsvSource
-from scsi.knowledge.sources.solodit import SoloditSource
 from scsi.knowledge.sources.trailofbits import TrailOfBitsSource
 from scsi.knowledge.sources.x23 import X23Source
 
@@ -37,5 +36,4 @@ SOURCES = {
     "bounty-writeups": BountyWriteupsSource,
     "defillama-hacks": DeFiLlamaHacksSource,
     "x23": X23Source,
-    "solodit": SoloditSource,
 }

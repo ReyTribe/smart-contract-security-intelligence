@@ -73,21 +73,3 @@ def build_project(
         raise BuildError("forge build produced no build-info files.")
 
     return BuildOutput(files, out_dir, cache_dir)
-
-
-def existing_build_info(project_path: str | Path) -> BuildOutput:
-    """Use build-info already present in the project's out/ directory."""
-
-    files = sorted(
-        (Path(project_path) / "out" / "build-info").glob("*.json"),
-        key=lambda path: path.stat().st_mtime,
-        reverse=True,
-    )
-
-    if not files:
-        raise BuildError(
-            "No build-info files found. Run `forge build --build-info` in "
-            "the project, or scan without --use-existing-build."
-        )
-
-    return BuildOutput(files, None, None)

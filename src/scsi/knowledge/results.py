@@ -290,7 +290,7 @@ def _match_document(results, findings):
             same_severity = result.severity == findings[fi]["severity"]
             total = score + (0.2 if finder else 0) - (0 if same_severity else 0.25)
             pairs.append((total, score, finder, ri, fi))
-    for total, score, finder, ri, fi in sorted(pairs, reverse=True):
+    for total, _score, finder, ri, fi in sorted(pairs, reverse=True):
         if ri in free_results and fi in free_findings and total >= 0.45:
             out.append((results[ri], findings[fi], "title+finder" if finder else "title", round(total, 3)))
             free_results.discard(ri)

@@ -1,6 +1,5 @@
 """`scsi learn dataset|train|score <audit_dir>`: the advisory triage ranker."""
 
-import json
 from pathlib import Path
 
 from scsi.learn import dataset, triage

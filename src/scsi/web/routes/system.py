@@ -116,7 +116,6 @@ def get_settings() -> dict:
         "integrations": {
             "ETHERSCAN_API_KEY": {"set": present("ETHERSCAN_API_KEY"), "use": "verified source when Sourcify has none"},
             "GITHUB_TOKEN": {"set": present("GITHUB_TOKEN") or present("GH_TOKEN"), "use": "higher GitHub rate limits for knowledge-bank sync"},
-            "SOLODIT_API_KEY": {"set": present("SOLODIT_API_KEY"), "use": "Solodit findings in the knowledge bank"},
             "SCSI_MONITOR_WEBHOOK": {"set": present("SCSI_MONITOR_WEBHOOK"), "use": "monitor alerts posted to a webhook"},
             "SCSI_CHROME": {"set": present("SCSI_CHROME"), "use": "browser used for PDF reports (auto-detected otherwise)"},
         },

@@ -146,7 +146,7 @@ def _insert_report(conn, document_id: int, report) -> int:
 def _child_document(conn, document: sqlite3.Row, index: int, report) -> int:
     """
     reports.document_id is unique, so documents that hold several reports
-    (Solodit pages) get one child document row per extra report.
+    (paged dataset dumps) get one child document row per extra report.
     """
     return conn.execute(
         """
@@ -306,7 +306,7 @@ def sync(conn, names: list[str] | None = None, limit: int | None = None, reparse
             if not offline:
                 try:
                     fetch_source(conn, http, source, stats, limit,
-                                 1 if source.name == "solodit" else getattr(source, "workers", workers), refetch)
+                                 getattr(source, "workers", workers), refetch)
                 except Exception as exc:
                     stats.failed.append(f"discover/fetch aborted: {exc}")
             parse_source(conn, source, stats, reparse)

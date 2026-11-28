@@ -20,7 +20,6 @@ layout we cannot parse with high precision stay out of FIRMS (see the comments t
 reports would add findings with wrong titles, severities or boundaries.
 """
 
-import json
 import re
 import sqlite3
 import time
@@ -234,7 +233,7 @@ def parse_chainsecurity(text: str, url: str | None) -> list[ParsedFinding]:
     lines = clean_lines(text, CS_NOISE_RE)
     starts = _cs_starts(lines)
     findings = []
-    for number, (heading, body_start, severity, title) in enumerate(starts):
+    for number, (_heading, body_start, severity, title) in enumerate(starts):
         end = starts[number + 1][0] if number + 1 < len(starts) else len(lines)
         end = next((i for i in range(body_start, end) if CS_SECTION_RE.match(lines[i])), end)
         cursor = body_start
@@ -380,7 +379,7 @@ def parse_halborn(text: str, url: str | None) -> list[ParsedFinding]:
         if label is not None:
             starts.append((index, label, heading.group(1), head.group(1), head.group(2).capitalize()))
     findings = []
-    for number, (index, label, local_id, title, severity) in enumerate(starts):
+    for number, (_index, label, local_id, title, severity) in enumerate(starts):
         end = starts[number + 1][0] if number + 1 < len(starts) else len(lines)
         end = next((i for i in range(label, end) if HAL_END_RE.match(lines[i])), end)
         block = lines[label: end]
@@ -436,7 +435,7 @@ def parse_mixbytes(text: str, url: str | None) -> list[ParsedFinding]:
         if severity and cursor < len(lines) and MIX_LABEL_RE.match(lines[cursor]):
             starts.append((index, cursor, heading.group(1), " ".join(title), severity.group(1), fields))
     findings = []
-    for number, (index, body, local_id, title, severity, fields) in enumerate(starts):
+    for number, (_index, body, local_id, title, severity, fields) in enumerate(starts):
         end = starts[number + 1][0] if number + 1 < len(starts) else len(lines)
         end = next((i for i in range(body, end) if MIX_END_RE.match(lines[i]) or re.match(r"^2\.\d\s+[A-Z]", lines[i])),
                    end)

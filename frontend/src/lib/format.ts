@@ -22,12 +22,6 @@ export function formatRelative(iso: string | null | undefined, now = Date.now())
   return formatDateTime(iso);
 }
 
-export function titleCase(value: string) {
-  return value
-    .replace(/[-_]/g, " ")
-    .replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
 export function plural(n: number, word: string, many = `${word}s`) {
   return `${n.toLocaleString("en-US")} ${n === 1 ? word : many}`;
 }

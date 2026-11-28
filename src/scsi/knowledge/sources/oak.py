@@ -69,7 +69,7 @@ def parse_findings(text: str, url: str) -> list[ParsedFinding]:
                 break
 
     findings = []
-    for number, (index, severity_index, local, title, severity) in enumerate(heads):
+    for number, (_index, severity_index, local, title, severity) in enumerate(heads):
         end = heads[number + 1][0] if number + 1 < len(heads) else len(lines)
         block = [l for l in lines[severity_index + 1: end] if not NOISE_RE.match(l)]
         cut = next((i for i, l in enumerate(block) if END_RE.match(l.strip())), None)

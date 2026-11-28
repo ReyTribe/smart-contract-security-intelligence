@@ -294,7 +294,6 @@ def draft_submission(program: Program, finding: dict, allow_unlinked: bool = Fal
     warnings = [f"looks like {s.id} ({s.status}): {s.title}" for s in similar_submissions(program, submission.title)]
     if finding.get("tier") not in {"confirmed", "likely"}:
         warnings.append(f"the finding is in the {finding.get('tier')} tier, not a reported one")
-    poc = (finding.get("poc") or {}).get("status")
     warnings += readiness(program, submission)
     program.submissions.append(submission)
     save(program)

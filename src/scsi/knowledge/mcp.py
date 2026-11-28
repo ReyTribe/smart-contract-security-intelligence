@@ -1,12 +1,11 @@
 """
-MCP server (stdio) that puts the knowledge bank inside any Claude Code / Codex session, the way
-claudit (github.com/marchev/claudit, MIT) does for Solodit:
+MCP server (stdio) that puts the knowledge bank inside any Claude Code / Codex session, modelled on
+claudit (github.com/marchev/claudit, MIT):
 
     claude mcp add --scope user onchain-guard-kb -- <repo>/.venv/bin/scsi kb mcp
 
-Tools: search_findings, get_finding, get_filter_options over the local bank (findings, DeFiHackLabs
-exploits with PoC code, Cyfrin checklist), plus solodit_search for Solodit's live API when
-SOLODIT_API_KEY is set (request shape and header-driven rate limiting follow claudit).
+Tools: search_findings, get_finding, get_filter_options over the local bank (findings, real
+exploits with PoC code where one exists, Cyfrin checklist).
 
 Hold-out evaluation contests and the exploit-replay cutoff (SCSI_KB_BEFORE) are enforced by
 scsi.knowledge.query, exactly as for audits. JSON-RPC 2.0, one message per line; stdout carries
@@ -14,18 +13,12 @@ protocol messages only, diagnostics go to stderr.
 """
 
 import json
-import os
 import sys
-import time
-import urllib.error
-import urllib.request
 
 from scsi.knowledge import query
 from scsi.knowledge.store import connect
 
 PROTOCOL_VERSION = "2025-06-18"
-SOLODIT_API = "https://solodit.cyfrin.io/api/v1/solodit/findings"
-SOLODIT_SITE = "https://solodit.cyfrin.io"
 MAX_TEXT = 30_000
 SEVERITIES = ["critical", "high", "medium", "low", "info", "gas"]
 
@@ -134,133 +127,19 @@ def get_filter_options(conn, _args: dict) -> str:
     return "\n".join(out)
 
 
-# ── Solodit live API (optional) ─────────────────────────────────────────────
-
-SOLODIT_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "keywords": {"type": "string"},
-        "severity": {"type": "array", "items": {"type": "string", "enum": ["HIGH", "MEDIUM", "LOW", "GAS"]}},
-        "firms": {"type": "array", "items": {"type": "string"}, "description": "e.g. Sherlock, Code4rena, Cantina"},
-        "tags": {"type": "array", "items": {"type": "string"}, "description": "e.g. Reentrancy, Oracle, Flash Loan"},
-        "language": {"type": "string"},
-        "protocol": {"type": "string"},
-        "reported": {"type": "string", "enum": ["30", "60", "90", "alltime"]},
-        "sort_by": {"type": "string", "enum": ["Recency", "Quality", "Rarity"]},
-        "sort_direction": {"type": "string", "enum": ["Desc", "Asc"]},
-        "min_quality": {"type": "number", "minimum": 0, "maximum": 5},
-        "min_rarity": {"type": "number", "minimum": 0, "maximum": 5},
-        "finder": {"type": "string", "description": "Auditor handle, partial match"},
-        "max_finders": {"type": "integer", "description": "1 = solo findings"},
-        "page": {"type": "integer", "minimum": 1},
-        "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
-    },
-}
-
-
-class Solodit:
-    """claudit's client: X-Cyfrin-API-Key header, waits out x-ratelimit-reset when one call is left."""
-
-    def __init__(self, key: str):
-        self.key, self.remaining, self.reset_at = key, 20, 0.0
-        self.cache: dict[str, tuple[float, dict]] = {}
-
-    def call(self, body: dict) -> dict:
-        cache_key = json.dumps(body, sort_keys=True)
-        if (cached := self.cache.get(cache_key)) and cached[0] > time.time():
-            return cached[1]
-        if self.remaining <= 1 and self.reset_at > time.time():
-            time.sleep(min(self.reset_at - time.time() + 0.5, 60))
-        request = urllib.request.Request(SOLODIT_API, data=json.dumps(body).encode(), method="POST", headers={
-            "Content-Type": "application/json", "X-Cyfrin-API-Key": self.key, "User-Agent": "onchain-guard-kb"})
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                self._limits(response.headers)
-                data = json.loads(response.read())
-        except urllib.error.HTTPError as error:
-            self._limits(error.headers)
-            if error.code == 401:
-                raise RuntimeError("Solodit rejected SOLODIT_API_KEY (401): generate a new key at solodit.cyfrin.io → Profile → API Keys")
-            if error.code == 429:
-                raise RuntimeError(f"Solodit rate limit reached; resets at {time.strftime('%H:%M:%S', time.localtime(self.reset_at))}")
-            raise RuntimeError(f"Solodit API error {error.code}: {error.read()[:200].decode(errors='replace')}")
-        self.cache[cache_key] = (time.time() + 300, data)
-        return data
-
-    def _limits(self, headers) -> None:
-        if headers is None:
-            return
-        if (remaining := headers.get("x-ratelimit-remaining")) is not None:
-            self.remaining = int(remaining)
-        if (reset := headers.get("x-ratelimit-reset")) is not None:
-            self.reset_at = float(reset)
-
-
-def solodit_body(args: dict) -> dict:
-    filters: dict = {}
-    if args.get("keywords"):
-        filters["keywords"] = args["keywords"]
-    if args.get("severity"):
-        filters["impact"] = [s.upper() for s in args["severity"]]
-    for name, key in (("firms", "firms"), ("tags", "tags")):
-        if args.get(name):
-            filters[key] = [{"value": v} for v in args[name]]
-    if args.get("language"):
-        filters["languages"] = [{"value": args["language"]}]
-    if args.get("protocol"):
-        filters["protocol"] = args["protocol"]
-    if args.get("reported"):
-        filters["reported"] = {"value": args["reported"]}
-    if args.get("sort_by"):
-        filters["sortField"], filters["sortDirection"] = args["sort_by"], args.get("sort_direction") or "Desc"
-    if args.get("min_quality") is not None:
-        filters["qualityScore"] = args["min_quality"]
-    if args.get("min_rarity") is not None:
-        filters["rarityScore"] = args["min_rarity"]
-    if args.get("finder"):
-        filters["user"] = args["finder"]
-    if args.get("max_finders") is not None:
-        filters["maxFinders"] = str(args["max_finders"])
-    return {"page": int(args.get("page") or 1), "pageSize": min(int(args.get("page_size") or 10), 100), "filters": filters}
-
-
-def format_solodit(data: dict) -> str:
-    meta = data.get("metadata") or {}
-    out = [f"**{meta.get('totalResults', 0)} Solodit findings** (page {meta.get('currentPage', 1)}/{meta.get('totalPages', 1)})\n"]
-    for f in data.get("findings") or []:
-        tags = ", ".join(t["tags_tag"]["title"] for t in f.get("issues_issuetagscore") or []
-                         if (t or {}).get("tags_tag") and t["tags_tag"].get("title"))
-        finders = ", ".join(x["wardens_warden"]["handle"] for x in f.get("issues_issue_finders") or []
-                            if (x or {}).get("wardens_warden") and x["wardens_warden"].get("handle"))
-        out.append(f"### #{f.get('id')} [{f.get('impact')}] {f.get('title')}\n{SOLODIT_SITE}/issues/{f.get('slug')}")
-        out.append(f"**Firm:** {f.get('firm_name') or '?'} | **Protocol:** {f.get('protocol_name') or '?'} | "
-                   f"**Quality:** {f.get('quality_score')}/5 | **Rarity:** {f.get('general_score')}/5"
-                   + (f" | **Date:** {f['report_date']}" if f.get("report_date") else ""))
-        if tags:
-            out.append(f"**Tags:** {tags}")
-        if finders:
-            out.append(f"**Finders:** {finders} ({f.get('finders_count')} total)")
-        out.append("\n" + _cap(f.get("content"), 600) + "\n\n---\n")
-    return "\n".join(out)
-
-
 # ── JSON-RPC over stdio ─────────────────────────────────────────────────────
 
-def tools(solodit: Solodit | None) -> dict:
+def tools() -> dict:
     table = {
-        "search_findings": ("Search the local knowledge bank: ~75k audit findings (Sherlock, Code4rena, Pashov, Cyfrin, "
-                            "Zellic, Trail of Bits, Spearbit via x23, ...) with contest payouts, ~900 real exploits with "
-                            "PoC code, and the Cyfrin checklist. Always show the link (or uid) for each result.",
+        "search_findings": ("Search the local knowledge bank: ~89k audit findings (Sherlock, Code4rena, Pashov, Cyfrin, "
+                            "Zellic, Trail of Bits, OtterSec, ChainSecurity, Spearbit via x23, ...) with contest payouts, "
+                            "~2,400 real exploits (900+ with PoC code), and the Cyfrin checklist. Always show the link (or uid) for each result.",
                             SEARCH_SCHEMA, search_findings),
         "get_finding": ("Full text of one finding (with payouts) or exploit (with its PoC code) by the uid from search_findings.",
                         {"type": "object", "properties": {"uid": {"type": "string"}}, "required": ["uid"]}, get_finding),
         "get_filter_options": ("Valid filter values with counts: firms, categories, languages, chains, tags, severities.",
                                {"type": "object", "properties": {}}, get_filter_options),
     }
-    if solodit:
-        table["solodit_search"] = ("Search Solodit's live API (newest findings, quality/rarity scores, finder handles). "
-                                   "Rate limited: prefer search_findings first. Always include the Solodit URL.",
-                                   SOLODIT_SCHEMA, lambda _conn, args: format_solodit(solodit.call(solodit_body(args))))
     return table
 
 
@@ -294,8 +173,7 @@ def handle(message: dict, conn, table: dict) -> dict | None:
 
 def serve(stdin=sys.stdin, stdout=sys.stdout) -> int:
     conn = connect()
-    key = os.environ.get("SOLODIT_API_KEY")
-    table = tools(Solodit(key) if key else None)
+    table = tools()
     print(f"onchain-guard-kb MCP server ready ({', '.join(table)})", file=sys.stderr)
     for line in stdin:
         if not line.strip():

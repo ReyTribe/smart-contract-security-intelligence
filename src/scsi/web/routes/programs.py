@@ -65,13 +65,6 @@ def _watch(program: bounty.Program) -> list[str]:
     return discover.watch_assets(program)
 
 
-def _unused() -> None:
-    try:
-        pass
-    except bounty.BountyError as exc:
-        _bad_request(exc)
-
-
 @router.get("/api/programs/{program_id}")
 def get_program(program_id: str) -> dict:
     program = _program_or_404(program_id)

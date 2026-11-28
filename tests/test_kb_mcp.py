@@ -58,13 +58,3 @@ def test_mcp_respects_replay_cutoff(monkeypatch):
     replies = _rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                     "params": {"name": "get_finding", "arguments": {"uid": "s:acme:H-01"}}})
     assert "No finding" in replies[0]["result"]["content"][0]["text"]
-
-
-def test_solodit_tool_only_with_key_and_maps_claudit_filters(monkeypatch):
-    assert "solodit_search" not in mcp.tools(None)
-    assert "solodit_search" in mcp.tools(mcp.Solodit("k"))
-    body = mcp.solodit_body({"keywords": "flash loan", "severity": ["high"], "firms": ["Sherlock"],
-                             "sort_by": "Rarity", "max_finders": 1, "page_size": 500})
-    assert body == {"page": 1, "pageSize": 100, "filters": {
-        "keywords": "flash loan", "impact": ["HIGH"], "firms": [{"value": "Sherlock"}],
-        "sortField": "Rarity", "sortDirection": "Desc", "maxFinders": "1"}}

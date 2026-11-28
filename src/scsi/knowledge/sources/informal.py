@@ -109,7 +109,7 @@ def parse_findings(text: str, url: str) -> list[ParsedFinding]:
         while title[:1].islower() and head > start and _is_title(lines[head]) and len(title) < 200:
             title = f"{lines[head].strip()} {title}"
             head -= 1
-        join = lambda key: "\n".join(sections.get(key, [])).strip() or None  # noqa: E731
+        join = lambda key: "\n".join(sections.get(key, [])).strip() or None  # noqa: E731, B023  (called within this iteration)
         body = "\n".join([f"# {title}"] + [f"{k.title()}: {v}" for k, v in fields.items() if v] + block).strip()
         findings.append(ParsedFinding(
             local_id=fields.get("id") or f"IF-{number + 1:02d}",

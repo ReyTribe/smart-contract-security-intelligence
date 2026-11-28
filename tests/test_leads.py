@@ -1,4 +1,3 @@
-import json
 
 from scsi import discover, leads
 from scsi.targets import ingest

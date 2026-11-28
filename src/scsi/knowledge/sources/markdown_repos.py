@@ -276,7 +276,7 @@ def _norm(stem: str) -> str:
 _ZELLIC_SECTION = r"\d+\.?\s*(?:Detailed|[A-Z][\w/&' -]{0,40}?)\s*Findings"
 ZELLIC_FINDING_RE = re.compile(rf"^(?:{_ZELLIC_SECTION}\s*)?(\d+)\.(\d+)\.?\s+(.+)$")
 ZELLIC_DOTTED_RE = re.compile(rf"^(?:{_ZELLIC_SECTION}\s*)?\d+\.\d+\.\s")
-ZELLIC_SECTION_RE = re.compile(rf"^(\d+)\.?\s*(?:Detailed|[A-Z][\w/&' -]{{0,40}}?)\s*Findings(?:\d|\s|$)")
+ZELLIC_SECTION_RE = re.compile(r"^(\d+)\.?\s*(?:Detailed|[A-Z][\w/&' -]{0,40}?)\s*Findings(?:\d|\s|$)")
 ZELLIC_FIELD_RE = re.compile(r"^(?:[•●]\s*)?(?:T\s?arget|Category)\b")
 ZELLIC_SEVERITY_RE = re.compile(r"Severity\s*:?\s+(Critical|High|Medium|Low|Informational)\b", re.IGNORECASE)
 ZELLIC_LABELS = {"description", "impact", "recommendations", "recommendation", "remediation", "proof of concept"}
@@ -326,17 +326,17 @@ def zellic_pdf_to_markdown(text: str, name: str) -> str:
         title: list[str] = []
 
         def flush():
-            if current is None:
+            if current is None:  # noqa: B023 (called within this iteration)
                 return
-            block = "\n".join(current)
+            block = "\n".join(current)  # noqa: B023 (called within this iteration)
             severity = ZELLIC_SEVERITY_RE.search(block)
             letter = (severity.group(1)[0].upper() if severity else "I")
             counters[letter] = counters.get(letter, 0) + 1
-            out.extend([f"# [{letter}-{counters[letter]:02d}] {' '.join(title).strip()}", block, ""])
+            out.extend([f"# [{letter}-{counters[letter]:02d}] {' '.join(title).strip()}", block, ""])  # noqa: B023 (called within this iteration)
 
         def is_heading(index: int) -> bool:
             finding = ZELLIC_FINDING_RE.match(lines[index])
-            if not finding or finding.group(1) != section:
+            if not finding or finding.group(1) != section:  # noqa: B023 (called within this iteration)
                 return False
             if ZELLIC_DOTTED_RE.match(lines[index]):  # `3.1.` numbering is unambiguous
                 return True
