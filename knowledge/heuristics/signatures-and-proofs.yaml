@@ -1394,17 +1394,35 @@ variants:
   - claimed[index] used as nullifier
   - require(newIndex != 2 ** LEVELS) instead of <
   - padding odd levels with default hashes that are themselves valid leaves
+  - >-
+    Merkle or MMR multiproof verifier that takes leafCount (tree size) from the caller's proof and, when
+    leafCount == 1, returns a supplied proof node as the computed root without hashing the submitted request
+    leaf into it, so any message verifies against a stored root the caller copies into the proof
+  - >-
+    cross-chain request handler whose state-commitment challengePeriod can be 0, so a message proven against
+    a freshly stored root (including governance messages that change a token's admin) executes with no
+    dispute window
   questions:
   - Is index < 2^(proof.length) (or == depth) enforced, and do all index bits affect the computed root?
   - What does the verifier return for an empty proof or a single-leaf tree?
   - Is the nullifier keyed by the leaf content rather than an index the prover can vary?
   - Can tree insertion exceed capacity or store a zero/uncomputed root?
+  - >-
+    Is the leaf count or tree size used by the verifier taken from the authenticated state commitment
+    rather than the proof, and with a leaf count of 1 does the computed root still have to equal the hash
+    of the submitted leaf?
+  - >-
+    Which inbound message types (asset admin change, mint authority, upgrade) can execute immediately
+    after a root is stored, and does any of them run with a zero challenge period?
   invariant: 'Each leaf has exactly one provable position and each claim can be redeemed once.
 
     '
   false_positive_guards:
   - Nullifier is keyed by the leaf hash (content), not the index.
   - Proof length is fixed by a constant depth and index range checked.
+  - >-
+    The verifier binds tree size to the stored commitment, always hashes the submitted leaf through every
+    level up to the root, and rejects proofs in which any supplied node is used unhashed as the root.
   exploit_scenario: >
     A rollup withdrawal verifier returns hash_leaf(leaf) when the proof is empty. A proposer sets withdrawal_root
     to one chosen leaf digest; the withdrawer calls withdraw repeatedly with leaves_count = 1, empty proof
@@ -1428,6 +1446,14 @@ variants:
   - x23:x23:662:6:merkle-root-reconstruction-is-vulnerable-to-forgery-via-proofs-of-incorrect-length
   - x23:x23:2709:28:hnkl-3-commitments-can-be-overwritten-by-overflowing-the-tree
   - x23:x23:2728:2:default-values-and-out-of-bounds-panics-in-merkle-tree-implementation
+  - defimon:20260413:Hyperbridge (Polytope Labs) TokenGateway
+  incidents:
+  - uid: defimon:20260413:Hyperbridge (Polytope Labs) TokenGateway
+    note: >-
+      Hyperbridge's TokenGateway handler accepted a forged governance message from a claimed Polkadot
+      origin because a proof with leafCount = 1 whose single node equalled the stored overlay root passed
+      verification, and the challenge period was 0; the message moved admin rights of bridged DOT to the
+      attacker, who minted and sold it (~$237K).
 - id: SIG-21
   name: Verified bytes differ from executed bytes (parsing and introspection mismatch)
   severity: critical
@@ -1625,31 +1651,42 @@ variants:
       The permissionless escapeHatch accepted forged proofs whose settlement-relevant public fields were
       not bound by the circuit, minting unbacked value that was withdrawn (~$2.2M).
 - id: SIG-24
-  name: Sibling proof checks disagree on depth, so a shortened proof from an internal node passes one and poisons state
+  name: >-
+    Sibling proof checks disagree on depth, so a shortened proof from an internal node passes one and
+    poisons state
   severity: high
   root_cause: >
-    Two checks guard the same inclusion proof: one knows the expected proof length or leaf depth, the other
-    only checks that hashing up the proof reaches the right root. On the path that uses the second check, a
-    proof that starts at an internal node (shorter than the tree depth) is accepted, so data that was never a
-    leaf is treated as verified. If the accepted item is then cached, deduplicated or marked complete, the
-    honest leaf data is rejected later and the component stays stuck.
+    Two checks guard the same inclusion proof: one knows the expected proof length or leaf depth, the
+    other only checks that hashing up the proof reaches the right root. On the path that uses the second
+    check, a proof that starts at an internal node (shorter than the tree depth) is accepted, so data
+    that was never a leaf is treated as verified. If the accepted item is then cached, deduplicated or
+    marked complete, the honest leaf data is rejected later and the component stays stuck.
   preconditions:
-  - The same tree is verified in two or more places (request vs reply, fast path vs repair path, light client vs full check).
+  - >-
+    The same tree is verified in two or more places (request vs reply, fast path vs repair path, light
+    client vs full check).
   - At least one place does not bind proof length or leaf index to the fixed tree depth.
   - The verified result is stored, cached, or used to reject later data for the same slot or id.
   code_signals:
   - proof length or depth compared in one verifier but not in a sibling that verifies the same root
   - verify(proof, root, leaf) where leaf or its preimage is caller supplied and could equal a node hash
-  - first valid item wins - received[id] = true, cache insert or "already have it" before content is final
+  - >-
+    first valid item wins - received[id] = true, cache insert or "already have it" before content is final
   - no domain tag between leaf and node hashes, leaf preimage of exactly 64 bytes
   questions:
-  - List every place this root is checked; does each one enforce proof.length == depth and index < 2^depth?
-  - Can an internal node hash be presented as a leaf on the weaker path, and what does the caller do with it?
-  - After a forged but root valid item is accepted, what happens when the honest item for the same slot arrives?
-  - Is there any recovery (eviction, timeout, re request) that clears the poisoned slot without a restart?
+  - >-
+    List every place this root is checked; does each one enforce proof.length == depth and index < 2^depth?
+  - >-
+    Can an internal node hash be presented as a leaf on the weaker path, and what does the caller do with
+    it?
+  - >-
+    After a forged but root valid item is accepted, what happens when the honest item for the same slot
+    arrives?
+  - >-
+    Is there any recovery (eviction, timeout, re request) that clears the poisoned slot without a restart?
   invariant: >
-    Every verifier of a tree accepts exactly the leaves inserted at the fixed depth, and no accepted item can
-    block the honest item for the same position.
+    Every verifier of a tree accepts exactly the leaves inserted at the fixed depth, and no accepted item
+    can block the honest item for the same position.
   false_positive_guards:
   - Leaves are domain separated or double hashed so no node hash can be a valid leaf.
   - Both paths call one shared verifier that fixes depth and index range.
@@ -1657,17 +1694,20 @@ variants:
   exploit_scenario: >
     A node requests missing block data and verifies each reply against the block's Merkle root. The request
     path knows the expected proof length; the reply check only folds the proof to the root. An attacker
-    replies with an internal node as the "leaf" and the upper half of the proof. It verifies, the node stores
-    it as the shard for that index, rejects the honest shard that arrives next as a duplicate or mismatch, and
-    never reconstructs the block.
+    replies with an internal node as the "leaf" and the upper half of the proof. It verifies, the node
+    stores it as the shard for that index, rejects the honest shard that arrives next as a duplicate or
+    mismatch, and never reconstructs the block.
   poc_recipe:
-  - Build a tree of 8 leaves in the test, take internal node H(l0, l1) and the proof from that node to the root.
+  - >-
+    Build a tree of 8 leaves in the test, take internal node H(l0, l1) and the proof from that node to
+    the root.
   - Submit it through the weaker path and assert it is accepted and stored for the slot.
   - Submit the honest leaf l0 with its full proof for the same slot and assert it is rejected.
   - Advance time or retry the normal recovery path and assert the slot is still poisoned (no recovery).
   fix: >
-    Verify through one function that fixes proof length to the tree depth and checks the index range, domain
-    separate leaves from nodes, and do not mark a slot complete until the content matches the expected leaf form.
+    Verify through one function that fixes proof length to the tree depth and checks the index range,
+    domain separate leaves from nodes, and do not mark a slot complete until the content matches the expected
+    leaf form.
   protocol_types:
   - bridge
   - light-client

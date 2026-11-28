@@ -74,6 +74,10 @@ variants:
   - >-
     unstake(stakeIndex) that transfers stake.amount (plus bonus) after the lock period but never deletes
     the stake or sets a withdrawn flag, so the same index pays repeatedly
+  - >-
+    token locker withdrawTokens(lockIndex) that only removes the index from ownerToIndex (removeLockOwnership)
+    after a full withdrawal and leaves locks[lockIndex].owner and locks[lockIndex].amount intact
+  - lock creation that accepts a zero or past unlock time, so a fresh lock is immediately withdrawable
   questions:
   - >-
     Which storage write makes a second identical call to this payout function revert or pay zero, and
@@ -102,6 +106,12 @@ variants:
   - >-
     After unstake(i) succeeds once, does any state change make a second unstake(i) revert, or does only
     the contract's balance stop it?
+  - >-
+    After a full withdrawal, is the lock's amount set to zero (or the entry deleted) on the record the
+    owner check reads, not only on a secondary ownership index?
+  - >-
+    Can a lock be created with an unlock time that has already passed, letting the creator reach the withdraw
+    path in the same transaction?
   invariant: >
     For any user, the sum of all payouts across all exit functions never exceeds that user's recorded
     entitlement.
@@ -112,6 +122,9 @@ variants:
   - >-
     Each processed deposit is deleted or marked withdrawn and its reward reference set to the current
     epoch before any transfer, and duplicate or already-withdrawn indexes revert.
+  - >-
+    withdrawTokens decrements locks[index].amount by the amount paid (or deletes the entry) before the
+    transfer, so a repeat call pays zero or reverts.
   exploit_scenario: >
     A rollup enters exit mode; users withdraw by proving their balance at the last settled block. withdrawExodus
     verifies the proof and pays, but never records the withdrawal. An attacker with a 1 ETH balance calls
@@ -140,6 +153,7 @@ variants:
   - defihacklabs:20210728:Levyathan Finance
   - defihacklabs:20240913:OTSeaStaking
   - defihacklabs:20240611:JokInTheBox
+  - defimon:20260314:RisingSun (RSunTokenLocker)
   incidents:
   - uid: defihacklabs:20250817:AutoPooledTradingBot
     note: >-
@@ -163,6 +177,11 @@ variants:
       JokInTheBox's unstake(index) paid the staked amount without marking the stake withdrawn, so the
       attacker staked for the shortest period and called unstake on the same index until the contract
       was empty (~9.2 ETH).
+  - uid: defimon:20260314:RisingSun (RSunTokenLocker)
+    note: >-
+      RSunTokenLocker never cleared the lock entry after a full withdrawal; the attacker created a zero-duration
+      lock and called withdrawTokens twice on it, draining every user's BUSD in the locker (~$1.5K; same
+      pattern as the disclosed DX.app locker issue).
 - id: WDR-02
   name: Emergency or rescue exit cannot actually pay out
   severity: high
@@ -1115,18 +1134,22 @@ variants:
   root_cause: >
     A function caps a caller-chosen amount to what is available (position balance, supply, collateral)
     but applies the cap to only one of the two quantities derived from the request: the internal debit,
-    burn or accounting entry uses the clamped value while the transfer, external withdraw, burn or
-    request to another contract still uses the original argument (or the reverse). With amounts in two
-    units (raw vs token, shares vs assets) the clamp is often applied to the converted value and the
-    original is passed on. The caller withdraws more than is debited from his position and the excess
-    comes out of a pooled balance that holds other users' funds.
+    burn or accounting entry uses the clamped value while the transfer, external withdraw, burn or request
+    to another contract still uses the original argument (or the reverse). With amounts in two units (raw
+    vs token, shares vs assets) the clamp is often applied to the converted value and the original is
+    passed on. The caller withdraws more than is debited from his position and the excess comes out of
+    a pooled balance that holds other users' funds.
   preconditions:
   - >-
     A user-supplied amount is converted or capped into a second variable (raw/shares/available) and both
     the original and the derived variable stay live afterwards.
-  - The external payout draws on a pooled balance (shared liquidity layer, vault, strategy) that does not know per-user limits.
+  - >-
+    The external payout draws on a pooled balance (shared liquidity layer, vault, strategy) that does
+    not know per-user limits.
   code_signals:
-  - if (amountRaw > balanceRaw) amountRaw = balanceRaw; ... LIQUIDITY.operate(token, amount, ...) with the original amount
+  - >-
+    if (amountRaw > balanceRaw) amountRaw = balanceRaw; ... LIQUIDITY.operate(token, amount, ...) with
+    the original amount
   - amountToRequest = min(balance, _amount); external.requestWithdrawal(_amount)
   - comments such as "added this check for safety" next to a silent clamp
   - only the max-sentinel branch (type(int256).min / type(uint256).max) recomputes the outgoing amount
@@ -1136,8 +1159,8 @@ variants:
     After a cap or min() on an amount, list every later use of both the capped and the original variable:
     does the transfer or external call use the same one as the storage debit?
   - >-
-    If the caller asks for more than his balance, does the function revert, or clamp silently? If it
-    clamps, is the outgoing amount recomputed from the clamped value?
+    If the caller asks for more than his balance, does the function revert, or clamp silently? If it clamps,
+    is the outgoing amount recomputed from the clamped value?
   - >-
     Does the external contract that pays out (liquidity layer, vault, bridge) check this user's balance,
     or only the integrating protocol's aggregate balance?
@@ -1145,7 +1168,9 @@ variants:
     Value leaving the protocol for a user equals the value debited from that user's position, for every
     requested amount (including amounts above the balance).
   false_positive_guards:
-  - The clamp is followed by recomputing the outgoing amount from the clamped value, or the function reverts instead of clamping.
+  - >-
+    The clamp is followed by recomputing the outgoing amount from the clamped value, or the function reverts
+    instead of clamping.
   - The external payer enforces the same per-user balance (the call would revert on the excess).
   exploit_scenario: >
     A money market converts a withdraw request into raw units, caps the raw amount at the position's raw
@@ -1154,9 +1179,12 @@ variants:
     the health check passes because there is no debt, and the liquidity layer pays 1,000,000 USDC from
     the money market's pooled supply.
   poc_recipe:
-  - Have a victim deposit a large amount and the attacker deposit a small amount through the same protocol.
+  - >-
+    Have a victim deposit a large amount and the attacker deposit a small amount through the same protocol.
   - Withdraw from the attacker's position with an amount far above its balance.
-  - Assert the attacker received more than he deposited and the protocol's pooled balance no longer covers the victim's recorded position.
+  - >-
+    Assert the attacker received more than he deposited and the protocol's pooled balance no longer covers
+    the victim's recorded position.
   fix: >
     Revert when the request exceeds the balance, or recompute every downstream amount (transfer, external
     call, events) from the clamped value, rounding against the user.
@@ -1172,11 +1200,11 @@ variants:
   name: No void, refund or invalidation path when the settlement event never resolves
   severity: medium
   root_cause: >
-    Funds are released only after an outcome is settled (a market resolves, a raise succeeds, an
-    oracle reports), but nothing handles the event being cancelled, tied, invalid or never reported.
-    Without a void outcome, a refund-at-cost path or a deadline after which users can exit, collateral
-    stays locked forever; an emergency path that exists but resolves the wrong period or needs a
-    single winner does not cover it either.
+    Funds are released only after an outcome is settled (a market resolves, a raise succeeds, an oracle
+    reports), but nothing handles the event being cancelled, tied, invalid or never reported. Without
+    a void outcome, a refund-at-cost path or a deadline after which users can exit, collateral stays locked
+    forever; an emergency path that exists but resolves the wrong period or needs a single winner does
+    not cover it either.
   preconditions:
   - User funds are locked until an external event is settled.
   - Claim/redeem paths require a settled outcome with a winner.
@@ -1187,28 +1215,34 @@ variants:
   - emergencyResolve resolves only the current period or requires a winning outcome
   questions:
   - >-
-    If the underlying event is cancelled, tied or never reported, which function returns each user's
-    collateral, and who can call it?
-  - Can a market be resolved as void (equal or pro-rata payout) without paying the locked collateral out twice?
+    If the underlying event is cancelled, tied or never reported, which function returns each user's collateral,
+    and who can call it?
+  - >-
+    Can a market be resolved as void (equal or pro-rata payout) without paying the locked collateral out
+    twice?
   - Is there a deadline after which users can withdraw without a resolution?
   - Does the emergency path resolve the period the tokens were minted for?
   invariant: >
-    For every locked position there is a reachable path that returns collateral to its holders whatever the
-    external outcome (including none).
+    For every locked position there is a reachable path that returns collateral to its holders whatever
+    the external outcome (including none).
   false_positive_guards:
-  - The resolver supports a void outcome or payout vector, or complete sets can always be merged back to collateral.
+  - >-
+    The resolver supports a void outcome or payout vector, or complete sets can always be merged back
+    to collateral.
   - A timeout lets users reclaim funds when no resolution arrives.
   exploit_scenario: >
-    A football match is cancelled. The prediction market's resolver accepts only a Merkle root with one winning
-    outcome, claims require a resolved condition, and there is no refund path, so every trader's collateral is
-    stuck.
+    A football match is cancelled. The prediction market's resolver accepts only a Merkle root with one
+    winning outcome, claims require a resolved condition, and there is no refund path, so every trader's
+    collateral is stuck.
   poc_recipe:
-  - Create a market, trade both sides, then warp past the end without resolving (or try to resolve as void).
+  - >-
+    Create a market, trade both sides, then warp past the end without resolving (or try to resolve as
+    void).
   - Show that every exit (claim, redeem, withdraw, merge) reverts for both sides.
   - Assert the vault still holds the collateral and no user can retrieve it.
   fix: >
-    Add a void outcome with pro-rata or at-cost refunds, allow merging complete sets back to collateral at any
-    time, and add a resolution deadline after which users can exit.
+    Add a void outcome with pro-rata or at-cost refunds, allow merging complete sets back to collateral
+    at any time, and add a resolution deadline after which users can exit.
   protocol_types:
   - prediction-market
   - escrow

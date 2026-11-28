@@ -266,6 +266,12 @@ variants:
   - >-
     HouseWallet.claimReward(id, player, amount, ...) that mints an NFT with _safeMint (onERC721Received)
     and pays winners[id][player] before zeroing the winner entry
+  - >-
+    createClaims() mints an ERC1155 claim token with _mint (onERC1155Received) before writing claimAmountPaid,
+    claimLockTimestamps and incrementing the claim counter that derives claimHash
+  - >-
+    claim record keyed by a hash of a counter that is incremented after the mint, so a re-entrant call
+    computes the same claimHash and the outer call then overwrites the amount paid with a different value
   questions:
   - >-
     Which counters gate this mint (per-user cap, per-gate maxClaimable, remaining value, max supply),
@@ -283,6 +289,12 @@ variants:
     call write or top up the same id?
   - >-
     Does a game's claim path mint or safe-transfer an NFT to the winner before deleting the winnings record?
+  - >-
+    Is the id or hash of a new claim derived from a counter that is only incremented after the receiver
+    hook runs, so a re-entrant creation collides with the outer one?
+  - >-
+    If two creations write the same claim record, which deposit amount survives, and can each minted unit
+    later redeem the larger recorded amount?
   invariant: >
     The number of tokens/units minted to any account never exceeds the cap or remaining value that existed
     before the outermost call.
@@ -294,6 +306,9 @@ variants:
   - >-
     The cap is enforced by a value that the nested call cannot pass (e.g. msg.value per unit required
     and actually paid each time).
+  - >-
+    The claim counter, hash and paid amount are written before the mint (checks-effects-interactions),
+    or createClaims is nonReentrant together with collectClaim.
   exploit_scenario: >
     A game lets eligible users claim one free NFT per gate. claim() checks eligibility, calls batchMint
     (safeMint) and only then increments claimed[bundle] and the gatekeeper's count. The attacker's onERC721Received
@@ -329,6 +344,7 @@ variants:
   - defihacklabs:20230916:uniclyNFT
   - defihacklabs:20220327:Revest Finance
   - defihacklabs:20221001:Thunder Brawl
+  - defimon:20260322:NFTGem Exploit and Rescue
   incidents:
   - uid: defihacklabs:20230916:uniclyNFT
     note: >-
@@ -343,6 +359,12 @@ variants:
     note: >-
       Thunder Brawl's claimReward safe-minted an NFT before clearing winners[gameId][player]; re-entering
       from onERC721Received claimed the same winnings repeatedly until the house wallet ran out.
+  - uid: defimon:20260322:NFTGem Exploit and Rescue
+    note: >-
+      NFTGem pools minted the ERC1155 claim before recording it; the attacker re-entered createClaims
+      from onERC1155Received to create a second claim with the same hash, the outer call overwrote the
+      paid amount with the larger short-timeframe price, and both units redeemed at that price (~$16K
+      across BSC pools, ~$3.9K rescued).
 - id: REE-03
   name: Marketplace or escrow transfer callback re-enters the listing lifecycle
   severity: high

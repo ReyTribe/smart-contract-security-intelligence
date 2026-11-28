@@ -725,6 +725,12 @@ variants:
     withdrawWithoutHedge(trancheID) checks ownerOf and lock period but not tranche.state == Open, and
     pays tranche.share * totalBalance / totalShare without zeroing share
   - register(neighbor) that grants a sign-up gem bonus each time with no registered[msg.sender] check
+  - >-
+    rank or milestone reward paid inside a referral hook (checkranks) when activeDirect >= threshold &&
+    cpool == 0, where cpool (the paid marker) is never set after the payout
+  - >-
+    milestone reward re-evaluated on every new referral registration, so each referral after the threshold
+    re-triggers the same fixed payout
   questions:
   - >-
     After this action succeeds, which storage write makes a second identical call fail or pay zero, and
@@ -746,12 +752,21 @@ variants:
     After a tranche or position is withdrawn, is its state flipped to Closed (and share zeroed) so the
     same id cannot be withdrawn again?
   - Can the onboarding/referral bonus function be called more than once by the same address?
+  - >-
+    After the milestone reward is paid, which storage write makes the threshold condition false for every
+    later referral, and is it on the same path as the payout?
+  - >-
+    Can one actor manufacture the referrals that reach and then repeatedly re-cross the milestone with
+    throwaway contracts at minimal cost per referral?
   invariant: >
     For every user/id, the value released by the one-shot action over all calls is at most the entitlement.
   false_positive_guards:
   - The entitlement is zeroed before the transfer in every path.
   - A second call recomputes entitlement from monotonic state and pays zero.
   - require(t.state == TrancheState.Open) precedes payout and t.state = Closed is set before transfer.
+  - >-
+    The milestone flag is set in the same branch that credits the reward, and the reward is keyed per
+    user and rank so it can be credited at most once.
   exploit_scenario: >
     After a migration succeeds, migrateFractions(vault, proposalId) computes the user's share of new tokens
     from userProposalEth and userProposalFractions but never clears them; the user calls it repeatedly
@@ -776,6 +791,7 @@ variants:
   - defihacklabs:20260905:DHC
   - defihacklabs:20250223:HegicOptions
   - defihacklabs:20221116:- SheepFarm
+  - defimon:20260312:Sareon (SARE)
   incidents:
   - uid: defihacklabs:20260921:DoinGud
     note: >-
@@ -795,6 +811,11 @@ variants:
     note: >-
       SheepFarm's register() could be repeated; 200 registrations credited bonus gems that were upgraded,
       sold and withdrawn for ETH.
+  - uid: defimon:20260312:Sareon (SARE)
+    note: >-
+      Sareon paid a 600 USDT rank reward at 10 active referrals but never set the cpool marker it checked,
+      so each further referral from 30 attacker contracts paid the reward again (~$9.6K net after the
+      protocol fee).
 - id: LOG-11
   name: State change made on a memory copy and never persisted
   severity: high

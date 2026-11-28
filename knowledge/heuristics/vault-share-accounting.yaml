@@ -92,6 +92,13 @@ variants:
     Compound/Venus-fork market listed with zero or dust cToken supply where mint(tiny) followed by a direct
     underlying transfer sets exchangeRate = (cash + borrows - reserves) / totalSupply, then enterMarkets()
     makes the dust position collateral
+  - >-
+    Aave V3.0.x fork whose ReserveData has no virtualUnderlyingBalance, so available liquidity is underlying.balanceOf(aToken)
+    and a raw transfer to the aToken funds flash loans whose premiums are cumulated into liquidityIndex
+    over aToken.totalSupply()
+  - >-
+    withdraw() burns amount.rayDiv(liquidityIndex) scaled units without requiring the scaled amount to
+    be nonzero, so at an extreme index real underlying leaves while zero scaled units are burned
   questions:
   - >-
     With totalSupply == 0, what does the first deposit mint, and can the depositor then redeem down to
@@ -145,6 +152,12 @@ variants:
   - >-
     On an Aave-v2/v3 fork's newly activated reserve, can the first supplier keep a dust scaled balance
     and inflate liquidityIndex with repeated self-paid flash-loan premiums before any other supply exists?
+  - >-
+    Can an existing reserve (not only a new one) be withdrawn down to one scaled unit while it stays enabled
+    as collateral and for flash loans, and what bounds the growth of liquidityIndex per transaction?
+  - >-
+    Does burn or mint revert when the scaled amount rounds to zero, or can a deposit and withdraw cycle
+    at an inflated index move underlying without changing scaled balances?
   invariant: >
     For any deposit of A assets into a vault with supply S > 0, convertToAssets(sharesMinted) >= A - epsilon,
     independent of donations made before the deposit; a deposit never mints zero shares.
@@ -174,6 +187,10 @@ variants:
   - >-
     New reserves are activated with a seeded, unwithdrawable supply (or flash loans disabled) until total
     supply exceeds a safe minimum, and rayDiv in withdraw rounds the burned scaled amount up.
+  - >-
+    The fork uses Aave V3.1 or later virtual accounting (premiums and liquidity tracked internally, donations
+    ignored) and every reserve keeps a non-withdrawable seed supply, so premiums cannot concentrate on
+    a single scaled unit.
   exploit_scenario: >
     Attacker front-runs the first deposit of 100e18 DAI by depositing 1 wei (receives 1 share) and transferring
     100e18 DAI directly to the vault. Victim's deposit mints 100e18 * 1 / (100e18 + 1) = 0 shares. Attacker
@@ -217,6 +234,7 @@ variants:
   - defihacklabs:20240215:DualPools
   - defihacklabs:20240102:RadiantCapital
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:20:M-18
+  - defihacklabs:20260317:dTRINITY dLEND
   incidents:
   - uid: defihacklabs:20260420:ThetanutsVaultShareRounding
     note: >-
@@ -264,6 +282,12 @@ variants:
       Radiant's new USDC market on Arbitrum was empty; the attacker inflated its liquidityIndex with 151
       self-flash-loans, then used rounding in withdraw to pull out more than its dust deposit while the
       inflated rUSDC backed a WETH borrow (~$4.5M).
+  - uid: defihacklabs:20260317:dTRINITY dLEND
+    note: >-
+      dTRINITY dLEND (Aave V3.0 fork) let an attacker reduce the cbBTC reserve to one scaled unit, donate
+      cbBTC to the aToken and run about 150 self-paid flash loans whose premiums compounded liquidityIndex
+      to about 6.2e33; the dust position then backed a dUSD borrow while rounding-free withdrawals recovered
+      the cbBTC (~$257K).
 - id: VLT-02
   name: Inflation via repeated rounding (no donation needed) or broken bootstrap guard
   severity: high
@@ -1589,6 +1613,13 @@ variants:
   - >-
     strategy burn() that pays out pro rata to pool.balanceOf(address(this)) while mint() credits balance
     - cachedBalance, so donated pool tokens are paid to the burner and then re-minted
+  - >-
+    autocompounding strategy _deposit() computes sharesAdded = amount * sharesTotal / wantLockedTotal
+    and then calls _farm(), which stakes want.balanceOf(this) and adds that whole balance to wantLockedTotal,
+    including tokens never credited to any depositor
+  - >-
+    strategy contract holding a stray want balance (direct transfers, unharvested earnings) that is excluded
+    from wantLockedTotal until the next deposit folds it in
   questions:
   - >-
     Which tokens held by this contract belong to other users/pools/fees, and does any transfer use the
@@ -1613,6 +1644,12 @@ variants:
   - >-
     If pool tokens are donated to the strategy between a mint and a burn, does burn() hand the donation
     to the burner and can the donation be re-captured by the next mint()?
+  - >-
+    When _farm() or earn() stakes the contract's whole want balance, is the uncredited part distributed
+    to existing shareholders before the next deposit's shares are priced?
+  - >-
+    Can a flash-funded deposit followed by an immediate withdraw capture the stray balance that the deposit
+    folds into wantLockedTotal?
   invariant: >
     Operations move and check only the amounts attributable to the current action; unsolicited transfers
     or delegations cannot block them.
@@ -1622,6 +1659,10 @@ variants:
   - Market tracks internal cash rather than balanceOf.
   - Both paths sync to stored reserves and donations are skimmable only to the protocol.
   - Both mint and burn use the cached internal balance and the cache is updated on every path.
+  - >-
+    _farm() stakes and records only the deposited amount (or stray balance is added to wantLockedTotal
+    by a harvest that runs before share pricing), so a new depositor's shares are priced on the same total
+    that backs them.
   exploit_scenario: >
     A hook holds am-AMM bids and rents in pool tokens. The attacker creates a pool whose token is the
     victim pool's LP token and triggers a rebalance; the post-hook forwards the hook's whole balance of
@@ -1653,6 +1694,7 @@ variants:
   - defihacklabs:20221213:- ElasticSwap
   - defihacklabs:20210502:Spartan
   - defihacklabs:20240430:Yield
+  - defimon:20260312:Goose Finance
   incidents:
   - uid: defihacklabs:20261009:BitBay
     note: >-
@@ -1677,6 +1719,11 @@ variants:
     note: >-
       Yield Protocol strategy (Arbitrum, Apr 2024) priced burn from the live pool-token balance but mint
       from the cached delta, so a donate-burn-remint cycle extracted ~$181K.
+  - uid: defimon:20260312:Goose Finance
+    note: >-
+      StrategyGooseEgg held 3.69M EGG outside wantLockedTotal; deposit priced shares on the old total
+      and _farm() then added the whole balance, so a flash-swapped deposit and immediate withdraw, run
+      twice, took the stray EGG (~$8.4K).
 - id: VLT-19
   name: >-
     Customised ERC4626 leaves an inherited entry point that mints or redeems without the customised payment
