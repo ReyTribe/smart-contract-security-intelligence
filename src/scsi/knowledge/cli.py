@@ -118,14 +118,19 @@ def run(args) -> int:
                 http.close()
             return 0
 
-        if args.kb_cmd == "show" and args.uid.startswith("defihacklabs:"):
+        # Every exploit source (DeFiHackLabs, Defimon alerts, DeFiLlama hacks) is shown from the
+        # exploits table; Defimon and DeFiLlama rows have no PoC, only a narrative.
+        if args.kb_cmd == "show" and args.uid.startswith(("defihacklabs:", "defimon:", "defillama:")):
             exploit = query.show_exploit(conn, args.uid)
             if exploit is None:
                 print("Not found.")
                 return 1
             print(f"[exploit {exploit['incident_date']}] {exploit['name']}  lost: {exploit['loss']}")
-            print(f"{exploit['poc_url']}\n\n{exploit['body']}\n")
-            print(exploit["poc_code"] or "(PoC code not downloaded yet: run kb exploits)")
+            print(f"{exploit['poc_url'] or '(no PoC link)'}\n\n{exploit['body'] or exploit['root_cause'] or ''}\n")
+            if args.uid.startswith("defihacklabs:"):
+                print(exploit["poc_code"] or "(PoC code not downloaded yet: run kb exploits)")
+            else:
+                print("(alert only: no PoC exists for this source)")
             return 0
 
         if args.kb_cmd == "show":
