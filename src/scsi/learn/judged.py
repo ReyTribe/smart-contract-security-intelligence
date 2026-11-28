@@ -268,8 +268,13 @@ def structure(title: str, text: str, severity: str) -> dict:
     }
 
 
+URL_RE = re.compile(r"https?://\S+|\b[\w.-]+\.(?:sol|rs|vy|move|go|ts|js)#L\d+(?:-L\d+)?\b")
+
+
 def doc(title: str, text: str, severity: str) -> str:
-    """The text the vectorizer sees: title twice (it is the claim), severity token, write-up."""
+    """The text the vectorizer sees: title twice (it is the claim), severity token, write-up. Links and file#line
+    anchors are dropped: their path fragments are protocol names, not a reason a finding is valid."""
+    text = URL_RE.sub(" ", text)
     return f"{title}\n{title}\nseverity_{(severity or 'none').lower()}\n{text}"
 
 
