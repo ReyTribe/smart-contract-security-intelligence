@@ -578,6 +578,22 @@ For each batch launch a skeptic with:
 > normal preview prevents the loss; when the only impact is a temporary freeze
 > caused by a documented rate limiter or cooldown working as designed; or when the
 > attack needs a hash collision or brute force costing around 2^80 work or more.
+> Before you settle severity, say how the wider system responds. Answer each of these:
+> - Does the protocol or network keep making progress for everyone else?
+> - Does the victim recover on its own through a retry, the next epoch or round, another honest
+>   peer or keeper, a restart, or a routine admin action?
+> - Can the attacker re-trigger it after that recovery, and at what cost?
+> - Is the window bounded (a migration phase, a cooldown) or open-ended?
+>
+> Then grade accordingly:
+> - A stall that recovers by itself and cannot be re-triggered is usually Low: state retained until
+>   a restart while everything keeps working.
+> - A stall the attacker can re-trigger after every recovery, so the victim stays stuck, keeps its
+>   full severity.
+>
+> Write the answer in the verdict's reason as "system response: ...".
+> (Alpenglow, `LOG-21` versus `SIG-24`: leftover queue state while the cluster kept rooting was
+> small; a repair stall a malicious peer could re-trigger after every restart was paid as real.)
 > Severity statements in the contest or protocol README (`context.md` "Severity rules": "violating a
 > MUST of EIP-X is Medium", listed invariants) are binding; a MUST in the EIP's own interface NatSpec
 > is part of the EIP, and "the extension is optional" does not apply once the code advertises it. A
