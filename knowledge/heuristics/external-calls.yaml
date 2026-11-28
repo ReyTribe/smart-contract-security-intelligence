@@ -623,6 +623,7 @@ variants:
   - x23:x23:688:6:qs-15-unchecked-return-data-received-from-exchange
   - sherlock:2023-03-notional-judging:0:20:M-10
   - pashov:team/md/Funnel-security-review_2025-08-27.md:0:1:H-02
+  - code4rena-reports:2026-04-k2:0:7:H-08
 - id: EXT-07
   name: Returndata bomb or unbounded revert reason copied into caller memory
   severity: medium
@@ -814,10 +815,16 @@ variants:
     wrong-shaped data
   - catch Error(string memory) only (no catch (bytes memory))
   - try X.f() returns (uint256 v) where X may return nothing
+  - >-
+    optional side effect (incentives handle_action) wrapped in try_invoke_contract inside a liquidation,
+    assumed safe because errors are caught
   questions:
   - Can the target have no code or return data that fails to decode into the declared return types?
   - Do the catch clauses cover custom errors, panics and empty reverts?
   - Is the try/catch on the only path for a critical user action (repay, settle, create auction)?
+  - >-
+    Can the callee exhaust the shared transaction budget (CPU, memory, gas) so the caller fails even though
+    it catches the callee's errors?
   invariant: 'A user-chosen callback can never cause the protocol''s critical action to revert.
 
     '
@@ -847,6 +854,7 @@ variants:
   - sherlock:2024-11-teller-finance-update-judging:0:1:H-2
   - code4rena:2022-09-nouns-builder-findings:0:16:M-12
   - x23:x23:912:60:try-catch-does-not-store-the-state-when-it-is-reverted
+  - code4rena-reports:2026-04-k2:0:57:M-40
 - id: EXT-11
   name: Calldata or bytes parsing uses wrong offsets, lengths or packing
   severity: medium
@@ -1407,3 +1415,66 @@ variants:
   - pashov:team/md/StationX-security-review.md:0:2:C-03
   - pashov:team/md/Saffron-security-review_2026-03-06.md:0:2:M-01
   - x23:x23:1648:7:erc4626router-wrong-balance-for-vaults-with-fees
+- id: EXT-17
+  name: Dynamic cross-contract invocation whose arguments or return type do not match the callee
+  severity: medium
+  root_cause: >-
+    The caller builds the call by name with an untyped argument list (Soroban invoke_contract / try_invoke_contract
+    with a symbol and Vec<Val>, or a hand-built selector and calldata) instead of a client generated from
+    the callee's interface. Nothing checks at compile time that the argument count, argument types and
+    return type match, so the call fails at run time: the action always reverts, or, when the failure
+    is caught, a default value (often zero) silently replaces the real result. Test mocks written to the
+    same wrong signature hide it.
+  preconditions:
+  - >-
+    A cross-contract call is encoded by function name or selector with manually listed arguments or an
+    assumed return type.
+  - >-
+    The callee's real signature differs (extra or missing argument, u128 vs i128, different struct), or
+    a caught failure falls back to a default.
+  code_signals:
+  - >-
+    env.invoke_contract::<T>(&addr, &Symbol::new(&env, "fn_name"), vec![&env, caller.into_val(&env), asset.into_val(&env),
+    value.into_val(&env)])
+  - >-
+    try_invoke_contract::<u128, E>(..., "scaled_total_supply", ...) matched with `Ok(Ok(v)) => v, _ =>
+    0` while the callee returns i128
+  - mock contract in tests that defines the same wrong signature as the caller
+  questions:
+  - >-
+    For every call made by name, do the argument count and types and the expected return type exactly
+    match the callee's current signature?
+  - >-
+    When a dynamic call or its return conversion fails, which branch runs, and is a default like zero
+    indistinguishable from a real result?
+  - >-
+    Are integration tests run against the real callee code, or only against mocks that copy the caller's
+    assumptions?
+  invariant: >-
+    Every cross-contract call either decodes the callee's real return value or reverts; a signature mismatch
+    never becomes a silent default value or a permanently failing admin path.
+  false_positive_guards:
+  - >-
+    The call uses a typed client generated from the callee's own interface crate, so mismatches fail to
+    compile.
+  - >-
+    The callee is a different contract version whose signature matches the call (check the deployed version,
+    not only the repository head).
+  exploit_scenario: >-
+    An incentives contract reads a token's scaled_total_supply as u128 through try_invoke_contract, but
+    the token returns i128. The conversion fails, the catch-all branch uses zero supply, and reward checkpointing
+    on claim and on emission changes skips index updates, so rewards are misallocated.
+  poc_recipe:
+  - Deploy the real callee (not a mock) and call the caller's path that performs the dynamic invocation.
+  - >-
+    Assert the call reverts on argument handling, or that the caller used the fallback value while a typed
+    call to the callee returns the real value.
+  fix: >-
+    Call other contracts through typed clients generated from their interfaces, share interface definitions
+    between crates, never map a failed call to a valid-looking default, and test against real deployed
+    code.
+  protocol_types:
+  - any
+  examples:
+  - code4rena-reports:2026-04-k2:0:26:M-09
+  - code4rena-reports:2026-04-k2:0:37:M-20

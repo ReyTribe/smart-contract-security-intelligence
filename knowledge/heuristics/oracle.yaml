@@ -1621,3 +1621,82 @@ variants:
       BonqDAO priced wALBT from the newest TellorFlex report with no dispute-window delay, while a reporter
       stake was far smaller than the borrowing it unlocked; read values only after the dispute buffer
       and bound borrowing by the slashable stake (~$88M).
+- id: ORC-22
+  name: Price or oracle-config cache served before the current configuration and freshness rules are applied
+  severity: high
+  root_cause: >-
+    A cache sits in front of the oracle (a last-price entry with its own cache TTL, or a consumer-side
+    copy of the oracle's configuration). The cache-hit path returns early, before the code that loads
+    the asset's current configuration, checks that the asset is enabled, applies the per-asset max age,
+    or re-reads source, precision and staleness settings. Admin changes (disable an asset, switch source,
+    tighten a heartbeat, change precision) therefore do not take effect until the cache expires or someone
+    flushes it by hand, and valuation, borrowing and liquidation keep using a price or a scale the configuration
+    no longer allows.
+  preconditions:
+  - >-
+    Prices or oracle configuration are cached with a TTL, or cached by oracle address, separately from
+    the configuration that governs them.
+  - >-
+    Configuration setters do not invalidate the cache, or the cache-hit branch skips some of the checks
+    the miss branch performs.
+  code_signals:
+  - >-
+    get_asset_prices_vec / batch price path: `if cache_ttl > 0 { if let Some(cached) = get_last_price_data(asset)
+    { ... return } }` before loading AssetConfig or checking config.enabled
+  - >-
+    cache-hit validation uses a global price_staleness_threshold while the miss path applies AssetConfig.max_age
+  - >-
+    set_asset_enabled / set_custom_oracle / set_fallback_oracle / update_reflector_contract that never
+    clear LastPriceData
+  - >-
+    consumer caches OracleConfig keyed by oracle address and only refreshes on address change or flush_oracle_config_cache
+  questions:
+  - >-
+    Does the cache-hit branch perform every check the cache-miss branch performs (asset enabled, source,
+    per-asset max age, precision, circuit breaker)?
+  - >-
+    Which configuration setters invalidate cached prices or cached configuration, and what can a user
+    do with the old value until the cache expires?
+  - >-
+    If a consumer caches the oracle's configuration, how does it learn about an in-place change that keeps
+    the oracle address the same?
+  - >-
+    Is the effective freshness bound min(cache TTL + source age, per-asset max age), or can a cached price
+    be older than the asset's heartbeat allows?
+  invariant: >-
+    Every price returned to a consumer satisfies the asset's current configuration (enabled, current source,
+    per-asset max age, current precision) at the moment it is returned, whether it came from the cache
+    or the source.
+  false_positive_guards:
+  - >-
+    Every configuration setter clears the cached entries for the affected asset (or bumps a config version
+    the cache key includes).
+  - >-
+    The cache-hit path re-applies the same enabled, source and per-asset age checks as the miss path before
+    returning.
+  exploit_scenario: >-
+    An admin disables an asset in the oracle after its feed misbehaves. The batch price path still returns
+    the cached last price for the cache TTL because it never reads the asset's config on a hit, so the
+    lending router keeps valuing that asset as collateral; a user borrows against it at the stale price
+    before the cache expires.
+  poc_recipe:
+  - >-
+    Query a price so the cache is populated, then change the configuration (disable the asset, switch
+    source, lower its max age, or change precision).
+  - >-
+    Within the cache TTL, call the consumer path (batch price, borrow, liquidation) and assert it still
+    uses the old price or scale instead of reverting or using the new rule.
+  fix: >-
+    Apply configuration checks before consulting the cache, invalidate cache entries in every setter that
+    changes what a valid price is, include a configuration version in cache keys, and bound cached prices
+    by the per-asset max age as well as the cache TTL.
+  protocol_types:
+  - lending
+  - oracle
+  - cdp
+  - perps
+  examples:
+  - code4rena-reports:2026-04-k2:0:8:H-09
+  - code4rena-reports:2026-04-k2:0:9:H-10
+  - code4rena-reports:2026-04-k2:0:42:M-25
+  - code4rena-reports:2026-04-k2:0:33:M-16

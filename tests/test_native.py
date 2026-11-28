@@ -72,3 +72,32 @@ def test_cosmos_targets_get_the_cosmos_specialist(tmp_path):
     plan = {p.family: p for p in m.plan}
     assert "cosmos-cosmwasm" in plan and plan["cosmos-cosmwasm"].has_heuristics
     assert "relevant to cosmwasm code" in plan["cosmos-cosmwasm"].reasons
+
+
+SOROBAN = """#![no_std]
+use soroban_sdk::{contract, contractimpl, Address, Env};
+
+#[contract]
+pub struct Pool;
+
+#[contractimpl]
+impl Pool {
+    pub fn supply(env: Env, from: Address, amount: i128) {}
+    fn internal_helper(env: Env) {}
+}
+
+#[contractimpl]
+impl Token for Pool {
+    fn transfer(env: Env, from: Address, to: Address, amount: i128) {}
+}
+
+pub fn free_helper() {}
+"""
+
+
+def test_soroban_contractimpl_functions_are_entry_points(tmp_path):
+    files = {"Cargo.toml": '[workspace.dependencies]\nsoroban-sdk = "22"\n', "contracts/pool/src/lib.rs": SOROBAN}
+    m = recon(_project(tmp_path, files), compile_project=False)
+    assert m.ecosystem == "soroban" and m.test_command == "cargo test"
+    assert _entries(m) == {"contracts/pool/src/lib.rs": ["supply", "transfer"]}
+    assert any(p.family == "external-calls" and "relevant to soroban code" in p.reasons for p in m.plan)

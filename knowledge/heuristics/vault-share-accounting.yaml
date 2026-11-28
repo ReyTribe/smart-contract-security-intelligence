@@ -216,6 +216,7 @@ variants:
   - defihacklabs:20240514:Sonne Finance
   - defihacklabs:20240215:DualPools
   - defihacklabs:20240102:RadiantCapital
+  - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:20:M-18
   incidents:
   - uid: defihacklabs:20260420:ThetanutsVaultShareRounding
     note: >-
@@ -482,6 +483,9 @@ variants:
   - >-
     Can a newly listed or empty market be left with tiny totalSupply and a donated exchange rate while
     borrowing is enabled?
+  - >-
+    Does transfer_from deduct the nominal amount from the allowance while moving rounded-up scaled shares,
+    so many dust transfers move more value than was approved?
   invariant: >
     sharesBurned(withdraw(a)) >= a * totalSupply / totalAssets and assetsPulled(mint(s)) >= s * totalAssets
     / totalSupply; the sum of redeemable assets never exceeds the vault balance.
@@ -518,6 +522,8 @@ variants:
   - pashov:team/md/Regnum Aurum-security-review_2025-11-27.md:0:2:M-03
   - defihacklabs:20261006:SetProtocol
   - defihacklabs:20230617:MidasCapitalXYZ
+  - code4rena-reports:2026-04-k2:0:59:M-42
+  - code4rena-reports:2026-04-k2:0:36:M-19
   incidents:
   - uid: defihacklabs:20261006:SetProtocol
     note: >-
@@ -905,6 +911,9 @@ variants:
   - _totalStaked -= amount instead of actualAmount
   - _amount = _balance + _diff when _diff < _toWithdraw, but _shares unchanged
   - IERC20.transfer return value ignored after yieldVault.withdraw
+  - >-
+    router ignores the amount returned by burn_scaled and derives remaining debt or deficit from the requested
+    amount
   questions:
   - >-
     When the vault pulls from a strategy/external vault, does it use the returned/measured amount for
@@ -957,6 +966,7 @@ variants:
   - code4rena:2023-07-pooltogether-findings:0:9:M-01
   - code4rena:2024-03-pooltogether-findings:0:6:M-06
   - pashov:team/md/TapiocaDAO-security-review-february.md:0:0:C-01
+  - code4rena-reports:2026-04-k2:0:13:H-14
 - id: VLT-10
   name: Share/asset unit, decimal or width confusion
   severity: high

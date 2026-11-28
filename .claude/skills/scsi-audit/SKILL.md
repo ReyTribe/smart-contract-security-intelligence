@@ -108,11 +108,11 @@ detector hits grouped by the family that should check them. They are evidence
 for the hunters, never findings by themselves.
 
 Non-EVM codebases (recon reports `ecosystem` other than `evm`: Solana/Anchor,
-CosmWasm, Cosmos SDK, Sui/Aptos Move, Cairo, plain Rust or Go): the map comes from
+CosmWasm, Cosmos SDK, Sui/Aptos Move, Cairo, Stellar Soroban, plain Rust or Go): the map comes from
 framework conventions, not a compiler AST, so mappers must read every function
 in the listed files and add any entry point recon missed (Anchor instructions,
 CosmWasm `execute` message variants, Cosmos `msgServer` methods and block hooks,
-Move `entry` functions, Cairo external impls). `audit analyze` runs the native
+Move `entry` functions, Cairo external impls, Soroban `#[contractimpl]` functions). `audit analyze` runs the native
 analyzers instead of Aderyn/Slither (`cargo clippy` with arithmetic and panic lints
 for Rust, `go vet` and `gosec` for Go); Move and Cairo have none yet. Build the
 workspace with the ecosystem's tool instead of forge, and use its test runner
@@ -131,14 +131,17 @@ the exact command and the failing output; `pocs/{ID}.json` is `confirmed` when i
 claimed reason. Tell hunters the ecosystem: account/signer validation, PDA and
 owner checks (Solana), message-variant authorization (CosmWasm), non-determinism,
 unbounded loops in block hooks and panics that halt the chain (Cosmos), object
-ownership and capabilities (Move), and felt arithmetic and storage-address
-collisions (Cairo) are the usual first questions; the `node-client-offchain` card
+ownership and capabilities (Move), felt arithmetic and storage-address
+collisions (Cairo), and resource budgets, storage TTL, untyped cross-contract calls and
+`require_auth` forwarding (Soroban) are the usual first questions; the `node-client-offchain` card
 covers chain-level Go/Rust code. Every hunter (gap hunters included) and every mapper also
 reads the section of `{KNOWLEDGE}/specs/chains.md` for the ecosystem: what changes balances
 without the program running (bank sends, tokenfactory force transfer/burn, slashing, lamport
 donations), submessage and callback semantics, denoms, addresses, integer widths and panics.
 For `cosmwasm` and `cosmos-sdk` always run the `cosmos-cosmwasm` specialist (COS-* cards).
 For `sui-move`, `aptos-move` and `move` always run the `move-sui-aptos` specialist (MOV-* cards);
+for `soroban` there is no dedicated card: section 6 of `chains.md` names the generic variants each
+Soroban lesson sharpened (LIQ-08, EXT-10, EXT-17, ACL-16, LOG-22, DOS-15), so hunters read it before their own cards;
 for Vyper sources run the `vyper` specialist (VYP-* cards: compiler-version bugs, raw_call, return handling).
 
 ## Phase 2: system map (parallel mappers)
@@ -321,6 +324,36 @@ and drop ones that clearly do not apply. Add the gap hunters:
   StableSwap / Curve-style pool, fill in the function-by-function comparison sheet in
   `defi-reference.md` section 1 for every function the port has (the `slippage-swaps`
   hunter checks the same pools with cards SWP-22 to SWP-25).
+- `gap-boundary`: input-domain and resource edges, function by function. For every external
+  function and every math helper it calls, list the edge values of each input and state, and
+  trace what the code does at each one. Write the table to `{AUDIT}/boundaries.md` (function,
+  input, edge, behaviour at file:line, verdict). The edges to cover:
+  - Zero, one base unit, and the largest value.
+  - Exactly at a threshold, cap or close factor.
+  - Values just above and below a rounding step.
+  - Inputs outside a math function's domain (sqrt or log of zero or a negative, a packed
+    float with flag bits set).
+  - Empty arrays and duplicate entries.
+  - Two parameters that point at the same thing (from == to, collateral asset == debt asset,
+    the same id twice).
+  - The first user and the last user (zero total supply, last holder exits).
+  - A position of one unit of dust next to a huge one.
+  - Fixed-size structures at their limit (a 64-slot bitmap or list, an id counter that never
+    recycles).
+  - Loops and fan-outs that can exceed the gas or CPU budget.
+
+  Each row ends in one of four verdicts:
+  - Handled.
+  - Reverts where it should not. This is a liveness bug when it blocks repay, liquidation or
+    exit.
+  - Silently returns a wrong value. This is worse than a revert.
+  - Lets a check pass that should fail.
+
+  Prior winners came from exactly these rows (Forte sqrt(0) and ln of non-positive inputs:
+  `code4rena-reports:2025-04-forte-float128-solidity-library:0:1:H-02`, `...:0:2:H-03`; Cabal
+  last holder cannot exit: `code4rena-reports:2025-04-cabal-liquid-staking-token:0:5:M-05`; K2
+  same-asset positions and from == to self-liquidation: `code4rena-reports:2026-04-k2:0:16:H-17`,
+  `...:0:12:H-13`; K2 dust debt overflow and a 64-entry limit: `...:0:54:M-37`, `...:0:34:M-17`).
 
 Launch the hunters and the invariant fuzzer in waves of about 8 agents (each
 wave in one message; start the next wave as agents finish). Launching 16+ at
@@ -411,7 +444,7 @@ Hunter prompt (fill the placeholders):
 >    (id, severity, title) and anything that blocked you.
 
 Family prefixes are in `src/scsi/knowledge/heuristics.py` (`PREFIX`); gap
-hunters use `GBL`, `GEC`, `GCP` (consistency), `GLC` (lifecycle) and `GSP` (spec).
+hunters use `GBL`, `GEC`, `GCP` (consistency), `GLC` (lifecycle), `GSP` (spec) and `GBD` (boundary).
 
 Invariant fuzzer prompt:
 

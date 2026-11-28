@@ -275,6 +275,9 @@ variants:
   - defihacklabs:20240604:NCD
   - defihacklabs:20240506:OSN
   - defihacklabs:20261115:ChainGames
+  - code4rena-reports:2026-04-k2:0:18:M-01
+  - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:1:H-02
+  - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:7:M-05
   incidents:
   - uid: defihacklabs:20260609:NovaBox
     note: >-
@@ -665,6 +668,8 @@ variants:
   - sherlock:2024-06-velocimeter-judging:0:14:M-6
   - x23:x23:761:6:invalid-calculations
   - code4rena:2022-11-redactedcartel-findings:0:15:M-10
+  - code4rena-reports:2026-04-k2:0:52:M-35
+  - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:9:M-07
 - id: RWD-05
   name: Reward-rate recomputation errors and permissionless dilution in notifyRewardAmount
   severity: medium
@@ -737,6 +742,7 @@ variants:
   - code4rena:2022-03-paladin-findings:0:0:H-01
   - pashov:solo/md/TopiaStaking-security-review.md:0:1:M-01
   - defihacklabs:20250525:Dumbo
+  - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:14:M-12
   incidents:
   - uid: defihacklabs:20250525:Dumbo
     note: >-
@@ -1558,6 +1564,9 @@ variants:
   - Are all mappings keyed by a removed reward token cleared, so re-adding it starts clean?
   - Can the reward token be swapped while users have unclaimed balances denominated in the old token?
   - Do excluded accounts stop accruing, and does inclusion avoid paying the accrued backlog?
+  - >-
+    When a reward is deactivated and later reactivated, is its index timestamp reset, or does the inactive
+    gap accrue as if emissions had run?
   invariant: >
     Lifecycle transitions neither create nor destroy rewards: amounts accrued before the transition are
     paid or returned, and nothing accrues to ineligible participants.
@@ -1596,6 +1605,10 @@ variants:
   - pashov:team/md/Increment-security-review.md:0:12:M-07
   - x23:x23:511:3:critical-2-excluding-from-rewards-logic-is-corrupted
   - pashov:team/md/KittenSwap-security-review_2025-07-31.md:0:2:H-02
+  - code4rena-reports:2026-04-k2:0:23:M-06
+  - code4rena-reports:2026-04-k2:0:30:M-13
+  - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:10:M-08
+  - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:18:M-16
 - id: RWD-17
   name: Broken integration with an external reward source (gauge, Convex/Aura, Merkl)
   severity: high

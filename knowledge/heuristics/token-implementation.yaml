@@ -358,6 +358,9 @@ variants:
   - >-
     token whose self-transfer bug is reachable through an AMM pair: pair.skim(address(pair)) makes the
     pair transfer its excess to itself, so each transfer-then-skim loop inflates the pair's token balance
+  - >-
+    liquidation transfer helper (transfer_on_liquidation, seize) that debits `from` and credits `to` without
+    rejecting liquidator == borrower
   questions:
   - If from == to, what is the final stored balance after both writes?
   - Do reward/incentive/share side effects for sender and receiver net to zero on a self-transfer?
@@ -402,6 +405,9 @@ variants:
   - >-
     Can a third party make the AMM pair call token.transfer(pair, x) on itself (skim to the pair's own
     address), and does that inflate the pair's balance through a from == to bug?
+  - >-
+    In liquidation, can the liquidator be the borrower, and does the collateral move become a no-op when
+    from == to while the caller still books it as seized?
   invariant: >
     A transfer with from == to leaves every balance, share and reward accumulator of that account unchanged,
     and sum of balances equals totalSupply.
@@ -456,6 +462,7 @@ variants:
   - defihacklabs:20240221:DeezNutz 404
   - defihacklabs:20240215:Miner
   - defihacklabs:20240213:MINER
+  - code4rena-reports:2026-04-k2:0:12:H-13
   incidents:
   - uid: defihacklabs:20250307:SBR Token
     note: >-

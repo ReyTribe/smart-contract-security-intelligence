@@ -325,6 +325,8 @@ variants:
   - pashov:team/md/RegnumAurum-security-review_2025-08-12.md:0:0:H-01
   - code4rena:2024-03-neobase-findings:0:4:M-04
   - sherlock:2025-06-superfluid-locker-system-judging:0:4:M-3
+  - code4rena-reports:2026-04-k2:0:43:M-26
+  - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:15:M-13
 - id: LND-05
   name: Interest-rate or utilization model computed from wrong or manipulable inputs
   severity: high
@@ -462,6 +464,9 @@ variants:
     Rebase(elastic, base) debt accounting where repayForAll (or per-user repay rounding) can drive totalBorrow.elastic
     to 0 while base > 0, after which toBase/toElastic with roundUp lets borrow(1)/repay(1) loops ratchet
     base relative to elastic
+  - >-
+    burn_scaled with ray_div_down(amount, index) that can return 0, followed by a dust-cleanup branch
+    (new_scaled <= 1) that burns the whole remainder
   questions:
   - >-
     On borrow, does the debt share calculation round up (against the borrower), and does it revert if
@@ -488,6 +493,9 @@ variants:
   - >-
     Does a loop of borrow(1)/repay(1) change the elastic/base ratio, and can the resulting ratio make
     a large borrow's recorded part or its solvency-check debt round to almost nothing?
+  - >-
+    Can a repayment that rounds to zero scaled units still enter a dust-cleanup branch that clears the
+    whole remaining debt?
   invariant: >
     Every unit of principal transferred to a borrower creates a non-zero debt and requires non-zero collateral;
     interest is never lost to truncation when time passes.
@@ -526,6 +534,7 @@ variants:
   - defihacklabs:20260909:ZentraFinance
   - defihacklabs:20250626:ResupplyFi
   - defihacklabs:20240130:MIMSpell
+  - code4rena-reports:2026-04-k2:0:10:H-11
   incidents:
   - uid: defihacklabs:20260909:ZentraFinance
     note: >-
@@ -1916,3 +1925,60 @@ variants:
   - x23:x23:1564:10:repay-does-not-decrease-borrowed-amount-as-expected
   - code4rena:2024-04-gondi-findings:0:2:H-03
   - x23:x23:49:0:attackers-can-drain-funds-if-pool-token-supply-lower-than-asset-supply
+- id: LND-24
+  name: >-
+    Written-off bad debt (reserve deficit) tracked outside the totals that liquidity, rates and caps read
+  severity: high
+  root_cause: >-
+    When liquidation leaves unrecoverable debt, the protocol burns it from the debt total and books it
+    in a separate deficit counter that governance is meant to cover later. Every computation that derives
+    available cash or exposure from supply minus debt, or from live debt supply, keeps working on totals
+    that no longer include that loss: utilization and interest rates are computed as if the written-off
+    amount were cash again, and borrow caps and debt ceilings let new debt be opened on top of an already
+    impaired reserve.
+  preconditions:
+  - Bad debt is removed from the debt token or total debt and recorded in a separate deficit variable.
+  - >-
+    Rate, utilization, available-liquidity, borrow-cap or debt-ceiling logic reads total supply and total
+    debt (or live debt supply) without the deficit.
+  code_signals:
+  - >-
+    add_reserve_deficit(asset, amount) after burning debt, then update_interest_rates_and_store using
+    available_liquidity = total_supply - total_debt
+  - >-
+    validate_borrow_cap_after_interest / debt-ceiling check that sums live debt supply plus the new borrow
+    and never reads RESERVE_DEFICIT
+  - cover_deficit(asset, amount) as the only path that reduces the deficit
+  questions:
+  - >-
+    After a bad-debt write-off, which functions still compute available liquidity as supply minus debt,
+    and do any of them subtract the deficit or read real underlying cash?
+  - Do borrow caps and debt ceilings count the outstanding deficit as exposure, or only live debt?
+  - >-
+    Until the deficit is covered, can borrowers keep debt at a rate computed from liquidity that does
+    not exist?
+  invariant: >-
+    available_liquidity used for rates and limits <= real underlying cash of the reserve, and live_debt
+    + deficit <= borrow cap (and debt ceiling) after every borrow.
+  false_positive_guards:
+  - Rates are computed from the reserve's measured underlying balance rather than supply minus debt.
+  - >-
+    The write-off reduces lender supply (index cut) at the same time, so no separate deficit remains outstanding.
+  exploit_scenario: >-
+    A liquidation burns 1M of unrecoverable debt into the reserve deficit. Utilization now reads 1M lower,
+    so the borrow rate drops although no cash returned; the borrow cap check sees 1M of headroom, so a
+    borrower opens new debt that takes deficit plus live debt above the cap and pays a discounted rate
+    until governance covers the hole.
+  poc_recipe:
+  - Create a position that ends in a bad-debt liquidation so the deficit counter becomes positive.
+  - >-
+    Assert the stored borrow rate and utilization fell although the reserve's underlying balance did not
+    rise, and that a new borrow passes the cap check while live debt + deficit exceeds the cap.
+  fix: >-
+    Subtract the outstanding deficit (or use measured underlying cash) wherever available liquidity is
+    derived, and include the deficit in borrow-cap and debt-ceiling checks until it is covered.
+  protocol_types:
+  - lending
+  examples:
+  - code4rena-reports:2026-04-k2:0:6:H-07
+  - code4rena-reports:2026-04-k2:0:58:M-41

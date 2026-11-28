@@ -2522,6 +2522,9 @@ variants:
     require(msg.sender != owner() || msg.sender != ADDR, ...) style guard combining two inequalities with
     || (always true)
   - updateMerkleRoot(bytes32) guarding a staking contract's claimable balance
+  - >-
+    membership loop bounded by an unrelated constant (list.len().min(MAX_RESERVES)) while setters accept
+    longer lists
   questions:
   - Does every check function's return value feed a require/revert, or does the check revert internally?
   - >-
@@ -2532,6 +2535,9 @@ variants:
   - >-
     Does every compound guard evaluate to false for an arbitrary caller (check De Morgan: != a || != b
     is a tautology)?
+  - >-
+    Does a membership check iterate the whole list, or stop at a bound borrowed from another constant
+    so entries past it are silently ignored?
   invariant: >
     For every sensitive function, the set of callers that pass the guard equals the documented set of
     authorised callers.
@@ -2562,6 +2568,7 @@ variants:
   - code4rena:2024-06-vultisig-findings:0:1:H-02
   - x23:x23:692:14:TOB-ATL-22
   - defihacklabs:20250728:SuperRare
+  - code4rena-reports:2026-04-k2:0:34:M-17
   incidents:
   - uid: defihacklabs:20250728:SuperRare
     note: >-
@@ -2717,6 +2724,7 @@ variants:
   - code4rena:2023-07-tapioca-findings:0:18:H-19
   - x23:x23:1001:1:core-system-can-be-disabled
   - defihacklabs:20250418:BTNFT
+  - code4rena-reports:2026-04-k2:0:38:M-21
   incidents:
   - uid: defihacklabs:20250418:BTNFT
     note: >-
@@ -2740,6 +2748,9 @@ variants:
   - AdminRescue owner = address(this)
   - privileged function A calls public function B guarded by onlyRole(otherRole)
   - child.update() onlyOwner where owner() is factory().owner() but caller is factory
+  - >-
+    contract A authenticates an admin and then forwards that admin address as `caller` to contract B,
+    which authorises only contract A's own address (env.current_contract_address())
   questions:
   - >-
     For every role used in a modifier, which code path grants it, and who holds its admin role after deployment?
@@ -2750,6 +2761,9 @@ variants:
     When a privileged function calls another guarded function internally via an external/public call,
     does msg.sender (this contract or the original caller) satisfy the callee's guard?
   - Does the deployment script transfer ownership to the intended admin?
+  - >-
+    When one contract calls another's privileged entry point, which identity does the callee authorise
+    (the forwarded user or the calling contract), and does the caller pass exactly that identity?
   invariant: 'Every privileged function has at least one reachable, intended caller after deployment.
 
     '
@@ -2781,6 +2795,8 @@ variants:
   - sherlock:2023-08-cooler-judging:0:4:M-1
   - pashov:team/md/HypurrFi-security-review_2025-02-12.md:0:1:H-02
   - x23:x23:2824:4:missing-constructor-and-assignment-of-admins-in-sockownable
+  - code4rena-reports:2026-04-k2:0:51:M-34
+  - code4rena-reports:2026-04-k2:0:50:M-33
 - id: ACL-17
   name: tx.origin used for authorization or user identity
   severity: medium

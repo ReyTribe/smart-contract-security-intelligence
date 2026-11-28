@@ -2,11 +2,12 @@
 
 Read by every hunter (and the mappers) when recon reports a non-EVM ecosystem
 (`cosmwasm`, `cosmos-sdk`, `sui-move`, `aptos-move`, `move`, `solana`,
-`solana-anchor`, `cairo`). Each section lists how the platform really behaves
+`solana-anchor`, `cairo`, `soroban`). Each section lists how the platform really behaves
 and the questions that follow from it. Pattern cards for the platform:
 `heuristics/cosmos-cosmwasm.yaml` (COS-*), `heuristics/solana-programs.yaml`
 (SOL-*), `heuristics/cairo-starknet.yaml` (CAI-*), `heuristics/move-sui-aptos.yaml`
-(MOV-*); chain-level Go/Rust (block
+(MOV-*); Soroban has no card of its own (section 6 points to the
+generic cards each lesson sharpened); chain-level Go/Rust (block
 production, consensus, non-determinism) is `heuristics/node-client-offchain.yaml`
 (NODE-*). Protocol math (AMMs, vaults, lending) is unchanged by the chain:
 compare it with `defi-reference.md` as usual, but use the integer widths and
@@ -248,3 +249,143 @@ one of those two.
 - Cairo/Starknet: see `heuristics/cairo-starknet.yaml` (felt arithmetic,
   storage address collisions, `get_caller_address` of 0, account
   `__validate__`, L1<->L2 messages).
+
+## 6. Stellar / Soroban
+
+Soroban contracts are Rust compiled to Wasm (`soroban-sdk`). Entry points are
+the `pub fn`s of `#[contractimpl]` blocks (every fn of a `#[contractimpl]`
+trait impl). Protocol math is the same as on EVM; the evidence in the bank is
+the Code4rena K2 contest (an Aave-style lending fork, 2026-04), Blend v2 and a
+few OtterSec and Halborn reports. K2 findings below are cited by local id
+(`code4rena-reports:2026-04-k2:0:N:<ID>`).
+
+### Resource budget, not gas
+- Every transaction has a hard CPU and memory budget (K2 M-40 quotes the
+  normal 100,000,000 CPU instruction limit). Exceeding it aborts the whole
+  top-level call with `HostError: Error(Budget, ExceededLimit)`; it is not a
+  contract error, so `try_invoke_contract` around an optional side effect does
+  not contain it (M-40: up to 20 reward checkpoints per token, touched several
+  times by one receive-aToken liquidation, cost about 104M CPU and blocked
+  that liquidation mode).
+- Every cross-contract call and every storage entry read costs budget. A
+  health check that calls `balance_of` on every reserve flagged in the user's
+  bitmap scales with the number of flags, including flags with zero balance
+  (H-12: a borrower who flags 24 empty reserves makes `liquidation_call`
+  exceed the budget). Ask: what is the worst-case cost of liquidating the most
+  fragmented position a user can build, including incentive hooks, and does
+  it fit with margin? Who controls the inputs to that cost (LIQ-08, EXT-10)?
+- A vector kept in one storage entry is read and rewritten whole on every
+  append; per-user histories grow until the entry cannot be processed (M-27,
+  DOS-01).
+
+### Storage types and TTL
+- Three storage types: `temporary` (cheap, gone for good once its TTL
+  expires), `persistent` (archived on expiry, restorable) and `instance`
+  (shares the contract instance's TTL and is loaded on every call). Every
+  entry has a time to live in ledgers that someone must extend
+  (`extend_ttl`).
+- Data the logic needs later must outlive every window that reads it.
+  OtterSec found governance checkpoints in temporary storage with an 8 day
+  TTL while vote period plus grace period can reach 10 days
+  (`audit-archive:reports/ottersec/view-pdf_4eed61fe.pdf:0:2:OS-SGR-ADV-02`).
+- Extending TTL is a write, and anyone who can reach the code that extends
+  it controls the entry's lifetime. K2 M-12: a public `get_last_price`
+  getter extended the TTL of the circuit-breaker baseline, so anyone could
+  keep a stale baseline alive and make the next real price fail the
+  max-change check (LOG-22).
+- Ask for each entry: which storage type, who extends it and when, what
+  happens when it is missing (a missing value read as "first use" or zero is
+  a reset), and can a public read path extend it?
+
+### Cross-contract calls are not type checked
+- Typed clients generated from the callee's interface check arguments at
+  compile time; raw `invoke_contract` / `try_invoke_contract` with a symbol
+  and a `Vec<Val>` do not. A mismatch fails at run time during argument or
+  return conversion.
+- K2 M-20: configurator setters passed an extra leading `caller` argument to
+  router functions taking `(asset, value)`, so supply cap, borrow cap and
+  debt ceiling changes always failed. K2 M-09: incentives read
+  `scaled_total_supply()` as `u128` while the tokens return `i128`; the
+  conversion error fell into a `_ => 0` branch and reward checkpointing ran
+  with zero supply. Test mocks that copied the wrong signature hid M-20.
+- Ask: for every raw invocation, do the symbol, argument count, argument
+  types and return type match the callee exactly (SEP-41 amounts are
+  `i128`)? Which branch runs when the call or the conversion fails (EXT-17)?
+
+### require_auth and actor forwarding
+- `addr.require_auth()` authorises `addr` for the current invocation. A
+  contract address is authorised for the calls it makes directly; a check
+  deeper in the call tree does not see it unless that sub-invocation is
+  authorised too.
+- K2 M-34: the configurator checked the admin, then passed the admin address
+  as `caller` to a router entry point that only accepts the configurator
+  contract (`env.current_contract_address()`), so token upgrades always
+  failed. K2 M-33: tokens stored the configurator as upgrade admin, but the
+  upgrade ran as a nested router to token call that the configurator never
+  authorised. Ask, for every privileged hop: which address does the callee
+  authorise, does the caller pass exactly that address, and is a nested
+  sub-call that requires auth actually authorised (ACL-16)?
+- Calling back into a contract that is already executing does not behave like
+  a top-level call. K2 M-38: the aToken's transfer asked the router to
+  validate health, the router called `balance_of_with_index` back on the
+  token contracts and the call failed with `TokenCallFailed`, although the
+  same validation succeeds as a top-level router call. Soroban does not allow
+  re-entry into a contract already on the call stack; map every hook that
+  calls back into its caller.
+
+### Tokens (SEP-41 and the Stellar Asset Contract)
+- Reserve tokens implement the SEP-41 interface (`i128` amounts). Classic
+  Stellar assets appear through their Stellar Asset Contract; any other
+  SEP-41 token is arbitrary Wasm and may be upgradeable or under-deliver.
+  K2 H-15 minted collateral for the requested amount after only checking
+  that `transfer` succeeded (TKI-06); K2 H-08 forwarded the `amount_out` a
+  pool reported instead of measuring the adapter's balance (EXT-06). The bank
+  has no finding yet on Stellar Asset Contract specific behaviour; check
+  issuer controls on any classic asset a protocol lists.
+- Protocol receipt tokens (aTokens) are separate contracts with their own
+  public `transfer`. A pause, blacklist or position cap enforced only in the
+  router is bypassed through the token (K2 M-23), and a transfer hook that
+  sets a collateral bit on the recipient lets anyone fill a victim's
+  per-user slot cap with dust (M-07, DOS-11).
+
+### Bounded structures
+- Aave-style user configuration is a `u128` with two bits per reserve, so 64
+  reserve ids at most. Ids from a monotonic counter that `drop_reserve` never
+  recycles brick `init_reserve` after 64 cumulative listings (K2 M-04,
+  DOS-15).
+- A protocol constant reused as a loop bound for an unrelated list silently
+  ignores entries past it: ACL and blacklist checks stopped at
+  `MAX_RESERVES` = 64 (M-17, ACL-13); an asset list that grew past 64 was
+  truncated on removal (M-28).
+- Per-user caps (`MAX_USER_RESERVES` = 15) bound the health loop only if
+  every path that sets a bit enforces them: K2 H-03 (collateral swap), H-12
+  (collateral opt-in), M-07 (incoming transfer) and M-32 (wrong active-slot
+  predicate) each break it (LOG-16).
+
+### Integers, panics and the SDK
+- Amounts are `i128`, fixed-point math is often `u128`/`U256`; conversions
+  and narrowing panic or wrap. K2 M-37: a health factor computed in `U256`
+  and narrowed to `u128` panicked for an account with one unit of debt;
+  M-22: an AMM quote overflowed `i128` for 18-decimal reserves; OtterSec
+  truncated a `u32` asset index to `u8`
+  (`audit-archive:reports/ottersec/view-pdf_9818a01f.pdf:0:0:OS-REF-ADV-00`).
+- Check `overflow-checks = true` in the release profile: without it Rust
+  arithmetic wraps silently, and `soroban-sdk` up to 25.0.1 had overflow in
+  `Bytes::slice`, `Vec::slice` and `gen_range` (`osv:GHSA-96xm-fv9w-pf3f:0:0:GHSA-96xm-fv9w-pf3f`).
+  Signed `soroban-fixed-point-math` rounded in the wrong direction when the
+  product and the divisor were both negative
+  (`osv:GHSA-x5m4-43jf-hh65:0:0:GHSA-x5m4-43jf-hh65`).
+- `#[contractimpl]` on a trait impl once exported the inherent fn instead of
+  the trait fn when both had the same name
+  (`osv:GHSA-4chv-4c6w-w254:0:0:GHSA-4chv-4c6w-w254`): check the SDK version
+  and name collisions between inherent and trait functions.
+
+### Lending lessons from K2 that are not chain specific
+Liquidation that worsens health (H-01, LIQ-04); one exhausted collateral
+asset treated as portfolio exhaustion, and the `==` boundary missed (H-04,
+H-16, LIQ-18); self-liquidation through a `from == to` transfer (H-13,
+TKN-05); flash liquidation repaid with the reserve's own funds (H-05,
+LIQ-20); zero-scaled repay entering a dust-cleanup branch (H-11, LND-06);
+cached oracle prices served before current configuration and freshness
+checks (H-09, H-10, M-16, M-25, ORC-22); written-off deficit left out of
+liquidity, rate and cap math (H-07, M-41, LND-24).

@@ -301,6 +301,7 @@ variants:
   - sherlock:2024-08-cork-protocol-judging:0:12:M-2
   - sherlock:2024-01-napier-judging:0:10:M-7
   - x23:x23:1874:1:OMNB-02
+  - code4rena-reports:2026-04-k2:0:56:M-39
 - id: CEN-05
   name: Removing or delisting an asset, market or strategy strands existing positions
   severity: medium
@@ -481,6 +482,7 @@ variants:
   - sherlock:2024-01-napier-judging:0:11:M-8
   - sherlock:2024-08-perennial-v2-update-3-judging:0:1:H-2
   - sherlock:2024-08-perennial-v2-update-3-judging:0:13:M-7
+  - code4rena-reports:2026-04-k2:0:25:M-08
 - id: CEN-08
   name: Documented supply cap or fixed constant not enforced on privileged mint/setter
   severity: medium
@@ -607,8 +609,9 @@ variants:
   - manager can add_manager / set operator who can mint
   - platform owner can change a per-user account's function registry / module
   - proposals can call Timelock.setPendingAdmin
-  - fee setters or pause guarded by an operational role (onlyAuthorizedMatcher, onlyKeeper, onlyOperator) while
-    the NatSpec says "Only callable by contract owner"
+  - >-
+    fee setters or pause guarded by an operational role (onlyAuthorizedMatcher, onlyKeeper, onlyOperator)
+    while the NatSpec says "Only callable by contract owner"
   questions:
   - >-
     For each role, list every function it can reach (including inherited AccessControl/Ownable functions);
@@ -738,6 +741,9 @@ variants:
     old operator / bridge-operator contract (BOC) still trusted by a paymaster or pool after a new version
     was deployed
   - _ALLOW_ALL_ flag (debug/permissive mode) left true in production
+  - >-
+    initialize stores the first admin in both POOL_ADMIN and EMERGENCY_ADMIN but accept_admin rotates
+    only POOL_ADMIN
   questions:
   - >-
     For each role, which function removes it, who can call it, and does it actually clear the storage
@@ -753,6 +759,9 @@ variants:
     approvals), and is there a test that the old address is rejected?
   - >-
     Are any debug or permissive flags (_ALLOW_ALL_, skipChecks) still settable or set on deployed contracts?
+  - >-
+    When the admin is transferred, is every secondary role the old admin was given at initialisation (emergency,
+    upgrade, guardian) rotated or cleared too?
   invariant: >
     After an authorised revocation completes, the revoked party and any address it controls through that
     role can no longer pass the role check.
@@ -782,6 +791,7 @@ variants:
   - code4rena:2023-02-malt-findings:0:21:M-16
   - x23:x23:758:11:shareholders-can-stop-admin-from-deauthorizing-them
   - defihacklabs:20260316:unverified
+  - code4rena-reports:2026-04-k2:0:27:M-10
   incidents:
   - uid: defihacklabs:20260316:unverified
     note: >-

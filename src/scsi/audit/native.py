@@ -1,11 +1,12 @@
 """
 Recon for non-EVM codebases: Solana (Anchor or native), CosmWasm, Cosmos SDK
-chains, Move (Sui, Aptos), Cairo (Starknet), and plain Rust or Go.
+chains, Move (Sui, Aptos), Cairo (Starknet), Stellar Soroban, and plain Rust or Go.
 
 There is no solc AST here, so functions and entry points come from each
 framework's conventions (an Anchor `#[program]` module, CosmWasm
 `#[entry_point]`s, Cosmos `msgServer` methods and block hooks, Move `entry`
-functions, Cairo `#[external(v0)]` / `#[abi(embed_v0)]` impls). The map is
+functions, Cairo `#[external(v0)]` / `#[abi(embed_v0)]` impls, Soroban
+`#[contractimpl]` blocks). The map is
 coarser than the Solidity one and says so; mappers still read every function.
 Proofs of concept use the ecosystem's own test runner (`test_command`).
 """
@@ -22,6 +23,7 @@ ECOSYSTEMS = [
     ("solana", "Cargo.toml", r"solana-program|solana_program|pinocchio", "cargo test-sbf"),
     ("cosmwasm", "Cargo.toml", r"cosmwasm-std", "cargo test"),
     ("cosmos-sdk", "go.mod", r"cosmos-sdk", "go test ./..."),
+    ("soroban", "Cargo.toml", r"soroban-sdk", "cargo test"),
     ("sui-move", "Move.toml", r"(?i)sui", "sui move test"),
     ("aptos-move", "Move.toml", r"(?i)aptos", "aptos move test"),
     ("move", "Move.toml", None, "sui move test"),
@@ -29,7 +31,7 @@ ECOSYSTEMS = [
     ("rust", "Cargo.toml", None, "cargo test"),
     ("go", "go.mod", None, "go test ./..."),
 ]
-SUFFIX = {"solana-anchor": ".rs", "solana": ".rs", "cosmwasm": ".rs", "rust": ".rs", "cosmos-sdk": ".go",
+SUFFIX = {"solana-anchor": ".rs", "solana": ".rs", "cosmwasm": ".rs", "soroban": ".rs", "rust": ".rs", "cosmos-sdk": ".go",
           "go": ".go", "sui-move": ".move", "aptos-move": ".move", "move": ".move", "cairo": ".cairo"}
 SKIP_PARTS = {"target", "vendor", "node_modules", "tests", "test", "testutil", "mocks", "mock", "build", ".git",
               ".scsi-audit", "simulation", "e2e", "interchaintest", "scripts", "docs"}
@@ -41,6 +43,7 @@ FAMILIES = {
     "cosmwasm": ["cosmos-cosmwasm", "access-control", "state-logic", "arithmetic-precision", "dos-griefing"],
     "cosmos-sdk": ["cosmos-cosmwasm", "node-client-offchain", "dos-griefing", "state-logic", "arithmetic-precision",
                    "access-control"],
+    "soroban": ["access-control", "external-calls", "dos-griefing", "state-logic", "arithmetic-precision"],
     "sui-move": ["move-sui-aptos", "access-control", "state-logic", "arithmetic-precision", "dos-griefing"],
     "aptos-move": ["move-sui-aptos", "access-control", "state-logic", "arithmetic-precision", "dos-griefing"],
     "move": ["move-sui-aptos", "access-control", "state-logic", "arithmetic-precision", "dos-griefing"],
@@ -58,6 +61,7 @@ ANCHOR_IX_RE = re.compile(r"pub\s+fn\s+(\w+)\s*(?:<[^>]*>)?\s*\(\s*\w+\s*:\s*Con
 COSMWASM_ENTRY_RE = re.compile(r"entry_point\s*\)?\]?\s*(?:#\[[^\]]*\]\s*)*pub\s+fn\s+(\w+)")
 COSMOS_HOOKS = {"BeginBlocker", "EndBlocker", "PreBlocker", "InitGenesis", "ExportGenesis"}
 CAIRO_EXTERNAL_RE = re.compile(r"#\[(?:external\(v0\)|abi\((?:embed_v0|per_item)\))\]")
+SOROBAN_IMPL_RE = re.compile(r"#\[contractimpl(?:\([^)]*\))?\]")
 
 
 def detect(project: Path) -> tuple[str, str | None]:
@@ -109,6 +113,15 @@ def _entry_names(ecosystem: str, text: str) -> set[str]:
         servers = re.findall(r"^func\s+\(\w+\s+\*?(?:msgServer|MsgServer|\w*[mM]sgServer\w*)\)\s+(\w+)\s*\(", text, re.M)
         hooks = set(re.findall(r"^func\s+(?:\([^)]*\)\s+)?(\w+)\s*\(", text, re.M)) & COSMOS_HOOKS
         return set(servers) | hooks
+    if ecosystem == "soroban":  # pub fns of #[contractimpl] blocks; every fn of a trait impl
+        names = set()
+        for match in SOROBAN_IMPL_RE.finditer(text):
+            header = text[match.end():text.find("{", match.end())]
+            trait_impl = " for " in header
+            for fn in FN_RE[".rs"].finditer(_block(text, match.end())):
+                if trait_impl or fn.group(1):
+                    names.add(fn.group(2))
+        return names
     if ecosystem in {"sui-move", "aptos-move", "move"}:
         return {m.group(3) for m in FN_RE[".move"].finditer(text) if m.group(2)}
     if ecosystem == "cairo":

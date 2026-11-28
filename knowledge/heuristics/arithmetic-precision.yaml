@@ -644,6 +644,7 @@ variants:
   - code4rena:2024-03-abracadabra-money-findings:0:16:M-13
   - code4rena:2023-03-asymmetry-findings:0:8:M-01
   - sherlock:2023-06-bond-judging:0:8:M-7
+  - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:12:M-10
 - id: MTH-09
   name: Coarse precision in limits and thresholds lets checks be bypassed
   severity: medium
@@ -765,6 +766,7 @@ variants:
   - sherlock:2023-10-perennial-judging:0:15:M-12
   - defihacklabs:20250328:Alkimiya_IO
   - defihacklabs:20241121:Matez
+  - audit-archive:reports/ottersec/view-pdf_9818a01f.pdf:0:0:OS-REF-ADV-00
   incidents:
   - uid: defihacklabs:20250328:Alkimiya_IO
     note: >-
@@ -1217,6 +1219,7 @@ variants:
   - sherlock:2024-02-tapioca-judging:0:19:M-5
   - code4rena:2024-03-pooltogether-findings:0:7:M-07
   - code4rena:2022-05-rubicon-findings:0:34:M-25
+  - code4rena-reports:2026-04-k2:0:39:M-22
 - id: MTH-16
   name: Exponent, pow, exp and log helpers wrong on their domain
   severity: high
@@ -1469,6 +1472,7 @@ variants:
   - pashov:team/md/GammaSwap-security-review_2024-12-30.md:0:7:M-05
   - sherlock:2022-09-knox-judging:0:9:M-6
   - defihacklabs:20260414:Saturn Protocol
+  - code4rena-reports:2026-04-k2:0:35:M-18
   incidents:
   - uid: defihacklabs:20260414:Saturn Protocol
     note: >-

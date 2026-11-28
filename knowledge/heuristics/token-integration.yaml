@@ -454,6 +454,7 @@ variants:
   - defihacklabs:20260909:OMNI404
   - defihacklabs:20210912:ZABU Finance
   - defihacklabs:20200628:Balancer Protocol
+  - code4rena-reports:2026-04-k2:0:14:H-15
   incidents:
   - uid: defihacklabs:20260909:OMNI404
     note: >-

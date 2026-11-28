@@ -605,6 +605,7 @@ variants:
   - x23:x23:1362:11:arrays-are-not-properly-cleared-due-to-iteration-during-removal
   - x23:x23:103:11:TOB-LQT-013
   - sherlock:2023-09-Gitcoin-judging:0:17:M-13
+  - code4rena-reports:2026-04-k2:0:45:M-28
 - id: LOG-09
   name: Duplicate entries accepted and counted more than once
   severity: high
@@ -682,6 +683,7 @@ variants:
   - x23:x23:234:8:peaks-duplicated-miscount-total-system-assets
   - defihacklabs:20260415:XLootStaking
   - defihacklabs:20230502:Level
+  - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:6:M-04
   incidents:
   - uid: defihacklabs:20260415:XLootStaking
     note: >-
@@ -840,6 +842,7 @@ variants:
   - x23:x23:1337:3:uni-action-policy-does-not-persist-usages
   - shieldify:Etherspot-CredibleAccountModule-Security-Review.md:0:3:C-04
   - x23:x23:1315:0:bypass-ask-abortion-validation-in-turbo-mode
+  - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:0:H-01
 - id: LOG-12
   name: Default zero value treated as a valid state or colliding with a sentinel
   severity: high
@@ -1086,6 +1089,9 @@ variants:
     Does any expression rely on left-to-right evaluation that can underflow or mis-scale (precedence of
     * and +)?
   - Is the result of a filtering or normalisation step the one that gets stored and used?
+  - >-
+    Is a size limit (close factor, cap) validated on the caller's input and then the amount is escalated
+    afterwards (dust bump to full debt) without validating the final value?
   invariant: >
     Checks are evaluated against final values, and derived values are computed from fully updated inputs
     in the intended algebraic order.
@@ -1112,6 +1118,7 @@ variants:
   - pashov:team/md/Nexus-security-review_2024-11-29.md:0:7:H-05
   - pashov:team/md/GainsNetwork-security-review-May.md:0:2:H-02
   - sherlock:2024-06-allora-judging:0:1:H-2
+  - code4rena-reports:2026-04-k2:0:5:H-06
 - id: LOG-16
   name: Validation enforced on one path or flag combination but not a sibling path
   severity: high
@@ -1139,6 +1146,9 @@ variants:
     a check a later step depends on?
   - Can the user change data between the moment an admin approves it and the moment it is used?
   - Do partial setters preserve the fields they do not intend to change?
+  - >-
+    Do all paths that open a new position (supply, borrow, collateral swap, collateral opt-in, incoming
+    transfer) enforce the same per-user cap and minimum first-position size?
   invariant: >
     Every reachable state of an entity satisfies the same constraints that creation enforces, regardless
     of which path produced it.
@@ -1166,6 +1176,9 @@ variants:
   - sherlock:2023-09-Gitcoin-judging:0:4:H-5
   - pashov:team/md/BOB-Staking-security-review_2025-10-18.md:0:5:M-02
   - pashov:team/md/Catalyst-security-review-april.md:0:1:H-01
+  - code4rena-reports:2026-04-k2:0:2:H-03
+  - code4rena-reports:2026-04-k2:0:28:M-11
+  - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:2:H-03
 - id: LOG-17
   name: Parameter change applied retroactively without checkpointing existing positions
   severity: medium
@@ -1342,6 +1355,10 @@ variants:
   - unpaused(p) present on redeem but missing on authRedeem
   - feature check in executeDeposit but not in cancelDeposit called from the catch block
   - whenNotPaused on claim / withdraw / onRevert refunds
+  - >-
+    pause checked in the router's user entry points but not in the token contract's public transfer or
+    in its finalize-transfer hook
+  - two-step flow (prepare then execute) that checks pause or freeze flags only in the first step
   questions:
   - List every external function that changes the guarded state; which of them lack the guard?
   - >-
@@ -1353,6 +1370,9 @@ variants:
   - >-
     Is the guard checked on the hub contract only, while satellite contracts can mutate the same state
     directly?
+  - >-
+    In a two-step or prepared flow, are pause, freeze and active flags re-checked at execution time, not
+    only when the authorisation was created?
   invariant: >
     While a guard is active, no entry point can perform the actions it is meant to stop, and entry points
     meant to remain available still work.
@@ -1380,6 +1400,11 @@ variants:
   - sherlock:2023-02-gmx-judging:0:50:M-30
   - code4rena:2023-11-zetachain-findings:0:12:H-13
   - pashov:team/md/Fyde-security-review.md:0:9:M-08
+  - code4rena-reports:2026-04-k2:0:22:M-05
+  - code4rena-reports:2026-04-k2:0:40:M-23
+  - code4rena-reports:2026-04-k2:0:41:M-24
+  - code4rena-reports:2026-04-k2:0:19:M-02
+  - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:3:M-01
 - id: LOG-21
   name: Superseded state still written after a migration or refactor but no longer read or drained
   severity: medium
@@ -1451,3 +1476,67 @@ variants:
   - cyfrin:reports_md/2023-10-13-cyfrin-beanstalk-bip-38.md:0:7:I-05
   - oak:Anoma/2023-03-28 Audit Report - Namada Ethereum Bridge v1.0.pdf:0:3:4
   - x23:x23:950:19:users-cannot-claim-rewards-from-old-versions
+- id: LOG-22
+  name: >-
+    Storage entry lifetime (TTL or expiry) does not match how long the logic needs the data, or can be
+    extended by anyone
+  severity: medium
+  root_cause: >-
+    On chains where storage entries expire unless their time to live is extended (Soroban temporary, persistent
+    and instance storage), the lifetime of security-relevant data is a separate parameter from the logic
+    that reads it. Data needed for a long window (voting checkpoints, price baselines, locks) is stored
+    with a TTL shorter than that window and disappears or reads as unset, while public read paths that
+    call extend_ttl let anyone keep stale data alive that should have lapsed. A missing entry is often
+    treated as a fresh first use, so expiry silently resets state.
+  preconditions:
+  - Storage entries expire after a TTL unless extended, and the code sets or extends TTL explicitly.
+  - The data is needed for a period longer than the TTL, or an unauthenticated path extends its TTL.
+  code_signals:
+  - >-
+    e.storage().temporary().set(&KEY, &v); e.storage().temporary().extend_ttl(&KEY, MAX_AGE_LEDGERS, MAX_AGE_LEDGERS)
+    for data read during a longer vote or grace period
+  - public getter (get_last_price) that calls extend_ttl on the entry it reads
+  - '`None => first use` handling for an entry that can expire'
+  questions:
+  - >-
+    For each entry, which storage type holds it, what TTL is set, and is that TTL longer than the longest
+    window in which the logic reads it (vote period plus grace period, lock duration, auction)?
+  - >-
+    Which functions extend the entry's TTL, are any of them unauthenticated reads, and can extending it
+    keep stale security state alive?
+  - >-
+    What does the code do when the entry has expired: revert, treat it as zero or unset, or start over
+    as a first use?
+  invariant: >-
+    Data stays available for every window in which the logic reads it, and only the logic that owns its
+    meaning can extend its lifetime.
+  false_positive_guards:
+  - >-
+    The data lives in persistent or instance storage whose TTL is extended on every write and covers the
+    full window with margin.
+  - >-
+    Extending TTL on read is harmless because the value is re-validated against fresh data (age check)
+    before use.
+  exploit_scenario: >-
+    An oracle keeps a circuit-breaker baseline price and rejects new prices that move too far from it.
+    Its public get_last_price getter extends the baseline's TTL, so an attacker calls it periodically
+    while an asset is idle; when the asset is used again after a large market move, the next real price
+    fails the max-change check.
+  poc_recipe:
+  - >-
+    In the SDK test environment, write the entry, then advance the ledger sequence past its TTL (or keep
+    calling the public extending path while advancing).
+  - >-
+    Assert the logic reads a missing value inside its required window, or still reads the stale value
+    after it should have expired.
+  fix: >-
+    Size TTLs to the longest read window with margin, extend them on writes by the owning logic, keep
+    read-only getters free of TTL side effects, and handle a missing entry explicitly rather than as a
+    first use.
+  protocol_types:
+  - governance
+  - oracle
+  - any
+  examples:
+  - code4rena-reports:2026-04-k2:0:29:M-12
+  - audit-archive:reports/ottersec/view-pdf_4eed61fe.pdf:0:2:OS-SGR-ADV-02

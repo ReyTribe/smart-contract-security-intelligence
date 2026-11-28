@@ -157,9 +157,9 @@ variants:
     to weight per-token penalties or bonuses, while health uses an oracle-derived price
   questions:
   - >-
-    When a concentrated-liquidity position is collateral, which price splits it into token amounts for the
-    penalty/bonus weighting, and can the liquidator move that price (chained swaps, flash loan) in the same
-    transaction before liquidating?
+    When a concentrated-liquidity position is collateral, which price splits it into token amounts for
+    the penalty/bonus weighting, and can the liquidator move that price (chained swaps, flash loan) in
+    the same transaction before liquidating?
   - >-
     When a position has multiple debts, is the fraction of collateral seized equal to value repaid / total
     debt value, or to the fraction of one debt token repaid?
@@ -258,6 +258,7 @@ variants:
   - code4rena:2023-07-tapioca-findings:0:2:H-03
   - sherlock:2023-05-perennial-judging:0:12:M-12
   - sherlock:2024-12-numa-audit-judging:0:7:M-6
+  - code4rena-reports:2026-04-k2:0:47:M-30
 - id: LIQ-04
   name: Liquidation can leave the position less healthy or full reward with bad debt
   severity: high
@@ -317,6 +318,7 @@ variants:
   - code4rena:2024-02-wise-lending-findings:0:13:M-09
   - code4rena:2022-10-inverse-findings:0:9:M-10
   - x23:x23:1841:5:excessive-perp-liquidation-penalty-worsens-liquidatee-health
+  - code4rena-reports:2026-04-k2:0:0:H-01
 - id: LIQ-05
   name: All-or-nothing or exact-amount liquidation makes large positions unliquidatable
   severity: high
@@ -344,6 +346,9 @@ variants:
     position cannot satisfy?
   - If the liquidator passes more than the debt at execution time, is it clamped or does it revert?
   - Can a borrower split debt across currencies/positions so each liquidation hits the min-borrow check?
+  - >-
+    Does a fixed minimum-leftover value floor (for example a constant in base currency) reject the largest
+    partial liquidation the close factor allows, while the close factor rejects a full one?
   invariant: >
     Any unhealthy position can be reduced by a liquidator with bounded capital, and overpayment is clamped
     rather than reverting.
@@ -376,6 +381,7 @@ variants:
   - sherlock:2023-03-notional-judging:0:9:H-10
   - sherlock:2023-03-notional-judging:0:8:H-9
   - code4rena:2024-07-loopfi-findings:0:10:H-11
+  - code4rena-reports:2026-04-k2:0:17:H-18
 - id: LIQ-06
   name: Borrower front-runs liquidation with a cheap state change that blocks it
   severity: high
@@ -435,6 +441,7 @@ variants:
     x23:x23:1148:15:liquidation-avoidance-by-front-running-liquidatecreditaccount-with-ownership-transfer
   - >-
     x23:x23:871:81:owner-of-a-bad-shortrecord-can-front-run-flagshort-and-liquidatesecondary-to-prevent-liquidation
+  - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:19:M-17
 - id: LIQ-07
   name: Liquidation depends on a transfer, callback or approval the borrower controls
   severity: high
@@ -510,10 +517,21 @@ variants:
   - erc721ByContract[account][token].push(id) with no cap
   - _ensureBidderCashBalance / require(only cash asset) on the bidder
   - deposit(recipient) without recipient approval
+  - >-
+    borrower can set a collateral or position bit (set_user_use_reserve_as_coll, enable collateral) for
+    a reserve where it holds zero balance, and account-data loops price every set bit
+  - >-
+    per-transaction CPU or instruction budget (Soroban Budget ExceededLimit) instead of a block gas limit
   questions:
   - Which loops in liquidation iterate over data the borrower can append to, and what bounds them?
   - What is the gas cost of liquidation at the maximum list size the borrower can create cheaply?
   - Can a third party send assets or positions into the liquidator's account and make its bid revert?
+  - >-
+    Can the borrower set position or collateral flags for assets it holds none of, and does liquidation
+    iterate and price every flagged asset before repaying anything?
+  - >-
+    On a chain with a hard per-transaction resource budget, what is the worst-case cost of one liquidation
+    with the maximum number of positions the borrower can create, and does it fit?
   invariant: >
     Liquidation cost is bounded independently of borrower-chosen list lengths, and liquidators cannot
     be blocked by unsolicited deposits.
@@ -542,6 +560,7 @@ variants:
   - pashov:team/md/SharwaFinance-security-review.md:0:3:C-04
   - x23:x23:1550:1:bids-can-be-blocked-by-depositing-tokens-to-liquidator
   - x23:x23:1367:5:bids-can-be-blocked-by-sending-option-to-liquidator
+  - code4rena-reports:2026-04-k2:0:11:H-12
 - id: LIQ-09
   name: Seized collateral cannot be paid out because liquidity was lent or withdrawn
   severity: high
@@ -809,6 +828,7 @@ variants:
   - code4rena:2024-06-size-findings:0:2:H-03
   - sherlock:2024-02-tapioca-judging:0:14:H-15
   - sherlock:2023-02-gmx-judging:0:46:M-26
+  - code4rena-reports:2026-04-k2:0:53:M-36
 - id: LIQ-14
   name: Eligibility check inconsistent with the open/borrow check or mis-scaled
   severity: high
@@ -829,6 +849,10 @@ variants:
   - healthFactor computed without * 1e18 but compared to 1e18
   - ltFactor > 10000 allowed
   - getHypotheticalAccountLiquidity(account, token, 0, payload.amount) with seize amount as borrow
+  - borrow allows collateral_asset == debt_asset while liquidation_call rejects the same pair
+  - >-
+    configurable health-factor threshold read in borrow/withdraw validation but a hardcoded WAD threshold
+    in is_liquidatable
   questions:
   - >-
     Write the opening/borrow safety predicate and the liquidation predicate side by side; are they the
@@ -837,6 +861,9 @@ variants:
   - At equality (ratio exactly at threshold), do view helpers and the liquidation function agree?
   - What precision does each side of the health comparison have?
   - Can a configurable multiplier make the threshold exceed what the underlying venue enforces?
+  - >-
+    For every position the borrow path allows (same asset as collateral and debt, inactive or paused collateral),
+    is there a liquidation path that accepts it once it is unhealthy?
   invariant: >
     A position accepted as safe by any open/modify path is not liquidatable at the same price, and every
     position below the threshold is liquidatable.
@@ -870,6 +897,9 @@ variants:
   - x23:x23:1941:15:h-05-ltfactor-gt-10000-prevents-liquidation
   - x23:x23:1841:13:liquidation-threshold-mismatch-enables-spot-liquidation-evasion
   - sherlock:2025-05-lend-audit-contest-judging:0:21:H-22
+  - code4rena-reports:2026-04-k2:0:16:H-17
+  - code4rena-reports:2026-04-k2:0:20:M-03
+  - code4rena-reports:2026-04-k2:0:46:M-29
 - id: LIQ-15
   name: Health evaluated on stale or incomplete position state at liquidation time
   severity: high
@@ -895,6 +925,9 @@ variants:
     Does the health check used for liquidation include the same pending adjustments as the one used for
     opening orders?
   - After a seize-all liquidation, can the liquidatee withdraw value that appeared only after accrual?
+  - >-
+    Does the health computation accrue the debt index to now but value collateral with the stored (stale)
+    liquidity index, or the other way round?
   invariant: >
     Liquidation decisions and amounts are computed on fully accrued state identical to what the next state-changing
     call would observe.
@@ -926,6 +959,7 @@ variants:
   - sherlock:2023-04-blueberry-judging:0:11:H-12
   - sherlock:2025-01-perennial-v2-4-update-judging:0:5:M-2
   - sherlock:2025-01-perennial-v2-4-update-judging:0:0:H-1
+  - code4rena-reports:2026-04-k2:0:1:H-02
 - id: LIQ-16
   name: Liquidator-supplied actions not constrained during liquidation
   severity: critical
@@ -1057,6 +1091,12 @@ variants:
   - callDebt snapshot used during auction while creditMultiplier changes
   - finalizeLiquidation redistribution after a batch loop
   - if (!hasPosition) { check remaining margin } only
+  - >-
+    collateral_cap_triggered derived from the seized asset only (seize > balance_of(collateral_asset))
+    and then the whole remaining debt is burned into a deficit
+  - >-
+    bad-debt branch keyed on a strict `>` comparison so seize == balance leaves zero collateral and positive
+    debt untracked
   questions:
   - >-
     When collateral reaches zero with debt outstanding, which function removes that debt from totalAssets,
@@ -1064,6 +1104,12 @@ variants:
   - Does bad debt keep accruing interest that inflates lender assets?
   - In batch liquidations, does each iteration see the redistribution from the previous ones?
   - Can a liquidator choose parameters so the negative-margin/bad-debt check is skipped?
+  - >-
+    When one collateral asset is exhausted, does the code check that the borrower holds no other collateral
+    before writing the remaining debt off?
+  - >-
+    Is the bad-debt branch also taken when the computed seizure exactly equals the remaining collateral
+    (the == boundary), or only when it exceeds it?
   invariant: >
     Immediately after a liquidation, lender share price reflects all unrecoverable debt and the loss is
     borne pro rata.
@@ -1096,6 +1142,8 @@ variants:
   - code4rena:2024-02-wise-lending-findings:0:2:H-03
   - code4rena:2024-05-predy-findings:0:1:H-02
   - code4rena:2022-04-jpegd-findings:0:8:H-09
+  - code4rena-reports:2026-04-k2:0:3:H-04
+  - code4rena-reports:2026-04-k2:0:15:H-16
 - id: LIQ-19
   name: Borrower cannot defend the position while liquidation stays open
   severity: medium
@@ -1162,12 +1210,18 @@ variants:
   - cross-chain liquidate sends seize message with no transferFrom(liquidator, repayAmount)
   - _symmetricManagerAdjustment(bidder, -cash) with no non-negative check
   - powerPerp.burn(msg.sender, debtRepaying) while collateral returned was capped
+  - >-
+    internal flash loan from the reserve repaid with the same borrowed funds, verified only by reserve
+    balance >= balance before
   questions:
   - Where exactly is the repay amount transferred from the liquidator, and on which chain/contract?
   - Can the liquidator end the transaction with a negative or unbacked balance?
   - >-
     Is the amount taken from the liquidator equal to the debt reduction booked and consistent with the
     collateral he receives when that is capped?
+  - >-
+    In a flash liquidation funded by the protocol's own reserve, which transfer brings net new debt asset
+    into the reserve, and does the repayment check prove more than that the borrowed amount came back?
   invariant: >
     Debt reduction booked == value actually received from the liquidator, and his post-liquidation balance
     is non-negative.
@@ -1194,6 +1248,7 @@ variants:
   - sherlock:2025-05-lend-audit-contest-judging:0:9:H-10
   - x23:x23:1367:17:liquidator-can-bid-with-insufficient-cash
   - code4rena:2023-03-polynomial-findings:0:0:H-01
+  - code4rena-reports:2026-04-k2:0:4:H-05
 - id: LIQ-21
   name: Post-liquidation bound check rejects the final step that clears the debt
   severity: medium
@@ -1203,8 +1258,8 @@ variants:
     stay above a minimum). The check is evaluated on a value that degenerates when the debt reaches zero:
     the health helper returns a sentinel such as type(uint256).max (or 0) for "no debt", the close factor
     is applied to a stale principal, or the minimum-debt rule forbids zero. The degenerate value always
-    fails the bound, so every liquidation that would clear the debt (max-uint payback, exact debt, or a
-    partial amount that rounds to the whole debt) reverts. Liquidators can only take partial bites and
+    fails the bound, so every liquidation that would clear the debt (max-uint payback, exact debt, or
+    a partial amount that rounds to the whole debt) reverts. Liquidators can only take partial bites and
     a dust debt is left that only the borrower can clear.
   preconditions:
   - Liquidation ends with a check on the position's post-state (HF upper limit, close factor, min debt).
@@ -1220,32 +1275,43 @@ variants:
   questions:
   - >-
     What does the health/solvency helper return when the account has no debt, and does every comparison
-    that consumes it (especially `>` upper bounds) treat that value as "fully repaid" rather than "too healthy"?
+    that consumes it (especially `>` upper bounds) treat that value as "fully repaid" rather than "too
+    healthy"?
   - >-
     Trace a liquidation with payback = type(uint256).max and with payback = exact debt: does any post-check,
     minimum-debt rule or close-factor cap revert when the remaining debt is 0?
   - >-
-    Can a partial liquidation amount round up to the whole debt (exchange-price rounding, +1 in raw
-    conversions) and so hit the same revert?
-  - After the largest allowed partial liquidation, can the remainder ever be liquidated, or is dust stuck?
+    Can a partial liquidation amount round up to the whole debt (exchange-price rounding, +1 in raw conversions)
+    and so hit the same revert?
+  - >-
+    After the largest allowed partial liquidation, can the remainder ever be liquidated, or is dust stuck?
   invariant: >
     For any liquidatable position, liquidating the entire remaining debt (max-uint or exact amount) succeeds
     when the seized collateral covers payback plus penalty.
   false_positive_guards:
-  - The post-check is skipped or passes when debt is zero (`debtValue > 0 &&` guard, or HF limit only applied to partial liquidations).
-  - Full liquidation is explicitly out of design and documented, and the remaining dust is cleared by another path (bad-debt write-off, keeper sweep).
+  - >-
+    The post-check is skipped or passes when debt is zero (`debtValue > 0 &&` guard, or HF limit only
+    applied to partial liquidations).
+  - >-
+    Full liquidation is explicitly out of design and documented, and the remaining dust is cleared by
+    another path (bad-debt write-off, keeper sweep).
   exploit_scenario: >
     A lending market caps liquidations so the borrower's HF ends at most 1.25. With 1 ETH collateral and
-    2,600 USDC debt after a price drop (HF 0.92), a liquidator repays the whole debt; the debt position is
-    deleted, the HF helper returns type(uint256).max for zero debt, max > 1.25 and the call reverts. The same
-    happens with the exact debt amount. Only partial liquidations work, each leaving dust debt behind.
+    2,600 USDC debt after a price drop (HF 0.92), a liquidator repays the whole debt; the debt position
+    is deleted, the HF helper returns type(uint256).max for zero debt, max > 1.25 and the call reverts.
+    The same happens with the exact debt amount. Only partial liquidations work, each leaving dust debt
+    behind.
   poc_recipe:
   - Open a borrow, move the oracle price until the position is liquidatable.
-  - Call liquidate with payback = type(uint256).max and again with payback = the exact debt; expect revert with the bound error.
-  - Show a partial liquidation of the same position succeeds, so the revert comes from the post-check, not eligibility.
+  - >-
+    Call liquidate with payback = type(uint256).max and again with payback = the exact debt; expect revert
+    with the bound error.
+  - >-
+    Show a partial liquidation of the same position succeeds, so the revert comes from the post-check,
+    not eligibility.
   fix: >
-    Exempt fully repaid positions from the post-liquidation bound (check only when debt > 0), and make the
-    close-factor and minimum-debt rules allow repaying the full current debt.
+    Exempt fully repaid positions from the post-liquidation bound (check only when debt > 0), and make
+    the close-factor and minimum-debt rules allow repaying the full current debt.
   protocol_types:
   - lending
   - margin

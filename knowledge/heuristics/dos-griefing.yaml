@@ -104,6 +104,7 @@ variants:
       - "code4rena:2022-03-joyn-findings:0:2:H-03"
       - "pashov:team/md/Saffron-security-review.md:0:7:H-05"
       - "x23:x23:1591:7:malicious-user-can-flood-staked-locks-array-and-dos-withdrawals-via-out-of-gas"
+      - "code4rena-reports:2026-04-k2:0:44:M-27"
 
   - id: DOS-02
     name: Organically growing global iteration with no pagination
@@ -586,11 +587,13 @@ variants:
       - "depositWithLock(account, ...) reachable via another contract that passes the victim"
       - "delegate(from, to) without owner check; exit() reverting when delegated stake exists"
       - "referrer/requests set only if empty, settable by liquidator or anyone"
+      - "recipient of a token transfer automatically gets a collateral or position bit set, counted against a per-user position cap"
     questions:
       - Which per-user restrictions (cooldown, lock, lastBlock) can be updated by a caller who is not that user?
       - Does a zero or dust amount still trigger the update?
       - Can an intermediary contract call the protected function with the victim as `account` while msg.sender is the intermediary?
       - Can someone else set a write-once field (referrer, request, delegation) for the victim?
+      - "Can an attacker fill a victim's per-user position cap by sending dust of many different assets, so the victim cannot open a new position or receive seized collateral?"
     invariant: >
       Only a user (or their approved operator) can extend that user's locks,
       cooldowns or one-time settings.
@@ -621,6 +624,7 @@ variants:
       - "sherlock:2024-06-leveraged-vaults-judging:0:12:H-13"
       - "pashov:team/md/Hyperstable-security-review_2025-03-19.md:0:0:C-01"
       - "pashov:team/md/Aegis-security-review-September.md:0:0:C-01"
+      - "code4rena-reports:2026-04-k2:0:24:M-07"
 
   - id: DOS-12
     name: Untrusted callback or user-supplied contract in a mandatory path
@@ -792,10 +796,13 @@ variants:
       - "uint16 s_batchNonce; ++s_batchNonce"
       - "premia/accumulators stored as uint128 that only grow"
       - "vol/price model functions with division by user/admin parameters that can be zero"
+      - "monotonic reserve or market id counter mapped into a fixed-width bitmap (u128 with 2 bits per reserve, 64 slots) and never recycled on drop"
+      - "health factor computed in U256 and narrowed to u128 with a panic on overflow"
     questions:
       - Which counters only ever grow, and how long until they reach their type maximum at expected usage?
       - Which math in liquidation/health-check paths can revert for admissible parameters (zero strike, zero time, negative values)?
       - Can an attacker accelerate reaching the overflow (spam requests, inflate an accumulator)?
+      - "If ids index a fixed-width bitmap, are dropped ids recycled, or does the cumulative count of ids ever created eventually brick creation?"
     invariant: >
       Critical paths do not revert for any state reachable through normal
       or adversarial use.
@@ -818,6 +825,9 @@ variants:
       - "shieldify:Yeet-Cup-Security-Review.md:0:1:C-02"
       - "x23:x23:1367:6:denial-of-service-dos-during-manager-health-checks-affects-liquidations"
       - "code4rena:2023-11-panoptic-findings:0:2:M-01"
+      - "code4rena-reports:2026-04-k2:0:21:M-04"
+      - "code4rena-reports:2026-04-k2:0:54:M-37"
+      - "audit-archive:reports/halborn/shift-markets-cables-dex-soroban-smart-contract-security-assessment-report-halbo_b689e6b5.pdf:0:1:HAL-02"
 
   - id: DOS-16
     name: Liveness depends on a counterparty with no timeout or cancel path
