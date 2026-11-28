@@ -575,6 +575,13 @@ variants:
     ERC404 transferFrom(from, to, amountOrId) that decrements allowance[from][msg.sender] inside unchecked
     (or without a >= check) on the ERC20 branch, so a caller with zero allowance can move another holder's
     (including the AMM pair's) balance
+  - >-
+    transferFrom(sender, recipient, amount) that checks require(_allowances[sender][recipient] >= amount)
+    (the recipient's allowance) instead of _allowances[sender][msg.sender], so any caller can move a holder's
+    tokens to any address the holder has approved
+  - >-
+    protocol proxy or router that holders approve without limit for deposits and redeems, and that redeems
+    or unwraps whatever token balance it receives on behalf of the caller
   questions:
   - >-
     On every path that moves tokens of `from` on behalf of msg.sender, which storage write reduces msg.sender's
@@ -608,6 +615,12 @@ variants:
   - >-
     In hybrid ERC20/ERC721 tokens, does the fungible transferFrom branch revert when allowance < amount,
     or does an unchecked subtraction wrap?
+  - >-
+    In transferFrom, is the allowance key the pair (from, msg.sender), or can a caller satisfy the check
+    with an approval the holder gave to the recipient address?
+  - >-
+    Which contracts hold standing unlimited approvals from holders, and can a third party push holders'
+    tokens into one of them and then trigger a redeem or withdraw that pays the caller?
   invariant: >
     The total amount a spender can move from an owner never exceeds the sum of allowances the owner granted,
     in the units the owner approved.
@@ -621,6 +634,9 @@ variants:
   - >-
     The allowance check is a checked subtraction (or explicit require) on every branch, and the max-allowance
     shortcut only skips the write.
+  - >-
+    The token inherits an audited ERC20 transferFrom (OpenZeppelin _spendAllowance(from, _msgSender(),
+    amount)) and no override changes the allowance key.
   exploit_scenario: >
     A token's transferFrom checks allowance >= amount but never subtracts it. A DEX router holding a 1-token
     approval from Alice (or an attacker Alice approved for 1 token) calls transferFrom repeatedly and
@@ -650,6 +666,7 @@ variants:
   - defihacklabs:20240708:LW
   - defihacklabs:20240307:GHT
   - defihacklabs:20240208:Pandora
+  - defimon:20260711:behodler.io
   incidents:
   - uid: defihacklabs:20250428:tcdp
     note: >-
@@ -692,6 +709,12 @@ variants:
       PANDORA (ERC404) let anyone transferFrom without allowance because the allowance decrement underflowed;
       the attacker pulled the pair's PANDORA, synced, returned it and swapped the difference for ~17K
       USD of ETH.
+  - uid: defimon:20260711:behodler.io
+    note: >-
+      Behodler's PyroWETH10 transferFrom checked the holder's allowance to the recipient rather than to
+      the caller, so anyone could move holders' pWETH10 into the PyroWethProxy they had approved without
+      limit and then redeem it to WETH10 for themselves (~3.57 ETH, ~$6.4K; root cause per the Defimon
+      alert).
 - id: TKN-07
   name: Transfer logic acts on msg.sender instead of the `from` argument
   severity: high
@@ -1601,6 +1624,13 @@ variants:
   - >-
     burn-from-pair routine reachable by any caller and repeatable within one transaction, with the burn
     size fixed rather than proportional to the caller's sale
+  - >-
+    price defence routine (e.g. _priceDeflPool) in the token's transfer path that burns a fixed percentage
+    of balanceOf(pair) and calls sync() whenever the spot price falls a set percentage below a stored
+    reference price, gated only by !isContract(from) && !isContract(to)
+  - >-
+    the defence branch runs on any transfer, including zero-value EOA self-transfers via transferFrom(sender,
+    sender, 0), so an unprivileged caller chooses when and how often the pair is burned
   questions:
   - >-
     Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
@@ -1759,6 +1789,13 @@ variants:
   - >-
     If the routine is called repeatedly in one transaction, how far does the pair's token reserve fall
     relative to the quote reserve, and who can sell into that price?
+  - >-
+    Can the price defence burn be triggered repeatedly within one transaction or block by zero-value or
+    self-transfers between swaps, and is the reference price or a cooldown updated so each trigger is
+    one-off?
+  - >-
+    Does an isContract() gate actually restrict who can trigger the burn, given constructor-time calls
+    and EOAs that can sequence swaps and transfers through a flash loan provider?
   invariant: >
     Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
     its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
@@ -1812,6 +1849,9 @@ variants:
   - >-
     No contract holding the burn role can burn from the pair, or the routine is restricted to a keeper
     and rate-limited per block.
+  - >-
+    The pair is never debited by the token; price support is done by buying back with treasury funds through
+    a normal swap, or the trigger is restricted to a keeper with a per-period limit.
   exploit_scenario: >
     An attacker flash-borrows the quote asset and buys most of the token reserve. It then triggers the
     pair-debit path: a small sell whose hook burns the pair's remaining tokens and syncs (CrowdRingCircle,
@@ -1929,6 +1969,7 @@ variants:
   - defimon:20261021:Newmont (NEM)
   - defimon:20261126:SVT (星瀚)
   - defimon:20260719:RWT Token
+  - defimon:20260708:BFB
   incidents:
   - uid: defihacklabs:20260930:SKYDAO
     note: >-
@@ -2274,6 +2315,12 @@ variants:
       RWT's unverified sell contract held the token's burn role and exposed a public sell() that burned
       ~72M RWT from the RWT/USDT pair and synced on every call; a flash-loaned loop of 18 calls collapsed
       the RWT reserve and extracted ~$118K USDT from the pair.
+  - uid: defimon:20260708:BFB
+    note: >-
+      BFB's price defence burned 5% of the BFB/WBNB pair's BFB balance and synced whenever spot fell 5%
+      below a stored price; zero-value EOA self-transfers triggered it about 151 times between flash-funded
+      swaps, collapsing the BFB reserve so dust bought ~350.6 WBNB (~$198K; root cause per the Defimon
+      alert).
 - id: TKN-18
   name: >-
     Rebasing token's rebasing/non-rebasing mode switch (lazy code-detected migration, opt-out, supply

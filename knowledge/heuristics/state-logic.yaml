@@ -64,6 +64,15 @@ variants:
   - >-
     SwapMath.getAmountOut(pairReserves,...) then returns the identical quote on every call because reserves
     never move
+  - >-
+    concentrated or discretised liquidity burn() that always removes liquidDelta from the position record
+    and the per-tick (per-point) deltas but decrements the pool's active liquidity only inside if (amountX_atCurrentPoint
+    > 0 || amountY_atCurrentPoint > 0), so the aggregate update is gated on a rounded output amount rather
+    than on the liquidity delta
+  - >-
+    amount withdrawn at the current point computed as liquidity * sqrtPrice / 2**96 (floor) and later
+    used as the condition for updating state.liquidity, so small burns at extreme low prices round to
+    zero and skip the update
   questions:
   - >-
     For each aggregate variable, which functions write it, and which functions write the per-entity values
@@ -80,6 +89,13 @@ variants:
     Does every branch that should move a shared accumulator (reserves, index) actually write it, or does
     one path skip the update?
   - Can an attacker repeat the skipping path to transact at a static price with zero impact?
+  - >-
+    Is every update of the pool's active liquidity driven by the liquidity delta itself, or can a branch
+    keyed on a rounded token amount skip it while the position and tick records are still reduced?
+  - >-
+    If a position spanning the current tick is burned in many small slices instead of one, does active
+    liquidity end at the same value, and is that equivalence covered by a test at the minimum and maximum
+    price points?
   invariant: >
     After any transaction, every aggregate equals the sum (or defined function) of the per-entity values
     it represents.
@@ -93,6 +109,10 @@ variants:
   - >-
     The value is informational only and no on-chain computation or integration reads it (then report as
     low).
+  - >-
+    Active liquidity is adjusted unconditionally whenever the burned range contains the current tick,
+    and token amounts are computed separately (rounding only affects what the user receives, never whether
+    the aggregate moves).
   exploit_scenario: >
     A staking wrapper removed the transfer checkpoint from its reference implementation. An attacker deposits,
     checkpoints, transfers the wrapped token to a second account and checkpoints again; both accounts
@@ -120,12 +140,20 @@ variants:
   - code4rena:2022-01-yield-findings:0:0:H-01
   - sherlock:2023-02-gmx-judging:0:16:H-17
   - defihacklabs:20260918:Likwid
+  - defihacklabs:20261124:BiswapPoolV3
   incidents:
   - uid: defihacklabs:20260918:Likwid
     note: >-
       Repeatedly call addMargin with leverage=0 and borrowAmount=max; because pairDelta is never set,
       pairReserves stay fixed and each borrow settles at the same first-trade marginal price with no AMM
       impact, draining BNB over 24 static-quote borrows.
+  - uid: defihacklabs:20261124:BiswapPoolV3
+    note: >-
+      BiswapPoolV3 (iZiSwap-style fork on BNB Chain) decremented active liquidity on burn only when the
+      current-point withdrawal was nonzero; at an extreme low price, ten slice burns each rounded to zero,
+      leaving the burned liquidity as phantom active liquidity that a reverse swap converted into the
+      pool's WBNB and BUSD (~$51K). The PoC corrects the batch 26 hypothesis for defimon:20261124:Biswap.org
+      (SWP-20 boundary swap math): the defect is the gated aggregate update, not the swap curve.
 - id: LOG-02
   name: Cached local snapshot written back after a call that updated the same storage
   severity: high
@@ -427,8 +455,9 @@ variants:
   - reserve0 = tokenAmount; reserve1 = ethAmount when reserve0 is ETH elsewhere
   - require(allowance >= returnVar) where returnVar is not yet assigned
   - check against params.premint while the curve uses parameter p
-  - an emergency or fallback resolution that resolves getCurrentEpoch()/currentRound while the period that needs
-    resolving (the one tokens were minted in) has already ended
+  - >-
+    an emergency or fallback resolution that resolves getCurrentEpoch()/currentRound while the period
+    that needs resolving (the one tokens were minted in) has already ended
   questions:
   - >-
     For every indexed access, what is the index's base (0 or 1) and which collection was it derived from;
@@ -1355,51 +1384,64 @@ variants:
   name: Superseded state still written after a migration or refactor but no longer read or drained
   severity: medium
   root_cause: >
-    An upgrade, migration or refactor moves the main logic to new state or a new component, but an old writer
-    (listener, hook, callback, keeper, admin path or internal helper) still runs and keeps writing the old
-    state. Nothing reads, drains or bounds it any more, so it grows without limit, costs gas or memory on every
-    write, or sits stale until a later version or an off chain consumer trusts it again.
+    An upgrade, migration or refactor moves the main logic to new state or a new component, but an old
+    writer (listener, hook, callback, keeper, admin path or internal helper) still runs and keeps writing
+    the old state. Nothing reads, drains or bounds it any more, so it grows without limit, costs gas or
+    memory on every write, or sits stale until a later version or an off chain consumer trusts it again.
   preconditions:
-  - Two generations of a mechanism exist in the code (v1/v2 storage, old and new queue, legacy and new handler).
+  - >-
+    Two generations of a mechanism exist in the code (v1/v2 storage, old and new queue, legacy and new
+    handler).
   - At least one writer of the old state is still reachable after the cut over.
   - The reader, consumer or cleanup of that state was removed, disabled or moved to the new mechanism.
   code_signals:
-  - variable or collection with writers but no in scope reader (see the Orphan state section of system-map.md)
+  - >-
+    variable or collection with writers but no in scope reader (see the Orphan state section of system-map.md)
   - push / enqueue / insert into a queue, array or mapping whose pop, dequeue or delete was removed
   - comments "deprecated", "legacy", "no longer used", "kept for compatibility" next to live writes
   - an event listener, hook or callback registered before the migration and never unregistered
   - feature flag or era check that gates the reader but not the writer
   - unbounded channel or buffer whose consumer stopped (node code)
   questions:
-  - For every variable the migration made obsolete, which functions still write it, and are any reachable by
-    users, keepers or callbacks after the cut over?
-  - Does any growing collection have a remover or consumer on the live path; if not, what does each write
+  - >-
+    For every variable the migration made obsolete, which functions still write it, and are any reachable
+    by users, keepers or callbacks after the cut over?
+  - >-
+    Does any growing collection have a remover or consumer on the live path; if not, what does each write
     cost and who pays (gas, memory, iteration in another function)?
-  - Can the stale old state be read again by a future upgrade, a view used by integrators, or an off chain
+  - >-
+    Can the stale old state be read again by a future upgrade, a view used by integrators, or an off chain
     service, and would it be wrong then?
-  - Is the old writer disabled atomically with the new reader taking over, or is there a window or a path
+  - >-
+    Is the old writer disabled atomically with the new reader taking over, or is there a window or a path
     (admin, emergency, retry) that keeps it alive?
   invariant: >
     After a migration, every state the system writes has a live reader or a bound on its size, and no
     superseded state keeps changing.
   false_positive_guards:
   - The write is bounded (fixed size ring buffer, overwritten slot) and nothing will read it again.
-  - The old writer is unreachable (removed selector, revert guard, onlyLegacy modifier that can no longer pass).
+  - >-
+    The old writer is unreachable (removed selector, revert guard, onlyLegacy modifier that can no longer
+    pass).
   - The state is read off chain by a documented consumer that still exists (an event or indexer feed).
   exploit_scenario: >
-    A consensus upgrade replaces the vote processing pipeline. The old listener still pushes every vote notice
-    into a queue that only the old voting logic drained. Each vote now adds an entry that is never removed, so
-    memory grows until the node restarts; an attacker can speed it up by sending cheap valid votes. In a
-    contract, the same shape makes every deposit append to a deprecated array that a later sweep iterates.
+    A consensus upgrade replaces the vote processing pipeline. The old listener still pushes every vote
+    notice into a queue that only the old voting logic drained. Each vote now adds an entry that is never
+    removed, so memory grows until the node restarts; an attacker can speed it up by sending cheap valid
+    votes. In a contract, the same shape makes every deposit append to a deprecated array that a later
+    sweep iterates.
   poc_recipe:
-  - Deploy or fork the post migration system and record the size of the old state (length, counter, mapping entries).
+  - >-
+    Deploy or fork the post migration system and record the size of the old state (length, counter, mapping
+    entries).
   - Drive the normal user or keeper path that triggers the old writer N times.
   - Assert the old state grew by N and that no call on the live path shrinks it.
-  - Assert the impact - gas of the affected call grows linearly, a function iterating it reverts past the gas
-    limit, or a view or later upgrade returns a wrong value derived from it.
+  - >-
+    Assert the impact - gas of the affected call grows linearly, a function iterating it reverts past
+    the gas limit, or a view or later upgrade returns a wrong value derived from it.
   fix: >
-    Remove or gate the old writer in the same change that removes its reader, bound the collection, or keep a
-    consumer that drains it; add a test that the old state is unchanged after post migration flows.
+    Remove or gate the old writer in the same change that removes its reader, bound the collection, or
+    keep a consumer that drains it; add a test that the old state is unchanged after post migration flows.
   protocol_types:
   - any
   - bridge

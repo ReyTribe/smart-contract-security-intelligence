@@ -67,6 +67,14 @@ variants:
   - >-
     playGame(choice, ratio, amount) settling with randomNumber(counter + 1) built from block.timestamp,
     prevrandao, coinbase, gaslimit, block.number and a public counter
+  - >-
+    prize pool award function computing keccak256(seed) % 10000 against per-tier probability weights,
+    where the seed is built from block data and participant data that a contract can recompute before
+    calling
+  - >-
+    play entry that bundles deposit, swap, liquidity add and participation in one call, so a contract
+    can simulate the draw in the same transaction and enter only when the predicted result is a winning
+    tier
   questions:
   - >-
     For each input of the random expression, who knows its value before the deciding transaction is mined,
@@ -83,6 +91,12 @@ variants:
   - >-
     On the target chain (L2 with a sequencer, BSC with few validators), how much control does the block
     producer have over timestamp/prevrandao?
+  - >-
+    Can a contract recompute the draw seed in the same block before entering, and does anything stop it
+    from entering only when the predicted tier pays more than the stake?
+  - >-
+    Can the same draw be entered many times in one transaction (repeated plays from throwaway contracts),
+    multiplying the edge from a predictable seed?
   invariant: >
     No participant or block producer can compute the outcome of a value-bearing draw before their stake
     or action becomes irrevocable.
@@ -94,6 +108,9 @@ variants:
   - >-
     The outcome is committed in one transaction and resolved from a future source the committer cannot
     see or influence (see RND-03/RND-10 for the caveats).
+  - >-
+    The tier is decided by randomness delivered in a later transaction (VRF or commit then reveal) after
+    the stake is locked, so no input of the draw is known at entry time.
   exploit_scenario: >
     A raffle picks entries[uint(keccak256(block.timestamp, block.prevrandao, msg.sender)) % entries.length].
     The owner (or any caller allowed to finalize) simulates finalize for the next blocks and submits it
@@ -127,6 +144,7 @@ variants:
   - defihacklabs:20250314:H2O
   - defihacklabs:20220824:LuckyTiger NFT
   - defihacklabs:20240527:RedKeysCoin
+  - defimon:20260712:UNIX Gaming
   incidents:
   - uid: defihacklabs:20250314:H2O
     note: >-
@@ -141,6 +159,12 @@ variants:
     note: >-
       RedKeys' game derived its outcome from block fields and a public counter, so a contract computed
       the result before each playGame and won 50 times in a row (~$12K).
+  - uid: defimon:20260712:UNIX Gaming
+    note: >-
+      UNIX Gaming's Optimism prize pool picked ETH prize tiers from a predictable on-chain seed; the attacker
+      used throwaway contracts that simulated the draw and only played when the result was a top tier,
+      repeating across many rounds in one transaction to drain ~1.62 ETH (~$2.95K; root cause per the
+      Defimon alert, contract unverified).
 - id: RND-02
   name: Outcome settled atomically so a contract caller can inspect it and revert (free re-roll)
   severity: high

@@ -1,96 +1,12 @@
 {
- "updated_at": "2026-11-27T21:28:40+00:00",
- "pending": 52,
+ "updated_at": "2026-11-28T07:34:52+00:00",
+ "pending": 38,
  "exploits": [
   {
-   "uid": "defimon:20260807:atomic.green",
-   "date": "2026-08-07",
-   "name": "atomic.green",
-   "loss": "~$29,984"
-  },
-  {
-   "uid": "defimon:20260804:Nereus Finance (Shapeshifters Market)",
-   "date": "2026-08-04",
-   "name": "Nereus Finance (Shapeshifters Market)",
-   "loss": "$23.76K"
-  },
-  {
-   "uid": "defimon:20260803:NEX (on PancakeSwap)",
-   "date": "2026-08-03",
-   "name": "NEX (on PancakeSwap)",
-   "loss": "~$19K"
-  },
-  {
-   "uid": "defimon:20260802:LpdFi",
-   "date": "2026-08-02",
-   "name": "LpdFi",
-   "loss": "~$690K"
-  },
-  {
-   "uid": "defimon:20260730:Private MEV/Arb Bot (0xa317\u2026c170)",
-   "date": "2026-07-30",
-   "name": "Private MEV/Arb Bot (0xa317\u2026c170)",
-   "loss": "~$31.7K"
-  },
-  {
-   "uid": "defimon:20260730:Swan Treasury (STY)",
-   "date": "2026-07-30",
-   "name": "Swan Treasury (STY)",
-   "loss": "~$625K"
-  },
-  {
-   "uid": "defimon:20260724:lien.finance",
-   "date": "2026-07-24",
-   "name": "lien.finance",
-   "loss": "$542K"
-  },
-  {
-   "uid": "defimon:20260723:verus.io",
-   "date": "2026-07-23",
-   "name": "verus.io",
-   "loss": "$7.33M"
-  },
-  {
-   "uid": "defimon:20260719:BSC NFT Auction Marketplace",
-   "date": "2026-07-19",
-   "name": "BSC NFT Auction Marketplace",
-   "loss": "~$8.3K"
-  },
-  {
-   "uid": "defimon:20260719:RWT Token",
-   "date": "2026-07-19",
-   "name": "RWT Token",
-   "loss": "~$118K"
-  },
-  {
-   "uid": "defimon:20260716:bunker.finance",
-   "date": "2026-07-16",
-   "name": "bunker.finance",
-   "loss": "~$5.6K"
-  },
-  {
-   "uid": "defimon:20260716:perp.com",
-   "date": "2026-07-16",
-   "name": "perp.com",
-   "loss": "$3,062"
-  },
-  {
-   "uid": "defimon:20260715:Ostium.com",
-   "date": "2026-07-15",
-   "name": "Ostium.com",
-   "loss": "~$11.86M"
-  },
-  {
-   "uid": "defimon:20260713:chiprotocol.io",
-   "date": "2026-07-13",
-   "name": "chiprotocol.io",
-   "loss": "~$8.5K"
-  },
-  {
-   "uid": "defimon:20260712:Sodium Wallet",
-   "date": "2026-07-12",
-   "name": "Sodium Wallet",
-   "loss": "~$21.2K"
+   "uid": "defihacklabs:20261124:BiswapPoolV3",
+   "date": "2026-11-24",
+   "name": "BiswapPoolV3",
+   "loss": "~$51K USD reported by SlowMist (estimate); this PoC asserts the measured on-chain token amounts. Forking one block before the exploit tx (block 135526419) and inheriting the settled victim state (pool holds 0.3372 WBNB + 51,075 BUSD, state.liquidity 0, currentPoint 224000), a fresh attacker contract flash-borrows 11,283 WBNB from the real PancakeV3 USDT/WBNB pool, swapX2Y dumps it into the victim pool to drive currentPoint to -400001 and take ~50,994 BUSD out, mints a 4,847,000,000 liquidity position over [-400050, -400000] for ~500 wei of BUSD, burns it in ten slices of 484,700,000 that each withdraw zero at the current point, and swapY2X against the resulting phantom liquidity pulls the pool's WBNB back out for ~63k wei of BUSD; the flash fee is topped up with a small BUSD to WBNB swap on PancakeV2 and the loan repaid in the same callback. state.liquidity is 4,847,000,000 after the mint and still 4,847,000,000 after the ten burns, confirming the phantom, and the attacker contract keeps 50,159 BUSD of profit while the pool is left with dust. No vm.mock, no vm.store, no vm.prank of any protocol identity; the only deal() is a ~500 wei BUSD own-capital seed for the mint, and the borrowed WBNB is a real flash loan. A negative control burns the same 4,847,000,000 in one full-size call, where the current-point withdrawal is nonzero, so state.liquidity is correctly decremented to 0 and no phantom remains, isolating the rounding-to-zero burn as the defect"
   },
   {
    "uid": "defimon:20260712:UNIX Gaming",
