@@ -4,6 +4,7 @@ from scsi.knowledge.sources.bounty_writeups import BountyWriteupsSource
 from scsi.knowledge.sources.c4_reports import Code4renaReportsSource
 from scsi.knowledge.sources.checklists import CyfrinChecklistSource
 from scsi.knowledge.sources.contests import Code4renaSource, SherlockSource
+from scsi.knowledge.sources.sherlock_contests import SherlockContestsSource
 from scsi.knowledge.sources.incidents import DeFiHackLabsSource
 from scsi.knowledge.sources.markdown_repos import (CyfrinSource, PashovSource, ShieldifyPdfSource, ShieldifySource,
                                                     SherlockReportsSource, ZellicSource)
@@ -29,6 +30,7 @@ SOURCES = {
     "oak": OakSource,
     "osv": OsvSource,
     "sherlock": SherlockSource,
+    "sherlock-contests": SherlockContestsSource,
     "code4rena": Code4renaSource,
     "code4rena-reports": Code4renaReportsSource,
     "defihacklabs": DeFiHackLabsSource,
