@@ -138,6 +138,8 @@ reads the section of `{KNOWLEDGE}/specs/chains.md` for the ecosystem: what chang
 without the program running (bank sends, tokenfactory force transfer/burn, slashing, lamport
 donations), submessage and callback semantics, denoms, addresses, integer widths and panics.
 For `cosmwasm` and `cosmos-sdk` always run the `cosmos-cosmwasm` specialist (COS-* cards).
+For `sui-move`, `aptos-move` and `move` always run the `move-sui-aptos` specialist (MOV-* cards);
+for Vyper sources run the `vyper` specialist (VYP-* cards: compiler-version bugs, raw_call, return handling).
 
 ## Phase 2: system map (parallel mappers)
 

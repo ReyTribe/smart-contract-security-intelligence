@@ -1,0 +1,305 @@
+family: vyper
+version: 1
+summary: >
+  Bugs that come from the Vyper language and compiler rather than from protocol logic. Vyper has shipped
+  a long series of compiler advisories where the bytecode does not do what the source says: builtin
+  arguments evaluated in the wrong order or more than once, memory buffers that overlap or are corrupted,
+  argument clamps that are missing, and decorators (nonpayable, nonreentrant) that compile to no check in
+  some cases. Its raw_call builtin and typed external calls also have semantics that differ from
+  Solidity's, so success flags, value forwarding and non-standard return data need care. The cross-function
+  @nonreentrant failure in Vyper 0.2.15, 0.2.16 and 0.3.0 is covered in the reentrancy family.
+specialist_brief: >
+  First pin the compiler version: read the "# @version" or "#pragma version" line of every .vy file and
+  the deployment artifacts, because the same source can be safe or broken depending on it. Compare the
+  version with the advisories behind each variant here and list the affected constructs actually used
+  (builtins with side-effecting arguments, raw_call, create_from_blueprint, slice, concat, sqrt, decimal
+  arguments, __default__ functions, @nonreentrant keys). Then review every raw_call: is
+  revert_on_failure=False paired with a check of the returned success, is value= used with delegate or
+  static calls, is max_outsize consistent with what the code reads. Then review typed external calls to
+  tokens: does the interface declare a bool return that non-standard tokens do not provide, and is
+  default_return_value used where needed. Treat a version bug as reportable only when the affected
+  construct appears in a value-moving path with a side effect or input that makes the miscompilation
+  matter. Ignore floating pragmas and style unless a vulnerable version is actually used.
+triggers:
+- "# @version"
+- "#pragma version"
+- "# pragma version"
+- "@external"
+- "@internal"
+- "@nonreentrant"
+- "@payable"
+- "raw_call("
+- "revert_on_failure"
+- "default_return_value"
+- "skip_contract_check"
+- "create_from_blueprint("
+- "create_copy_of("
+- "extcall "
+- "staticcall "
+- "def __default__"
+variants:
+- id: VYP-01
+  name: Compiler evaluates builtin or call arguments out of order or more than once
+  severity: medium
+  root_cause: >
+    Several Vyper versions evaluated arguments of builtins and external calls in an order different from
+    source order (uint256_addmod, uint256_mulmod, ecadd, ecmul and other operations), or evaluated an
+    argument twice (the contract address of a call with no return value, sqrt, slice start and length,
+    raw_args of create_from_blueprint, for-loop list iterators), or dropped side effects of zero-length
+    arguments (concat, slice). When an argument has a side effect, such as an external call, a state
+    write or a counter increment, the compiled contract performs it in the wrong order, twice or not at
+    all.
+  preconditions:
+  - The contract was compiled with a Vyper version affected by one of these advisories.
+  - An affected builtin or call receives an argument whose evaluation has a side effect or reads state another argument changes.
+  code_signals:
+  - "uint256_mulmod(f(), g(), h()) or ecadd(a(), b()) where the argument expressions call functions"
+  - "Foo(self.next_target()).bar() style calls with no return value"
+  - "sqrt(self.pop()) / slice(x, self.bump(), n) / create_from_blueprint(t, *args, raw_args=True) with side-effecting arguments"
+  - "concat or slice with arguments that may be zero length and have side effects"
+  questions:
+  - Which compiler version produced the deployed bytecode, and which evaluation-order or double-evaluation advisories affect it?
+  - Do any affected builtins or calls take an argument that calls a function, writes state or reads state another argument writes?
+  - What happens to balances or counters if that side effect runs twice, in reverse order or not at all?
+  invariant: >
+    Every side effect in the source executes exactly once and in source order in the deployed bytecode.
+  false_positive_guards:
+  - The compiler version is outside the affected range.
+  - All arguments to affected constructs are side-effect free (local variables, constants, pure reads that no other argument changes).
+  exploit_scenario: >
+    A contract computes a fee with uint256_mulmod(self.next_nonce(), price, self.read_nonce()). On an
+    affected version the third argument is evaluated first, so the read sees the old nonce and the
+    computed value differs from what the source implies, letting a caller pay a fee computed on stale state.
+  poc_recipe:
+  - Compile the contract with the exact affected version (titanoboa or a Foundry vyper remapping pinned to that version).
+  - Write a test that observes the side effect's count or order (events, counters, balances).
+  - Assert the observed order or count differs from source semantics, and show the resulting value difference.
+  fix: >
+    Upgrade to a patched compiler, and move side-effecting expressions into separate statements assigned
+    to local variables before the builtin or call.
+  protocol_types: [any]
+  examples:
+  - "osv:GHSA-4hg4-9mf5-wxxq:0:0:GHSA-4hg4-9mf5-wxxq"
+  - "osv:GHSA-g2xh-c426-v8mf:0:0:GHSA-g2xh-c426-v8mf"
+  - "osv:GHSA-4v9q-cgpw-cf38:0:0:GHSA-4v9q-cgpw-cf38"
+  - "osv:GHSA-5jrj-52x8-m64h:0:0:GHSA-5jrj-52x8-m64h"
+  - "osv:GHSA-r56x-j438-vw5m:0:0:GHSA-r56x-j438-vw5m"
+  - "osv:GHSA-3whq-64q2-qfj6:0:0:GHSA-3whq-64q2-qfj6"
+  - "osv:GHSA-qhr6-mgqr-mchm:0:0:GHSA-qhr6-mgqr-mchm"
+  - "audit-archive:reports/chainsecurity/vyper_compiler_abi_decoder_and_v0_4_0_pull_requests_c5e8e913.pdf:0:0:CS-01"
+
+- id: VYP-02
+  name: Compiler memory corruption, buffer overlap or missing input clamps
+  severity: high
+  root_cause: >
+    Some Vyper versions laid out or bounds-checked memory incorrectly: builtins that use msize
+    (raw_call, create_from_blueprint, create_copy_of) could corrupt their own argument buffer, returning a
+    literal struct that contains an internal call corrupted memory, function calls inside array literals
+    overwrote elements, external call return data could overflow into the input buffer, ABI decoding could
+    read past its buffer, and decimal arguments to external functions were not clamped to their declared
+    range. The bytecode then sends different calldata, deploys different code or accepts values the type
+    should reject.
+  preconditions:
+  - The contract was compiled with an affected Vyper version.
+  - It uses the affected construct (msize-based builtins, literal struct returns with internal calls, calls inside array literals, dynamic return types, _abi_decode, decimal external arguments).
+  code_signals:
+  - "raw_call / create_from_blueprint / create_copy_of in a contract built with an affected version"
+  - "return MyStruct({a: self._compute(), ...}) with an internal call inside the literal"
+  - "[self.f(), self.g()] array literals built from function calls"
+  - "external functions taking decimal arguments compiled before 0.3.0"
+  - "_abi_decode of untrusted bytes"
+  questions:
+  - Which memory or clamp advisories apply to the compiler version, and does the code use the affected construct on a value-moving path?
+  - Could corrupted calldata, deployed bytecode or struct fields change who receives funds or what is authorised?
+  - Do external functions rely on the type system to bound decimal or dynamic inputs that the affected version did not clamp?
+  invariant: >
+    Memory contents, calldata of outgoing calls, deployed bytecode and accepted input ranges match source
+    semantics.
+  false_positive_guards:
+  - The version is patched, or the affected construct is not used.
+  - Corruption is limited to values that are not read afterwards.
+  exploit_scenario: >
+    A factory deploys pools with create_from_blueprint on an affected version. Under the advisory's
+    conditions the bytecode buffer is corrupted and pools are deployed with wrong code, or raw_call sends
+    altered calldata to a token, moving a different amount or recipient than intended.
+  poc_recipe:
+  - Pin the exact compiler version used for deployment and compile the contract.
+  - Reproduce the advisory's trigger conditions in a test (msize use before the builtin, literal struct with internal call, decimal out of range).
+  - Assert the outgoing calldata, deployed code or accepted input differs from source semantics.
+  fix: >
+    Recompile with a patched compiler and redeploy, or restructure code to avoid the affected construct;
+    validate decimal and decoded inputs explicitly.
+  protocol_types: [any]
+  examples:
+  - "osv:GHSA-c647-pxm2-c52w:0:0:GHSA-c647-pxm2-c52w"
+  - "osv:GHSA-xv8x-pr4h-73jv:0:0:GHSA-xv8x-pr4h-73jv"
+  - "osv:GHSA-22wc-c9wj-6q2v:0:0:GHSA-22wc-c9wj-6q2v"
+  - "osv:GHSA-gp3w-2v2m-p686:0:0:GHSA-gp3w-2v2m-p686"
+  - "osv:GHSA-9p8r-4xp4-gw5w:0:0:GHSA-9p8r-4xp4-gw5w"
+  - "osv:GHSA-4mrx-6fxm-8jpg:0:0:GHSA-4mrx-6fxm-8jpg"
+  - "osv:GHSA-c7pr-343r-5c46:0:0:GHSA-c7pr-343r-5c46"
+
+- id: VYP-03
+  name: Decorator semantics not enforced by the compiler (nonpayable default, nonreentrant on default or empty key)
+  severity: medium
+  root_cause: >
+    In affected Vyper versions some decorators compiled to no runtime check: a nonpayable __default__
+    accepted ETH when called with fewer than four bytes of calldata (the callvalue check sat inside the
+    selector section), __default__ functions ignored @nonreentrant before 0.3.0, and @nonreentrant("")
+    with an empty key produced no lock. Code that relies on these decorators for safety is unprotected.
+  preconditions:
+  - The contract uses __default__, @nonreentrant on __default__, or @nonreentrant with an empty key, compiled with an affected version.
+  - Safety depends on the decorator (ETH must be rejected, reentrancy through the default function must be blocked).
+  code_signals:
+  - "@external def __default__(): with no @payable in a contract built with vyper <= 0.3.7"
+  - "@nonreentrant('lock') on def __default__ built before 0.3.0"
+  - "@nonreentrant(\"\") or @nonreentrant('')"
+  questions:
+  - Which decorators does the code depend on for safety, and does the compiler version enforce each one?
+  - If ETH can reach a nonpayable default function, does any accounting read self.balance?
+  - Can an attacker re-enter through __default__ while a locked function is executing?
+  invariant: >
+    Every decorator in the source is enforced at runtime by the deployed bytecode.
+  false_positive_guards:
+  - The version is patched.
+  - Unexpected ETH or reentrancy through the default function cannot affect accounting.
+  exploit_scenario: >
+    A pool marks its __default__ function nonreentrant and relies on it during an ETH payout. Compiled
+    before 0.3.0, the default function has no lock, so the recipient re-enters through it mid-payout and
+    manipulates state the lock was meant to protect.
+  poc_recipe:
+  - Compile with the affected version.
+  - Call the default function with ETH and short calldata, or re-enter it during a locked function from an attacker contract.
+  - Assert ETH was accepted or the reentrant call succeeded.
+  fix: >
+    Upgrade the compiler, use non-empty lock keys, and avoid relying on __default__ decorators in
+    affected versions.
+  protocol_types: [any]
+  examples:
+  - "osv:GHSA-vxmm-cwh2-q762:0:0:GHSA-vxmm-cwh2-q762"
+  - "osv:GHSA-m2v9-w374-5hj9:0:0:GHSA-m2v9-w374-5hj9"
+  - "osv:GHSA-3hg2-r75x-g69m:0:0:GHSA-3hg2-r75x-g69m"
+
+- id: VYP-04
+  name: raw_call semantics misread (success flag, ignored value on delegate or static calls, output size)
+  severity: high
+  root_cause: >
+    raw_call reverts by default but, with revert_on_failure=False, returns a success flag the code must
+    check. Affected compiler versions returned an incorrect success value in some forms, silently ignored
+    value= on delegatecall and staticcall instead of rejecting it, and mistyped raw_call when
+    max_outsize=0 was passed explicitly. Code that trusts the flag, expects ETH to be forwarded, or
+    expects return data in these cases behaves differently from what the source suggests.
+  preconditions:
+  - The contract uses raw_call with revert_on_failure=False, value= together with is_delegate_call or is_static_call, or explicit max_outsize=0.
+  code_signals:
+  - "success: bool = raw_call(target, data, revert_on_failure=False) followed by logic that assumes the call worked"
+  - "raw_call(target, data, value=x, is_delegate_call=True) / is_static_call=True"
+  - "raw_call(..., max_outsize=0, revert_on_failure=False)"
+  questions:
+  - Where raw_call can fail without reverting, is the success flag checked before state is updated as if the call succeeded?
+  - Does any code expect ETH to move through a delegate or static raw_call?
+  - On the compiler version used, is the returned success flag for this raw_call form reliable?
+  invariant: >
+    State changes that depend on an external call happen only when that call actually succeeded, and
+    value transfers happen where the source says they do.
+  false_positive_guards:
+  - raw_call uses the default revert_on_failure=True.
+  - The call is best effort by design and failure has no accounting effect.
+  exploit_scenario: >
+    A guardian contract calls raw_call(target, data, revert_on_failure=False) and records the action as
+    executed when the flag is true. On an affected version the flag can report success for a call that did
+    not execute as intended, so the protocol believes an emergency action happened when it did not.
+  poc_recipe:
+  - Compile with the deployed version and point raw_call at a target that reverts or returns no data.
+  - Execute the function and inspect the returned flag and post-state.
+  - Assert the contract treats a failed call as successful, or that value was not forwarded.
+  fix: >
+    Check success explicitly with a patched compiler, never pass value to delegate or static calls,
+    and avoid explicit max_outsize=0 forms on affected versions.
+  protocol_types: [any]
+  examples:
+  - "osv:GHSA-w9g2-3w7p-72g9:0:0:GHSA-w9g2-3w7p-72g9"
+  - "osv:GHSA-x2c2-q32w-4w6m:0:0:GHSA-x2c2-q32w-4w6m"
+  - "audit-archive:reports/chainsecurity/vyper_compiler_abi_decoder_and_v0_4_0_pull_requests_c5e8e913.pdf:0:15:CS-16"
+
+- id: VYP-05
+  name: Typed external call reverts on tokens without a boolean return (default_return_value not used)
+  severity: medium
+  root_cause: >
+    Vyper decodes the declared return type of an interface call strictly. An interface that declares
+    approve or transfer as returning bool makes the call revert on tokens such as USDT that return
+    nothing, unless the call passes default_return_value=True (or uses raw_call and checks the result).
+    Flows that approve, transfer or sweep arbitrary or listed tokens then fail for those assets, locking
+    funds or blocking markets.
+  preconditions:
+  - The contract calls ERC20 functions through a Vyper interface declaring a bool return.
+  - Non-standard tokens that return no data can be used or held.
+  code_signals:
+  - "interface ERC20: def approve(_spender: address, _value: uint256) -> bool: nonpayable"
+  - "extcall token.transfer(to, amount) / assert token.transfer(to, amount) without default_return_value=True"
+  questions:
+  - Which tokens can this contract hold or move, and do any of them return no data from transfer or approve?
+  - Is default_return_value=True (or a raw_call wrapper that tolerates empty return data) used for every such call?
+  - What funds or operations are blocked if one of these calls reverts?
+  invariant: >
+    Every supported token can be approved, transferred and swept regardless of whether it returns a boolean.
+  false_positive_guards:
+  - Only tokens with standard boolean returns can ever be used (allow list enforced on chain).
+  - default_return_value=True is used on all such calls.
+  exploit_scenario: >
+    A lending market approves collateral to its AMM through an interface that expects a bool. When USDT is
+    listed, every approve reverts, so liquidations and withdrawals for that market fail.
+  poc_recipe:
+  - Deploy a token that returns no data from approve and transfer, mirroring USDT.
+  - Run the flow that approves or transfers it.
+  - Assert the transaction reverts, and that adding default_return_value=True fixes it.
+  fix: >
+    Pass default_return_value=True on ERC20 calls (on compiler versions that support it), or wrap calls in raw_call that
+    accepts empty or true return data.
+  protocol_types: [lending, dex, vault-yield, any]
+  examples:
+  - "audit-archive:reports/chainsecurity/curve_stablecoin_d03271a4.pdf:0:25:CS-CRVUSD-067"
+  - "audit-archive:reports/peckshield/peckshield-audit-report-vrhdao-v1-0_f0c71dc1.pdf:0:3:PVE-004"
+
+- id: VYP-06
+  name: Reentrancy lock storage misallocated by the compiler (per-function named locks, locks overlapping storage)
+  severity: critical
+  root_cause: >
+    The @nonreentrant decorator is only as good as the storage slot the compiler gives the lock. In Vyper
+    0.2.15, 0.2.16 and 0.3.0 every function received its own lock slot whatever key it named, so two
+    functions sharing @nonreentrant("lock") did not block each other and cross-function reentrancy was
+    open. In 0.2.13 and 0.2.14 lock slots were allocated on top of ordinary storage variables, so taking
+    or releasing a lock overwrote state. Source that reads as protected compiles to bytecode that is not.
+  preconditions:
+  - The contract is compiled with an affected version (>= 0.2.13 and < 0.2.15 for overlapping slots, 0.2.15 to 0.3.0 for per-function locks).
+  - For the cross-function case, one function makes an untrusted external call before its state updates, and another function under the same key reads or changes that state.
+  code_signals:
+  - "# @version 0.2.15, 0.2.16 or 0.3.0 with the same @nonreentrant key on two or more functions"
+  - "# @version 0.2.13 or 0.2.14 with @nonreentrant on any function"
+  - "raw_call or an ETH send to a caller-chosen address inside a @nonreentrant function, before balances or reserves are written"
+  questions:
+  - Which compiler version produced the deployed bytecode (check the version pragma and the verified build, not only the repo)?
+  - Which functions share each lock key, and which of them make external calls before updating state?
+  - In 0.2.13 and 0.2.14 builds, which storage variable shares a slot with each lock?
+  invariant: >
+    All functions that name the same lock key exclude each other at runtime, and a lock slot never
+    aliases a storage variable.
+  false_positive_guards:
+  - The deployed bytecode was built with 0.3.1 or later (or below 0.2.13 for the slot overlap case).
+  - Only one function uses each key, or every locked function follows checks, effects, interactions so reentry finds consistent state.
+  exploit_scenario: >
+    A pool built with Vyper 0.3.0 guards remove_liquidity and add_liquidity with @nonreentrant("lock").
+    remove_liquidity sends ETH to the caller before updating its stored balances. The caller's fallback
+    re-enters add_liquidity, whose lock is a different slot, and mints LP tokens against the stale
+    balances. The attacker then withdraws more than they put in.
+  poc_recipe:
+  - Compile the target with its real affected version (vyper==0.3.0 or 0.2.14) and deploy it on a fork.
+  - From an attacker contract, call the first locked function and re-enter a second function sharing its key from the fallback; for 0.2.14, read the storage variable that shares the lock slot before and after a locked call.
+  - Assert the reentrant call succeeds and extracts value, or that the variable was overwritten.
+  fix: >
+    Recompile with Vyper 0.3.1 or later and redeploy. Until then, move all state updates before
+    external calls in every locked function, and treat the lock as absent when reviewing.
+  protocol_types: [amm, any]
+  examples:
+  - "osv:GHSA-5824-cm3x-3c38:0:0:GHSA-5824-cm3x-3c38"
+  - "osv:GHSA-7f92-rr6w-cq64:0:0:GHSA-7f92-rr6w-cq64"

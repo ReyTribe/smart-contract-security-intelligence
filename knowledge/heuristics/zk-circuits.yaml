@@ -689,3 +689,142 @@ variants:
   - "x23:x23:1556:19:p256-guest-uses-invalid-parameters"
   references:
   - "https://rareskills.io/post/circom-public-private-inputs"
+
+- id: ZK-13
+  name: Hash padding or variable-length input encoding is not injective (sponge zero-fill, wrong pad10*1)
+  severity: high
+  root_cause: >
+    In-circuit and native hashes must encode their input injectively. A sponge that accepts fewer inputs
+    than its rate and fills the rest with zeros makes [m] and [m, 0] collide; a hand-written Keccak
+    pad10*1 circuit that is wrong for some lengths computes a different hash from the native one (or
+    accepts several paddings for one message); and padding or dummy-chunk flags in aggregation circuits
+    that are not tied to the real input count let a prover hash or skip data of their choosing. Commitments,
+    nullifiers and state roots built on such hashes stop being binding.
+  preconditions:
+  - A circuit or proving library hashes variable-length data, implements padding itself, or marks rows or chunks as padding.
+  - The input length, padding rule or padding flags are not constrained to a unique encoding.
+  code_signals:
+  - "PoseidonSponge or hash_n over a variable-length vector with no length or domain tag in the capacity"
+  - "Pad101Bits / keccak pad implemented in-circuit, or padding added before commitOutput"
+  - "is_padding flags on chunks or rows set by the prover and not derived from a constrained count"
+  questions:
+  - Can two different inputs (different lengths, trailing zeros) produce the same hash or commitment?
+  - Is the in-circuit padding identical to the native padding for every possible length, including block-boundary lengths?
+  - Are padding or dummy flags constrained by a committed length, so the prover cannot mark real data as padding or padding as data?
+  invariant: >
+    Distinct inputs always produce distinct hash preimages, and the circuit hashes exactly the data
+    the statement claims.
+  false_positive_guards:
+  - The input length is fixed by the circuit, or encoded in the capacity or as a domain separator.
+  - Padding circuits are tested against the native hash for every length up to at least two blocks.
+  exploit_scenario: >
+    A commitment is Poseidon over a note's fields with implicit zero padding when the field count is
+    below the rate. A note with a trailing zero field hashes the same as a shorter note, so a prover opens
+    one commitment as two different notes; in an aggregation circuit, setting padding flags on a real
+    chunk lets the prover prove an empty batch transition between arbitrary roots.
+  poc_recipe:
+  - Compute the hash natively for two inputs that differ only by length or trailing zeros, or for a length at a padding boundary.
+  - Compare with the circuit's output and show a collision or a mismatch with the native hash.
+  - Build a witness that uses the collision or flipped padding flags and show the constraint system still accepts it.
+  fix: >
+    Encode length or a domain tag in every variable-length hash, use audited padding gadgets tested
+    against the native implementation, and derive padding flags from a constrained length.
+  protocol_types: [zk-rollup, zkvm, privacy-pool, bridge, any]
+  examples:
+  - "osv:GHSA-g2p6-hh5v-7hfm:0:0:GHSA-g2p6-hh5v-7hfm"
+  - "zellic:Brevis - Zellic Audit Report.pdf:0:9:M-02"
+  - "zellic:Brevis - Zellic Audit Report.pdf:0:11:M-04"
+  - "trailofbits:reviews/2023-09-scroll-zkEVM-wave3-securityreview.pdf:0:9:H-01"
+
+- id: ZK-14
+  name: Valid statement cannot be proven (over-constrained circuit or brittle witness assumption locks funds)
+  severity: high
+  root_cause: >
+    Completeness failures are bugs when a legitimate user action depends on producing a proof. Circuits
+    that assume an exact value an outsider can change (a balance that must equal a configured amount),
+    that cannot express a valid edge case (a zero or empty storage slot, a public input with a particular
+    algebraic form), or that add a constraint which honest witnesses cannot satisfy leave the user unable
+    to prove, so minting, withdrawal or settlement is blocked. When anyone can push the state into the
+    unprovable case, it becomes a griefing attack. ZK-12 covers the encoding-mismatch subset.
+  preconditions:
+  - Funds or protocol progress depend on generating a proof for a statement about state an outsider can influence, or for an edge-case value.
+  - The circuit rejects some valid statements.
+  code_signals:
+  - "circuit asserts balance === expected_amount for an address anyone can send to"
+  - "storage or Merkle proof gadget that fails on empty or default leaves"
+  - "constraints on a public input that only hold for a subset of valid values"
+  questions:
+  - For every proof a user must produce to recover or receive funds, can a third party change the inputs so no valid proof exists?
+  - Does the circuit handle zero values, empty slots, maximum lengths and identity points that honest users can hit?
+  - Is there a fallback when proving fails (refund, timeout, alternative path)?
+  invariant: >
+    Every valid user action that the protocol allows has a satisfying witness, regardless of state an
+    outsider can change.
+  false_positive_guards:
+  - The unprovable case cannot be reached by honest users or forced by outsiders.
+  - A non-proof fallback releases the funds after a delay.
+  exploit_scenario: >
+    A proof-of-burn circuit requires the burn address balance to equal the amount revealed when the
+    address was generated. An attacker sends a tiny amount of ETH to the burn address, the balance no
+    longer matches, proof generation fails, and the user can never mint the bridged token.
+  poc_recipe:
+  - Construct the edge-case state (dust sent to the address, empty slot, specific public input).
+  - Try to generate a proof with the honest prover and show it fails or the constraint check rejects the witness.
+  - Show the protocol has no other path to release the funds.
+  fix: >
+    Relax constraints to the true statement (balance at least the amount, explicit empty-slot handling),
+    test edge cases in the prover, and provide a timed fallback for proof failure.
+  protocol_types: [bridge, privacy-pool, zk-rollup, light-client, any]
+  examples:
+  - "x23:x23:2605:1:h-02-proof-of-burn-circom-proof-generation-failure-from-non-exact-burn-address-eth-balance-leads-to-beth-minting-dos"
+  - "zellic:BitVM - Zellic Audit Report.pdf:0:12:C-08"
+  - "audit-archive:reports/chainsecurity/herodotus_on_starknet_4de2a9ac.pdf:0:4:CS-HRDS-007"
+
+- id: ZK-15
+  name: Zero-knowledge or privacy property broken (witness leaks through commitments, aborts, public signals or events)
+  severity: high
+  root_cause: >
+    A system can be sound and still leak what it promised to hide. Proving-system extensions that commit
+    to private witness values without blinding reveal information about them; prover aborts on rare
+    values leak through timing or failure; public signals (a domain, a key hash, an unsalted commitment)
+    shrink the anonymity set; key and commitment derivations without a chain or context tag link users
+    across networks; and off-circuit plumbing (keeper events, logs) publishes the plaintext the circuit
+    hides.
+  preconditions:
+  - The protocol promises confidentiality or anonymity for amounts, identities, orders or notes.
+  - Some public artefact (proof element, public input, event, derivation reused across contexts) depends on the hidden values.
+  code_signals:
+  - "gnark frontend.Committer / Groth16 commitments over private witnesses"
+  - "public signals that include a domain, key hash or deterministic commitment of private data"
+  - "events or logs emitting order, amount or sender in a confidential module"
+  - "spending key to note secret or nullifier key derivation with no chain id or domain"
+  questions:
+  - Which public outputs, proof elements or events are functions of private inputs, and are they blinded?
+  - Does the anonymity set shrink because public inputs reveal a category (domain, issuer, key hash)?
+  - Can the same secret produce linkable values on two chains or in two applications?
+  - Can the prover abort or fail on specific witness values in a way an observer can see?
+  invariant: >
+    Nothing observable on chain or from the prover reveals private inputs beyond what the protocol
+    explicitly publishes.
+  false_positive_guards:
+  - The revealed information is documented and acceptable for the threat model.
+  - Commitments are hiding (blinded with fresh randomness) and derivations include a context tag.
+  exploit_scenario: >
+    A dark pool proves orders privately, but its keeper emits events with the pair, side, amount, price and
+    sender for every order and match. Any indexer reconstructs the order book, defeating the
+    confidentiality the circuit was meant to provide.
+  poc_recipe:
+  - Run the flow with two different private inputs that should be indistinguishable.
+  - Collect every public artefact (proof, public signals, events, derived keys across chains).
+  - Show an observer can distinguish or link the two runs, or recover the private value.
+  fix: >
+    Blind commitments to private data, keep categorising values private (prove membership in a set
+    instead), add domain and chain tags to derivations, avoid aborting on witness-dependent values, and
+    remove plaintext from events.
+  protocol_types: [privacy-pool, zk-identity, dark-pool, any]
+  examples:
+  - "osv:GHSA-9xcg-3q8v-7fq6:0:0:GHSA-9xcg-3q8v-7fq6"
+  - "oak:Hyvechain precompiles/2026-05-15 Audit Report - Hyvechain precompiles v1.0.pdf:0:8:9"
+  - "x23:x23:786:0:plonk-abort-side-channel-when-denominator-zero"
+  - "x23:x23:1789:9:participants-are-partially-de-anonymized"
+  - "informal:Zenrock/Zenrock Q1 2026 - Hush Privacy Protocol Audit Report.pdf:0:11:IF-12"

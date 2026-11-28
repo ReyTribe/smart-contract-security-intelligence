@@ -41,6 +41,9 @@ FAMILIES = {
     "cosmwasm": ["cosmos-cosmwasm", "access-control", "state-logic", "arithmetic-precision", "dos-griefing"],
     "cosmos-sdk": ["cosmos-cosmwasm", "node-client-offchain", "dos-griefing", "state-logic", "arithmetic-precision",
                    "access-control"],
+    "sui-move": ["move-sui-aptos", "access-control", "state-logic", "arithmetic-precision", "dos-griefing"],
+    "aptos-move": ["move-sui-aptos", "access-control", "state-logic", "arithmetic-precision", "dos-griefing"],
+    "move": ["move-sui-aptos", "access-control", "state-logic", "arithmetic-precision", "dos-griefing"],
     "go": ["node-client-offchain", "dos-griefing"],
     "rust": ["node-client-offchain", "arithmetic-precision"],
 }

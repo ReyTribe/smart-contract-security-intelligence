@@ -1,0 +1,455 @@
+family: move-sui-aptos
+version: 1
+summary: >
+  Bugs specific to Move programs on Sui and Aptos, and to the Move VMs and chains that host them. Move's
+  type system removes whole EVM bug classes, so real findings cluster where authority and identity are
+  expressed through values: capabilities and signer-generating objects that leak or cannot be revoked,
+  objects and type parameters a caller supplies that are never compared with the instance the protocol
+  stored, hot-potato receipts that are not bound to the request that issued them, package upgrades that
+  leave old versions callable, predictable addresses that a front-runner can occupy first, coin and
+  fungible asset store behaviour (frozen stores, dispatchable hooks, zero-value operations), and, at the
+  chain level, verifier, ability and native-function bugs that break the guarantees everything else
+  relies on.
+specialist_brief: >
+  Start with an authority map. For every public, public(package), public(friend) and entry function,
+  record which capability, signer or object it takes, whether that argument is by value or by reference,
+  and what proves the caller may use it (possession of a Cap, a signer address check, a stored id
+  compared with object::id). List every struct with its abilities (key, store, copy, drop) and mark
+  capabilities with store (freely transferable) and receipts without drop (hot potatoes). On Aptos, list
+  every SignerCapability, ExtendRef, TransferRef, MintRef and BurnRef and every function that can turn
+  one into a signer or an action; on Sui, list every shared object and every function that takes it by
+  &mut. Then check identity: for each object or generic type argument, which line ties it to the
+  instance the protocol stored (pool id, market coin types, receipt order id)? Then lifecycle: upgrade
+  version gates on every shared object entry point, capability rotation and revocation, address
+  derivation for resource accounts, objects and table keys that a third party can pre-create. Then
+  assets: Coin<T> vs Balance<T> vs fungible asset stores, frozen stores, dispatchable hooks, zero-value
+  withdrawals. For chain code (a Move VM fork, a Move module bridged into a Cosmos or other host chain),
+  check verifier passes, ability checks on transaction results, native-function declarations and host
+  bank integration. Arithmetic is checked in Move (overflow aborts) except bit shifts; treat shifts and
+  custom overflow helpers as arithmetic-precision leads. Generic access-control and business-logic bugs
+  belong to their own families; hunt the Move object, ability and capability angle here.
+triggers:
+- "public entry fun"
+- "public(package) fun"
+- "public(friend) fun"
+- "has key"
+- "has store"
+- "TxContext"
+- "transfer::share_object"
+- "transfer::public_transfer"
+- "object::new("
+- "object::id("
+- "dynamic_field::"
+- "dynamic_object_field::"
+- "Balance<"
+- "Coin<"
+- "TreasuryCap"
+- "AdminCap"
+- "UpgradeCap"
+- "SignerCapability"
+- "create_signer_with_capability"
+- "create_resource_account"
+- "ExtendRef"
+- "ConstructorRef"
+- "TransferRef"
+- "fungible_asset::"
+- "primary_fungible_store::"
+- "dispatchable_fungible_asset"
+- "coin::register"
+- "acquires "
+- "&signer"
+variants:
+- id: MOV-01
+  name: Caller-supplied object or type argument not bound to the protocol's stored instance
+  severity: critical
+  root_cause: >
+    Move functions receive objects (pools, banks, vaults, markets) and generic type parameters from the
+    caller. The type system proves an argument has the right struct type, not that it is the specific
+    instance or coin pair the protocol registered. A function that takes BankV2 or Pool<A, B> without
+    comparing object::id(arg) with a stored id, or that places an order with type parameters that are
+    never compared with the market's base and quote types, lets the caller substitute a look-alike object
+    or a worthless coin type and move value against the real one.
+  preconditions:
+  - A public or entry function takes an object or generic type parameter that must be a specific registered instance.
+  - No assertion compares the argument's id or type name with the stored id or type.
+  code_signals:
+  - "fun deposit(bank: &mut Bank, ...) with no assert!(object::id(bank) == config.bank_id)"
+  - "place_limit_order<Base, Quote>(market: &mut Market, ...) without type_name::get<Base>() == market.base_type"
+  - "generic ASSET parameter chosen by the caller in an execute or settle function that pops a queued item"
+  - "shared object passed by &mut where several instances of the same type can exist"
+  questions:
+  - For every object argument, which assertion proves it is the instance the protocol registered rather than another object of the same type?
+  - For every generic type parameter, where is it compared with the type stored at creation (type_name, type_info)?
+  - Can anyone create another instance of this struct type (public constructor, test-only constructor shipped, factory)?
+  - If a check fails with a wrong type, does the function abort, or does it return false after consuming a queue entry or other state?
+  invariant: >
+    Every object and type argument used to move value is the exact instance and type the protocol
+    registered for that operation.
+  false_positive_guards:
+  - Only one instance of the struct can ever exist (created once in init with no public constructor) and it is fetched by a stored id.
+  - The type parameter is phantom-bound through the object itself (Pool<A, B> stored and borrowed by id), so a mismatch cannot type-check.
+  exploit_scenario: >
+    A vault's deposit and withdraw functions accept any BankV2 object and assume it is the protocol's
+    bank. An attacker creates their own bank, credits themselves inside it, and calls withdraw against
+    the vault with it, receiving real funds. In an order book, placing an order with a fake coin type for
+    the base asset fills against honest makers who receive worthless coins.
+  poc_recipe:
+  - In a Move unit test (sui move test or aptos move test), create the protocol state plus a second instance of the same struct, or define a test coin type.
+  - Call the target function with the substitute object or type argument.
+  - Assert the call succeeds and value moves from the real instance or honest users.
+  fix: >
+    Store the ids and type names of registered instances and assert them on every entry point, or fetch
+    the instance from a registry by id; abort (rather than return false) on mismatch.
+  protocol_types: [dex, lending, vault-yield, any]
+  examples:
+  - "audit-archive:reports/ottersec/view-pdf_946820e3.pdf:0:1:OS-BFN-ADV-01"
+  - "audit-archive:reports/ottersec/view-pdf_7321c283.pdf:0:0:OS-ECL-ADV-00"
+  - "audit-archive:reports/ottersec/view-pdf_f0c9dbe3.pdf:0:0:OS-MSF-ADV-00"
+
+- id: MOV-02
+  name: Hot-potato receipt or request object not bound to the instance that issued it
+  severity: critical
+  root_cause: >
+    A struct without drop (a hot potato) forces the caller to hand it back in the same transaction, which
+    is how Move expresses flash loans, two-step ownership transfers and borrow-and-repay flows. The
+    guarantee only covers that some receipt is consumed. If the consuming function does not compare the
+    receipt's fields (order id, pool id, state type, amount) with the object it settles, a caller can
+    open the receipt on one instance and settle it against another, or settle with a forged state type,
+    leaving the original instance unpaid or handing over a capability.
+  preconditions:
+  - A function returns a struct without drop that must later be passed to a settling function.
+  - The settling function does not verify every field that ties the receipt to the issuing instance and amount.
+  code_signals:
+  - "struct FlashReceipt { order_id, amount } (no drop) and repay(order: &mut Order, receipt) without assert!(receipt.order_id == object::id(order))"
+  - "TransferOwnershipReq or similar request created with an UpgradeCap or AdminCap but not bound to the state type"
+  - "revoke or cancel functions that accept any request object and return the wrapped capability"
+  questions:
+  - Which fields of the receipt identify the instance and amount it was issued for, and does the settling function assert all of them?
+  - Can a receipt from one pool, order or state be settled against another of the same type?
+  - If the receipt wraps a capability, can someone other than the issuer unwrap it through a cancel or revoke path?
+  invariant: >
+    A receipt can only be settled against the instance that issued it, for at least the amount it records.
+  false_positive_guards:
+  - The receipt is parameterised by the instance type and only one instance exists, or the settling function asserts id and amount.
+  - The capability inside a request can only be released to the address stored at request time.
+  exploit_scenario: >
+    A limit-order module lets a taker flash-borrow an order's pay coin and repay with the target coin. The
+    repay function does not check that the receipt's order id matches the order passed in, so the taker
+    repays into a different order; the original order loses its pay coin and never receives the target
+    coin.
+  poc_recipe:
+  - Create two instances (two orders or pools) in a Move unit test.
+  - Take a receipt from the first and settle it against the second (or with a forged state type).
+  - Assert the first instance lost funds or the capability changed hands.
+  fix: >
+    Record the issuing object's id, type and amount in the receipt and assert them in the settling
+    function; release wrapped capabilities only to the recorded owner.
+  protocol_types: [dex, lending, any]
+  examples:
+  - "audit-archive:reports/ottersec/view-pdf_7a8fa641.pdf:0:0:OS-CLO-ADV-00"
+  - "zellic:XAGm - Zellic Audit Report.pdf:0:0:C-01"
+
+- id: MOV-03
+  name: Signer-generating capability reachable by unauthorised callers (SignerCapability, ExtendRef)
+  severity: critical
+  root_cause: >
+    On Aptos, a resource account or object stores a SignerCapability or ExtendRef that can produce its
+    signer. Whoever can reach code that calls account::create_signer_with_capability or
+    object::generate_signer_for_extending controls everything that account owns and every entry point
+    that accepts its signer. Helpers that return the signer, or functions that hand out the capability
+    itself, are often left public or callable by any module instead of private or friend-only.
+  preconditions:
+  - A module stores a SignerCapability, ExtendRef or similar ref.
+  - A public function returns the derived signer or the capability, or an entry function uses it without checking the caller.
+  code_signals:
+  - "public fun get_signer(...): signer { account::create_signer_with_capability(&cap) }"
+  - "public fun retrieve_signer_cap(...): SignerCapability"
+  - "object::generate_signer_for_extending(&extend_ref) in a public function"
+  - "resource_account::retrieve_resource_account_cap called outside init_module"
+  questions:
+  - Which functions can produce a signer for each resource account or object, and what visibility do they have?
+  - Can any module other than the intended one obtain the SignerCapability or ExtendRef?
+  - Does every function that uses the derived signer check the caller first?
+  invariant: >
+    Only the owning module, under its own authorisation checks, can act as a resource account or object.
+  false_positive_guards:
+  - The function is private or public(friend) to a vetted module and every caller checks authority.
+  - The derived signer can only be used for an action that is harmless or already open to everyone.
+  exploit_scenario: >
+    A token distributor exposes get_distribution_signer as a public function. An attacker obtains the
+    signer for any distributor resource account and calls the coin transfer function as that account,
+    draining every distribution.
+  poc_recipe:
+  - In an aptos move test, deploy the module and create the resource account.
+  - From an unrelated test module or signer, call the exposed function and use the returned signer or capability.
+  - Assert assets leave the resource account or privileged state changes.
+  fix: >
+    Keep signer-producing functions private or friend-only, never return a SignerCapability or ExtendRef,
+    and check the caller in every path that uses one.
+  protocol_types: [any]
+  examples:
+  - "audit-archive:reports/ottersec/view-pdf_39743891.pdf:0:0:OS-MTD-ADV-00"
+  - "zellic:Pontem Liquidswap - Zellic Audit Report.pdf:0:3:L-04"
+
+- id: MOV-04
+  name: Capability possession treated as authority without revocation, rotation or registry check
+  severity: medium
+  root_cause: >
+    Sui and Aptos protocols authorise by possession of a capability object (AdminCap, MintCap,
+    AuthorityCap). Once minted, a capability is valid forever unless the protocol tracks it: issued
+    MintCaps cannot be revoked if a minter turns hostile, an AdminCap with key but no store and no
+    transfer function cannot be rotated if its key leaks, and a role capability that is accepted without
+    checking a list of currently active holders keeps working after its holder is removed from that list.
+  preconditions:
+  - Privileged functions accept a capability by reference as their only authorisation.
+  - The protocol keeps no registry of valid capability ids, or does not consult it.
+  code_signals:
+  - "public fun issue_mint_cap(_: &AdminCap, ctx): MintCap with no stored list of issued ids"
+  - "fun new(cap: &AuthorityCap<PACKAGE, ROLE>, config: &Config, ...) that never reads config.active_* for object::id(cap)"
+  - "AdminCap has key only, created in init, with no transfer or rotate function"
+  questions:
+  - If a capability holder is compromised or removed, how does the protocol stop that capability from working?
+  - Is each role capability checked against the current list of authorised holders, or only by type?
+  - Can the admin capability be transferred or rotated through a deliberate function?
+  invariant: >
+    Only currently authorised capability holders can perform privileged actions, and authority can be
+    moved or revoked.
+  false_positive_guards:
+  - The protocol stores the ids of issued capabilities and asserts membership, with a revoke function.
+  - The capability is intentionally permanent and the design documents it as trusted.
+  exploit_scenario: >
+    An oracle registry removes an assistant from active_assistants, but feed creation only requires an
+    AuthorityCap of the assistant type and never checks the list, so the removed assistant keeps creating
+    arbitrary feed objects.
+  poc_recipe:
+  - Issue a capability, then revoke or remove its holder through the protocol's own admin functions.
+  - Call a privileged function with the old capability.
+  - Assert the call still succeeds.
+  fix: >
+    Track issued capability ids in a registry, assert membership on use, provide revoke and rotate
+    functions, and give admin capabilities a controlled transfer path.
+  protocol_types: [any]
+  examples:
+  - "audit-archive:reports/ottersec/view-pdf_66d53dc1.pdf:0:1:OS-AMP-ADV-01"
+  - "audit-archive:reports/ottersec/view-pdf_0d5e59b6.pdf:0:0:OS-GIH-ADV-00"
+  - "zellic:Stork Oracle - Zellic Audit Report.pdf:0:2:L-03"
+
+- id: MOV-05
+  name: Package upgrade leaves old versions callable (missing version gate on shared state)
+  severity: medium
+  root_cause: >
+    A Sui package upgrade publishes a new version but the old one stays on chain and callable. Shared
+    objects therefore carry a version field that every function must check, so that after an upgrade
+    only the new code can touch them. Functions that skip the check (often admin, accrual or helper
+    entry points) let callers use the old logic and bypass fixes or new restrictions. Upgrades that
+    need a separate migration call leave a window where the new package runs against unmigrated state.
+  preconditions:
+  - The package is upgradeable and shared objects are used across versions.
+  - Not every public or entry function that takes the shared object asserts the current version.
+  code_signals:
+  - "const VERSION: u64 and assert!(state.version == VERSION) present in some functions but missing in others"
+  - "admin functions (fee config, token config) with no version check"
+  - "upgrade then migrate as two separate transactions"
+  questions:
+  - Does every public and entry function that takes a versioned shared object assert the version, including admin and accrual helpers?
+  - What can a caller do through the previous package version after an upgrade?
+  - Between the upgrade and the migration, which functions run against old state?
+  invariant: >
+    After an upgrade, no previous package version can read or modify shared state.
+  false_positive_guards:
+  - The package is immutable (UpgradeCap destroyed or made immutable).
+  - The function without a check cannot change state or value.
+  exploit_scenario: >
+    After a lending upgrade fixes an interest bug, accrue_interest in the old package still lacks a
+    version check. A user calls the old function to accrue interest with the buggy formula on the shared
+    market.
+  poc_recipe:
+  - Publish version 1, create the shared object, then publish version 2 and bump the stored version.
+  - Call the unguarded function through the version 1 package id.
+  - Assert the call succeeds and changes state.
+  fix: >
+    Gate every entry point on the stored version, migrate atomically where possible, and destroy or
+    restrict the UpgradeCap when upgrades are no longer needed.
+  protocol_types: [any]
+  examples:
+  - "audit-archive:reports/ottersec/view-pdf_12587362.pdf:0:0:OS-SCA-ADV-00"
+  - "audit-archive:reports/ottersec/view-pdf_af18940b.pdf:0:2:OS-MSI-ADV-02"
+  - "audit-archive:reports/ottersec/view-pdf_d459905a.pdf:0:0:OS-WHS-ADV-00"
+
+- id: MOV-06
+  name: Predictable address or registry key pre-empted by a front-runner (resource accounts, coin::register, table keys)
+  severity: medium
+  root_cause: >
+    Aptos resource accounts and objects live at addresses derived from a creator and a seed, coin::register
+    aborts if the store already exists, and table::add aborts on a duplicate key. When a creation path
+    uses a seed or key an outsider can compute and use first (a project id, a pair name, a fixed seed),
+    or registers a coin store that anyone can create for that address, a front-runner can occupy the
+    address or key and make the honest creation abort permanently.
+  preconditions:
+  - Creation derives an address from a seed or uses a key that is predictable and not bound to the legitimate creator.
+  - The creation path aborts if the account, store or key already exists.
+  code_signals:
+  - "account::create_resource_account(&signer, seed) with seed taken from user input or public data"
+  - "coin::register<AptosCoin>(&resource_signer) in initialisation without checking is_account_registered"
+  - "table::add(&mut deployments, project_id, ...) where project_id is chosen by the caller"
+  questions:
+  - Can an outsider compute the seed, address or key before the honest transaction lands?
+  - What does the creation path do if the address already holds an account, a coin store or a table entry?
+  - Is the seed bound to the creator's address or a counter only the protocol advances?
+  invariant: >
+    No third party can occupy an address or key in a way that makes the legitimate creation abort.
+  false_positive_guards:
+  - The creation path checks existence first (is_account_registered, table::contains) and handles it.
+  - The seed includes the creator address and a nonce the protocol controls.
+  exploit_scenario: >
+    An order book creates each market's resource account from a seed derived from the pair. A
+    front-runner creates the resource account with the same seed first, so create_orderbook aborts and
+    the pair can never be listed.
+  poc_recipe:
+  - Compute the address or key the honest transaction will use.
+  - From another signer, create the account, register the store or add the key first.
+  - Assert the honest creation aborts.
+  fix: >
+    Derive seeds from the creator and a protocol counter, check existence before creating or registering,
+    and treat already-registered stores as success.
+  protocol_types: [any]
+  examples:
+  - "zellic:Laminar - Zellic Audit Report.pdf:0:2:H-03"
+  - "audit-archive:reports/ottersec/view-pdf_39743891.pdf:0:2:OS-MTD-ADV-02"
+  - "audit-archive:reports/ottersec/view-pdf_7c0b1f33.pdf:0:0:OS-PYA-ADV-00"
+
+- id: MOV-07
+  name: Coin and fungible asset store behaviour breaks protocol invariants (frozen stores, dispatchable hooks, zero-value operations)
+  severity: high
+  root_cause: >
+    Aptos coin stores and fungible asset stores can be frozen by the asset's issuer, and the fungible
+    asset standard lets issuers attach dispatchable withdraw, deposit and balance hooks. Users can also
+    call the framework's withdraw and deposit functions directly, including with zero amounts, outside
+    the protocol's own entry points. Protocols that track state in step with transfers (withdraw
+    counters, investor counts) or that send to stores during critical flows break when a store is
+    frozen, when a hook changes behaviour, or when a direct zero-value framework call increments state
+    the protocol expected only its own code to touch. Freezing without an unfreeze path locks users out.
+  preconditions:
+  - The protocol holds or moves Coin or fungible asset balances, or issues an asset with freeze or dispatch features.
+  - Protocol state assumes transfers only happen through its own functions, or a critical path sends to a store that may be frozen.
+  code_signals:
+  - "dispatchable_fungible_asset::withdraw callable by users with amount 0 while the hook increments a counter"
+  - "coin::freeze_coin_store / primary_fungible_store::set_frozen_flag with no matching unfreeze function"
+  - "begin-block or distribution code that deposits to module stores without handling a frozen store"
+  - "invariants like withdraw_count == deposit_count maintained inside hooks"
+  questions:
+  - Which framework functions can users call directly on this asset, and does any of them, including with amount zero, change protocol state?
+  - What happens to every flow that deposits into a store if that store is frozen, and is there an unfreeze path?
+  - Do hooks or counters assume each withdraw is paired with a deposit in the same transaction?
+  invariant: >
+    Protocol state stays consistent and every critical flow completes regardless of direct framework
+    calls, zero-value operations and frozen stores.
+  false_positive_guards:
+  - Hooks ignore zero amounts and state is not updated outside protocol entry points.
+  - The asset has no freeze capability, or frozen-store cases are handled by skipping or escrowing.
+  exploit_scenario: >
+    A security token tracks active withdrawals and requires each withdraw to be followed by a deposit.
+    An attacker calls the framework's dispatchable withdraw with zero value, incrementing the counter
+    without a matching deposit, after which every user's withdrawal aborts.
+  poc_recipe:
+  - In an aptos move test, create the asset with the protocol's hooks and freeze configuration.
+  - Call the framework withdraw directly with zero, or freeze a store used in a critical flow.
+  - Assert protocol functions now abort or state counters are corrupted.
+  fix: >
+    Make hooks ignore zero-value operations, keep invariants independent of direct framework calls,
+    handle frozen stores in critical paths, and pair every freeze with an unfreeze function.
+  protocol_types: [rwa, liquid-staking, any]
+  examples:
+  - "audit-archive:reports/ottersec/view-pdf_21b22f0a.pdf:0:5:OS-ASC-ADV-05"
+  - "zellic:Initia - Zellic Audit Report.pdf:0:19:H-06"
+  - "audit-archive:reports/ottersec/view-pdf_f6f09442.pdf:0:1:OS-LSD-ADV-01"
+
+- id: MOV-08
+  name: Move VM, verifier or transaction-runtime bug breaks ability and type guarantees
+  severity: critical
+  root_cause: >
+    Every Move safety property (no copy or drop without the ability, no forged structs, no unbounded
+    recursion) is enforced by the bytecode verifier and the runtime. Chains that fork or extend Move add
+    their own verifier passes, native functions, programmable-transaction plumbing and module-publish
+    paths. A wrong control-flow graph in a verifier pass, a native function declared with a signature the
+    verifier trusts but the implementation does not honour, transaction results dropped without checking
+    the drop ability, or module dependencies that recurse without a bound each let user code break the
+    guarantees on which protocol security depends.
+  preconditions:
+  - The audit scope includes a Move VM, verifier, native functions, transaction executor or module publishing code.
+  code_signals:
+  - "custom verifier passes using abstract interpretation over a hand-built CFG"
+  - "native fun declarations in framework modules whose generic constraints differ from the Rust implementation"
+  - "programmable transaction result handling that discards unused results without checking abilities"
+  - "module publish requests executed at end of transaction with dependency loading and no depth limit"
+  questions:
+  - For each verifier pass, is the control-flow graph built from every branch and fall-through, and is it tested against crafted bytecode?
+  - Do native function declarations constrain type parameters exactly as the native implementation assumes?
+  - Are unused transaction results without drop rejected at the end of execution?
+  - Is dependency resolution during publish bounded in depth and protected against cycles?
+  invariant: >
+    No user-submitted bytecode or transaction can copy, drop or forge a value contrary to its abilities,
+    or crash the node.
+  false_positive_guards:
+  - The code is upstream Move or Sui code at a version without the issue and the fork has not modified it.
+  - The path is only reachable by governance-approved modules.
+  exploit_scenario: >
+    A programmable transaction returns an object without drop (a hot potato receipt) from a command. The
+    executor silently discards unused results at the end of the transaction, so a user takes a flash
+    loan and never repays it.
+  poc_recipe:
+  - Write a module or transaction that relies on the broken guarantee (drop a non-drop value, call the native with a type the verifier should reject, publish a cyclic dependency).
+  - Execute it against the chain's test harness.
+  - Assert it succeeds, or the node aborts, where the specification says it must be rejected.
+  fix: >
+    Fix the verifier or runtime check, add negative tests with crafted bytecode and transactions, and
+    align native declarations with their implementations.
+  protocol_types: [l1-chain, any]
+  examples:
+  - "zellic:Move and Sui Security Assessment - Zellic Audit Report.pdf:0:0:C-01"
+  - "zellic:Move and Sui Security Assessment - Zellic Audit Report.pdf:0:1:C-02"
+  - "zellic:Initia - Zellic Audit Report.pdf:0:0:C-01"
+  - "zellic:Initia - Zellic Audit Report.pdf:0:1:C-02"
+
+- id: MOV-09
+  name: Move assets mirrored in a host chain's bank module diverge (double burn, denom mapping)
+  severity: high
+  root_cause: >
+    Chains that embed a Move VM inside another framework (for example a Cosmos SDK chain) expose Move
+    coins through the host's bank module and map host denoms to Move metadata addresses. Each operation
+    then has two implementations that must agree. Special-case handling inside per-coin loops (coins
+    without a burn capability sent to another account instead of burnt, applied to the whole coin set
+    rather than the current coin) and denom parsing that ignores case let one asset be burnt or moved
+    twice, or let two denoms resolve to the same Move asset.
+  preconditions:
+  - The chain runs Move alongside a host framework whose bank or denom logic manipulates Move assets.
+  code_signals:
+  - "BurnCoins or SendCoins in the host keeper with special cases for Move coins not issued by 0x1, inside a for _, coin := range coins loop that passes coins instead of coin"
+  - "MetadataAddressFromDenom parsing a denom string without canonical case handling"
+  - "host module callbacks that move Move coins outside the Move VM's checks"
+  questions:
+  - For every host bank operation on Move assets, does the Move-side state change exactly once, and in the same way?
+  - Is the mapping between host denoms and Move metadata addresses injective and canonical?
+  - Can a host-side special case (no burn capability, community pool fallback) be triggered twice for the same coins?
+  invariant: >
+    Each Move asset has one canonical host denom and every supply change is applied exactly once on
+    both sides.
+  false_positive_guards:
+  - The host never manipulates Move assets directly; all changes go through Move functions.
+  - Denoms are validated against a canonical form before mapping.
+  exploit_scenario: >
+    The host's BurnCoins loops over a set of coins and, for each Move coin without a burn capability,
+    funds the community pool. The special case passes the whole coin set instead of the current coin,
+    so a burn of several denoms moves some coins to the pool and then burns them again in their own
+    iteration, debiting the user twice.
+  poc_recipe:
+  - In the chain's integration tests, create a Move coin without a burn capability (or a denom with different casing).
+  - Exercise the host bank path that burns or maps it.
+  - Assert supply or balances change twice, or two denoms resolve to one asset.
+  fix: >
+    Route Move asset changes through a single implementation, canonicalise denoms, and add supply
+    invariant checks between the host and Move.
+  protocol_types: [l1-chain, cosmos]
+  examples:
+  - "zellic:Initia - Zellic Audit Report.pdf:0:22:H-08"
+  - "zellic:Initia - Zellic Audit Report.pdf:0:25:L-09"

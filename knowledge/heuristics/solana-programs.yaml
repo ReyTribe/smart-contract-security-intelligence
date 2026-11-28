@@ -910,3 +910,375 @@ variants:
       - "https://rareskills.io/post/solana-multiple-transactions"
       - "https://rareskills.io/post/solana-account-rent"
       - "https://rareskills.io/post/solana-creating-accounts-for-storage-ii"
+
+  - id: SOL-17
+    name: Account data read after a CPI without reload (stale in-memory state)
+    severity: high
+    root_cause: >
+      Anchor deserialises every typed account once, when the instruction starts. A CPI that changes an
+      account (a token transfer, mint or burn changing amount or supply, or a call into another protocol
+      that updates its state) writes the runtime copy, but the program's Account<'info, T> struct still
+      holds the old values until reload() is called. Code that reads amount, supply or protocol fields
+      after the CPI makes decisions on stale numbers: share prices computed from the pre-burn supply,
+      liquidity checks that ignore the swap that just ran, or caps updated from the old supply. Loops that
+      perform several CPIs on the same account compound the drift.
+    preconditions:
+      - An instruction performs a CPI that modifies an account the program also holds as a deserialised struct (token account, mint, external state).
+      - The program reads fields of that struct after the CPI without calling reload() or re-reading the data.
+    code_signals:
+      - "token::burn / token::mint_to / token::transfer CPI followed by ctx.accounts.mint.supply or vault.amount in the same handler"
+      - "loop that processes several requests, each with a CPI, using a value read from an account before the loop"
+      - "no .reload()? call between the CPI and the next read of the modified account"
+      - "pre-swap vault balance reused in a post-swap threshold or migration check"
+    questions:
+      - Which accounts can each CPI in this instruction modify, and which of their fields does the program read afterwards?
+      - Is reload() (or a fresh deserialisation) called on every such account before it is read again?
+      - In loops that run a CPI per iteration, is any per-iteration formula based on a value captured before the first CPI?
+      - Does any check use a balance captured before a swap, transfer or burn to decide whether the protocol is solvent or complete?
+    invariant: >
+      Every decision made after a CPI uses the post-CPI state of every account the CPI could modify.
+    false_positive_guards:
+      - The handler calls reload() on the account immediately after the CPI, or recomputes the value arithmetically from the known delta.
+      - The field read after the CPI cannot be changed by that CPI (for example the mint authority after a transfer).
+    exploit_scenario: >
+      A withdrawal queue processor burns redeemable tokens with a CPI for each queued request and computes
+      each payout as amount * vault_balance / mint.supply. Because mint.supply is never reloaded, every
+      request after the first is priced with the pre-burn supply, so later users are underpaid or earlier
+      ones overpaid relative to the real share of the vault.
+    poc_recipe:
+      - Set up the accounts so the instruction performs at least one CPI that changes the account (two or more for loop cases).
+      - Record the account fields before and after the instruction, and compute what the program should have used post-CPI.
+      - Assert the program's stored result (payout, cap, completion flag) matches the stale pre-CPI value rather than the real one.
+    fix: >
+      Call reload() on every account a CPI may have modified before reading it again, or compute the new
+      value from the known delta. Keep CPIs at the end of a handler when possible.
+    protocol_types: [any]
+    examples:
+      - "audit-archive:reports/ottersec/view-pdf_05cf9429.pdf:0:1:OS-CEG-ADV-01"
+      - "audit-archive:reports/ottersec/view-pdf_bce273be.pdf:0:1:OS-MVC-ADV-01"
+      - "audit-archive:reports/ottersec/view-pdf_978c5335.pdf:0:1:OS-SMZ-ADV-01"
+      - "zellic:Pyth Governance - Zellic Audit Report.pdf:0:0:L-01"
+
+  - id: SOL-18
+    name: Token-2022 transfer fee math (gross-up rounding, withheld fees, fee configuration changes)
+    severity: medium
+    root_cause: >
+      A mint with the TransferFeeConfig extension withholds part of every transfer in the destination
+      account. Programs that support such mints must gross up amounts when a recipient has to receive an
+      exact net amount, and the inverse fee calculation must round up or the recipient is short by one
+      or more units. Withheld fees accumulate in program-owned token accounts and need a
+      harvest-and-withdraw path signed by the withdraw-withheld authority; without one they are stuck.
+      The fee schedule can change at an epoch boundary, so a fee cached at registration goes stale.
+      Accounting that credits the gross amount (covered more broadly by SOL-14) is the simplest form.
+    preconditions:
+      - The program accepts Token-2022 mints that may carry TransferFeeConfig.
+      - It computes amounts to send or credit itself, holds fee-bearing tokens in its own accounts, or caches fee parameters.
+    code_signals:
+      - "calculate_pre_fee_amount / calculate_inverse_fee / calculate_epoch_fee implemented by hand"
+      - "division by ONE_IN_BASIS_POINTS without rounding up when grossing up a transfer"
+      - "transfer_checked_with_fee absent, or fee argument computed from cached basis points"
+      - "no harvest_withheld_tokens_to_mint / withdraw_withheld_tokens_from_accounts instruction for program vaults"
+      - "credited amount equals the transfer argument for a mint with TransferFeeConfig"
+    questions:
+      - When the program must deliver an exact net amount, how does it gross up the transfer, and does the inverse fee round in the recipient's favour?
+      - Which program-controlled token accounts accumulate withheld fees, and which instruction harvests and withdraws them?
+      - Is the fee read from the current epoch's configuration at transfer time, or cached?
+      - Is the amount credited to users measured after the transfer (post balance minus pre balance)?
+    invariant: >
+      Every party receives exactly the net amount the protocol intends, and fees withheld in program
+      accounts remain recoverable by the intended authority.
+    false_positive_guards:
+      - The program rejects mints with TransferFeeConfig at registration.
+      - Amounts are measured from balance deltas and the gross-up uses the token program's own helper with ceiling rounding.
+    exploit_scenario: >
+      A DEX pays out a swap through a fee-bearing mint and computes the pre-fee amount with a floor
+      division. Each payout leaves the pool's accounting one unit ahead of what users actually receive;
+      in a protocol that also stores fees in a program vault with no harvest instruction, all collected
+      transfer fees are permanently locked.
+    poc_recipe:
+      - Create a Token-2022 mint with TransferFeeConfig (non-zero basis points and a maximum fee) and register it.
+      - Run the flow that must deliver an exact amount and assert the recipient's balance delta is below the intended net amount.
+      - Accumulate withheld fees in a program vault and show there is no instruction that can harvest or withdraw them.
+    fix: >
+      Use ceiling rounding (or the token program's inverse fee helper) when grossing up, read the fee for
+      the current epoch, measure received amounts from balance deltas, and add an authority-gated
+      harvest and withdraw path for withheld fees, or reject fee-bearing mints.
+    protocol_types: [dex, lending, vault-yield, bridge, any]
+    examples:
+      - "audit-archive:reports/ottersec/view-pdf_e046364a.pdf:0:2:OS-MDM-ADV-02"
+      - "x23:x23:1574:12:missing-instruction-to-collect-transfer-fees-accumulated-in-delegate_token_account"
+      - "zellic:Multiliquid SVM - Zellic Audit Report.pdf:0:2:M-03"
+
+  - id: SOL-19
+    name: Token transfer policy (blacklist, KYC gate, transfer hook, freeze) enforced on only one path
+    severity: high
+    root_cause: >
+      Compliance and restriction logic (a blacklist, an investor registry, a transfer hook policy, frozen
+      or locked balances) is implemented in the program's own instructions, while the tokens can still move
+      through other paths: a plain SPL Token-2022 transfer between accounts, a burn and remint through a
+      bridge, a permanent delegate transfer, a second registration instruction that skips the state
+      check, or an offboarding path that closes the registry without re-freezing accounts. Restricted users
+      keep transacting by routing around the gated instruction.
+    preconditions:
+      - The protocol restricts who may hold or move a token, or freezes or locks balances.
+      - At least one path that moves or uses the token does not run the same check (direct transfer, alternate instruction, bridge path, delegate).
+    code_signals:
+      - "blacklist_state or investor registry PDA checked in the program's transfer instruction, but the mint has no transfer hook or default frozen state"
+      - "bridge burn and remint path that bypasses the transfer hook policy of the source mint"
+      - "registration or participation gate that checks amount > 0 but not the account's frozen or locked state"
+      - "offboarding or de-whitelisting that closes a registry account without freezing the holder's token accounts"
+    questions:
+      - List every way the restricted token can change hands (token program transfer, delegate, permanent delegate, bridge burn and mint, program instructions); which of them run the policy check?
+      - Is the restriction enforced at the token level (transfer hook, default frozen accounts, freeze authority), or only in program instructions a user can avoid?
+      - Do all entry points that admit a user (register, deposit, claim) read the same frozen or locked state?
+      - When a user is removed from an allow list, is every token account they control frozen again?
+    invariant: >
+      A restricted holder cannot move, use or receive the token through any path, and every admission path
+      applies the same policy state.
+    false_positive_guards:
+      - The mint enforces the policy itself (transfer hook that validates the policy, default account state frozen with thaw only for approved holders), and the alternate path also runs it.
+      - The alternate path is only callable by an authority that applies the same policy off-chain and the report states this trust.
+    exploit_scenario: >
+      A stablecoin program blocks blacklisted addresses in its own transfer instruction, but the Token-2022
+      mint has no hook or freeze policy. A blacklisted user transfers the tokens directly with the token
+      program to a fresh wallet, which has no blacklist record, and keeps using the asset.
+    poc_recipe:
+      - Put a user into the restricted state (blacklisted, frozen, de-whitelisted, locked).
+      - Move or use the tokens through the alternate path (direct token program transfer, bridge path, second registration instruction).
+      - Assert the action succeeds and the restricted user's tokens moved or were admitted.
+    fix: >
+      Enforce restrictions at the token level (transfer hook or default frozen state with controlled
+      thaw), route every value movement path through the same policy check, and refreeze accounts when a
+      holder is offboarded.
+    protocol_types: [rwa, stablecoin, bridge, any]
+    examples:
+      - "oak:Unipay/2025-04-04 Audit Report - Unipay.pdf:0:5:6"
+      - "cyfrin:reports_md/2026-04-30-cyfrin-securitize-solana-bridge-v2.1.md:0:7:M-06"
+      - "cyfrin:reports_md/2026-09-17-cyfrin-securitize-svm-vaultregistrar-spl-acl-v2.0.md:0:2:L-03"
+      - "cyfrin:reports_md/2026-06-26-cyfrin-securitize-svm-bridge-acl-support-v2.0.md:0:3:L-04"
+
+  - id: SOL-20
+    name: Confidential transfer proofs not bound to the accounts and instruction they authorise
+    severity: critical
+    root_cause: >
+      Token-2022 confidential transfers split an operation into a zero-knowledge proof (verified by the
+      ZK ElGamal proof program, inline through instruction introspection or stored in a context state
+      account) and the token instruction that applies it. The token side must check that the proof's
+      context (ElGamal public keys, ciphertexts, commitments, mint) matches the accounts being changed. Bugs
+      appear when a field of the proof context is not compared with the account (public key, mint,
+      ciphertext), when mixed proof locations are handled differently from the canonical path, or when
+      account keys registered without a proof of knowledge are accepted. Programs that build on
+      confidential balances inherit the same binding duty.
+    preconditions:
+      - Code applies a confidential transfer, mint, burn, withdraw or empty account operation using a proof verified elsewhere.
+      - Not every field of the proof context is compared with the accounts the instruction modifies.
+    code_signals:
+      - "verify_transfer_proof / verify_mint_proof / verify_burn_proof handling context state accounts and introspection differently"
+      - "proof context data decoded but its pubkey or ciphertext fields not compared with the token account's extension state"
+      - "ApproveAccount or ConfigureAccount that does not compare token_account.base.mint with the mint being approved"
+      - "elgamal_pubkey stored from instruction data without a pubkey validity proof"
+    questions:
+      - For every confidential operation, which fields of the verified proof context are compared with the source, destination and mint accounts?
+      - Are proofs from context state accounts and from introspected instructions validated through identical checks?
+      - Can a proof generated for one account, mint or amount ciphertext be reused for another?
+      - Are ElGamal public keys accepted only with a proof that the owner knows the secret key?
+    invariant: >
+      A confidential balance changes only when a valid proof exists for exactly that account, mint and
+      ciphertext update.
+    false_positive_guards:
+      - The program uses the token program's maintained helpers that compare every context field, without modification.
+      - The affected field is informational and a mismatch cannot change any balance.
+    exploit_scenario: >
+      A confidential transfer requires an equality and range proof in a preceding instruction. The
+      transfer processor checks that the proof verified but does not compare one of the ciphertexts in
+      the proof context with the ones it applies, so an attacker supplies a proof for a small amount and
+      applies a large ciphertext, minting balance out of nothing.
+    poc_recipe:
+      - Generate a valid proof for one context (account A, amount X) with the proof program's test helpers.
+      - Submit the token instruction for a different context (account B, amount Y, or a different mint) referencing that proof.
+      - Assert the instruction succeeds and the confidential or decrypted balance changes inconsistently with the proof.
+    fix: >
+      Compare every proof context field with the accounts being modified, route all proof locations
+      through one verification path, and require pubkey validity proofs when registering keys.
+    protocol_types: [any]
+    examples:
+      - "zellic:SPL Token - Zellic Audit Report.pdf:0:0:C-01"
+      - "zellic:SPL Token - Zellic Audit Report.pdf:0:2:H-01"
+      - "zellic:SPL Token - Zellic Audit Report.pdf:0:5:L-03"
+      - "audit-archive:reports/ottersec/view-pdf_bc9a1a56.pdf:0:1:OS-SPL-ADV-01"
+      - "trailofbits:reviews/2026-01-anza-token-2022-confidential-transfer-blockchain-securityreview.pdf:0:5:L-02"
+
+  - id: SOL-21
+    name: Account reallocation without matching rent, size or layout handling
+    severity: medium
+    root_cause: >
+      Growing an account with realloc (AccountInfo::realloc, Anchor realloc constraint, resize) requires
+      the account to stay rent exempt at its new size, the new bytes to be initialised, the new length to
+      match what the code will write, and every later reader to accept the new layout. Real bugs: realloc
+      without topping up lamports (the transaction fails or the account is left under-funded), growth
+      computed from the wrong count so the next write overflows, reallocating a different account than the
+      one being written, using the old realloc behaviour that does not zero memory, and layout changes on
+      upgrade that break deserialisation of accounts created under the old version.
+    preconditions:
+      - The program resizes accounts at runtime, or changes an account struct between program versions.
+    code_signals:
+      - "account.realloc(new_len, false) / resize(new_len) without a lamport transfer computed from Rent::minimum_balance(new_len)"
+      - "#[account(mut, realloc = ..., realloc::payer = ..., realloc::zero = false)] on data that is later read"
+      - "new length computed from a constant step rather than from the number of entries about to be written"
+      - "struct fields added or reordered in a program upgrade with no migration for existing accounts"
+    questions:
+      - After each realloc, is the account funded to the rent-exempt minimum for its new size, and who pays?
+      - Is the new length derived from what will actually be written, including the discriminator and vector length prefix?
+      - Is the account that is resized the same account that is written afterwards?
+      - Are bytes exposed by growth zeroed before being interpreted, and do readers handle accounts created under older layouts?
+    invariant: >
+      After any resize, the account is rent exempt, large enough for its contents, fully initialised, and
+      readable by every instruction that deserialises it.
+    false_positive_guards:
+      - Anchor's realloc constraint with realloc::payer and realloc::zero = true is used and the length formula is correct.
+      - Accounts are never resized and the layout has not changed since accounts were created.
+    exploit_scenario: >
+      A multisig grows its member list by ten slots when full but computes the new size from the old
+      member count. A config transaction that adds several members writes past the allocated length and
+      fails, freezing governance; in another program, a schema description update reallocates the account
+      larger without adding lamports, so the instruction fails for any non-trivial description.
+    poc_recipe:
+      - Bring the account to the size boundary that triggers realloc (full member list, longer description).
+      - Execute the growing instruction and record lamports, data length and the bytes written.
+      - Assert the instruction fails, the account is not rent exempt, or later deserialisation fails.
+    fix: >
+      Compute the new size from the data to be written, transfer the rent shortfall in the same
+      instruction, zero new bytes, resize the account that is written, and version account layouts with a
+      migration path.
+    protocol_types: [any]
+    examples:
+      - "audit-archive:reports/ottersec/view-pdf_04faed8d.pdf:0:2:OS-SAS-ADV-02"
+      - "audit-archive:reports/ottersec/view-pdf_0d49ace2.pdf:0:0:OS-SQD-ADV-00"
+      - "audit-archive:reports/ottersec/view-pdf_2dc02c7d.pdf:0:9:OS-EXF-ADV-09"
+      - "audit-archive:reports/ottersec/view-pdf_a95abcff.pdf:0:6:OS-CSZ-ADV-06"
+      - "zellic:Multiliquid SVM - Zellic Audit Report.pdf:0:1:M-02"
+
+  - id: SOL-22
+    name: One token program account reused for mints owned by different token programs
+    severity: medium
+    root_cause: >
+      A protocol that supports both SPL Token and Token-2022 has to carry a token program per mint. When an
+      instruction takes a single token_program and uses it for two legs (liquidity and collateral, from and
+      to), or constrains one token account with the other leg's program, any pair where the two mints
+      belong to different programs fails, or the wrong program is used to derive an associated token
+      account. The result is usually a denial of service for mixed pairs, and sometimes acceptance of an
+      account owned by an unexpected program.
+    preconditions:
+      - The program supports mints from both token programs.
+      - One instruction moves or validates two different mints.
+    code_signals:
+      - "a single token_program: Interface<'info, TokenInterface> used in CPIs for two different mints"
+      - "token::token_program = to_token_program on the from_token_account"
+      - "get_associated_token_address(owner, mint) without the token program id for Token-2022 mints"
+      - "mint.to_account_info().owner never compared with the token program passed for that leg"
+    questions:
+      - For every instruction that touches two mints, does each mint have its own token program account, and is each constraint using the right one?
+      - Is every associated token address derived with the token program that owns that mint?
+      - Is each mint's owner compared with the token program used for its CPIs?
+    invariant: >
+      Every mint is validated, derived and transferred with the token program that owns it.
+    false_positive_guards:
+      - The protocol only allows mints from one token program, enforced at registration.
+      - Each leg has its own Interface<'info, TokenInterface> and mint::token_program constraint.
+    exploit_scenario: >
+      A swap extension constrains the source token account with the destination leg's token program. Any
+      swap from an SPL Token mint to a Token-2022 mint fails validation, so users holding that pair cannot
+      swap or exit through the extension.
+    poc_recipe:
+      - Create one mint under SPL Token and one under Token-2022 and register both.
+      - Call the two-leg instruction with that pair and with the reverse pair.
+      - Assert the honest call fails (or that the program accepted a token account owned by the wrong program).
+    fix: >
+      Pass and validate a token program per mint, use mint::token_program and associated_token::token_program
+      constraints, and derive ATAs with the owning program id.
+    protocol_types: [dex, lending, any]
+    examples:
+      - "audit-archive:reports/ottersec/view-pdf_df4be2d0.pdf:0:3:OS-KLI-ADV-03"
+      - "audit-archive:reports/ottersec/view-pdf_87acf67e.pdf:0:1:OS-MSE-ADV-01"
+
+  - id: SOL-23
+    name: Token account owner or close authority changed by its holder after the program relied on it
+    severity: medium
+    root_cause: >
+      An SPL token account's owner can call SetAuthority at any time to change the account owner, and on
+      legacy token accounts changing the owner also clears the close authority. Programs that whitelist a
+      token account address (rather than its owner), or that record a sponsor as close authority to reclaim
+      rent later, assume these fields stay fixed. The holder hands the whitelisted account to another
+      wallet, or resets the close authority and closes the account to take the sponsored rent.
+    preconditions:
+      - The program trusts a token account address or its close authority across instructions.
+      - The account's owner is a user, not a program PDA, and the account is not an immutable-owner ATA.
+    code_signals:
+      - "whitelist or allow list keyed by source_token.key() rather than the owner wallet"
+      - "close_authority set to a sponsor or the program to reclaim rent later"
+      - "no check that the token account still has the expected owner and close_authority at use time"
+    questions:
+      - Does any policy trust the token account address instead of the wallet that controls it?
+      - If the holder calls SetAuthority (AccountOwner or CloseAccount), which assumption breaks and what can they gain?
+      - Is the ImmutableOwner extension (or an ATA) required where the owner must not change?
+    invariant: >
+      Authority decisions bind to the controlling wallet or to fields the holder cannot change.
+    false_positive_guards:
+      - The accounts are associated token accounts (immutable owner) or Token-2022 accounts with ImmutableOwner, and close authority is not relied on.
+      - The program re-checks owner and close authority every time it relies on them.
+    exploit_scenario: >
+      A paymaster sponsors rent for users' token accounts and records itself as close authority to recover
+      it. A user changes the account owner with SetAuthority, which clears the close authority, then closes
+      the account and receives the sponsored rent.
+    poc_recipe:
+      - Create the token account through the program's flow so it is whitelisted or carries the sponsor's close authority.
+      - Call SetAuthority from the holder to change the owner (and so clear the close authority), then close or transfer.
+      - Assert the policy is bypassed or the rent goes to the holder.
+    fix: >
+      Bind policies to the owner wallet, require ATAs or ImmutableOwner, and re-validate owner and close
+      authority at use time.
+    protocol_types: [any]
+    examples:
+      - "audit-archive:reports/ottersec/view-pdf_cdc139c9.pdf:0:1:OS-FGS-ADV-01"
+      - "pashov:team/md/Pump-security-review_2025-06-26.md:0:5:L-06"
+
+  - id: SOL-24
+    name: PDA seeds that collide across objects or are truncated relative to what is stored
+    severity: medium
+    root_cause: >
+      A PDA is unique only for its full seed list. When seeds are a free-form user string, the same prefix
+      for different object types, or a variable-length value copied into a fixed-size buffer, two logical
+      objects can map to one address (the second create fails, or one object is mistaken for another) and
+      a stored seed can disagree with the seed used to derive the account, so later signing with the
+      stored seed fails and the account can never be claimed or closed.
+    preconditions:
+      - PDA seeds include caller-chosen strings or byte arrays, or different account types share seed prefixes.
+      - Seeds are stored for later re-derivation, possibly in a fixed-length buffer.
+    code_signals:
+      - "seeds = [seed.as_bytes()] with seed an instruction argument and no type prefix"
+      - "seed copied into [u8; N] with a separate seed_len that can exceed N"
+      - "two account types derived from seeds that differ only in user-controlled parts"
+    questions:
+      - Can two different logical objects (or two types) ever produce the same seed list?
+      - Are variable-length seeds bounded and stored exactly as used for derivation?
+      - Can a third party pre-create an object at a predictable seed and block the intended one?
+    invariant: >
+      Every logical object maps to one PDA, no two objects share it, and the stored seeds always re-derive it.
+    false_positive_guards:
+      - Seeds start with a distinct constant per account type and include a key that is unique per object.
+      - Variable-length seeds are length-checked against the storage buffer before derivation.
+    exploit_scenario: >
+      A rewards program keys distributions only on a user-supplied seed string. An attacker creates a
+      distribution with the seed an operator will use next, blocking it; with long seeds, the stored seed
+      is truncated relative to the derivation, so the distribution cannot sign to pay out or close.
+    poc_recipe:
+      - Create an object with a chosen seed (or one longer than the storage buffer).
+      - Try to create the intended object at the same seed, or try to claim or close the long-seed object.
+      - Assert the creation fails or signing with the stored seed fails.
+    fix: >
+      Prefix seeds with a constant per type, include a unique key (creator, counter), bound seed length,
+      and store exactly the bytes used for derivation.
+    protocol_types: [any]
+    examples:
+      - "audit-archive:reports/ottersec/view-pdf_5ce18afa.pdf:0:5:OS-JET-ADV-05"
+      - "audit-archive:reports/ottersec/view-pdf_5ce18afa.pdf:0:4:OS-JET-ADV-04"

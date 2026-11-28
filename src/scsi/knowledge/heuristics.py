@@ -33,6 +33,7 @@ PREFIX = {
     "time-locks-vesting": "TIM", "withdrawals-fund-flows": "WDR", "external-calls": "EXT",
     "account-abstraction": "AA", "state-logic": "LOG", "node-client-offchain": "NODE",
     "solana-programs": "SOL", "cairo-starknet": "CAI", "zk-circuits": "ZK", "cosmos-cosmwasm": "COS",
+    "move-sui-aptos": "MOV", "vyper": "VYP",
 }
 SEVERITIES = {"critical", "high", "medium", "low"}
 

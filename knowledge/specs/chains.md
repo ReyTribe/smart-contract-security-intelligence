@@ -5,7 +5,8 @@ Read by every hunter (and the mappers) when recon reports a non-EVM ecosystem
 `solana-anchor`, `cairo`). Each section lists how the platform really behaves
 and the questions that follow from it. Pattern cards for the platform:
 `heuristics/cosmos-cosmwasm.yaml` (COS-*), `heuristics/solana-programs.yaml`
-(SOL-*), `heuristics/cairo-starknet.yaml` (CAI-*); chain-level Go/Rust (block
+(SOL-*), `heuristics/cairo-starknet.yaml` (CAI-*), `heuristics/move-sui-aptos.yaml`
+(MOV-*); chain-level Go/Rust (block
 production, consensus, non-determinism) is `heuristics/node-client-offchain.yaml`
 (NODE-*). Protocol math (AMMs, vaults, lending) is unchanged by the chain:
 compare it with `defi-reference.md` as usual, but use the integer widths and

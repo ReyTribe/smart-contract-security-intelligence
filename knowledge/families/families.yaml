@@ -107,6 +107,12 @@ families:
   zk-circuits:
     name: "Zero-knowledge circuits and verifiers"
     scope: "Under-constrained signals (<-- vs <==), missing range and alias checks, unconstrained public inputs, nullifier and commitment design, Fiat-Shamir transcript gaps, field overflow, verifier contracts (Groth16/PLONK) and trusted setup handling."
+  move-sui-aptos:
+    name: "Move programs on Sui and Aptos"
+    scope: "Object and type-argument identity, capabilities (issue, revoke, rotate, store ability), SignerCapability/ExtendRef exposure, resource account and object address pre-emption, hot-potato receipts and request objects, package upgrade version gates, shared objects, coin and fungible asset stores (frozen stores, dispatchable hooks, zero-value operations), dynamic fields, Move VM/verifier and host-chain integration."
+  vyper:
+    name: "Vyper language and compiler"
+    scope: "Compiler-version bugs (side-effect order and double evaluation, memory corruption, missing clamps, decorator semantics such as nonpayable or nonreentrant default functions), raw_call semantics (revert_on_failure, value on static/delegate calls, success value), external call return handling (default_return_value, skip_contract_check)."
   hygiene:
     name: "Code quality (no cards)"
     scope: "Pragmas, naming, events, unused code, docs, gas micro-optimizations, generic input-validation reminders."
