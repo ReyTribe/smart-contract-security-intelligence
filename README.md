@@ -67,8 +67,8 @@ Search filters: `--severity`, `--category`, `--language`, `--chain`, `--firm`, `
 
 **Sources.**
 - Audit reports: Pashov, Shieldify, Cyfrin, Zellic, Trail of Bits, Oak Security, Informal Systems.
-- Contests: Sherlock judging and reports, Code4rena (findings repos and reports up to 2024-11;
-  newer reports exist only on code4rena.com).
+- Contests: Sherlock judging repos, reports and the contest API (newer contests publish their report
+  only there), Code4rena findings repos and code4rena.com reports.
 - Datasets: x23 (CC-BY-4.0; Hacken, Hashlock, Cantina/Spearbit, OpenZeppelin, ...) and the
   Hugging Face audit-report archive. The archive covers PeckShield, ChainSecurity, OtterSec,
   Halborn and MixBytes; other firms there are disabled until their parser passes the quality gate.
@@ -153,6 +153,19 @@ tabs, code evidence, settings and programs, restoring anything they change.
 In Claude Code: `/scsi-audit <path to project>`. The deterministic steps are also CLI
 commands: `audit recon`, `audit analyze`, `audit map`, `audit merge`, `audit coverage`,
 `audit verify`, `audit report`, `audit usage`, `audit groundtruth`, `audit score`.
+
+Nothing is dropped. Every finding gets a review lane:
+- **Submit:** proven.
+- **Recheck:** the signals disagree, or a reportable finding is not proven yet.
+- **Lead:** low or informational, kept.
+- **Rejected:** refuted, with the reason kept.
+
+Recheck findings get one round with a fresh skeptic and a PoC attempt (`scsi audit recheck <audit dir>`, or
+"Run recheck round" in the web app, where any finding can also be queued by hand). The signals combine:
+- the skeptics and the PoCs;
+- the triage ranker (`scsi learn score`);
+- a noise filter trained on about 23k judged Sherlock submissions (`scsi learn judged collect|train|score`).
+  It is advisory: it never drops or regrades a finding.
 
 Contest or bounty rules (scope, known issues, severity caps) go in
 `.scsi-audit/program-rules.json`: `scsi audit rules install|validate|render <audit dir>`,
