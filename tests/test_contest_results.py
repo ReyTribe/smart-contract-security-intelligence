@@ -223,6 +223,15 @@ def test_c4_report_page_parses_like_the_github_source():
     assert "Disclosures" not in medium.body
 
 
+def test_c4_submission_ids_take_severity_from_their_section():
+    page = C4_PAGE.replace('[H-01] Liquidation skips bad debt', '[F-50] Liquidation skips bad debt')
+    page = page.replace('[M-01] Oracle staleness', '[F-118] Oracle staleness')
+    high, medium = c4_reports.Code4renaReportsSource().parse(
+        DocRef("2025-04-acme", "", "", "t"), c4_reports.extract_article(page)).reports[0].findings
+    assert (high.local_id, high.severity_original) == ("F-50", "H")
+    assert (medium.local_id, medium.severity_original) == ("F-118", "M")
+
+
 def test_c4_report_page_records_chain_and_language():
     soroban = C4_PAGE.replace("A lending protocol with collateral and liquidations.",
                               "A Soroban lending protocol on Stellar. Stellar assets. Code in pool.rs, router.rs, oracle.rs.")

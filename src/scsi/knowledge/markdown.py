@@ -248,10 +248,17 @@ def _c4_finders(credits: str) -> list[str]:
     return [name for name in dict.fromkeys(names) if name and not name.isdigit()][:100]
 
 
+C4_SECTION_RE = re.compile(r"^#\s+(High|Medium|Low)\s+Risk\b", re.MULTILINE | re.IGNORECASE)
+
+
 def parse_c4_findings(markdown: str) -> list[ParsedFinding]:
     findings = []
+    sections = [(m.start(), m.group(1)[0].upper()) for m in C4_SECTION_RE.finditer(markdown)]
     for match, block in _blocks(markdown, C4_RE):
         letter, number, title, url = match.groups()
+        if letter not in "HML":
+            # Some reports keep the submission id ("F-50"); the section heading carries the severity.
+            letter = next((sev for start, sev in reversed(sections) if start < match.start()), letter)
         block = _cut_at(NON_FINDING_TOP_LEVEL_RE, block)
         block = re.split(r"^\*{3,}\s*$|^---\s*$", block, maxsplit=1, flags=re.MULTILINE)[0]
         # Warden credits are not part of the issue; keep them as finders only.
@@ -259,7 +266,7 @@ def parse_c4_findings(markdown: str) -> list[ParsedFinding]:
         finders = _c4_finders(credits.group(0)) if credits else []
         if credits:
             block = block[credits.end():]
-        finding = _build(f"{letter}-{number}", letter, title, block, url)
+        finding = _build(f"{match.group(1)}-{number}", letter, title, block, url)
         finding.finders = finders
         findings.append(finding)
     return findings
