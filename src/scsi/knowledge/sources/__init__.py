@@ -7,6 +7,7 @@ from scsi.knowledge.sources.contests import Code4renaSource, SherlockSource
 from scsi.knowledge.sources.sherlock_contests import SherlockContestsSource
 from scsi.knowledge.sources.incidents import DeFiHackLabsSource
 from scsi.knowledge.sources.hackenproof import HackenProofSource
+from scsi.knowledge.sources.immunefi_boosts import ImmunefiBoostsSource
 from scsi.knowledge.sources.markdown_repos import (CyfrinSource, PashovSource, ShieldifyPdfSource, ShieldifySource,
                                                     SherlockReportsSource, ZellicSource)
 from scsi.knowledge.sources.informal import InformalSource
@@ -39,6 +40,7 @@ SOURCES = {
     "sherlock-contests": SherlockContestsSource,
     "code4rena": Code4renaSource,
     "code4rena-reports": Code4renaReportsSource,
+    "immunefi-boosts": ImmunefiBoostsSource,
     "defihacklabs": DeFiHackLabsSource,
     "defimon": DefimonSource,
     "bounty-writeups": BountyWriteupsSource,

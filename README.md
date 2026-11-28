@@ -71,6 +71,8 @@ Search filters: `--severity`, `--category`, `--language`, `--chain`, `--firm`, `
   work, NDA rows and audit-program pages, which publish no findings, are skipped).
 - Contests: Sherlock judging repos, reports and the contest API (newer contests publish their report
   only there), Code4rena findings repos and code4rena.com reports.
+- Immunefi audit competitions (`immunefi-boosts`): read from Immunefi's GitHub mirror of
+  reports.immunefi.com, with Immunefi's permission; the mirror is complete, so the site is never scraped.
 - Datasets: x23 (CC-BY-4.0; Hacken, Hashlock, Cantina/Spearbit, OpenZeppelin, ...) and the
   Hugging Face audit-report archive. The archive covers PeckShield, ChainSecurity, OtterSec, Halborn,
   MixBytes, Cantina, OpenZeppelin, ABDK, Nethermind, Dedaub, Certora and Bailsec. Quantstamp, Runtime
