@@ -7,10 +7,10 @@ every hypothesis, and only findings with a passing Foundry proof of concept are
 reported as confirmed.
 
 ```
-knowledge bank   89k audit findings (73k unique) from 16 sources, 2,380 real exploits
+knowledge bank   90k audit findings (73k unique) from 17 sources, 2,380 real exploits
                  (912 with runnable PoC code), the Cyfrin checklist
   -> dedup -> local clustering -> 37 vulnerability families
-  -> heuristic cards: knowledge/heuristics/<family>.yaml (671 variants: questions,
+  -> heuristic cards: knowledge/heuristics/<family>.yaml (679 variants: questions,
      false-positive guards, PoC recipes, cited real findings and exploits)
 
 auditor (/scsi-audit skill)

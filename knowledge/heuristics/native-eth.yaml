@@ -259,6 +259,9 @@ variants:
     == 0 check
   - payable cross-chain function that only uses msg.value as a messaging fee in some branches
   - payable buy(token, amount) where token can be a stablecoin
+  - >-
+    payable router function that zeroes msg.value forwarding on the batched path, where the gateway is
+    pre-funded separately
   questions:
   - For each branch of this payable function, where does msg.value go?
   - On ERC20 branches, is msg.value required to be zero?
@@ -294,6 +297,7 @@ variants:
   - x23:x23:2458:4:ico-sol-buytokens-missing-msgvalue-zero-check-for-stablecoin-purchases
   - sherlock:2023-01-derby-judging:0:14:M-2
   - x23:x23:788:17:funds-lock-undocumented-behavior
+  - sherlock-contests:1028:0:3:M-3
 - id: ETH-04
   name: Overpayment accepted with >= and the excess never refunded
   severity: medium
@@ -419,6 +423,7 @@ variants:
   - x23:x23:1764:30:transaction-value-is-used-to-refund-invalid-burns
   - shieldify:GlueX-Security-Review.md:0:1:M-02
   - defihacklabs:20250427:multitransferswap
+  - sherlock:2023-12-notional-update-5-judging:0:1:H-2
   incidents:
   - uid: defihacklabs:20250427:multitransferswap
     note: >-
@@ -666,6 +671,8 @@ variants:
   - pashov:solo/md/BearCave-security-review.md:0:4:H-01
   - code4rena:2023-07-axelar-findings:0:5:M-04
   - code4rena:2022-01-openleverage-findings:0:2:M-02
+  - sherlock-contests:1066:0:14:M-12
+  - sherlock-contests:1073:0:6:M-5
 - id: ETH-10
   name: ETH accumulates with no withdrawal path (or sweep uses the wrong source)
   severity: medium
@@ -990,6 +997,7 @@ variants:
   - x23:x23:1172:9:interaction-of-eth-and-weth-tokens-in-_deposittoken
   - x23:x23:1265:4:lost-funds-due-to-specifying-wrong-eth-address-in-completequeuedwithdrawal
   - x23:x23:2756:2:assignment-operator-bug-in-eth-weth-normalization-logic
+  - sherlock:2025-06-notional-exponent-judging:0:20:M-10
 - id: ETH-15
   name: Native ETH routed through ERC20 transfer logic (or WETH where ETH arrives)
   severity: medium
@@ -1051,3 +1059,4 @@ variants:
   - sherlock:2023-10-notional-judging:0:7:H-8
   - sherlock:2025-06-notional-exponent-judging:0:11:M-1
   - x23:x23:1148:9:incomplete-implementation-of-native-ether-transfers-in-lidov1_wethgateway
+  - sherlock:2025-06-notional-exponent-judging:0:32:M-22

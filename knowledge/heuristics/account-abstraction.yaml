@@ -1101,6 +1101,9 @@ variants:
   - cancelRecovery clearing scheduledRecoveries without incrementing nonce
   - validateSig(accountAddress, ...) where accountAddress is a parameter, not msg.sender
   - updateGuardian / initiateRecovery callable while a recovery is pending
+  - >-
+    recovery share upload keyed only by guardian (no recovery session or nonce), so a replayed old share
+    overwrites the current one
   questions:
   - >-
     What uniquely identifies a recovery, and can an attacker produce a different identifier for the same
@@ -1143,6 +1146,8 @@ variants:
   - pashov:solo/md/Ambire-second-security-review.md:0:0:C-01
   - x23:x23:906:6:disallow-changing-cloud-guardian-during-recovery
   - x23:x23:1735:6:guardian-can-overwrite-recovery-process-and-render-it-useless
+  - code4rena-reports:2025-11-swafe:0:0:M-01
+  - code4rena-reports:2025-11-swafe:0:3:M-04
 - id: AA-17
   name: >-
     Account, factory or validateUserOp deviates from the ERC-4337 semantics the EntryPoint and bundlers

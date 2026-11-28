@@ -442,6 +442,7 @@ variants:
   - >-
     x23:x23:871:81:owner-of-a-bad-shortrecord-can-front-run-flagshort-and-liquidatesecondary-to-prevent-liquidation
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:19:M-17
+  - sherlock:2025-06-notional-exponent-judging:0:14:M-4
 - id: LIQ-07
   name: Liquidation depends on a transfer, callback or approval the borrower controls
   severity: high
@@ -629,6 +630,9 @@ variants:
   - require(rate > 0) in updateExchangeRate called from liquidate despite comment 'oracle can fail'
   - positionManager.decreaseLiquidity on a position with liquidity == 0
   - collateralValid(collateral) required in liquidate
+  - >-
+    liquidation fill limited to a divergence band around mark price; when top of book sits outside the
+    band, liquidation reverts or fills nothing
   questions:
   - >-
     For each subtraction and division in the liquidation path, can the right-hand side exceed or equal
@@ -669,6 +673,7 @@ variants:
   - pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:8:H-06
   - sherlock:2022-11-isomorph-judging:0:5:H-6
   - x23:x23:1367:6:denial-of-service-dos-during-manager-health-checks-affects-liquidations
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:7:M-06
 - id: LIQ-11
   name: Dust positions too small to be worth liquidating
   severity: medium
@@ -719,6 +724,9 @@ variants:
   - x23:x23:810:26:dust-cdps-redeem-liquidation-unprofitable
   - code4rena:2024-03-revert-lend-findings:0:8:M-03
   - code4rena:2024-04-dyad-findings:0:14:M-05
+  - sherlock:2023-03-notional-judging:0:30:M-20
+  - sherlock:2025-06-notional-exponent-judging:0:30:M-20
+  - sherlock:2024-02-perpetual-judging:0:5:M-4
 - id: LIQ-12
   name: Liquidator incentive missing, mis-priced or wiped out
   severity: medium
@@ -1097,6 +1105,9 @@ variants:
   - >-
     bad-debt branch keyed on a strict `>` comparison so seize == balance leaves zero collateral and positive
     debt untracked
+  - >-
+    IOC liquidation order sized to the full position, then margin written off as if the position closed,
+    without checking the remaining position size after the fill
   questions:
   - >-
     When collateral reaches zero with debt outstanding, which function removes that debt from totalAssets,
@@ -1144,6 +1155,8 @@ variants:
   - code4rena:2022-04-jpegd-findings:0:8:H-09
   - code4rena-reports:2026-04-k2:0:3:H-04
   - code4rena-reports:2026-04-k2:0:15:H-16
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:16:M-15
+  - sherlock:2025-01-peapods-finance-judging:0:38:M-32
 - id: LIQ-19
   name: Borrower cannot defend the position while liquidation stays open
   severity: medium
@@ -1195,6 +1208,7 @@ variants:
   - sherlock:2023-05-perennial-judging:0:9:M-9
   - sherlock:2023-02-gmx-judging:0:31:M-11
   - sherlock:2023-05-perennial-judging:0:15:M-15
+  - sherlock:2023-03-notional-judging:0:27:M-17
 - id: LIQ-20
   name: Liquidator's payment not collected or not matched to what he receives
   severity: critical

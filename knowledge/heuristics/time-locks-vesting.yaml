@@ -63,6 +63,7 @@ variants:
   - lastClaim / lastReleased never set in the create function
   - if (vestingFrequency == 0) branch returning only the TGE amount
   - (timeFromStart / SLICE_PERIOD) * SLICE_PERIOD with no cliff
+  - Vyper vesting claim() computes claimable from total vested but never writes self.claimed
   questions:
   - >-
     For t at start, cliff - 1, cliff, mid, end and end + 1, what does vested(t) return, and is it monotonic
@@ -113,6 +114,7 @@ variants:
   - x23:x23:2840:5:h04-funds-lock-when-vestingfrequency-is-zero
   - pashov:solo/md/Protectorate-security-review.md:0:3:M-01
   - code4rena:2022-09-vtvl-findings:0:3:M-02
+  - sherlock-contests:1102:0:1:M-1
 - id: TIM-02
   name: Revoke/cancel of a vesting schedule or stream mis-splits vested and unvested amounts
   severity: high
@@ -271,6 +273,7 @@ variants:
   - blockhash(block.timestamp - 1) / setLatestBlock(block.timestamp)
   - block.number on Arbitrum or Optimism used as a time proxy
   - epoch += 1 every N units of cumulative deposit/wrap volume; vested = f(currentEpoch - userEpoch)
+  - annual rate (APY or APR) used directly as a per-second rate in accrual
   questions:
   - For every duration constant, what is its value in seconds and does it match the comment/spec?
   - >-
@@ -319,6 +322,7 @@ variants:
   - sherlock:2023-02-gmx-judging:0:3:H-4
   - pashov:team/md/ForgottenPlayland-security-review.md:0:4:M-01
   - defihacklabs:20260525:WUSD.fi
+  - sherlock-contests:1054:0:4:H-5
   incidents:
   - uid: defihacklabs:20260525:WUSD.fi
     note: >-
@@ -600,6 +604,9 @@ variants:
   - n = (now - last) / freq; last = block.timestamp
   - setEpochParams calling _epochTransition()
   - globalEpochEnds.pop() after subtracting one user's amount
+  - >-
+    lastDistribution = block.timestamp when the period action runs, instead of lastDistribution += period,
+    so every keeper delay shifts all later periods
   questions:
   - >-
     For a timestamp just before, at and after a boundary, which epoch does the helper return, and is it
@@ -641,6 +648,7 @@ variants:
   - x23:x23:765:30:h01-invalid-calculations
   - pashov:team/md/RegnumAurum-security-review_2026-03-21.md:0:2:H-03
   - x23:x23:1357:16:oracle-periodcumulativesinside-can-return-a-wrong-result
+  - sherlock:2024-12-plaza-finance-judging:0:16:M-6
 - id: TIM-10
   name: Off-by-one at a window boundary (t == start/end handled by two phases or by none)
   severity: medium

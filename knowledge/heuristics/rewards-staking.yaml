@@ -650,6 +650,12 @@ variants:
   - Voter.distribute sends emissions to a gauge regardless of its supply
   - _accrueRewardsPeriod() called before programStakedLiquidity += amount
   - x / totalSupply() without a zero guard in a claim path
+  - >-
+    reward stream continues after totalShares drops to zero through transfers or unlocks, so the distribution
+    divides by zero and the paired AMM that pushes rewards reverts
+  - >-
+    stream timestamp (lastUpdated) advanced even when pool liquidity is zero, so the emissions for that
+    interval are never distributed
   questions:
   - >-
     What happens to rewards for the interval in which totalSupply was zero; are they carried forward,
@@ -692,6 +698,9 @@ variants:
   - code4rena:2022-11-redactedcartel-findings:0:15:M-10
   - code4rena-reports:2026-04-k2:0:52:M-35
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:9:M-07
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:21:H-07
+  - sherlock-contests:1073:0:10:M-9
+  - sherlock-contests:1154:0:9:M-2
 - id: RWD-05
   name: Reward-rate recomputation errors and permissionless dilution in notifyRewardAmount
   severity: medium
@@ -716,6 +725,9 @@ variants:
   - >-
     public distribute()/rebase() that mints rewards into the staking pool with no lastDistribution timestamp
     check
+  - >-
+    reward tokens transferred to the distributor before setTokensPerInterval is called, so the update
+    first accrues the old rate over the new balance
   questions:
   - >-
     If a period is active, does the new rate equal oldRate + newAmount/remaining (or (leftover + new)/duration)
@@ -765,6 +777,7 @@ variants:
   - pashov:solo/md/TopiaStaking-security-review.md:0:1:M-01
   - defihacklabs:20250525:Dumbo
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:14:M-12
+  - sherlock-contests:1154:0:7:H-8
   incidents:
   - uid: defihacklabs:20250525:Dumbo
     note: >-
@@ -968,6 +981,7 @@ variants:
   - defihacklabs:20210628:SafeDollar
   - defihacklabs:20210603:PancakeHunny
   - defihacklabs:20221121:- sDAO
+  - sherlock:2025-01-peapods-finance-judging:0:16:M-10
   incidents:
   - uid: defihacklabs:20261008:X7Finance
     note: >-
@@ -1012,6 +1026,9 @@ variants:
   - (userShare / globalShare) * poolValue (division before multiplication)
   - mulDivRoundingUp when increasing a reward index
   - virtualRewardsToRemove = virtualRewards * amount / userShare rounding down for a user-chosen amount
+  - >-
+    permissionless getRewardFor(account) updates lastUpdateTime each call, so frequent calls round a low-decimal
+    reward token's increment to zero
   questions:
   - >-
     With the smallest-decimal reward token and the largest plausible total stake, what is the minimum
@@ -1062,6 +1079,9 @@ variants:
   - code4rena:2023-07-reserve-findings:0:6:M-04
   - code4rena:2024-01-salty-findings:0:6:M-01
   - pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:22:M-14
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:25:M-16
+  - sherlock-contests:1154:0:10:M-3
+  - sherlock-contests:1176:0:0:M-1
 - id: RWD-09
   name: Reward formula scaling, operator or constant errors (over- or under-paying)
   severity: high
@@ -1396,6 +1416,9 @@ variants:
   - withdrawReward() requiring isIncentiveReporter(msg.sender) while rewards are keyed by trader
   - USDC.transferFrom(msg.sender, address(this), reward) in claimReward
   - Solana position account without seeds/bump constraints in claim/unstake
+  - >-
+    transfer hook calls the staking contract through an intermediary, so the reward recipient becomes
+    msg.sender (the intermediary) instead of the holder
   questions:
   - >-
     In every path that credits or pays rewards, which identity is used, and can that identity differ from
@@ -1436,6 +1459,7 @@ variants:
   - code4rena:2021-04-marginswap-findings:0:7:H-08
   - pashov:solo/md/LizardStarking-security-review.md:0:0:C-01
   - x23:x23:1629:20:missing-seed-and-bump-constraints-in-position-account-in-claim-and-unstake
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:26:M-17
 - id: RWD-14
   name: Reward payout loop or reward-token transfer can block claims and principal withdrawal
   severity: medium
@@ -1557,6 +1581,7 @@ variants:
   - x23:x23:756:1:data-inconsistency
   - code4rena:2022-05-aura-findings:0:21:M-21
   - x23:x23:182:2:reward-allocation-manipulation
+  - sherlock-contests:1154:0:6:H-7
 - id: RWD-16
   name: Eligibility or reward-config lifecycle changes do not settle accrued rewards
   severity: high
@@ -1580,6 +1605,9 @@ variants:
     distribute(period, gauge) for a past period where gaugeTotalVotes == 0 still calls notifyRewardAmount(0)
     / claims fees
   - new gauge added without initialising time_weight / votingReward
+  - >-
+    removing a reward token leaves userRewardPerTokenPaid in place, and re-adding it restarts rewardPerTokenStored
+    below those values
   questions:
   - When a gauge/pool/reward token is disabled, where do its accrued-but-undistributed rewards go?
   - When it is re-enabled, is its snapshot reset to the current global index?
@@ -1631,6 +1659,7 @@ variants:
   - code4rena-reports:2026-04-k2:0:30:M-13
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:10:M-08
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:18:M-16
+  - sherlock-contests:1176:0:1:M-2
 - id: RWD-17
   name: Broken integration with an external reward source (gauge, Convex/Aura, Merkl)
   severity: high

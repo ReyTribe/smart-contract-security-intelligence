@@ -105,6 +105,7 @@ variants:
   - sherlock:2025-07-malda-judging:0:14:M-14
   - sherlock:2023-05-USSD-judging:0:3:H-4
   - code4rena:2022-10-inverse-findings:0:14:M-15
+  - sherlock-contests:1073:0:2:M-1
 - id: ORC-02
   name: Token decimals ignored when converting amount and price to value
   severity: high
@@ -351,6 +352,7 @@ variants:
   - sherlock:2024-12-mach-finance-judging:0:0:M-1
   - x23:x23:626:0:ambiguous-third-party-integration
   - defihacklabs:20240816:Zenterest
+  - sherlock:2022-09-notional-judging:0:6:M-2
   incidents:
   - uid: defihacklabs:20240816:Zenterest
     note: >-
@@ -560,6 +562,7 @@ variants:
   - sherlock:2023-02-gmx-judging:0:54:M-34
   - x23:x23:60:2:oracle-updates-can-be-manipulated-to-perform-atomic-front-running-attack
   - sherlock:2024-08-velar-artha-judging:0:6:M-5
+  - sherlock:2023-02-gmx-judging:0:35:M-15
 - id: ORC-08
   name: Invalid answer not rejected (zero, negative, incomplete round, unsafe cast)
   severity: medium
@@ -615,6 +618,7 @@ variants:
   - x23:x23:945:31:purpose-of-removing-price-feed-unclear
   - sherlock:2023-05-perennial-judging:0:4:M-4
   - x23:x23:697:23:protocol-may-use-incorrect-prices
+  - sherlock:2023-02-gmx-judging:0:41:M-21
 - id: ORC-09
   name: Chainlink minAnswer/maxAnswer circuit breaker not handled
   severity: medium
@@ -665,6 +669,7 @@ variants:
   - sherlock:2023-05-USSD-judging:0:17:M-7
   - sherlock:2023-05-ironbank-judging:0:2:M-2
   - sherlock:2023-02-blueberry-judging:0:25:M-16
+  - sherlock:2025-01-peapods-finance-judging:0:25:M-19
 - id: ORC-10
   name: L2 sequencer uptime not checked
   severity: medium
@@ -716,6 +721,7 @@ variants:
   - sherlock:2023-05-Index-judging:0:5:M-4
   - code4rena:2024-07-benddao-findings:0:19:M-12
   - sherlock:2023-02-bond-judging:0:2:M-3
+  - sherlock:2023-10-notional-judging:0:9:M-1
 - id: ORC-11
   name: Oracle failure handling (no fallback, broken fallback, over-strict sanity bounds)
   severity: medium
@@ -744,6 +750,9 @@ variants:
     UniswapAnchoredView-style validator that silently keeps the last stored price when the reporter price
     deviates from the anchor by more than the bound, with no staleness check, during a fast genuine price
     move
+  - >-
+    TWAP weight grows without bound (cumulative price never windowed), so after enough time any move beyond
+    maxSlippage is rejected forever
   questions:
   - >-
     If the primary feed reverts or is stale, which user operations revert, and are repay, deposit-collateral
@@ -805,6 +814,7 @@ variants:
   - code4rena:2022-09-canto-findings:0:5:M-05
   - defihacklabs:20251104:Moonwell
   - defihacklabs:20240223:CompoundUni
+  - code4rena-reports:2026-01-olas:0:22:M-12
   incidents:
   - uid: defihacklabs:20251104:Moonwell
     note: >-
@@ -840,6 +850,9 @@ variants:
     no check that the stablecoin's market price is near TARGET_PRICE, while the mint path does enforce
     a peg check
   - arbitrage module whose mint and burn branches apply different peg validations
+  - >-
+    expired yield-principal token (Pendle PT) valued 1:1 with the underlying although redemption goes
+    through SY and may yield less
   questions:
   - Which assets are priced by a constant or admin-set value, and can their market price move?
   - Can a user deposit asset A and withdraw asset B where both are treated as $1?
@@ -900,6 +913,9 @@ variants:
   - code4rena:2022-09-y2k-finance-findings:0:2:H-03
   - defihacklabs:20250527:UsualMoney
   - defimon:20260713:chiprotocol.io
+  - sherlock-contests:1073:0:0:H-1
+  - sherlock-contests:1073:0:4:M-3
+  - sherlock:2025-06-notional-exponent-judging:0:7:H-8
   incidents:
   - uid: defihacklabs:20250527:UsualMoney
     note: >-
@@ -1026,6 +1042,8 @@ variants:
   - sherlock:2023-10-notional-judging:0:1:H-2
   - sherlock:2023-10-notional-judging:0:6:H-7
   - sherlock:2024-12-plaza-finance-judging:0:19:M-9
+  - sherlock:2023-10-notional-judging:0:11:M-3
+  - sherlock:2025-01-peapods-finance-judging:0:37:M-31
 - id: ORC-15
   name: Price or oracle chosen by an untrusted party
   severity: high
@@ -1351,6 +1369,9 @@ variants:
   - startTime reset in requestX() and interpolation computed from it in fulfill()
   - tuples()/pairwise iteration that skips every other snapshot
   - oracle consumed without first calling the underlying pool's update
+  - >-
+    cumulativePrice / snapshot written before the deviation check, and the function returns false (no
+    revert) when the check fails, so the rejected price stays in the accumulator
   questions:
   - >-
     List every function that changes the oracle's inputs (reserves, balances, rates); does each one update
@@ -1360,6 +1381,9 @@ variants:
     Are all storage values read by the oracle (previous prices, start times, cardinality slots) written
     on every path, and are uninitialised slots skipped?
   - Does the averaging use every adjacent pair of observations weighted by elapsed time?
+  - >-
+    When an oracle update is rejected by a sanity check, does the function revert, or does it return false
+    after already writing the accumulator or snapshot?
   invariant: >
     The oracle's accumulated value after any sequence of state changes equals the time-weighted average
     of the true prices over the window.
@@ -1395,6 +1419,8 @@ variants:
   - code4rena:2022-03-volt-findings:0:0:H-01
   - sherlock:2023-12-ubiquity-judging:0:0:M-1
   - x23:x23:1314:12:funding-rate-update-calculations-drop-snapshots-and-do-not-compute-a-full-twap
+  - code4rena-reports:2026-01-olas:0:10:H-11
+  - code4rena-reports:2026-01-olas:0:15:M-05
 - id: ORC-20
   name: Share-price oracle for vault or receipt tokens ignores escrowed/pending state or donations
   severity: high

@@ -66,6 +66,7 @@ variants:
       - "delegate(from, to) appending to the delegatee's token list (MAX_DELEGATES = 1024)"
       - "incrementWindow() / currentWindow++ callable by anyone and iterated in claimForAllWindows"
       - "finalize loops that must process each user fully before advancing an index"
+      - "permissionless operator or vault registration feeding getOperators()/getOperatorsAt() style views that other contracts call on-chain"
     questions:
       - Which collections are iterated inside withdraw/claim/repay/liquidate/finalize, and which external functions append to each one?
       - Can a caller append to another user's collection (depositFor, lockFor, delegate, vouch) and at what minimum cost per entry?
@@ -105,6 +106,9 @@ variants:
       - "pashov:team/md/Saffron-security-review.md:0:7:H-05"
       - "x23:x23:1591:7:malicious-user-can-flood-staked-locks-array-and-dos-withdrawals-via-out-of-gas"
       - "code4rena-reports:2026-04-k2:0:44:M-27"
+      - "code4rena-reports:2025-11-swafe:0:4:M-05"
+      - "code4rena-reports:2025-08-gte-perps-and-launchpad:0:0:H-01"
+      - "sherlock:2025-06-symbiotic-relay-judging:0:3:M-4"
 
   - id: DOS-02
     name: Organically growing global iteration with no pagination
@@ -159,6 +163,7 @@ variants:
       - "sherlock:2022-09-knox-judging:0:1:H-2"
       - "code4rena:2021-04-marginswap-findings:0:10:H-11"
       - "pashov:team/md/Resolv-security-review-August.md:0:4:M-05"
+      - "sherlock-contests:1154:0:2:H-3"
 
   - id: DOS-03
     name: Loop that never terminates or never advances its index
@@ -381,6 +386,7 @@ variants:
       - "user-supplied gas limit / adapterParams for the destination"
       - "outbound tx scheduler that retries the same nonce forever"
       - "observer that aborts processing of a whole block range on one malformed event"
+      - "outbound transaction does not consume the destination nonce when the inner withdrawal fails, so the next nonce can never be used"
     questions:
       - Is the destination receiver blocking or non-blocking, and can the non-blocking catch itself run out of gas?
       - Which user-supplied fields grow the payload or destination gas, and are they bounded?
@@ -412,6 +418,8 @@ variants:
       - "code4rena:2023-11-zetachain-findings:0:6:H-07"
       - "code4rena:2023-11-zetachain-findings:0:3:H-04"
       - "pashov:team/md/StationX-security-review.md:0:5:H-03"
+      - "sherlock-contests:857:0:19:M-15"
+      - "sherlock-contests:857:0:29:M-25"
 
   - id: DOS-08
     name: Exact-balance or strict-equality check broken by a donation
@@ -565,6 +573,7 @@ variants:
       - "pashov:team/md/Omo-security-review_2025-01-25.md:0:6:C-07"
       - "x23:x23:1779:6:permanent-dos-via-funding-un-initialised-pda-accounts"
       - "pashov:team/md/StationX-security-review.md:0:14:H-12"
+      - "sherlock:2025-06-notional-exponent-judging:0:36:M-26"
 
   - id: DOS-11
     name: Third party resets or poisons a victim's per-user timer, lock or state
@@ -588,6 +597,7 @@ variants:
       - "delegate(from, to) without owner check; exit() reverting when delegated stake exists"
       - "referrer/requests set only if empty, settable by liquidator or anyone"
       - "recipient of a token transfer automatically gets a collateral or position bit set, counted against a per-user position cap"
+      - "positions or assets can be created for a recipient without consent and count toward a per-owner cap (MAX_ASSETS_PER_OWNER)"
     questions:
       - Which per-user restrictions (cooldown, lock, lastBlock) can be updated by a caller who is not that user?
       - Does a zero or dust amount still trigger the update?
@@ -625,6 +635,7 @@ variants:
       - "pashov:team/md/Hyperstable-security-review_2025-03-19.md:0:0:C-01"
       - "pashov:team/md/Aegis-security-review-September.md:0:0:C-01"
       - "code4rena-reports:2026-04-k2:0:24:M-07"
+      - "sherlock-contests:1054:0:15:M-3"
 
   - id: DOS-12
     name: Untrusted callback or user-supplied contract in a mandatory path
@@ -777,6 +788,7 @@ variants:
       - "x23:x23:1828:0:chain-halt-via-unbounded-return-data-in-deposit-function"
       - "x23:x23:2679:9:genesisnodev2-setgreeting-no-access-control-and-no-size-limit"
       - "code4rena:2023-11-zetachain-findings:0:3:H-04"
+      - "sherlock-contests:1028:0:5:M-5"
 
   - id: DOS-15
     name: Revert in a must-succeed path from overflow, narrow type or invalid parameter
@@ -798,6 +810,7 @@ variants:
       - "vol/price model functions with division by user/admin parameters that can be zero"
       - "monotonic reserve or market id counter mapped into a fixed-width bitmap (u128 with 2 bits per reserve, 64 slots) and never recycled on drop"
       - "health factor computed in U256 and narrowed to u128 with a panic on overflow"
+      - "fixed-point price type with too few integer bits for pairs that combine a high-value base with a high-decimal quote asset"
     questions:
       - Which counters only ever grow, and how long until they reach their type maximum at expected usage?
       - Which math in liquidation/health-check paths can revert for admissible parameters (zero strike, zero time, negative values)?
@@ -828,6 +841,8 @@ variants:
       - "code4rena-reports:2026-04-k2:0:21:M-04"
       - "code4rena-reports:2026-04-k2:0:54:M-37"
       - "audit-archive:reports/halborn/shift-markets-cables-dex-soroban-smart-contract-security-assessment-report-halbo_b689e6b5.pdf:0:1:HAL-02"
+      - "sherlock-contests:1066:0:5:M-3"
+      - "sherlock-contests:1066:0:11:M-9"
 
   - id: DOS-16
     name: Liveness depends on a counterparty with no timeout or cancel path

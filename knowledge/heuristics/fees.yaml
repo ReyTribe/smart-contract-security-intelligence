@@ -88,6 +88,7 @@ variants:
   - sherlock:2023-09-Gitcoin-judging:0:8:M-4
   - pashov:team/md/RipIt-security-review_2025-04-25.md:0:0:H-01
   - pashov:team/md/Fyde-security-review.md:0:1:H-01
+  - sherlock-contests:1154:0:13:M-6
 - id: FEE-02
   name: Precision loss in fee accumulators and per-period fee math
   severity: medium
@@ -196,6 +197,7 @@ variants:
   - code4rena:2023-04-rubicon-findings:0:17:M-01
   - sherlock:2024-11-ethos-network-ii-judging:0:6:M-3
   - x23:x23:3126:0:h-01-storagetoken-setplatformfee-max_bps-allows-100-fee-capture
+  - sherlock-contests:1154:0:12:M-5
 - id: FEE-04
   name: Fee applied to the wrong base, variable, sign or units
   severity: high
@@ -213,6 +215,12 @@ variants:
   - managementFee used where tradingFee is stored
   - fee in debt-token units paid from an underlying-token vault without normalisation
   - balance[short] -= fee; balance[long] += fee
+  - >-
+    multi-hop swap fee computed on the output of the last pool in the route rather than per hop or on
+    the input value
+  - >-
+    fee amount computed in the user's token at the pre-swap price, then converted to the fee currency
+    before the swap moves the price
   questions:
   - >-
     Trace the fee base variable back; is it assigned before use and does it equal the amount the fee is
@@ -252,6 +260,9 @@ variants:
   - code4rena:2021-06-tracer-findings:0:3:H-04
   - code4rena:2023-04-caviar-findings:0:5:M-03
   - code4rena:2022-06-canto-v2-findings:0:7:H-08
+  - sherlock-contests:1066:0:9:M-7
+  - sherlock-contests:1154:0:8:M-1
+  - sherlock-contests:1154:0:11:M-4
 - id: FEE-05
   name: Fee charged or counted twice
   severity: high
@@ -305,6 +316,7 @@ variants:
   - pashov:team/md/GainsNetwork-security-review-May.md:0:1:H-01
   - sherlock:2025-07-mellow-flexible-vaults-judging:0:3:H-4
   - code4rena:2021-12-defiprotocol-findings:0:11:M-11
+  - sherlock:2025-01-peapods-finance-judging:0:9:M-3
 - id: FEE-06
   name: Fee bypass through an alternate entry point or flow
   severity: high
@@ -322,6 +334,9 @@ variants:
   - fee accrual reads lastFeeTimestamp that has a public/user-callable setter
   - fee module installed in a user-controlled Safe (disableModule)
   - treasury cut computed in _withdrawAccountInterest but not in withdrawEthWithInterest
+  - >-
+    JIT or early-exit penalty applied on remove and adjust paths but not on a collect path that also pays
+    out and resets the position's age
   questions:
   - List every function that lets value leave or enter the system; does each charge the same fee(s)?
   - >-
@@ -364,6 +379,8 @@ variants:
   - sherlock:2024-04-titles-judging:0:0:H-1
   - x23:x23:1565:8:protocol-fees-can-be-bypassed-by-users
   - x23:x23:1565:0:disabling-fee-module-from-the-safe-wallet-prevents-fee-collection
+  - sherlock-contests:1054:0:14:M-2
+  - sherlock:2025-01-peapods-finance-judging:0:34:M-28
 - id: FEE-07
   name: Fee amount, mode or reimbursement controlled by the payer
   severity: high
@@ -657,6 +674,9 @@ variants:
   - totalAssets() returning asset.balanceOf(this) with fees held in the vault
   - feeCollector balance in the same balances mapping and withdrawable while fees may be returned
   - marketFunds += fundsPaid where fundsPaid already includes fees sent out
+  - >-
+    pair reserves defined as balance minus accrued (not yet withdrawn) protocol fees, while burn/mint/swap
+    math reads raw balances
   questions:
   - >-
     After a fee is taken, which storage variable or balance holds it, and is it excluded from totalAssets,
@@ -697,6 +717,8 @@ variants:
   - sherlock:2023-06-symmetrical-judging:0:30:M-23
   - sherlock:2024-11-ethos-network-ii-judging:0:2:H-3
   - pashov:team/md/RegnumAurum-security-review_2025-08-12.md:0:4:M-03
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:17:H-03
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:19:H-05
 - id: FEE-13
   name: Fee proceeds sent to zero address, locked, or not transferred
   severity: high
@@ -750,6 +772,7 @@ variants:
   - sherlock:2023-02-surge-judging:0:6:M-5
   - code4rena:2022-02-concur-findings:0:1:H-02
   - sherlock:2024-11-autonomint-judging:0:49:M-13
+  - sherlock-contests:857:0:20:M-16
 - id: FEE-14
   name: Fee-per-share accumulator not checkpointed on balance changes
   severity: high
@@ -1156,37 +1179,54 @@ variants:
     with fees on different bases (or none). Users take the cheapest route, so the protocol collects less
     than its schedule promises and makers or liquidity providers bear the difference.
   preconditions:
-  - Complementary or convertible positions exist (complete sets redeem at par, mint/burn, LP add/remove).
-  - The fee base depends on the route (price-weighted notional of one leg, or a fee charged on some routes only).
+  - >-
+    Complementary or convertible positions exist (complete sets redeem at par, mint/burn, LP add/remove).
+  - >-
+    The fee base depends on the route (price-weighted notional of one leg, or a fee charged on some routes
+    only).
   code_signals:
   - tradeFee = paymentAmount * feeRate / 10000 where paymentAmount = fillAmount * price / 10000
   - complete-set mint/merge/redeem paths with no fee while swaps are charged
   - fee rate looked up at one price (taker.price) but applied to a complement-derived notional
   - claim/redeem fee lower than trade fee, or per-user fee overrides
+  - first liquidity provision skips the simulated-swap fee that later unbalanced provisions pay
+  - >-
+    unbalanced liquidity add followed by withdraw reaches the same holdings as a swap but pays only the
+    LP fee, not the taker fee
   questions:
   - >-
-    List every route that ends in the same position (sell A at p; buy complement at 1 - p and redeem; mint
-    then burn; add then remove liquidity). Compute the fee on each for the same economic trade: are they equal?
-  - Is the fee charged on outcome volume (fixed per unit) or on collateral notional (depends on the price)?
+    List every route that ends in the same position (sell A at p; buy complement at 1 - p and redeem;
+    mint then burn; add then remove liquidity). Compute the fee on each for the same economic trade: are
+    they equal?
+  - >-
+    Is the fee charged on outcome volume (fixed per unit) or on collateral notional (depends on the price)?
   - At extreme prices (0.95 / 0.05) which route is cheapest, and by how much per 1,000 units?
   - Do per-user fee rates or a lower claim fee widen the gap?
+  - >-
+    Does an unbalanced add plus an immediate withdraw pay every fee (LP and protocol/taker) that the equivalent
+    swap pays?
   invariant: >
-    For any two routes that leave a user with the same tokens and collateral, the total fees paid are equal
-    (within rounding).
+    For any two routes that leave a user with the same tokens and collateral, the total fees paid are
+    equal (within rounding).
   false_positive_guards:
-  - The fee is charged per unit of outcome volume, or on the complete-set value, so every route pays the same.
-  - The docs state the asymmetry as intended pricing and nobody bears a loss (no maker or LP subsidises it).
+  - >-
+    The fee is charged per unit of outcome volume, or on the complete-set value, so every route pays the
+    same.
+  - >-
+    The docs state the asymmetry as intended pricing and nobody bears a loss (no maker or LP subsidises
+    it).
   exploit_scenario: >
-    YES trades at 0.60. Selling 1,000 YES pays a 1% fee on 600 USDC (6 USDC). Buying 1,000 NO at 0.40 pays 1% of
-    400 (4 USDC), leaves the trader with a complete set that redeems for 1,000 USDC, and nets more than
-    selling. At 0.95/0.05 the gap is far larger.
+    YES trades at 0.60. Selling 1,000 YES pays a 1% fee on 600 USDC (6 USDC). Buying 1,000 NO at 0.40
+    pays 1% of 400 (4 USDC), leaves the trader with a complete set that redeems for 1,000 USDC, and nets
+    more than selling. At 0.95/0.05 the gap is far larger.
   poc_recipe:
   - Give the attacker an outcome position and quote both routes at the same price.
-  - Execute route A (sell) and route B (buy complement, then redeem) from identical starting states (snapshot/revert).
+  - >-
+    Execute route A (sell) and route B (buy complement, then redeem) from identical starting states (snapshot/revert).
   - Assert the attacker ends with more collateral through route B and the treasury collected less.
   fix: >
-    Charge fees on outcome volume (or min(p, 1 - p) of it), or charge the same fee on mint, merge and redeem
-    paths so every route to a position pays the same.
+    Charge fees on outcome volume (or min(p, 1 - p) of it), or charge the same fee on mint, merge and
+    redeem paths so every route to a position pays the same.
   protocol_types:
   - prediction-market
   - amm
@@ -1195,3 +1235,5 @@ variants:
   - x23:x23:1898:8:mint-fee-can-be-circumvented-in-imbalanced-markets
   - cyfrin:reports_md/2026-04-07-cyfrin-myriad-pr145-v2.0.md:0:1:L-02
   - x23:x23:52:2:similar-token-to-token-swap-methods-can-yield-very-different-results
+  - sherlock-contests:1066:0:4:M-2
+  - sherlock-contests:1066:0:7:M-5

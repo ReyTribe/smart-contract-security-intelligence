@@ -66,6 +66,7 @@ variants:
     call with no gas limit to an arbitrary bidder (gas griefing) and no fallback to WETH or a pending-withdrawal
     mapping
   - processRefunds() / refundAll() looping over bidders with a push transfer
+  - outbid refund pushed in USDC, so a blacklisted bidder makes every later bid that evicts them revert
   questions:
   - >-
     When a higher bid arrives, does the refund to the previous bidder happen in the same call, and can
@@ -116,6 +117,7 @@ variants:
   - x23:x23:1446:42:usdc-blacklisted-user-can-break-bidding
   - x23:x23:1306:0:blacklisted-bidders-can-break-the-bid-cancel-logic
   - defihacklabs:20220423:Akutar NFT
+  - sherlock:2024-12-plaza-finance-judging:0:24:M-14
   incidents:
   - uid: defihacklabs:20220423:Akutar NFT
     note: >-
@@ -816,6 +818,9 @@ variants:
   - checkOrder()/useNonce() externally callable and marking any order's nonce used
   - cancelRequest(account, id) with no msg.sender == account check
   - cancelOrdersUpTo(targetEpoch) accepting arbitrarily large values
+  - >-
+    order creation and cancellation compute the same quantity with different multiplication or rounding
+    helpers, so cancellation can panic
   questions:
   - >-
     Can a maker cancel a signed order without it being executed, and is the cancel identifier computed
@@ -825,6 +830,9 @@ variants:
   - >-
     Can any caller cancel, consume the nonce of, or invalidate another maker's order, and does a batch
     settle revert on one invalid order?
+  - >-
+    Do order creation and cancellation compute the reserved amount with the same rounding and overflow
+    behaviour?
   invariant: >
     Only the maker (or an authorised agent) can invalidate an order, and the maker can always do so at
     bounded cost.
@@ -859,6 +867,7 @@ variants:
   - sherlock:2022-11-opyn-judging:0:7:M-4
   - x23:x23:27:3:cancelordersupto-can-be-used-to-permanently-block-future-orders
   - x23:x23:758:0:canceling-all-transaction-requests-causes-dos-on-mmf-system
+  - sherlock-contests:1066:0:15:M-13
 - id: AUC-13
   name: Matching does not verify that both legs agree (items, ids, quantities, sides, rules)
   severity: high
@@ -1003,6 +1012,9 @@ variants:
   - while (remainingBudget > 0) consuming orders and setting a stop flag only on the next iteration
   - quote2size/size2quote conversions in the fill planner
   - zero-amount fills accepted and leaving dust unsettleable
+  - >-
+    amendOrder sets the new size as an absolute amount without checking how much of the order was filled
+    since the user signed the amendment
   questions:
   - >-
     Can the stored filled fraction or quantity be reset, wrapped or truncated by choosing unusual fill
@@ -1012,6 +1024,9 @@ variants:
     When the remaining budget cannot cover the next full order, does the loop stop exactly after the partial
     fill?
   - Can a fill of 0 (or a tiny amount) be executed, and what happens to rounding remainders?
+  - >-
+    If an order was partially filled before the amendment lands, does amend apply the new size to the
+    remaining amount or re-open the filled part as new exposure?
   invariant: >
     For each order, the sum of all fills never exceeds its size, remaining = size - filled exactly, and
     each fill transfers amounts consistent with that delta.
@@ -1046,6 +1061,7 @@ variants:
   - x23:x23:1314:18:incorrect-planning-of-orders-to-fill-can-crash-the-nord-server
   - x23:x23:1314:11:fill-or-kill-order-crashes-the-nord-server
   - x23:x23:1920:3:zero-amount-settlements-and-permanent-loss-of-quote-remainders
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:8:M-07
 - id: AUC-16
   name: Maker or seller can change terms under a pending taker, or set terms that trap the counterparty
   severity: medium
@@ -1121,6 +1137,15 @@ variants:
   - auction closes only when balanceOf(this) == 0
   - require(amount <= auctionQuantity) for a buy-all intent with no "max" option
   - totalSellReserveAmount += buyAmount with no bound before end
+  - >-
+    maker-only (post-only) order type that reverts when it would cross, on a book where an attacker can
+    rest an order at the minimum tick (price = tickSize) or maximum price
+  - >-
+    maker order left below the minimum size after a partial match, and later matching it reverts on a
+    zero-cost trade check
+  - >-
+    book with a cap on price levels per side (maxNumLimitsPerSide) that evicts the worst level when full,
+    and no minimum order lifetime or cancel cost
   questions:
   - What does settlement/refund iterate over, and how cheaply can an attacker grow it?
   - >-
@@ -1128,6 +1153,12 @@ variants:
     inflated bid)?
   - Can a tiny front-run bid make a larger honest purchase revert?
   - Is there pagination, a minimum bid size, or a cap that bounds the work?
+  - >-
+    Can an attacker rest an order at the extreme valid price so that every post-only order on the other
+    side would cross and revert?
+  - >-
+    When a side of the book is full, which order gets evicted, and can an attacker fill the book with
+    orders that expire next second to evict real makers?
   invariant: >
     The cost of settling, refunding and ending an auction is bounded independently of attacker input,
     and the end condition cannot be held open by dust or inflated values.
@@ -1156,6 +1187,9 @@ variants:
   - sherlock:2024-12-plaza-finance-judging:0:20:M-10
   - sherlock:2023-04-hubble-exchange-judging:0:10:M-8
   - sherlock:2023-06-Index-judging:0:3:M-4
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:1:H-02
+  - code4rena-reports:2025-07-gte-spot-clob-and-router:0:1:H-02
+  - code4rena-reports:2025-07-gte-spot-clob-and-router:0:6:M-04
 - id: AUC-18
   name: Sale proceeds, refunds and claims paid to the wrong party, twice, or locked by claim ordering
   severity: high

@@ -142,6 +142,8 @@ variants:
   - x23:x23:1556:34:unconstrained-sign-bit-in-rv32loadstoreadapter
   - x23:x23:1556:16:missing-constraints-in-loadw-and-storew
   - x23:x23:1789:12:unconstrained-domain-in-dkim-signature
+  - sherlock-contests:873:0:0:H-1
+  - sherlock-contests:873:0:1:H-2
   references:
   - https://rareskills.io/post/underconstrained-circom
   - https://rareskills.io/post/circom-intermediate-signals
@@ -227,6 +229,8 @@ variants:
   - x23:x23:1556:33:timestamp-can-overflow
   - x23:x23:1736:4:non-determinism-of-some-inputs
   - code4rena:2023-10-zksync-findings:0:4:H-05
+  - sherlock-contests:873:0:2:H-3
+  - sherlock-contests:873:0:11:M-2
   references:
   - https://rareskills.io/post/circom-aliascheck
   - https://rareskills.io/post/rank-1-constraint-system
@@ -461,6 +465,12 @@ variants:
   - transcript.observe(...) calls that skip some commitments before sample()
   - LogUp / permutation challenges sampled before the interaction expressions are fixed by a commitment
   - verifying key / circuit digest not absorbed at the start of the transcript
+  - >-
+    batch KZG verification (verify_cell_kzg_proof_batch) computes its Fiat-Shamir challenge from incorrect
+    or incomplete parameters
+  - >-
+    recursive verifier never observes (absorbs) the opened polynomial evaluations into the Fiat-Shamir
+    challenger before sampling
   questions:
   - >-
     List every message the prover sends; is each absorbed into the transcript before the next challenge
@@ -496,6 +506,8 @@ variants:
   examples:
   - x23:x23:786:1:plonk-missing-fiat-shamir-public-input-hash
   - x23:x23:1556:36:weak-fiat-shamir-implementation-logup
+  - sherlock-contests:1140:0:3:H-4
+  - sherlock-contests:873:0:8:H-9
   references:
   - https://rareskills.io/post/bulletproofs-zkp
 - id: ZK-07
@@ -583,6 +595,9 @@ variants:
   - G1/G2 points decoded from bytes with no IsOnCurve / IsInSubgroup
   - 'EdDSA on BabyJubJub: cofactor-cleared key not checked against identity'
   - ecPairing / ecMul precompile called on user points with no on-curve check, reverting the whole batch
+  - >-
+    quotient degree or domain size read from the proof (prover-chosen) instead of derived from the chip's
+    trace size
   questions:
   - Does the verifier check that the number of public inputs equals what the verifying key expects?
   - Is every proof or key point checked to be on the curve and in the correct subgroup before use?
@@ -628,6 +643,8 @@ variants:
   - x23:x23:1688:5:missing-subgroup-check-for-g2-points
   - x23:x23:1660:2:missing-isoncurve-isinSubgroup-checks-for-elliptic-curve-points
   - sherlock:2024-03-axis-finance-judging:0:7:H-8
+  - sherlock-contests:873:0:5:H-6
+  - sherlock-contests:873:0:9:H-10
   references:
   - https://rareskills.io/post/r1cs-zkp
 - id: ZK-09
@@ -838,6 +855,9 @@ variants:
   - x23:x23:1556:29:rv32hintstorechip-allows-arbitrary-memory-insertion
   - x23:x23:1556:0:additional-airs-can-be-added-to-proof
   - x23:x23:1556:28:possibility-for-multiple-connector-or-merkle-chips
+  - sherlock-contests:873:0:3:H-4
+  - sherlock-contests:873:0:4:H-5
+  - sherlock-contests:873:0:12:M-3
   references:
   - https://rareskills.io/post/zkvm
   - https://rareskills.io/post/stateful-zk
@@ -1078,3 +1098,4 @@ variants:
   - x23:x23:786:0:plonk-abort-side-channel-when-denominator-zero
   - x23:x23:1789:9:participants-are-partially-de-anonymized
   - informal:Zenrock/Zenrock Q1 2026 - Hush Privacy Protocol Audit Report.pdf:0:11:IF-12
+  - sherlock-contests:873:0:13:M-4

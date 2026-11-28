@@ -2341,6 +2341,9 @@ variants:
   - >-
     deposit(..., from) where if from is a contract it checks IVisor(from).owner() == msg.sender and calls
     IVisor(from).delegatedTransferERC20 to pull funds
+  - >-
+    migration authorised by a check against a caller-supplied registry or control contract (ControlTower)
+    instead of a stored address
   questions:
   - >-
     Does any modifier call back into msg.sender or into a caller-provided address to decide authorisation?
@@ -2417,6 +2420,7 @@ variants:
   - defihacklabs:20260507:TrustedVolumes
   - defihacklabs:20250126:AIXBTForcedSwap
   - defihacklabs:20211221:Visor Finance
+  - sherlock-contests:1073:0:1:H-2
   incidents:
   - uid: defihacklabs:20261001:FlashLoopAdapter
     note: >-
@@ -2459,6 +2463,9 @@ variants:
   - shared PDA / vault authority used for every user's withdrawal
   - onlySelfOrModule on owner/validator management functions
   - onboarding granting system-wide roles in addition to entity roles
+  - >-
+    manager of one pool can swap the pool's request-manager adapter, and the adapter is trusted to move
+    funds from an escrow shared by all pools
   questions:
   - >-
     For each role-gated function that takes a resource id or account, is there a second check binding
@@ -2500,6 +2507,7 @@ variants:
   - code4rena:2021-09-yaxis-findings:0:22:M-13
   - pashov:team/md/Clave-security-review_2024-11-02.md:0:1:M-01
   - x23:x23:1195:18:potential-excessive-privileges-for-onboarded-users
+  - sherlock-contests:1028:0:0:H-1
 - id: ACL-13
   name: Broken guard logic (non-reverting check, inverted boolean, wrong comparison)
   severity: high
@@ -2725,6 +2733,7 @@ variants:
   - x23:x23:1001:1:core-system-can-be-disabled
   - defihacklabs:20250418:BTNFT
   - code4rena-reports:2026-04-k2:0:38:M-21
+  - sherlock:2022-09-notional-judging:0:26:M-22
   incidents:
   - uid: defihacklabs:20250418:BTNFT
     note: >-

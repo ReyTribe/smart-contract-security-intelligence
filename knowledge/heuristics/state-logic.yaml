@@ -172,6 +172,9 @@ variants:
     struct cached in memory at function start, modified, and stored back after calling a function that
     also writes the struct
   - totals passed by value into helpers that mutate the underlying balances
+  - >-
+    batch locators copied to memory and transient storage cleared before iterating and calling adapters
+    that can re-enter and open new batches
   questions:
   - >-
     Between the read of each cached local and the write that uses it, does any call (including internal
@@ -211,6 +214,7 @@ variants:
   - pashov:team/md/Roots-security-review_2025-02-09.md:0:2:H-02
   - x23:x23:1472:27:interest-accrual-removed-from-totalactivedebt-on-open
   - pashov:team/md/Cove-security-review_2024-12-30.md:0:0:H-01
+  - sherlock-contests:1028:0:6:M-6
 - id: LOG-03
   name: Stored or stale rate/value used where the current one is required
   severity: high
@@ -298,6 +302,8 @@ variants:
   - defihacklabs:20230911:0x0DEX
   - defihacklabs:20201229:Cover Protocol
   - defihacklabs:20221108:Kashi
+  - sherlock:2023-12-notional-update-5-judging:0:4:M-2
+  - sherlock:2025-07-malda-judging:0:7:M-7
   incidents:
   - uid: defihacklabs:20230911:0x0DEX
     note: >-
@@ -500,6 +506,9 @@ variants:
   - code4rena:2022-06-illuminate-findings:0:3:H-04
   - pashov:team/md/g8keep-security-review_2024-12-12.md:0:1:H-02
   - sherlock:2024-12-numa-audit-judging:0:14:M-13
+  - sherlock-contests:1054:0:17:M-5
+  - sherlock:2023-02-gmx-judging:0:17:H-18
+  - sherlock:2023-04-gmx-judging:0:7:M-3
 - id: LOG-07
   name: Swap-and-pop removal leaves the index mapping stale
   severity: medium
@@ -550,6 +559,7 @@ variants:
   - x23:x23:1703:11:swapandpop-in-uninstall-corrupts-indexes
   - code4rena:2023-05-maia-findings:0:24:H-25
   - code4rena:2023-01-timeswap-findings:0:8:M-06
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:11:M-10
 - id: LOG-08
   name: Removal or reset leaves dangling state or clears incompletely
   severity: medium
@@ -606,6 +616,8 @@ variants:
   - x23:x23:103:11:TOB-LQT-013
   - sherlock:2023-09-Gitcoin-judging:0:17:M-13
   - code4rena-reports:2026-04-k2:0:45:M-28
+  - code4rena-reports:2025-07-gte-spot-clob-and-router:0:5:M-03
+  - sherlock:2025-06-symbiotic-relay-judging:0:2:M-3
 - id: LOG-09
   name: Duplicate entries accepted and counted more than once
   severity: high
@@ -684,6 +696,7 @@ variants:
   - defihacklabs:20260415:XLootStaking
   - defihacklabs:20230502:Level
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:6:M-04
+  - sherlock:2023-02-gmx-judging:0:12:H-13
   incidents:
   - uid: defihacklabs:20260415:XLootStaking
     note: >-
@@ -831,6 +844,7 @@ variants:
   - OfferInfo memory origin = offerInfoMap[o]; origin.abortOfferStatus = ...;
   - usage counter incremented inside a view function or on a calldata/memory param
   - batchUpdate*Statuses loops over memory copies
+  - linked-list node struct loaded to memory, prevOrderId set on the copy, never written back
   questions:
   - >-
     For every assignment to a struct field, is the struct a storage reference, and if it is memory, is
@@ -864,6 +878,7 @@ variants:
   - shieldify:Etherspot-CredibleAccountModule-Security-Review.md:0:3:C-04
   - x23:x23:1315:0:bypass-ask-abortion-validation-in-turbo-mode
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:0:H-01
+  - code4rena-reports:2025-07-gte-spot-clob-and-router:0:0:H-01
 - id: LOG-12
   name: Default zero value treated as a valid state or colliding with a sentinel
   severity: high
@@ -1083,6 +1098,9 @@ variants:
   - sherlock:2025-05-layeredge-judging:0:1:H-2
   - sherlock:2024-05-elfi-protocol-judging:0:15:H-16
   - x23:x23:692:20:TOB-ATL-5
+  - code4rena-reports:2026-01-olas:0:7:H-08
+  - sherlock-contests:1102:0:2:M-2
+  - sherlock:2023-02-gmx-judging:0:10:H-11
 - id: LOG-15
   name: Operations applied in the wrong order (check before deduction, subtract before add)
   severity: medium
@@ -1158,6 +1176,9 @@ variants:
   - if (exit) { ownership check } ... if (unlock) { uses tokenId without the check }
   - registration data mutable after manager selection, read at allocation time
   - setter that rebuilds a config from the previous one but passes empty arrays for unrelated fields
+  - >-
+    per-transaction new-order counter (maxLimitsPerTx) incremented by place but not by amend that moves
+    an order to a new price level
   questions:
   - >-
     For each validation in a create function, is the same validation applied in every update/replace/roll
@@ -1200,6 +1221,8 @@ variants:
   - code4rena-reports:2026-04-k2:0:2:H-03
   - code4rena-reports:2026-04-k2:0:28:M-11
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:2:H-03
+  - code4rena-reports:2025-07-gte-spot-clob-and-router:0:2:H-03
+  - sherlock:2024-02-perpetual-judging:0:6:M-5
 - id: LOG-17
   name: Parameter change applied retroactively without checkpointing existing positions
   severity: medium
@@ -1426,6 +1449,9 @@ variants:
   - code4rena-reports:2026-04-k2:0:41:M-24
   - code4rena-reports:2026-04-k2:0:19:M-02
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:3:M-01
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:6:M-05
+  - sherlock-contests:857:0:41:M-37
+  - sherlock:2022-09-notional-judging:0:27:M-23
 - id: LOG-21
   name: Superseded state still written after a migration or refactor but no longer read or drained
   severity: medium
@@ -1561,3 +1587,69 @@ variants:
   examples:
   - code4rena-reports:2026-04-k2:0:29:M-12
   - audit-archive:reports/ottersec/view-pdf_4eed61fe.pdf:0:2:OS-SGR-ADV-02
+- id: LOG-23
+  name: Paginated (multi-transaction) settlement reads live state that can change between batches
+  severity: high
+  root_cause: >
+    A tally, distribution or epoch finalisation is too large for one transaction, so it is processed in
+    batches across several transactions. Each batch reads the inputs at the moment it runs (token balances,
+    vote choices, the contract's remaining balance) instead of a snapshot fixed at the start of finalisation.
+    Between batches participants move tokens to accounts not yet processed, change their vote, or the
+    distributing contract's balance shrinks, so the same weight is counted twice, votes change after the
+    window closed, or later batches receive less than earlier ones.
+  preconditions:
+  - Finalisation or distribution can be split into several calls (start index, batch size, cursor).
+  - >-
+    Values used per participant or per batch are read live, not from a snapshot taken when the epoch closed
+    or when finalisation began.
+  code_signals:
+  - >-
+    finalize(start, count) / distribute(batchSize) loops that call balanceOf(user) or read a mutable vote
+    choice per participant
+  - >-
+    totalRewards = address(this).balance (or token.balanceOf(this)) recomputed at the start of every batch
+  - auto-vote or delegation settings that remain editable after the epoch ends and before the last batch
+  - no lock on transfers, voting or staking while a finalisation cursor is in progress
+  questions:
+  - >-
+    Which inputs does each batch read, and can any participant change them between the first and the last
+    batch?
+  - Can a holder already counted in batch k transfer tokens to an account counted in batch k+1?
+  - Is the pot being divided recomputed from a balance that earlier batches already paid out of?
+  - >-
+    Are vote choices, delegations or opt-ins frozen when the epoch closes, or only when finalisation completes?
+  invariant: >
+    The result of a multi-batch finalisation equals the result of finalising the same snapshot in a single
+    transaction, regardless of actions taken between batches.
+  false_positive_guards:
+  - Weights come from checkpointed balances at the epoch end block (getPastVotes / balanceOfAt).
+  - >-
+    Transfers, votes and stakes revert while finalisation is in progress, or the pot is fixed in storage
+    when finalisation starts.
+  exploit_scenario: >
+    An admin finalises an epoch in two calls because the voter list is long. After the first call tallies
+    the attacker's staked balance, the attacker transfers the staked tokens to a second account that appears
+    later in the list; the second call tallies the same tokens again and the attacker's choice receives
+    double weight in the WETH allocation. Auto-voters also switch their choice between the two calls,
+    after seeing the partial tally.
+  poc_recipe:
+  - Create many voters or recipients so that finalisation must be split into at least two batches.
+  - >-
+    Run the first batch, then from an already-counted account transfer weight to an uncounted account
+    (or change the vote choice), then run the remaining batches.
+  - >-
+    Assert that the total counted weight exceeds the supply, or that the outcome differs from a single-batch
+    finalisation of the same state.
+  fix: >
+    Snapshot every input when the epoch closes (checkpointed balances, frozen choices, the pot amount
+    in storage) and have each batch read the snapshot; alternatively block state changes until the finalisation
+    cursor completes.
+  protocol_types:
+  - governance
+  - gauge
+  - rewards
+  - any
+  examples:
+  - sherlock-contests:1154:0:1:H-2
+  - sherlock-contests:1154:0:3:H-4
+  - x23:x23:2513:9:resellercommunityrewards-distribute-batch-reward-shrink

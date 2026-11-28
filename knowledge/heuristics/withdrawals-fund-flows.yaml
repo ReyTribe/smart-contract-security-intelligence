@@ -337,6 +337,7 @@ variants:
   - code4rena:2022-03-paladin-findings:0:12:M-11
   - pashov:team/md/TapiocaDAO-security-review-february.md:0:2:H-01
   - defihacklabs:20210622:Eleven Finance
+  - sherlock-contests:1102:0:3:M-3
   incidents:
   - uid: defihacklabs:20210622:Eleven Finance
     note: >-
@@ -404,6 +405,7 @@ variants:
   - code4rena:2022-11-stakehouse-findings:0:6:H-07
   - sherlock:2024-07-exactly-stacking-contracts-judging:0:2:M-3
   - sherlock:2025-01-peapods-finance-judging:0:2:H-3
+  - sherlock:2025-06-notional-exponent-judging:0:31:M-21
 - id: WDR-05
   name: Alternate exit path skips the restriction enforced on withdraw
   severity: high
@@ -725,6 +727,9 @@ variants:
     periphery adapter (swapAndRepay/swapAndDeposit) that holds leftover token balances from earlier users
     and executes caller-supplied aggregator calldata whose input token/amount are not bound to the user's
     own funds
+  - >-
+    helper collects a position's fees to msg.sender, which is the wrapper contract, and the wrapper never
+    forwards them to the user
   questions:
   - >-
     For each downstream call, can it consume less than the amount the intermediary holds, and where does
@@ -780,6 +785,8 @@ variants:
   - sherlock:2022-11-telcoin-judging:0:2:M-3
   - defihacklabs:20250514:Unwarp
   - defihacklabs:20240828:AAVE
+  - sherlock-contests:1054:0:3:H-4
+  - sherlock:2024-12-plaza-finance-judging:0:6:H-7
   incidents:
   - uid: defihacklabs:20250514:Unwarp
     note: >-

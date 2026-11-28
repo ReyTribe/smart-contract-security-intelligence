@@ -130,6 +130,7 @@ variants:
       - "user_state PDA derived from user key but missing has_one = user"
       - "deposit_token not compared with allowed_token.mint"
       - "UncheckedAccount used for vault token accounts with only a /// CHECK comment"
+      - "SPL deposit instruction takes the mint and the vault token account separately, without checking that the token account's mint equals the declared mint"
     questions:
       - For every token account in the instruction, is its mint checked against the expected mint and its authority/owner against the expected party?
       - Is every destination of a transfer (fee recipient, treasury, user payout) pinned to a stored address or derived PDA/ATA, or is it chosen by the caller?
@@ -164,6 +165,7 @@ variants:
       - "sherlock:2024-08-woofi-solana-deployment-judging:0:1:H-2"
       - "x23:x23:1574:2:any-token-account-owned-by-delegate-can-be-used"
       - "pashov:team/md/PumpScience-security-review_2024-12-24.md:0:9:L-04"
+      - "sherlock-contests:857:0:4:H-5"
     references:
       - "https://rareskills.io/post/solana-essential-security-checks"
       - "https://rareskills.io/post/anchor-account-types"

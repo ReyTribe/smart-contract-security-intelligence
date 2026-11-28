@@ -73,6 +73,7 @@ variants:
   - .unwrap() / .expect() / unreachable!() / Must*() on parse results of external data
   - functions that return (nil, nil) on decode failure, so the caller dereferences nil
   - last().unwrap() on a list that a block may legitimately leave empty
+  - "Must* parsing helpers (MustSignatureFromBase58) on tracker entries submitted by a single observer"
   questions:
   - For every index or slice on decoded data, which earlier line proves the index is in range, and does it run on every path?
   - If decoding fails, does the function return an error, or can it return a nil object with a nil error that the caller dereferences?
@@ -119,6 +120,8 @@ variants:
   - x23:x23:1139:4:panics-in-from_hex-for-rust-bindings
   - x23:x23:1655:27:invalid-modulo-check-in-unmarshalsuperrootv1-leads-to-panic
   - x23:x23:1530:27:rpc-address-parsing-panics
+  - sherlock-contests:857:0:12:M-8
+  - sherlock-contests:857:0:38:M-34
 - id: NODE-02
   name: Attacker-controlled length drives allocation (out-of-memory crash)
   severity: critical
@@ -167,6 +170,7 @@ variants:
   - x23:x23:1145:20:panic-in-unmarshalcbor-for-deferred-type
   - x23:x23:1134:15:panics-in-indexmap-and-hashbrown-libraries
   - x23:x23:1162:8:panic-when-unmarshalling-untrusted-ssz-data-from-p2p
+  - sherlock-contests:1140:0:4:M-1
 - id: NODE-03
   name: User-controlled value makes a block hook or consensus handler panic (chain halt)
   severity: critical
@@ -186,6 +190,7 @@ variants:
   - EndBlocker processing queues filled by users (stake removals, data requests, unbonding)
   - Wasm/VM host imports indexing host buffers with guest-supplied lengths
   - "Rust ranges start..end where end should be inclusive (off-by-one producing an empty or short set)"
+  - "stateful precompile dispatch indexes calldata[:4] without a length check"
   questions:
   - Which user messages write the values that BeginBlocker/EndBlocker read, and which of those values can make NewCoin, division, slicing or a host import panic?
   - Is validation done when the message is accepted (msg server / ValidateBasic / contract), or only implicitly when the hook runs?
@@ -222,6 +227,8 @@ variants:
   - x23:x23:1802:8:off-by-one-error-in-get-pending-commitments-causes-chain-halt
   - sherlock:2024-06-allora-judging:0:19:M-5
   - sherlock:2024-12-seda-protocol-judging:0:18:H-19
+  - sherlock-contests:857:0:22:M-18
+  - sherlock-contests:857:0:33:M-29
 - id: NODE-04
   name: Unmetered or unbounded work in block-level execution (chain halt by cheap spam)
   severity: critical
@@ -240,6 +247,7 @@ variants:
   - for _, x := range k.GetAll...(ctx) in hooks without a max-per-block limit
   - WASI / host imports that do not call the gas charging function
   - per-block queues with no cap on entries per block (stake removals, data requests, commits/reveals)
+  - "end-of-block auction (cron) iterates every resting IOC order under an infinite gas meter, and the minimum order size check is ineffective for one side"
   questions:
   - For each loop in a block hook, what bounds its length, and what does it cost an attacker to add one more element?
   - Is there a per-block processing cap with carry-over, or does the hook process everything due at that height?
@@ -277,6 +285,7 @@ variants:
   - code4rena:2023-11-zetachain-findings:0:23:M-10
   - sherlock:2024-12-seda-protocol-judging:0:14:H-15
   - sherlock:2024-12-seda-protocol-judging:0:11:H-12
+  - sherlock-contests:1066:0:16:M-14
 - id: NODE-05
   name: Non-deterministic state transition (consensus split or app-hash mismatch)
   severity: high
@@ -355,6 +364,7 @@ variants:
   - caches (pre-execution, state, trie updates) carried between blocks with writes applied elsewhere
   - sorting or batching of trie/storage operations across several blocks
   - reorg detection comparing indices with off-by-one depth
+  - "verification result cached under a key that omits one of the verified inputs (Prysm left kzg_commitments out of the inclusion-proof cache key)"
   questions:
   - Is every piece of derived consensus state keyed by block hash (or fork identity), and is it loaded by parent hash when importing a block?
   - If two forks write the same key (same epoch, same height), which value wins, and does that depend on arrival order?
@@ -390,6 +400,8 @@ variants:
   - x23:x23:2984:25:trieupdates-flush-reorders-ops-for-extended-updates
   - x23:x23:1963:7:logic-error-in-reorg-detection-triggers-unnecessary-reorg-handling
   - x23:x23:1302:18:l1-reorg-handling-not-robust-in-correctly-replaying-proposals
+  - sherlock-contests:1140:0:2:H-3
+  - sherlock-contests:1140:0:5:M-2
 - id: NODE-07
   name: Two implementations of the same rule disagree (multi-client, emulation or fraud-proof replay)
   severity: high
@@ -446,6 +458,7 @@ variants:
   - x23:x23:138:1:eip-2929-2930-context-dependent-gas-costs-can-produce-non-deterministic-fraud-proofs
   - x23:x23:138:4:reachability-analysis-invalidated-by-future-evm-changes-split-checks-and-ban-unsafe-unassigned-opcodes-in-runtime
   - x23:x23:1828:8:incorrect-handling-of-kzg-point-evaluation-precompile-0x0a-in-cancun-fork
+  - sherlock-contests:1140:0:0:H-1
 - id: NODE-08
   name: Proposal and vote-extension handlers accept content the block cannot finalise
   severity: high
@@ -514,6 +527,7 @@ variants:
   - ApplyEvmMsg / EthereumTx overriding or not incrementing the account nonce on some message types
   - ResetGasMeterAndConsumeGas on error paths
   - PostTxProcessing hooks that return errors for all transactions or swallow errors they should propagate
+  - "EVM StateDB changes not committed (journal not flushed) before a stateful precompile reads or writes native module state"
   questions:
   - When a precompile modifies native state, is that write visible to and preserved by the StateDB commit, and is it reverted if the EVM call reverts?
   - Can the same native state be changed through the EVM path and a native path in one transaction, and which one wins at commit?
@@ -549,6 +563,8 @@ variants:
   - code4rena:2024-11-nibiru-findings:0:8:M-03
   - code4rena:2022-11-canto-findings:0:3:M-02
   - code4rena:2022-11-canto-findings:0:2:M-01
+  - sherlock-contests:857:0:1:H-2
+  - sherlock-contests:857:0:24:M-20
 - id: NODE-10
   name: Gossip and sync accept unbounded, replayed or unverified peer data
   severity: high
@@ -686,6 +702,8 @@ variants:
   - per-client exceptions not caught inside a batch loop (Java/TS/Python services)
   - trackers storing a fixed number (e.g. two) of candidate tx hashes
   - event-driven backends with no rate limiting on cheap chains
+  - "inbound scanner pages transactions newest-first with a fixed page size and advances the cursor even when the last scanned transaction was not reached"
+  - "finalization parser expects a fixed instruction count in a transaction, and anyone can append extra instructions to that transaction"
   questions:
   - If processing one event or item fails, does the loop retry that item, skip it with a record, or abort/advance past everything in the range?
   - Can a user craft an item (oversized payload, unusual gas, unexpected event type) that always fails processing?
@@ -724,6 +742,8 @@ variants:
   - code4rena:2021-08-gravitybridge-findings:0:5:M-02
   - x23:x23:1129:16:skipped-slots-cause-relayer-to-stall
   - x23:x23:1355:4:the-back-end-can-be-event-spammed
+  - sherlock-contests:857:0:7:M-3
+  - sherlock-contests:857:0:40:M-36
 - id: NODE-13
   name: Validator, observer or consensus-builder voting logic miscounts or lets a minority act
   severity: high
@@ -744,12 +764,15 @@ variants:
   - jailing or removing signers before computing quorum with the reduced count
   - eligibility checks of "active and non-zero stake" instead of membership in the bounded core set
   - DKG messages carrying a participant identifier that is not tied to the authenticated peer key
+  - "majority computed as n/2 (integer division) so with an even node count exactly half passes as a majority"
+  - "removing an observer updates the observer set but not the voter list of ballots already open, so the threshold counts a voter who can no longer vote"
   questions:
   - Does every state change that should require a quorum actually go through the ballot/tally path, including deprecated handlers?
   - Can one participant vote more than once per ballot (same key, different message variants, different committee bits)?
   - Is the threshold computed over the total eligible set fixed before the round, rather than over the subset that voted or after jailing?
   - Can participants outside the intended core set join cheaply and dilute or capture the majority, or make the minimum unreachable?
   - Are DKG/threshold-signing messages authenticated to the claimed participant identity?
+  - "With an even number of signers, does the threshold n/2 accept a tie as a majority?"
   invariant: >
     An action that requires a quorum happens only when distinct eligible participants holding at least the
     threshold of the fixed eligible set agreed.
@@ -783,6 +806,9 @@ variants:
   - x23:x23:1764:14:lack-of-authentication-of-peers-during-dkg
   - x23:x23:83:0:applications-using-joint-feldman-are-vulnerable-dss-randomizers-and-proactive-refresh
   - x23:x23:79:63:miner-prevent-duplicate-submission-of-consensus-faults
+  - code4rena-reports:2025-11-swafe:0:2:M-03
+  - sherlock-contests:857:0:6:M-2
+  - sherlock-contests:857:0:17:M-13
 - id: NODE-14
   name: State-root, output-root or dispute-game input not bound to authenticated data
   severity: critical
@@ -838,6 +864,7 @@ variants:
   - code4rena:2024-07-optimism-findings:0:0:H-01
   - code4rena:2024-03-taiko-findings:0:13:M-09
   - x23:x23:1861:17:risk-of-inconsistencies-from-duplicate-information-in-bootloader
+  - sherlock:2024-08-morphl2-judging:0:1:H-2
 - id: NODE-15
   name: Signing keys and secrets of off-chain components exposed or weakly protected
   severity: high
@@ -899,6 +926,7 @@ variants:
   - x23:x23:1517:2:TOB-ETHSTAKER-3
   - x23:x23:2999:2:TOB-UNIMOB-003
   - x23:x23:1147:3:flz-04-flutter-securesharedstorage-used-for-storing-encryption-keys-and-mnemonic-phrase
+  - code4rena-reports:2025-11-swafe:0:5:M-06
 - id: NODE-16
   name: Off-chain API, wallet or front end trusts caller-controlled identity, origin or content
   severity: high
@@ -1027,3 +1055,93 @@ variants:
   - sherlock:2024-12-seda-protocol-judging:0:33:M-15
   - sherlock:2024-12-seda-protocol-judging:0:14:H-15
   - pashov:team/md/Hydration-security-review-October.md:0:3:M-03
+- id: NODE-18
+  name: >-
+    Observer accepts a reported source-chain transaction without proving it succeeded, is final and matches
+    the expected message
+  severity: high
+  root_cause: >
+    Cross-chain observers, relayers and keepers learn about source-chain events from a transaction hash
+    or log that someone (often a single privileged observer, or anyone through a tracker) hands them.
+    The verification step re-fetches the transaction but checks only that it exists and parses: it does
+    not reject a transaction whose execution failed (Solana meta.err, EVM receipt status 0, TON aborted
+    compute phase), does not check that the transaction's nonce or id equals the message being confirmed,
+    accepts events emitted by a contract other than the gateway, keeps the result of the last hash in
+    a list instead of the matching one, or votes before the source block is final. The ledger then mints,
+    releases or marks an outbound as failed on the strength of a transaction that did not do what it claims.
+  preconditions:
+  - >-
+    Inbound or outbound confirmation is driven by a transaction reference (hash, signature, log) that
+    a participant can submit or choose, such as an inbound or outbound tracker.
+  - The observer derives amounts, sender, success or nonce from that transaction and votes on it.
+  code_signals:
+  - >-
+    inbound or outbound tracker messages (AddToInboundTracker, AddToOutboundTracker) accepted from a single
+    observer or admin and processed without an execution-status check
+  - Solana GetTransaction result parsed for instructions without checking tx.Meta.Err == nil
+  - >-
+    EVM receipt used without receipt.Status == 1, or logs filtered by topic only (no log.Address == gateway)
+  - >-
+    loop over all hashes in a tracker that writes setOutboundByNonce / result on each success, so the
+    last processed hash wins
+  - outbound confirmation that does not compare the transaction's nonce or sequence with the CCTX nonce
+  - inbound vote cast at a confirmation depth below the chain's finality (or reorg depth not handled)
+  questions:
+  - >-
+    When the observer re-fetches a reported transaction, which field proves it executed successfully,
+    and is a failed transaction with the same instructions or logs rejected?
+  - >-
+    Does the outbound confirmation check that the transaction's nonce, id and recipient equal the pending
+    message's, or could a different (failed or older) transaction confirm it?
+  - >-
+    Are events accepted only from the gateway or connector address, or can a called receiver contract
+    emit an event with the same signature?
+  - >-
+    If a tracker holds several hashes for one nonce, which result is kept, and can a malicious observer
+    append a hash that overwrites a correct earlier result?
+  - >-
+    At what confirmation depth does the observer vote, and what happens to a minted inbound if the source
+    block is reorganised away?
+  invariant: >
+    A cross-chain credit, release or outbound status is recorded only for a source transaction that executed
+    successfully, is final, was emitted by the expected contract, and carries the same nonce and parameters
+    as the message it confirms.
+  false_positive_guards:
+  - >-
+    The tracker only prioritises scanning; every observer independently re-derives the event from its
+    own block scan with status, emitter and finality checks before voting.
+  - >-
+    The destination verifies a light-client or Merkle proof of the receipt (including status) rather than
+    trusting observers.
+  exploit_scenario: >
+    A malicious observer submits a Solana transaction that encodes a large deposit instruction but fails
+    on purpose. The observer client fetches the transaction, parses the deposit instruction, never checks
+    meta.err, and votes the inbound through; ZetaChain mints the amount although no SOL reached the gateway.
+    On TON, the same observer adds to the outbound tracker a failed withdrawal with a different nonce,
+    so a successful withdrawal is recorded as failed and refunded a second time.
+  poc_recipe:
+  - >-
+    Build the observer's verification function in a Go or Rust test with a mocked RPC that returns a transaction
+    whose instructions or logs match a deposit but whose status is failed.
+  - >-
+    Call the inbound or outbound confirmation path with that hash and assert that it produces a vote,
+    a mint or a refund.
+  - >-
+    Repeat with a hash whose nonce differs from the pending outbound, and with a log emitted by a non-gateway
+    address, and assert each is accepted.
+  fix: >
+    Before parsing, require successful execution (meta.err == nil, receipt.status == 1, compute phase
+    success), require the emitter to be the gateway, bind the transaction's nonce and parameters to the
+    pending message, evaluate only the hash that matches rather than the last one, and vote only after
+    finality.
+  protocol_types:
+  - bridge
+  - cross-chain
+  - off-chain-relayer
+  examples:
+  - sherlock-contests:857:0:0:H-1
+  - sherlock-contests:857:0:2:H-3
+  - sherlock-contests:857:0:3:H-4
+  - code4rena:2023-11-zetachain-findings:0:2:H-03
+  - code4rena:2023-11-zetachain-findings:0:40:M-27
+  - cyfrin:reports_md/2026-04-25-cyfrin-predict-cre-integration-v2.1.md:0:1:M-02

@@ -1360,6 +1360,7 @@ variants:
   - code4rena:2023-01-timeswap-findings:0:9:M-07
   - defihacklabs:20260623:RoyalRoyalties
   - defihacklabs:20241214:JHY
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:34:M-25
   incidents:
   - uid: defihacklabs:20260623:RoyalRoyalties
     note: >-

@@ -144,6 +144,7 @@ variants:
   - defihacklabs:20220416:BeanstalkFarms
   - defihacklabs:20261024:X100Senate
   - defimon:20261024:X100.world
+  - sherlock:2025-06-symbiotic-relay-judging:0:0:M-1
   incidents:
   - uid: defihacklabs:20220416:BeanstalkFarms
     note: >-
@@ -486,6 +487,9 @@ variants:
     mineForVotesOnly()/unmineForVotesOnly() that add and remove vote weight instantly while castVote tallies
     are fixed at cast time
   - Governor is admin of the ProxyAdmin/Upgrader with a fixed absolute quorum
+  - >-
+    clawback or recall of unvested tokens that back staked voting power, without burning or re-syncing
+    the voting token
   questions:
   - >-
     For every function that changes a staker's balance, is the corresponding votes checkpoint updated
@@ -533,6 +537,7 @@ variants:
   - code4rena:2022-08-olympus-findings:0:9:M-07
   - code4rena:2022-08-olympus-findings:0:12:M-10
   - defihacklabs:20260805:StrongBlock
+  - sherlock-contests:1176:0:2:M-3
   incidents:
   - uid: defihacklabs:20260805:StrongBlock
     note: >-
@@ -666,6 +671,9 @@ variants:
   - poke() reverting when a computed pool weight rounds to 0
   - checkpoint.voted flag overwritten in the last checkpoint
   - bribe/rewarder deposit() requiring msg.sender == NFT owner while called by Voter
+  - >-
+    new gauge initialised from a global emission accumulator that was last checkpointed before the add,
+    without checkpointing first
   questions:
   - >-
     When a gauge is removed or killed, can users reclaim the power they allocated to it, and is the gauge's
@@ -704,6 +712,7 @@ variants:
   - code4rena:2024-09-fenix-finance-findings:0:0:H-01
   - code4rena:2022-05-velodrome-findings:0:4:H-05
   - sherlock:2024-06-magicsea-judging:0:0:H-1
+  - sherlock-contests:1102:0:5:M-5
 - id: GOV-11
   name: Quorum or pass-threshold denominator wrong, manipulable or not snapshotted
   severity: medium

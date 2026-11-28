@@ -375,6 +375,7 @@ variants:
   - sherlock:2025-04-burve-judging:0:8:H-9
   - defihacklabs:20230827:Balancer
   - defihacklabs:20240112:WiseLending
+  - sherlock:2025-01-peapods-finance-judging:0:1:H-2
   incidents:
   - uid: defihacklabs:20230827:Balancer
     note: >-
@@ -734,6 +735,7 @@ variants:
   - defihacklabs:20260706:SummerFi
   - defihacklabs:20230724:Palmswap
   - defihacklabs:20230413:yearnFinance
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:13:M-12
   incidents:
   - uid: defihacklabs:20260916:Flamincome
     note: >-
@@ -991,6 +993,7 @@ variants:
   - code4rena:2024-03-pooltogether-findings:0:6:M-06
   - pashov:team/md/TapiocaDAO-security-review-february.md:0:0:C-01
   - code4rena-reports:2026-04-k2:0:13:H-14
+  - sherlock:2025-04-burve-judging:0:0:H-1
 - id: VLT-10
   name: Share/asset unit, decimal or width confusion
   severity: high
@@ -1367,6 +1370,8 @@ variants:
   - code4rena:2023-01-astaria-findings:0:25:M-05
   - code4rena:2023-01-astaria-findings:0:3:H-04
   - sherlock:2025-07-mellow-flexible-vaults-judging:0:2:H-3
+  - sherlock-contests:1102:0:6:M-6
+  - sherlock:2023-12-notional-update-5-judging:0:10:M-8
 - id: VLT-15
   name: Async/epoch redemption queue accounting flaws
   severity: high

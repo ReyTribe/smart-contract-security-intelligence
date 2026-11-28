@@ -289,6 +289,7 @@ variants:
   - sherlock:2024-05-sophon-judging:0:0:H-1
   - sherlock:2024-11-autonomint-judging:0:67:M-31
   - defihacklabs:20260110:FutureSwap
+  - code4rena-reports:2026-01-olas:0:14:M-04
   incidents:
   - uid: defihacklabs:20260110:FutureSwap
     note: >-
@@ -359,6 +360,7 @@ variants:
   - pashov:team/md/Nexus-security-review_2024-11-29.md:0:1:C-02
   - shieldify:Guanciale-Stake-Security-Review.md:0:0:C-01
   - code4rena:2021-09-sushitrident-findings:0:14:H-15
+  - sherlock:2022-09-notional-judging:0:7:M-3
 - id: MTH-05
   name: Rounding direction favours the user on amounts owed to the protocol
   severity: medium
@@ -437,6 +439,8 @@ variants:
   - shieldify:HarmonixFinance-Hyperliquid-Security-Review.md:0:1:C-02
   - x23:x23:1357:19:rounding-direction-for-secondsdebtdeltax96-should-depend-on-sign-of-liquiditydelta
   - defihacklabs:20251103:BalancerV2
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:32:M-23
+  - sherlock-contests:1066:0:0:H-1
   incidents:
   - uid: defihacklabs:20251103:BalancerV2
     note: >-
@@ -767,6 +771,7 @@ variants:
   - defihacklabs:20250328:Alkimiya_IO
   - defihacklabs:20241121:Matez
   - audit-archive:reports/ottersec/view-pdf_9818a01f.pdf:0:0:OS-REF-ADV-00
+  - sherlock-contests:1054:0:34:M-22
   incidents:
   - uid: defihacklabs:20250328:Alkimiya_IO
     note: >-
@@ -844,6 +849,7 @@ variants:
   - sherlock:2022-11-float-capital-judging:0:0:M-1
   - x23:x23:849:2:F-2023-1443
   - x23:x23:280:20:unsafe-casts-potentially-leading-to-overflows
+  - sherlock-contests:1054:0:23:M-11
 - id: MTH-12
   name: Broken abs / difference / sign-handling helper
   severity: medium
@@ -899,6 +905,7 @@ variants:
   - code4rena:2021-09-sushitrident-findings:0:11:H-12
   - code4rena:2021-05-fairside-findings:0:7:H-08
   - sherlock:2023-07-perennial-judging:0:3:H-4
+  - sherlock:2023-02-gmx-judging:0:58:M-38
 - id: MTH-13
   name: Overflow undetected in unchecked blocks, assembly or custom wide-math
   severity: high
@@ -1159,6 +1166,7 @@ variants:
   - sherlock:2023-01-uxd-judging:0:15:M-10
   - code4rena:2023-12-particle-findings:0:3:H-04
   - pashov:team/md/ULTI-security-review-November.md:0:5:M-01
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:29:M-20
 - id: MTH-15
   name: Intermediate overflow in large products reverts (phantom overflow)
   severity: medium
@@ -1329,6 +1337,7 @@ variants:
   - >-
     forked UniswapV2Pair.swap with fee changed to a 10000 basis (balance.mul(10000).sub(amountIn.mul(fee)))
     but the K check still compares against reserve0*reserve1*1000**2
+  - zero-value guard written as (a & b) == 0 (bitwise AND) instead of a == 0 || b == 0
   questions:
   - >-
     Rewrite the formula from the spec/whitepaper/comments and compare term by term with the code, including
@@ -1374,6 +1383,7 @@ variants:
   - pashov:team/md/Sofamon-security-review.md:0:0:H-01
   - defihacklabs:20230721:SUT
   - defihacklabs:20210915:NowSwap Platform
+  - code4rena-reports:2025-07-gte-spot-clob-and-router:0:3:M-01
   incidents:
   - uid: defihacklabs:20230721:SUT
     note: >-

@@ -196,6 +196,7 @@ variants:
   - sherlock:2025-05-dodo-cross-chain-dex-judging:0:15:M-11
   - code4rena:2021-07-pooltogether-findings:0:1:H-02
   - code4rena:2024-11-nibiru-findings:0:6:M-01
+  - sherlock-contests:1073:0:5:M-4
 - id: TKI-03
   name: approve() called through a bool-returning interface on tokens that return nothing
   severity: medium
@@ -304,6 +305,7 @@ variants:
   - code4rena:2021-07-pooltogether-findings:0:5:M-02
   - sherlock:2023-01-derby-judging:0:54:M-42
   - sherlock:2023-06-tokensoft-judging:0:4:M-4
+  - sherlock:2025-06-notional-exponent-judging:0:23:M-13
 - id: TKI-05
   name: Residual allowance left on an untrusted or user-chosen spender
   severity: high
@@ -689,6 +691,7 @@ variants:
   - sherlock:2023-06-bond-judging:0:4:M-3
   - code4rena:2022-05-factorydao-findings:0:1:H-02
   - code4rena:2022-05-vetoken-findings:0:19:M-19
+  - sherlock:2023-03-notional-judging:0:15:M-5
 - id: TKI-11
   name: Zero-value transfers revert for some tokens and block a core path
   severity: medium
@@ -736,6 +739,8 @@ variants:
   - code4rena:2023-12-particle-findings:0:4:M-01
   - code4rena:2022-02-aave-lens-findings:0:8:M-09
   - code4rena:2024-03-revert-lend-findings:0:31:M-26
+  - sherlock-contests:1054:0:13:M-1
+  - sherlock:2023-03-notional-judging:0:24:M-14
 - id: TKI-12
   name: Low-level safe transfer succeeds on addresses without code (phantom deposits)
   severity: high
@@ -1213,6 +1218,9 @@ variants:
   - defihacklabs:20221011:Templedao
   - defihacklabs:20261020:SliceFundsModule
   - defihacklabs:20240801:Convergence
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:20:H-06
+  - sherlock:2023-02-gmx-judging:0:0:H-1
+  - sherlock:2025-01-peapods-finance-judging:0:0:H-1
   incidents:
   - uid: defihacklabs:20230723:MintoFinance
     note: >-

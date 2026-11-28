@@ -430,6 +430,7 @@ variants:
   - x23:x23:1636:4:operators-cannot-recover-unslashed-eth-after-full-slashing-in-beaconchainethstrategy
   - sherlock:2024-05-andromeda-ado-judging:0:7:M-7
   - code4rena:2024-07-karak-findings:0:5:M-02
+  - code4rena-reports:2026-01-olas:0:18:M-08
 - id: LST-07
   name: Share price or accounting cannot represent losses (monotonic rebase, fixed principal)
   severity: high

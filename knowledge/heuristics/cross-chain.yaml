@@ -233,6 +233,9 @@ variants:
   - >-
     funds sent on an L2 to a Gnosis Safe address that only exists on L1 (Safe deployed via CREATE from
     a factory/nonce that anyone can replay on the L2)
+  - >-
+    cross-chain sender taken from the log's emitting contract instead of the account that initiated the
+    call
   questions:
   - >-
     For each address embedded in an outbound payload, where does it come from and can the user choose
@@ -279,6 +282,7 @@ variants:
   - pashov:team/md/Hytopia-security-review.md:0:2:M-02
   - code4rena:2024-01-decent-findings:0:2:H-03
   - defihacklabs:20220608:Optimism
+  - sherlock-contests:857:0:25:M-21
   incidents:
   - uid: defihacklabs:20220608:Optimism
     note: >-
@@ -397,6 +401,7 @@ variants:
   - x23:x23:530:35:transactions-are-marked-as-processed-even-if-they-fail
   - code4rena:2024-06-thorchain-findings:0:1:H-02
   - code4rena:2023-05-maia-findings:0:26:H-27
+  - sherlock-contests:857:0:27:M-23
 - id: XCH-06
   name: No working retry, cancel or refund path for failed or stalled transfers
   severity: high
@@ -417,6 +422,9 @@ variants:
   - restore/recover function requiring a config address that has no setter
   - external bridge (Across, Everclear, Stargate) refunding to the integrating contract with no sweep
   - whenNotPaused on relayMessage while sendMessage stays open
+  - >-
+    destination withdraw and the receiver call bundled atomically (Sui PTB), so a failing receiver reverts
+    the whole withdrawal with no revert or refund path while gas is still paid
   questions:
   - >-
     If the destination call reverts, which function returns the user's source-chain funds, and can it
@@ -464,6 +472,8 @@ variants:
   - sherlock:2025-07-malda-judging:0:15:M-15
   - >-
     x23:x23:1295:49:temporary-failed-l1-to-l2-token-transfers-might-lock-tokens-in-l1-if-replayed-after-migrating-to-native-usdc
+  - sherlock-contests:857:0:9:M-5
+  - sherlock-contests:857:0:18:M-14
 - id: XCH-07
   name: Destination gas limit user-controlled, zero or hardcoded without a safe minimum
   severity: medium
@@ -485,6 +495,9 @@ variants:
   - no enforcedOptions / setMinDstGas / MIN_GAS_LIMIT
   - destination stores full payload bytes in storage
   - baseGas/gasPerByte taken from source-chain config
+  - >-
+    destination gas limit accepted below the destination chain's intrinsic gas, so the signed transaction
+    can never be broadcast
   questions:
   - Who chooses the destination gas, and what is the minimum that the contract enforces?
   - >-
@@ -525,6 +538,7 @@ variants:
   - code4rena:2023-11-zetachain-findings:0:27:M-14
   - code4rena:2022-10-holograph-findings:0:2:H-03
   - x23:x23:1577:24:xchain-deposits-long-payloadbody-bricked
+  - sherlock-contests:857:0:31:M-27
 - id: XCH-08
   name: Gas forwarding and minimum-gas checks ignore the 63/64 rule and caller overhead
   severity: medium
@@ -546,6 +560,9 @@ variants:
   - try target.callback{...}() catch {} after which payment is settled
   - MIN_EXECUTION_OVERHEAD / TRANSFER_OVERHEAD / FINALIZE_GAS_BUFFER / reserveGas constants
   - baseGas(message, minGasLimit) without data-length-dependent memory cost
+  - >-
+    try/catch per message reserving a fixed gas amount for the current message only, ignoring the gas
+    the remaining messages in the batch need
   questions:
   - Between the gas check and the call, how much gas is spent, and does the check multiply by 64/63?
   - >-
@@ -590,6 +607,7 @@ variants:
   - x23:x23:1874:0:OMNB-01
   - pashov:team/md/SXT-security-review_2025-03-31.md:0:1:M-01
   - code4rena:2023-05-maia-findings:0:14:H-15
+  - sherlock-contests:1028:0:4:M-4
 - id: XCH-09
   name: Messaging fee or bridged native value mis-computed or paid from pooled funds
   severity: high
@@ -650,6 +668,7 @@ variants:
   - code4rena:2024-05-olas-findings:0:18:M-17
   - code4rena:2022-03-lifinance-findings:0:10:M-09
   - x23:x23:2739:12:invalid-overall-ether-accounting-within-the-system
+  - sherlock-contests:1028:0:2:M-2
 - id: XCH-10
   name: Native value cannot be received or is unvalidated at a cross-chain hop
   severity: high
@@ -760,6 +779,7 @@ variants:
   - x23:x23:881:1:highly-permissive-role-access-in-adminwithdraw-and-emergencywithdraw
   - code4rena:2022-06-connext-findings:0:20:M-15
   - x23:x23:1825:1:burning-on-l2-not-reflected-in-total-supply
+  - sherlock-contests:857:0:30:M-26
 - id: XCH-12
   name: In-flight, cumulative or per-chain bridge balances mis-tracked
   severity: high
@@ -938,6 +958,7 @@ variants:
   - code4rena:2023-11-zetachain-findings:0:5:H-06
   - x23:x23:1441:34:permanent-failure-to-bridge-wrapped-erc721-using-bridge-senderc721usingnative
   - x23:x23:1925:0:bundle-transactions-never-execute-due-to-incorrect-implementation
+  - sherlock-contests:857:0:36:M-32
 - id: XCH-15
   name: Message fields used on the destination are not covered by the attested hash or proof
   severity: high
@@ -1049,6 +1070,7 @@ variants:
   - defihacklabs:20260517:VerusBridge
   - defihacklabs:20261121:Aramid
   - defimon:20260723:verus.io
+  - sherlock-contests:857:0:23:M-19
   incidents:
   - uid: defihacklabs:20260517:VerusBridge
     note: >-
@@ -1152,6 +1174,9 @@ variants:
   - decoded IntentParams { receiver, maxFee, ttl } passed to newIntent unchecked
   - hardcoded PREDICATE_ADDRESS / single gateway for all tokens
   - guardian/approval check present in bridgeTokens but missing in bridgeNativeTokens
+  - >-
+    bridge payload verifier checks only the L2 target and selector, ignoring msg.value and Arbitrum retryable
+    fields (l2CallValue, excessFeeRefundAddress, callValueRefundAddress)
   questions:
   - >-
     Which outbound parameters can the caller choose, and which configuration does each get checked against?
@@ -1190,6 +1215,10 @@ variants:
   - sherlock:2024-02-telcoin-platform-audit-update-judging:0:1:M-2
   - >-
     x23:x23:2736:31:missing-guardian-approval-in-bridgenativetokens-allows-unchecked-transfers-of-wrapped-native-assets
+  - code4rena-reports:2026-01-olas:0:11:M-01
+  - sherlock-contests:857:0:16:M-12
+  - sherlock-contests:857:0:28:M-24
+  - sherlock:2025-07-malda-judging:0:5:M-5
 - id: XCH-18
   name: Remote token registration, mapping or deployment can be hijacked or desynchronised
   severity: high
@@ -1516,3 +1545,4 @@ variants:
   examples:
   - cyfrin:reports_md/2026-09-29-cyfrin-highway-evm-v2.1.md:0:3:M-03
   - cyfrin:reports_md/2026-09-29-cyfrin-highway-substrate-v2.1.md:0:27:L-22
+  - sherlock-contests:857:0:35:M-31

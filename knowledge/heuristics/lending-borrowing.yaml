@@ -257,6 +257,7 @@ variants:
   - code4rena:2021-09-wildcredit-findings:0:3:M-02
   - sherlock:2024-12-numa-audit-judging:0:8:M-7
   - sherlock:2025-01-peapods-finance-judging:0:10:M-4
+  - sherlock:2025-01-peapods-finance-judging:0:27:M-21
 - id: LND-04
   name: Rate or parameter change applied retroactively or computed from pre-update totals
   severity: medium
@@ -418,6 +419,7 @@ variants:
   - sherlock:2023-02-surge-judging:0:3:M-2
   - defihacklabs:20230427:Silo finance
   - defihacklabs:20261017:BiFi
+  - sherlock:2025-07-malda-judging:0:2:M-2
   incidents:
   - uid: defihacklabs:20230427:Silo finance
     note: >-
@@ -934,6 +936,7 @@ variants:
   - code4rena:2024-03-dittoeth-findings:0:2:H-03
   - defihacklabs:20230217:- Platypusdefi
   - defihacklabs:20220626:XCarnival
+  - sherlock:2023-03-notional-judging:0:3:H-4
   incidents:
   - uid: defihacklabs:20230217:- Platypusdefi
     note: >-
@@ -1079,6 +1082,7 @@ variants:
   - code4rena:2024-10-loopfi-findings:0:3:M-02
   - sherlock:2024-04-teller-finance-judging:0:12:M-1
   - sherlock:2022-10-astaria-judging:0:9:H-10
+  - sherlock:2023-03-notional-judging:0:22:M-12
 - id: LND-13
   name: Pause, sunset or term expiry blocks borrower actions while debt keeps running
   severity: medium
@@ -1264,6 +1268,7 @@ variants:
   - sherlock:2023-10-real-wagmi-judging:0:11:M-8
   - sherlock:2025-05-lend-audit-contest-judging:0:1:H-2
   - x23:x23:1107:5:fund-lock-in-loanlogic-contract-during-liquidatecollateral-process
+  - sherlock:2023-03-notional-judging:0:1:H-2
 - id: LND-16
   name: Leverage or flash-loan position helper uses the wrong token, amount or recipient
   severity: high

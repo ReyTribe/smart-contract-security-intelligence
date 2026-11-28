@@ -1078,6 +1078,7 @@ variants:
   - x23:x23:620:9:storage-gap-variables-slightly-off-from-intended-size
   - x23:x23:1782:10:inconsistent-use-of-the-gap-variable
   - x23:x23:690:10:f-2023-0821-standard-violation
+  - sherlock:2022-09-notional-judging:0:20:M-16
 - id: UPG-15
   name: >-
     Upgrade breaks continuity of live state (new state never initialized, changed keys, orphaned modules)
@@ -1293,10 +1294,10 @@ variants:
   name: Bytecode or opcode semantics differ on the target chain (PUSH0, zkSync CREATE, gas stipends)
   severity: medium
   root_cause: >
-    The code is compiled and tested for Ethereum mainnet but deployed to a chain whose EVM differs: no PUSH0
-    before its Shanghai equivalent, zkSync Era requiring known bytecode for CREATE/CREATE2 and different
-    address derivation and gas costs, or changed SELFDESTRUCT. Deployment fails, factories deploy nothing or
-    to unexpected addresses, or fixed gas sends revert and strand ETH.
+    The code is compiled and tested for Ethereum mainnet but deployed to a chain whose EVM differs: no
+    PUSH0 before its Shanghai equivalent, zkSync Era requiring known bytecode for CREATE/CREATE2 and different
+    address derivation and gas costs, or changed SELFDESTRUCT. Deployment fails, factories deploy nothing
+    or to unexpected addresses, or fixed gas sends revert and strand ETH.
   preconditions:
   - The README, deploy scripts or chain id branches name a chain other than Ethereum mainnet.
   - The code uses a feature whose behaviour differs there.
@@ -1307,10 +1308,13 @@ variants:
   - block.number, prevrandao or selfdestruct relied on with mainnet semantics on an L2
   questions:
   - Which chains do docs and deploy scripts target, and which EVM version does foundry.toml compile for?
-  - Does any factory build init code at runtime, and would its address or deployment work on each target chain?
+  - >-
+    Does any factory build init code at runtime, and would its address or deployment work on each target
+    chain?
   - Does any ETH path use a 2300 gas stipend on a chain with different gas costs?
-  invariant: >
-    Every in scope contract deploys and behaves identically on each documented target chain.
+  invariant: 'Every in scope contract deploys and behaves identically on each documented target chain.
+
+    '
   false_positive_guards:
   - Only Ethereum mainnet is a documented target.
   - evm_version is pinned to one the target supports and tests run on that chain's fork.
@@ -1331,3 +1335,4 @@ variants:
   - x23:x23:1296:10:M-01
   - sherlock:2024-05-pooltogether-judging:0:9:M-7
   - x23:x23:1208:22:metaproxy-deployer-incompatible-with-zksync-create
+  - sherlock:2025-06-symbiotic-relay-judging:0:5:M-6

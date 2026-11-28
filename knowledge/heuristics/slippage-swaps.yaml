@@ -137,6 +137,7 @@ variants:
   - defihacklabs:20230802:CurveBurner
   - defihacklabs:20230717:NewFi
   - defihacklabs:20240522:Burner
+  - code4rena-reports:2026-01-olas:0:21:M-11
   incidents:
   - uid: defihacklabs:20230802:CurveBurner
     note: >-
@@ -290,6 +291,12 @@ variants:
   - if (maxFCash < fCashAmount) { ... } branch without minImpliedRate
   - validateMaxIn only when delta < 0
   - keeper/ADL order created with acceptablePrice = 0 or max
+  - >-
+    buy path that triggers graduation (pool creation and liquidity add) checks the user's max quote only
+    on the curve leg, not on the amount spent in the graduation leg
+  - >-
+    liquidator's minimum-out enforced only on the zap (swap) path, not when the liquidator pays from an
+    existing stablecoin balance
   questions:
   - List every path from entry to the final transfer; which of them executes the slippage require?
   - Is the slippage check placed after every later modification of the traded or delivered amount?
@@ -335,6 +342,8 @@ variants:
   - pashov:team/md/Stardusts-security-review_2024-12-19.md:0:3:M-02
   - pashov:team/md/Aburra-security-review.md:0:3:M-03
   - x23:x23:1351:23:slippage-checks-not-enforced-when-fees-cover-deposit
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:33:M-24
+  - sherlock-contests:1073:0:7:M-6
 - id: SWP-05
   name: Slippage check compares the wrong quantity (wrong token, pre-fee amount, units or price)
   severity: high
@@ -405,6 +414,7 @@ variants:
   - x23:x23:912:26:h-07-incorrect-slippage-protection-on-deposits
   - sherlock:2023-06-unstoppable-judging:0:16:M-9
   - code4rena:2024-10-superposition-findings:0:5:M-03
+  - sherlock:2025-07-malda-judging:0:3:M-3
 - id: SWP-06
   name: Swap output mis-measured (pre-existing balance, wrong return index, missing return, router fee)
   severity: high
@@ -481,6 +491,7 @@ variants:
   - code4rena:2022-06-illuminate-findings:0:2:H-03
   - pashov:team/md/Radiant-security-review.md:0:1:C-02
   - defihacklabs:20260923:PancakeV3SwapHelper
+  - sherlock:2022-09-notional-judging:0:0:H-1
   incidents:
   - uid: defihacklabs:20260923:PancakeV3SwapHelper
     note: >-
@@ -629,6 +640,8 @@ variants:
   - defihacklabs:20230801:NeutraFinance
   - defihacklabs:20210527:JulSwap
   - defihacklabs:20210204:Yearn YDai
+  - sherlock-contests:1066:0:13:M-11
+  - sherlock:2024-02-perpetual-judging:0:10:M-9
   incidents:
   - uid: defihacklabs:20230801:NeutraFinance
     note: >-
@@ -814,6 +827,7 @@ variants:
   - code4rena:2024-10-superposition-findings:0:1:H-02
   - sherlock:2025-01-peapods-finance-judging:0:3:H-4
   - code4rena:2024-01-decent-findings:0:4:M-01
+  - sherlock:2025-01-peapods-finance-judging:0:29:M-23
 - id: SWP-12
   name: Swap calldata, path, tokens or recipient not bound to the expected assets
   severity: high
@@ -917,6 +931,7 @@ variants:
   - defihacklabs:20250815:SizeCredit
   - defihacklabs:20231005:DePayRouter
   - defihacklabs:20230630:Biswap
+  - sherlock:2023-10-notional-judging:0:16:M-8
   incidents:
   - uid: defihacklabs:20250815:SizeCredit
     note: >-
@@ -1178,6 +1193,7 @@ variants:
   - path1 used regardless of isAssetToken0
   - pool.swap(nativeIn, foreignIn) called with arguments swapped
   - registerPair(token0, token1) storing cumulative prices without checking pair.token0()
+  - price0CumulativeLast used where price1CumulativeLast was needed (price0 is token1 per token0)
   questions:
   - >-
     Wherever reserves or cumulative prices are read, is the mapping to tokens done via pair.token0() rather
@@ -1221,6 +1237,8 @@ variants:
   - code4rena:2021-11-vader-findings:0:14:H-15
   - code4rena:2021-11-vader-findings:0:15:H-16
   - code4rena:2021-11-vader-findings:0:16:H-17
+  - code4rena-reports:2026-01-olas:0:13:M-03
+  - sherlock-contests:1054:0:19:M-7
 - id: SWP-15
   name: Hardcoded fee tier, router, route or pool-address derivation
   severity: medium
@@ -1238,6 +1256,9 @@ variants:
   - hex'...' init code hash in a forked UniswapV2Library.pairFor
   - IUniswapV3Pool(nftManager.factory()) used as the pool
   - hardcoded route SPELL -> MIM through a thin Sushi pair
+  - >-
+    CREATE2 pair address computed with the canonical factory init code hash while pairs are deployed by
+    a different factory
   questions:
   - >-
     For each pair the protocol can swap, does a pool exist at the configured fee tier, and is it the most
@@ -1277,6 +1298,8 @@ variants:
   - code4rena:2022-11-redactedcartel-findings:0:10:M-05
   - code4rena:2022-06-canto-findings:0:4:H-05
   - pashov:team/md/Omo-security-review_2025-01-25.md:0:13:H-07
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:22:H-08
+  - sherlock:2022-09-notional-judging:0:25:M-21
 - id: SWP-16
   name: Router or pool interface misuse makes the swap path always revert
   severity: medium
@@ -1388,6 +1411,7 @@ variants:
   - code4rena:2021-10-tally-findings:0:1:H-02
   - code4rena:2023-05-maia-findings:0:20:H-21
   - sherlock:2024-05-napier-update-judging:0:7:M-6
+  - sherlock:2022-09-notional-judging:0:24:M-20
 - id: SWP-18
   name: Fixed slippage tolerance unsuitable or inverted (DoS or excess loss)
   severity: medium
@@ -1643,6 +1667,7 @@ variants:
   - defihacklabs:20210915:Nimbus Platform
   - defihacklabs:20210428:Uranium
   - defimon:20261124:Biswap.org
+  - sherlock-contests:1066:0:3:M-1
   incidents:
   - uid: defihacklabs:20260328:VTSwapHook
     note: >-
@@ -2131,3 +2156,160 @@ variants:
   - code4rena:2021-11-bootfinance-findings:0:12:M-04
   - sherlock:2023-11-olympus-judging:0:10:M-7
   - pashov:team/md/Lucidly-security-review-June.md:0:2:H-02
+- id: SWP-26
+  name: >-
+    Concentrated-liquidity logic assumes the price is inside the position's range (both token amounts
+    non-zero)
+  severity: medium
+  root_cause: >
+    A Uniswap V3 style position holds both tokens only while the current price is inside its tick range;
+    below the range it is all token0 and above it all token1. Rebalancers, wrappers, migrators and lending
+    integrations often write the in-range case only: they require both collected amounts to be positive
+    before re-minting, require both deltas to share a sign, compute amounts for a liquidity delta with
+    the in-range formula in every case, or call a mint that needs both tokens. When the price leaves the
+    range (naturally or pushed by an attacker), the operation reverts, silently skips the re-mint and
+    sends the funds elsewhere, or leaves one token stranded.
+  preconditions:
+  - The protocol manages, wraps, migrates or values a concentrated-liquidity position.
+  - >-
+    Some path collects, adds or computes amounts for that position and branches on, or divides by, both
+    token amounts.
+  code_signals:
+  - if (amount0 > 0 && amount1 > 0) guarding the re-mint after decreaseLiquidity / collect
+  - require(sign(x) == sign(y)) or "same sign" checks on the two token deltas of an adjust or remove
+  - >-
+    getAmountsForLiquidity / getAmountsForDelta reimplemented without the three cases (sqrtPrice <= sqrtA,
+    between, >= sqrtB)
+  - deposit(n0, n1) that requires both amounts, or a ratio check that divides by one amount
+  - >-
+    hook or wrapper whose own MIN_TICK / MAX_TICK differ from the pool's, so the price can sit outside
+    the "full range" position
+  questions:
+  - >-
+    For each path that touches the position, what happens when the current tick is below the lower tick,
+    and when it is above the upper tick?
+  - >-
+    If one collected amount is zero, does the code still re-mint, or does it skip and route the funds
+    to a treasury, refund or idle balance?
+  - >-
+    Can an attacker cheaply push the pool price outside the range (thin liquidity, empty pool) right before
+    a keeper rebalance or a user deposit?
+  - >-
+    Does any helper reimplement the Uniswap amount formulas, and does it match the reference in all three
+    price regions?
+  invariant: >
+    Every operation on a concentrated-liquidity position behaves correctly (no revert, no silent loss
+    or diversion of funds) when the current price is below, inside or above the position's range.
+  false_positive_guards:
+  - >-
+    The code uses the canonical LiquidityAmounts / SqrtPriceMath helpers and handles a zero amount explicitly.
+  - The position is full range over the pool's own tick bounds and the pool cannot trade outside them.
+  exploit_scenario: >
+    A protocol-owned-liquidity manager repositions a range with changeRanges(): it removes liquidity,
+    collects, and re-mints only if both amounts are positive. With the price out of range, one amount
+    is zero, so the function skips the mint and transfers all collected tokens to the treasury; the liquidity
+    the protocol meant to keep providing is gone from the pool. In another protocol, reducing a maker
+    position while the price sits below its range produces deltas (x < 0, y == 0) that the same-sign check
+    rejects, so the user cannot withdraw until the price returns.
+  poc_recipe:
+  - >-
+    Fork a real Uniswap V3 pool, create the protocol's position over a narrow range and swap until the
+    tick is below the lower tick (repeat for above the upper tick).
+  - >-
+    Call each management path (rebalance, adjust, remove, deposit, migrate) and assert whether it reverts,
+    skips the mint or moves funds somewhere unintended.
+  - >-
+    Compare the protocol's amount computation with LiquidityAmounts.getAmountsForLiquidity at the same
+    sqrt prices.
+  fix: >
+    Handle the three price regions explicitly, accept a single-sided collect and re-mint with whatever
+    token is available (or keep it in the position's own accounting), allow one delta to be zero in sign
+    checks, and use the canonical Uniswap math helpers.
+  protocol_types:
+  - dex
+  - concentrated-liquidity
+  - vault
+  - lending
+  examples:
+  - code4rena-reports:2026-01-olas:0:16:M-06
+  - sherlock-contests:1054:0:29:M-17
+  - sherlock:2023-06-arrakis-judging:0:2:M-1
+  - code4rena:2023-08-goodentry-findings:0:0:H-01
+  - cyfrin:reports_md/2025-03-12-cyfrin-paladin-valkyrie-v2.0.md:0:3:H-01
+  - x23:x23:1340:45:unbalanced-or-single-sided-liquidity-locks-tokens-in-receiver
+- id: SWP-27
+  name: >-
+    Concentrated-liquidity fee-growth-inside or tick-crossing bookkeeping diverges from the Uniswap V3
+    reference
+  severity: high
+  root_cause: >
+    Fees and rewards for a range are computed as feeGrowthGlobal minus the growth below the lower tick
+    and above the upper tick, using per-tick "outside" values that flip when a swap crosses the tick.
+    Forks, wrappers and gauges that recompute or mirror this bookkeeping get one of its edge rules wrong:
+    they read feeGrowthOutside of an uninitialised tick (always zero) as if it were valid, cross ticks
+    with the wrong token's global growth, decide "in range" with a different boundary rule than the pool
+    (tick == upper tick, nextTick == current tick), take the starting snapshot from stale storage, or
+    perform the subtraction with checked arithmetic. The result is fees credited to the wrong positions,
+    a range that earns the whole pool's history, or reverts.
+  preconditions:
+  - >-
+    The protocol computes or mirrors feeGrowthInside, secondsPerLiquidityInside or reward growth per range
+    itself, or tracks which range is active alongside a real pool.
+  code_signals:
+  - pool.ticks(tick) feeGrowthOutside read without checking the tick's initialized flag
+  - feeGrowthInside = global - below - above in checked arithmetic (no unchecked block)
+  - when crossing a tick, feeGrowthGlobal chosen with the wrong zeroForOne branch
+  - >-
+    mirrored active-tick tracking (adjustToTick, nearestTick) whose comparison at nextTick == tick or
+    tick == upperTick differs from the pool's crossing rule
+  - >-
+    position opened with feeGrowthInside0LastX128 copied from the position manager's stale storage instead
+    of recomputed after poking the position
+  questions:
+  - >-
+    Where the code reads per-tick outside values, does it handle an uninitialised tick the way the pool
+    does (outside values implicitly zero and the tick treated as never crossed)?
+  - >-
+    Does a mirrored range or gauge decide which range is active with exactly the pool's rule when the
+    price lands exactly on an initialised tick?
+  - Is every fee-growth subtraction allowed to wrap, as in the Uniswap reference?
+  - Is the starting fee-growth snapshot of a new position or loan taken from fresh pool state?
+  invariant: >
+    For any range and any sequence of swaps, the fees attributed to the range equal what the reference
+    Uniswap V3 pool accrues to an identical position over the same interval.
+  false_positive_guards:
+  - >-
+    The protocol reads fees from the pool's own position (positions(key) and collect) instead of recomputing
+    fee growth.
+  - Ticks used for positions are always initialised by a mint before fee growth is read.
+  exploit_scenario: >
+    A wrapper computes inside fees for a position whose lower tick is uninitialised; the outside value
+    reads as zero, so the inside growth equals the pool's entire global growth since launch. The attacker
+    opens such a position, collects fees the contract never earned, and drains other users' collateral
+    and fees. In a gauge that mirrors the active tick, a swap that stops exactly on an initialised tick
+    leaves the gauge crediting the old range while the pool credits the new one, so incentives stream
+    to positions that are not providing liquidity.
+  poc_recipe:
+  - >-
+    Fork a real pool, open a position whose boundary tick was never initialised (or move the price to
+    exactly an initialised tick).
+  - >-
+    Compare the protocol's computed fee or reward growth with the pool's positions() data after a sequence
+    of swaps.
+  - Assert the protocol credits more (or to a different range) than the pool, then collect it.
+  fix: >
+    Port the Uniswap V3 getFeeGrowthInside logic exactly (including unchecked wrapping and treatment of
+    uninitialised ticks), mirror the pool's tick-crossing rule, or read accrued fees from the pool rather
+    than recomputing them.
+  protocol_types:
+  - dex
+  - concentrated-liquidity
+  - gauge
+  - lending
+  examples:
+  - sherlock-contests:1054:0:7:H-8
+  - sherlock-contests:1154:0:4:H-5
+  - code4rena:2021-09-sushitrident-2-findings:0:10:H-11
+  - code4rena:2021-09-sushitrident-2-findings:0:16:H-17
+  - code4rena:2023-12-particle-findings:0:1:H-02
+  - code4rena:2024-08-superposition-findings:0:5:H-06

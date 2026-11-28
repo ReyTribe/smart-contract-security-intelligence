@@ -1367,6 +1367,12 @@ variants:
   - iterator over snapshots in pairs (tuples()) rather than adjacent windows
   - pair.prices(token, amount, points) averaged as a price
   - continue inside a loop that skips adding weights for pairs not yet due for update
+  - >-
+    validatePrice() named as a TWAP check but computing (cumulativeNow - cumulativeLast) over a window
+    that collapses to the current block, so it equals the spot price
+  - >-
+    TWAP local variable reassigned from slot0/spot before the deviation comparison, so the guard compares
+    spot to spot (dead check)
   questions:
   - >-
     Is the cumulative value updated with the price that held during the elapsed interval, that is before
@@ -1381,6 +1387,9 @@ variants:
   - >-
     Does the price depend on the trade size passed in (amountOut averaging), so a large exercise gets
     a better unit price?
+  - >-
+    After all assignments, do the two operands of the TWAP deviation check actually come from different
+    sources (observe() vs slot0), or has one been overwritten?
   invariant: >
     The average equals the integral of the actual price over the window divided by its length; no single
     in-block action changes it by more than its time share.
@@ -1422,6 +1431,9 @@ variants:
   - x23:x23:1185:7:hourly-price-consists-of-a-single-trade
   - sherlock:2023-04-hubble-exchange-judging:0:8:M-6
   - sherlock:2024-06-velocimeter-judging:0:6:H-7
+  - code4rena-reports:2026-01-olas:0:0:H-01
+  - code4rena-reports:2026-01-olas:0:1:H-02
+  - code4rena-reports:2026-01-olas:0:3:H-04
 - id: MEV-06
   name: Protocol trade sized or bounded from same-block pool state (self-referential slippage)
   severity: high
@@ -1894,6 +1906,9 @@ variants:
   - >-
     order(makerToken, takerToken) returning an admin-set fixed price and amount with no expiry, consumed
     by public swap()
+  - >-
+    staker balances rebased lazily in _calculate_values, so a staker can unstake before a positive value
+    change is applied
   questions:
   - >-
     Can a user see the next rate before it applies (pending tx, off-chain trigger, cross-chain delay),
@@ -1951,6 +1966,7 @@ variants:
   - x23:x23:995:5:front-running-allows-claiming-rewards-twice
   - defihacklabs:20260522:FractalProtocol
   - defihacklabs:20250724:EmptySetReserve
+  - sherlock-contests:1102:0:0:H-1
   incidents:
   - uid: defihacklabs:20260522:FractalProtocol
     note: >-
@@ -2165,6 +2181,9 @@ variants:
     writes lastSwapBlockOf[tx.origin]
   - >-
     borrow() values collateral at live getSlot0 spot with no TWAP; guard only burns the origin that swapped
+  - >-
+    guard returns false when pair.blockTimestampLast == block.timestamp, while anyone can call pair.sync()
+    to set it in the victim's block
   questions:
   - >-
     What exactly is the guard keyed on, and can the attacker move the protected asset to a different key
@@ -2219,6 +2238,7 @@ variants:
   - x23:x23:1003:26:deposit-withdraw-same-block-manipulates-exchange-rate
   - code4rena:2024-04-dyad-findings:0:3:H-04
   - defihacklabs:20260912:SpiralHookV2
+  - code4rena-reports:2026-01-olas:0:12:M-02
   incidents:
   - uid: defihacklabs:20260912:SpiralHookV2
     note: >-
@@ -2700,6 +2720,8 @@ variants:
     x23:x23:2258:0:h-01-a-malicious-user-can-cease-all-transactions-between-users-by-forcibly-sending-tokens-directly-to-an-empty-liquidity-pool
   - defihacklabs:20250211:FourMeme
   - defihacklabs:20250304:Pump
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:23:H-09
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:30:M-21
   incidents:
   - uid: defihacklabs:20250211:FourMeme
     note: >-
@@ -2735,6 +2757,7 @@ variants:
   - reserve <= DUST treated as empty pool and ratio reset to depositor input
   - IndexPool/weighted pool initial mint using the same amountIn for every token
   - withdraw_asset_amount path missing the total-issuance >= MinPoolLiquidity check
+  - first liquidity provision with zero amounts mints LP supply while reserves stay zero
   questions:
   - >-
     What happens in mint when totalSupply == 0 or reserves are dust, and is MINIMUM_LIQUIDITY locked on
@@ -2786,6 +2809,7 @@ variants:
   - x23:x23:902:6:TOB-SALTY-3
   - x23:x23:1468:7:termmaxmarket-provideliquidity-is-vulnerable-to-donation-attacks
   - code4rena:2024-02-hydradx-findings:0:2:M-02
+  - sherlock-contests:1066:0:10:M-8
 - id: MEV-18
   name: Buy-sell or mint-redeem round trip is profitable because pricing paths are asymmetric
   severity: critical
@@ -3144,6 +3168,7 @@ variants:
   - x23:x23:1468:1:calling-termmaxmarket-setlsf-leaks-value-to-attackers-via-a-sandwich-attack
   - x23:x23:693:1:attackers-can-sandwich-changeparameters-calls-to-steal-funds
   - code4rena:2024-02-wise-lending-findings:0:14:M-10
+  - sherlock:2025-04-burve-judging:0:9:M-1
 - id: MEV-21
   name: >-
     First-come action not bound to its intended caller (init, registration, reward and mint front-running)
@@ -3396,6 +3421,8 @@ variants:
   - defihacklabs:20260809:USM
   - x23:x23:1468:3:lps-can-split-their-liquidity-withdrawal-to-get-more-tokens
   - defihacklabs:20240616:Crb2
+  - sherlock-contests:1066:0:1:H-2
+  - sherlock:2023-02-gmx-judging:0:47:M-27
   incidents:
   - uid: defihacklabs:20260809:USM
     note: >-

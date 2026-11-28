@@ -120,6 +120,8 @@ variants:
   - getRate() view uses linear formula while accrueRate() compounds
   - wadMul(a, b) where one operand is not 1e18-scaled
   - fee = rate * dt / DENOM with small rate or DENOM precision; fractional remainder dropped
+  - >-
+    funding index increment computed from the rate without multiplying by elapsed time / funding interval
   questions:
   - >-
     When the index is advanced, does it read the previous cumulative value or a slot that was already
@@ -166,6 +168,7 @@ variants:
   - sherlock:2023-02-gmx-judging:0:30:M-10
   - sherlock:2023-12-jojo-exchange-update-judging:0:2:M-1
   - x23:x23:1185:12:insurance-funding-rate-increases-indefinitely
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:12:M-11
 - id: PRP-03
   name: Funding rate driven by an input an attacker can cheaply move
   severity: high
@@ -182,6 +185,9 @@ variants:
   - TWAP over snapshots where some snapshots are skipped or overwritten
   - chargeFundingRate(quoteIds, rates, sig) with rates supplied by partyB
   - markPrice pushed by validators/keepers without bounds
+  - >-
+    mark or impact price read from resting book orders without excluding orders that expire next block
+    or can be cancelled before anyone trades against them
   questions:
   - >-
     Which state variables feed the funding rate, and what is the cheapest way for a single account to
@@ -214,6 +220,7 @@ variants:
   - sherlock:2023-04-hubble-exchange-judging:0:2:H-3
   - x23:x23:1314:12:funding-rate-update-calculations-drop-snapshots-and-do-not-compute-a-full-twap
   - sherlock:2023-08-symmetrical-judging:0:6:M-5
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:3:M-02
 - id: PRP-04
   name: Accrued fees not settled before position, margin or pool state changes
   severity: high
@@ -276,6 +283,7 @@ variants:
   - x23:x23:1604:0:funding-fee-buffer-can-be-abused-to-reduce-trading-costs
   - x23:x23:1604:7:missing-funding-fee-state-update-on-position-rollback
   - sherlock:2023-12-flatmoney-judging:0:7:H-8
+  - sherlock:2023-02-gmx-judging:0:38:M-18
 - id: PRP-05
   name: Decrease, close or fee realisation transfers a different amount than it records
   severity: critical
@@ -600,6 +608,7 @@ variants:
   - pashov:team/md/GainsNetwork-security-review-February.md:0:1:C-02
   - pashov:team/md/GainsNetwork-security-review-February.md:0:8:H-07
   - sherlock:2023-02-gmx-judging:0:6:H-7
+  - sherlock:2023-04-gmx-judging:0:11:M-7
 - id: PRP-10
   name: Margin or solvency check omits fees, PnL, pending orders or post-trade state
   severity: high
@@ -673,6 +682,7 @@ variants:
   - sherlock:2023-05-perennial-judging:0:11:M-11
   - x23:x23:1309:16:incorrect-after-trade-margin-requirements-due-to-wrong-markprice
   - defihacklabs:20251020:SharwaFinance
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:15:M-14
   incidents:
   - uid: defihacklabs:20251020:SharwaFinance
     note: >-
@@ -806,6 +816,8 @@ variants:
   - sherlock:2023-04-blueberry-judging:0:10:H-11
   - code4rena:2023-03-polynomial-findings:0:2:H-03
   - code4rena:2023-03-polynomial-findings:0:3:H-04
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:2:M-01
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:5:M-04
 - id: PRP-13
   name: Open interest, skew cap or price impact computed on the wrong size or price
   severity: medium
@@ -825,6 +837,12 @@ variants:
   - checkSkewMax before updateGlobalPositionData
   - getDynamicTradePriceImpact(trade) with full trade.collateral on partial close
   - nextOpenInterest / getTradeSkewPriceImpactP without contractsVersion
+  - >-
+    open interest incremented with size * limit price when a resting order is added, including reduce-only
+    orders with tiny size and an arbitrary price
+  - >-
+    oracle-priced maker computes its spread or premium from its current position only, ignoring the size
+    of the trade being priced, so a reverse trade first bypasses the spread
   questions:
   - >-
     Does the OI/skew cap check use the incremental size, and does it run after the global position is
@@ -865,6 +883,8 @@ variants:
   - pashov:team/md/GainsNetwork-security-July2.md:0:0:H-01
   - pashov:team/md/GainsNetwork-security-review_2025-05-26.md:0:2:H-02
   - pashov:team/md/GainsNetwork-security-review-May.md:0:4:H-04
+  - code4rena-reports:2025-08-gte-perps-and-launchpad:0:9:M-08
+  - sherlock:2024-02-perpetual-judging:0:2:M-1
 - id: PRP-14
   name: Maximum profit cap bypassed through position adjustments
   severity: high
@@ -963,6 +983,7 @@ variants:
   - x23:x23:1841:6:incorrect-adl-fill-price-for-user-with-negative-equity
   - x23:x23:1841:29:stale-state-for-counterparties-in-auto-deleverage-adl
   - x23:x23:1623:2:adl-front-runs-finalize-inflating-withdrawn
+  - sherlock:2023-02-gmx-judging:0:21:M-1
 - id: PRP-16
   name: Keeper execution fee mis-sized, stealable or execution griefable
   severity: medium
@@ -1015,6 +1036,7 @@ variants:
   - sherlock:2024-05-elfi-protocol-judging:0:44:M-12
   - sherlock:2023-02-gmx-judging:0:7:H-8
   - sherlock:2023-10-perennial-judging:0:3:H-4
+  - sherlock:2023-02-gmx-judging:0:51:M-31
 - id: PRP-17
   name: Pending position settlement desynced from oracle versions
   severity: high

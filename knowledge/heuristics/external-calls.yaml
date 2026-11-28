@@ -572,6 +572,7 @@ variants:
   - x23:x23:614:4:unchecked-call-return-value
   - x23:x23:514:19:unchecked-call-return-value-hts-association
   - code4rena:2021-12-nftx-findings:0:1:H-02
+  - sherlock:2022-09-notional-judging:0:8:M-4
 - id: EXT-06
   name: Returned data from external call not validated or decoded incorrectly
   severity: medium
@@ -700,6 +701,9 @@ variants:
   - 'try target.f{gas: g}() returns ... catch { status = FAILED; }'
   - fee/reward paid to msg.sender regardless of invocation success
   - tryCatch / allowFailure / shouldRevert = false flags in batches
+  - >-
+    hook or subscriber callback run under a fixed gas budget (Uniswap v4 notifyUnsubscribe, unsubscribeGasLimit)
+    whose failure is swallowed, while the callback cost exceeds the budget on cold storage
   questions:
   - Who can trigger the execution, and do they choose the transaction gas?
   - >-
@@ -709,6 +713,9 @@ variants:
     What state is final after an inner failure (finalized, nonce consumed, fee paid) and can it be retried?
   - >-
     Does a false result from a try/catch get interpreted as a meaningful outcome (test failed, check failed)?
+  - >-
+    What is the worst-case (cold storage) gas cost of the callback compared with the fixed gas the caller
+    forwards, and what state is left stale if it fails silently?
   invariant: >
     An inner call that the protocol records as failed must have received at least the gas the user specified.
   false_positive_guards:
@@ -741,6 +748,8 @@ variants:
   - x23:x23:1694:2:execute-calls-can-be-forced-to-fail-with-an-out-of-gas-error
   - x23:x23:520:2:TOB-ANTE-3
   - code4rena:2023-05-ambire-findings:0:1:M-02
+  - sherlock-contests:1028:0:8:M-8
+  - sherlock-contests:1154:0:0:H-1
 - id: EXT-09
   name: Failure of a relayed or meta-transaction call leaves wrong replay or finality state
   severity: high
@@ -855,6 +864,7 @@ variants:
   - code4rena:2022-09-nouns-builder-findings:0:16:M-12
   - x23:x23:912:60:try-catch-does-not-store-the-state-when-it-is-reverted
   - code4rena-reports:2026-04-k2:0:57:M-40
+  - sherlock:2023-02-gmx-judging:0:15:H-16
 - id: EXT-11
   name: Calldata or bytes parsing uses wrong offsets, lengths or packing
   severity: medium
@@ -1391,6 +1401,12 @@ variants:
   - rETH.burn / withdraw from a pool with a limited excess buffer and no fallback
   - CPI/adapter builds external instruction data with hardcoded empty optional fields
   - 'value: msg.value - fees where msg.value also funds other legs'
+  - >-
+    1:1 exit path redeems from an ERC4626 vault that has a withdrawal cooldown (sUSDe), so redeem/withdraw
+    reverts
+  - >-
+    OpenZeppelin onlyGovernance relies on the Governor's internal execution queue, which a timelock-only
+    execution path on satellite chains never fills
   questions:
   - >-
     Can the external protocol send ETH back (refunds, royalties, unwraps), and can this contract receive
@@ -1438,6 +1454,8 @@ variants:
   - pashov:team/md/StationX-security-review.md:0:2:C-03
   - pashov:team/md/Saffron-security-review_2026-03-06.md:0:2:M-01
   - x23:x23:1648:7:erc4626router-wrong-balance-for-vaults-with-fees
+  - sherlock-contests:1073:0:12:M-11
+  - sherlock-contests:1176:0:3:M-4
 - id: EXT-17
   name: Dynamic cross-contract invocation whose arguments or return type do not match the callee
   severity: medium

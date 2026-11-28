@@ -345,6 +345,7 @@ variants:
   - defihacklabs:20220327:Revest Finance
   - defihacklabs:20221001:Thunder Brawl
   - defimon:20260322:NFTGem Exploit and Rescue
+  - code4rena-reports:2026-01-olas:0:5:H-06
   incidents:
   - uid: defihacklabs:20230916:uniclyNFT
     note: >-
@@ -825,6 +826,7 @@ variants:
     x23:x23:1367:13:funds-can-be-drained-from-the-protocol-by-liquidating-an-account-during-an-asset-transfer
   - defihacklabs:20231007:StarsArena
   - defihacklabs:20240219:RuggedArt
+  - sherlock-contests:1054:0:1:H-2
   incidents:
   - uid: defihacklabs:20231007:StarsArena
     note: >-
@@ -926,6 +928,9 @@ variants:
   - OmniChainData memory data = global.getData(); ... to.call{value:}(...); global.setData(data);
   - nonReentrant on each contract separately (different locks) over shared state
   - functions in Packet and Pool contracts calling each other during NFT transfers
+  - >-
+    balance cached in a local (updatedBalance) before a payout loop and written back to storage after
+    the loop
   questions:
   - Which memory copies of shared state are written back after an external call?
   - Which other protocol contracts can mutate that state, and are they behind the same lock?
@@ -963,6 +968,8 @@ variants:
   - pashov:team/md/RipIt-security-review_2025-05-10.md:0:0:C-01
   - x23:x23:857:12:PRL-20
   - x23:x23:2732:4:defense-in-depth-to-avoid-reentrancy
+  - code4rena-reports:2026-01-olas:0:4:H-05
+  - sherlock:2025-06-notional-exponent-judging:0:0:H-1
 - id: REE-09
   name: Authorisation or eligibility checked once, then invalidated during a callback
   severity: high
@@ -1356,6 +1363,9 @@ variants:
     authorisation value (message hash, allowed target, caller context) written to transient storage by
     one call and read by a later entry point, never cleared after use and not re-derived per call, while
     the writer is a public relayer
+  - >-
+    relaxed mode flag (unpaidMode) set for processing inbound messages stays on while untrusted contract
+    code executes
   questions:
   - >-
     What prevents a contract called during the window from calling the privileged/callback function itself?
@@ -1414,6 +1424,7 @@ variants:
   - defihacklabs:20250709:GMX
   - defihacklabs:20240514:PredyFinance
   - defihacklabs:20261028:ZkLinkNova
+  - sherlock-contests:1028:0:9:M-9
   incidents:
   - uid: defihacklabs:20250709:GMX
     note: >-

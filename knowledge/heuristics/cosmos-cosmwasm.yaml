@@ -753,6 +753,7 @@ variants:
   - x23:x23:1915:4:deprecated-validatebasic-allows-unauthorized-validator-set-updates
   - code4rena:2024-05-canto-findings:0:2:M-03
   - x23:x23:1915:38:validatebasic-does-not-perform-validation-on-metadata
+  - sherlock-contests:857:0:11:M-7
 - id: COS-12
   name: Module accounts and bank-level supply invariants broken (sends to module accounts, unbacked mints, two ledgers out of sync)
   severity: high
