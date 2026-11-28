@@ -6,6 +6,7 @@ from scsi.knowledge.sources.checklists import CyfrinChecklistSource
 from scsi.knowledge.sources.contests import Code4renaSource, SherlockSource
 from scsi.knowledge.sources.sherlock_contests import SherlockContestsSource
 from scsi.knowledge.sources.incidents import DeFiHackLabsSource
+from scsi.knowledge.sources.hackenproof import HackenProofSource
 from scsi.knowledge.sources.markdown_repos import (CyfrinSource, PashovSource, ShieldifyPdfSource, ShieldifySource,
                                                     SherlockReportsSource, ZellicSource)
 from scsi.knowledge.sources.informal import InformalSource
@@ -29,6 +30,7 @@ SOURCES = {
     "trailofbits": TrailOfBitsSource,
     "informal": InformalSource,
     "audit-archive": AuditArchiveSource,
+    "hackenproof": HackenProofSource,
     "movebit": MoveBitSource,  # before move-vuln-db: it owns the MoveBit reports the database also lists
     "move-vuln-db": MoveVulnDbSource,
     "oak": OakSource,

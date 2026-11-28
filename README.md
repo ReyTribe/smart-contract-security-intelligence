@@ -67,6 +67,8 @@ Search filters: `--severity`, `--category`, `--language`, `--chain`, `--firm`, `
 
 **Sources.**
 - Audit reports: Pashov, Shieldify, Cyfrin, Zellic, Trail of Bits, Oak Security, Informal Systems.
+- HackenProof portfolio: public PDF reports of curated audits and audit contests (pentests, API
+  work, NDA rows and audit-program pages, which publish no findings, are skipped).
 - Contests: Sherlock judging repos, reports and the contest API (newer contests publish their report
   only there), Code4rena findings repos and code4rena.com reports.
 - Datasets: x23 (CC-BY-4.0; Hacken, Hashlock, Cantina/Spearbit, OpenZeppelin, ...) and the
