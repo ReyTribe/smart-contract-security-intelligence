@@ -22,7 +22,7 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 from scsi.knowledge.http import Http
 from scsi.knowledge.markdown import parse_c4_findings
 from scsi.knowledge.sources.base import DocRef, ParsedDocument, ParsedReport, held_out
-from scsi.knowledge.taxonomy import infer_categories
+from scsi.knowledge.taxonomy import infer_categories, report_chains, report_language
 
 
 SITE = "https://code4rena.com"
@@ -94,6 +94,8 @@ class Code4renaReportsSource:
             findings=parse_c4_findings(markdown),
             categories=categories,
             category_method="keyword-v1" if categories else None,
+            chains=report_chains(markdown),
+            language=report_language(markdown),
             audit_type="contest",
             report_date=f"{year}-{month}-01",
             date_method="contest-month",

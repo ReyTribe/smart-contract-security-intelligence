@@ -143,3 +143,43 @@ def extract_functions(text: str) -> list[str]:
     names.pop("require", None)
     names.pop("assert", None)
     return list(names)[:30]
+
+
+# Platform detection from report text (counts of file extensions, idioms and chain names). ---------
+
+LANGUAGE_RES = [("solidity", re.compile(r"\b[\w/.-]+\.sol\b|\bpragma solidity\b|\bSolidity\b")),
+                ("rust", re.compile(r"\b[\w/.-]+\.rs\b|\bfn\s+\w+\s*\(|\bpub fn\b")),
+                ("move", re.compile(r"\b[\w/.-]+\.move\b|\bmodule\s+0x")),
+                ("cairo", re.compile(r"\b[\w/.-]+\.cairo\b|\bCairo\b")),
+                ("go", re.compile(r"\b[\w/.-]+\.go\b|\bfunc\s+\(")),
+                ("vyper", re.compile(r"\b[\w/.-]+\.vy\b|\bVyper\b"))]
+SOLANA_RE = re.compile(r"\b(?:Solana|anchor_lang|solana_program|Anchor)\b")
+CHAIN_RES = [("solana", SOLANA_RE), ("aptos", re.compile(r"\bAptos\b")), ("sui", re.compile(r"\bSui\b")),
+             ("starknet", re.compile(r"\bStarknet\b|\bStarkNet\b")), ("cosmos", re.compile(r"\bCosmos SDK\b|\bCosmWasm\b")),
+             ("near", re.compile(r"\bNEAR\b")),
+             ("stellar", re.compile(r"\bSoroban\b|\bStellar\b", re.IGNORECASE)), ("ton", re.compile(r"\bTON\b|\bFunC\b"))]
+
+
+def report_language(text: str, default: str | None = None) -> str | None:
+    counts = sorted(((len(pattern.findall(text)), language) for language, pattern in LANGUAGE_RES), reverse=True)
+    hits, language = counts[0]
+    if hits < 3:
+        return default
+    if language == "rust" and len(SOLANA_RE.findall(text)) >= 3:
+        return "solana"  # the bank's other sources label Solana programs this way
+    return language
+
+
+# SDK idioms that only appear in code for one chain: safe to count across the whole report.
+SDK_CHAIN_RES = [("solana", re.compile(r"\b(?:anchor_lang|solana_program)::")),
+                 ("stellar", re.compile(r"\bsoroban_sdk::")),
+                 ("sui", re.compile(r"\bsui::(?:object|transfer|tx_context|coin)\b")),
+                 ("aptos", re.compile(r"\baptos_framework::"))]
+
+
+def report_chains(text: str) -> list[str]:
+    """Chains named at least three times near the top (overview, scope), or whose SDK the code uses throughout."""
+    head = text[:30000]
+    found = [chain for chain, pattern in CHAIN_RES if len(pattern.findall(head)) >= 3]
+    found += [chain for chain, pattern in SDK_CHAIN_RES if chain not in found and len(pattern.findall(text)) >= 3]
+    return found

@@ -32,7 +32,7 @@ from scsi.knowledge.http import Http
 from scsi.knowledge.markdown import ParsedFinding, find_date
 from scsi.knowledge.pdftext import pdf_text
 from scsi.knowledge.sources.base import DocRef, ParsedDocument, ParsedReport, held_out, held_out_text
-from scsi.knowledge.taxonomy import infer_categories
+from scsi.knowledge.taxonomy import infer_categories, report_chains, report_language
 
 
 DATASET = "gcf3711/audit-report-archive"
@@ -483,33 +483,6 @@ FIRMS: dict[str, Firm] = {firm.key: firm for firm in (
 # - abdk, nethermind, dedaub, certora, runtimeverification, bailsec, openzeppelin, quantstamp, cantina: no
 #   parser yet (samples are downloaded but not evaluated). ABDK findings have no titles (`CVF-12. FIXED`
 #   followed by Category / Source / Description); its letter-spaced PDFs now extract cleanly via pdftext.
-
-
-LANGUAGE_RES = [("solidity", re.compile(r"\b[\w/.-]+\.sol\b|\bpragma solidity\b|\bSolidity\b")),
-                ("rust", re.compile(r"\b[\w/.-]+\.rs\b|\bfn\s+\w+\s*\(|\bpub fn\b")),
-                ("move", re.compile(r"\b[\w/.-]+\.move\b|\bmodule\s+0x")),
-                ("cairo", re.compile(r"\b[\w/.-]+\.cairo\b|\bCairo\b")),
-                ("go", re.compile(r"\b[\w/.-]+\.go\b|\bfunc\s+\(")),
-                ("vyper", re.compile(r"\b[\w/.-]+\.vy\b|\bVyper\b"))]
-SOLANA_RE = re.compile(r"\b(?:Solana|anchor_lang|solana_program|Anchor)\b")
-CHAIN_RES = [("solana", SOLANA_RE), ("aptos", re.compile(r"\bAptos\b")), ("sui", re.compile(r"\bSui\b")),
-             ("starknet", re.compile(r"\bStarknet\b|\bStarkNet\b")), ("cosmos", re.compile(r"\bCosmos SDK\b|\bCosmWasm\b")),
-             ("near", re.compile(r"\bNEAR\b")), ("ton", re.compile(r"\bTON\b|\bFunC\b"))]
-
-
-def report_language(text: str, default: str | None = None) -> str | None:
-    counts = sorted(((len(pattern.findall(text)), language) for language, pattern in LANGUAGE_RES), reverse=True)
-    hits, language = counts[0]
-    if hits < 3:
-        return default
-    if language == "rust" and len(SOLANA_RE.findall(text)) >= 3:
-        return "solana"  # the bank's other sources label Solana programs this way
-    return language
-
-
-def report_chains(text: str) -> list[str]:
-    head = text[:30000]
-    return [chain for chain, pattern in CHAIN_RES if len(pattern.findall(head)) >= 3]
 
 
 PROTOCOL_NOISE_RE = re.compile(

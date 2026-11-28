@@ -223,6 +223,16 @@ def test_c4_report_page_parses_like_the_github_source():
     assert "Disclosures" not in medium.body
 
 
+def test_c4_report_page_records_chain_and_language():
+    soroban = C4_PAGE.replace("A lending protocol with collateral and liquidations.",
+                              "A Soroban lending protocol on Stellar. Stellar assets. Code in pool.rs, router.rs, oracle.rs.")
+    report = c4_reports.Code4renaReportsSource().parse(
+        DocRef("2026-04-acme", "", "", "t"), c4_reports.extract_article(soroban)).reports[0]
+    assert report.chains == ["stellar"] and report.language == "rust"
+    sdk_only = "x" * 31000 + " let a = soroban_sdk::vec![]; soroban_sdk::Env; soroban_sdk::U256 in lib.rs a.rs b.rs"
+    assert c4_reports.report_chains(sdk_only) == ["stellar"]
+
+
 def test_c4_reports_fetch_is_sequential_and_stops_on_429(monkeypatch):
     calls = []
 
