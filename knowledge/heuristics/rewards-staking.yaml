@@ -456,6 +456,7 @@ variants:
   - pashov:team/md/BOB-Staking-security-review_2025-10-18.md:0:6:M-03
   - sherlock:2024-11-teller-finance-update-judging:0:0:H-1
   - pashov:team/md/Increment-security-review.md:0:4:H-04
+  - move-vuln-db:move-vulnerability-database:4:4:MVD-5
 - id: RWD-03
   name: Just-in-time stake captures step-wise reward distributions
   severity: medium
@@ -982,6 +983,8 @@ variants:
   - defihacklabs:20210603:PancakeHunny
   - defihacklabs:20221121:- sDAO
   - sherlock:2025-01-peapods-finance-judging:0:16:M-10
+  - immunefi-boosts:alchemix:0:54:#31077
+  - immunefi-boosts:yeet:0:13:#41365
   incidents:
   - uid: defihacklabs:20261008:X7Finance
     note: >-
@@ -1029,6 +1032,9 @@ variants:
   - >-
     permissionless getRewardFor(account) updates lastUpdateTime each call, so frequent calls round a low-decimal
     reward token's increment to zero
+  - >-
+    per-block accrual graph queried over a zero-length interval when called again in the next block, returning
+    0 while the last-update cursor still advances
   questions:
   - >-
     With the smallest-decimal reward token and the largest plausible total stake, what is the minimum
@@ -1082,6 +1088,7 @@ variants:
   - code4rena-reports:2025-08-gte-perps-and-launchpad:0:25:M-16
   - sherlock-contests:1154:0:10:M-3
   - sherlock-contests:1176:0:0:M-1
+  - immunefi-boosts:alchemix-v3:0:446:#58564
 - id: RWD-09
   name: Reward formula scaling, operator or constant errors (over- or under-paying)
   severity: high
@@ -1169,6 +1176,9 @@ variants:
   - if (block.number >= endBlock) return; inside updatePool (no final accrual up to endBlock)
   - expected / (blocksRemaining / 1 weeks) where blocksRemaining shrinks toward period end
   - getRewardForPeriod(period) without require(period < currentPeriod)
+  - >-
+    claimable-period range for an exited delegation clamps to the end period with a strict comparison,
+    so periods after the exit stay claimable
   questions:
   - >-
     Is every elapsed-time term clamped to the end of the funded period (and to the start for not-yet-started
@@ -1207,6 +1217,7 @@ variants:
   - code4rena:2022-02-concur-findings:0:30:M-20
   - x23:x23:1203:7:exponential-reward-increase-due-to-flawed-time-based-calculation
   - pashov:team/md/KittenSwap-security-review_2025-06-12.md:0:2:C-03
+  - immunefi-boosts:vechain-or-stargate-hayabusa:0:11:#59615
 - id: RWD-11
   name: Claim not recorded, not checked or not reset (double claim of rewards)
   severity: high
@@ -1309,6 +1320,8 @@ variants:
   - defihacklabs:20220909:DPC
   - defihacklabs:20240616:WIFCOIN_ETH
   - defihacklabs:20240215:Babyloogn
+  - immunefi-boosts:zerolend:0:14:#29026
+  - audit-archive:reports/nethermind/nm0443-final-royco-vaults_7efafe8c.pdf:0:0:6.1
   incidents:
   - uid: defihacklabs:20250104:SorStaking
     note: >-
@@ -1349,6 +1362,9 @@ variants:
   - >-
     totalAccumulated = shares * accPerShare - rewardDebt (underflows when debt includes claimed cached
     rewards)
+  - >-
+    claim loop that skips zero-reward periods without advancing the claimed-period cursor, so a backlog
+    longer than the per-call cap can never be cleared
   questions:
   - Is claim state keyed per epoch/root, and can a user who claimed in epoch N still claim in N+1?
   - >-
@@ -1393,6 +1409,7 @@ variants:
   - code4rena:2023-06-angle-findings:0:2:H-03
   - code4rena:2022-02-redacted-cartel-findings:0:11:M-12
   - sherlock:2023-02-olympus-judging:0:6:M-3
+  - immunefi-boosts:vechain-or-stargate-hayabusa:0:78:#60466
 - id: RWD-13
   name: Rewards credited to or pulled from the wrong account
   severity: high
@@ -1608,6 +1625,9 @@ variants:
   - >-
     removing a reward token leaves userRewardPerTokenPaid in place, and re-adding it restarts rewardPerTokenStored
     below those values
+  - >-
+    claim and commission paths gated on the reward token still being active, so removing a token strands
+    already-accrued amounts
   questions:
   - When a gauge/pool/reward token is disabled, where do its accrued-but-undistributed rewards go?
   - When it is re-enabled, is its snapshot reset to the current global index?
@@ -1660,6 +1680,7 @@ variants:
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:10:M-08
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:18:M-16
   - sherlock-contests:1176:0:1:M-2
+  - immunefi-boosts:plume-or-attackathon:0:193:#51946
 - id: RWD-17
   name: Broken integration with an external reward source (gauge, Convex/Aura, Merkl)
   severity: high
@@ -1733,6 +1754,7 @@ variants:
   - sherlock:2025-06-notional-exponent-judging:0:21:M-11
   - pashov:team/md/Roots-security-review_2025-02-09.md:0:0:C-01
   - sherlock:2022-09-notional-judging:0:12:M-8
+  - immunefi-boosts:alchemix-v3:0:334:#58239
 - id: RWD-18
   name: Incentive token or incentive id not validated against the reward pool configuration
   severity: critical

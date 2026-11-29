@@ -166,6 +166,7 @@ variants:
       - "x23:x23:1574:2:any-token-account-owned-by-delegate-can-be-used"
       - "pashov:team/md/PumpScience-security-review_2024-12-24.md:0:9:L-04"
       - "sherlock-contests:857:0:4:H-5"
+      - "audit-archive:reports/ottersec/view-pdf_27d775f1.pdf:0:0:OS-MGF-ADV-00"
     references:
       - "https://rareskills.io/post/solana-essential-security-checks"
       - "https://rareskills.io/post/anchor-account-types"
@@ -385,6 +386,9 @@ variants:
       - "pashov:team/md/LayerZero-security-review.md:0:9:L-07"
       - "pashov:team/md/Saffron-security-review_2026-03-06.md:0:8:L-02"
       - "x23:x23:1715:8:TOB-DTFSSOLANA-6"
+      - "audit-archive:reports/ottersec/view-pdf_240d0c09.pdf:0:0:OS-STP-ADV-00"
+      - "audit-archive:reports/ottersec/view-pdf_2dc02c7d.pdf:0:0:OS-EXF-ADV-00"
+      - "audit-archive:reports/ottersec/view-pdf_fd289135.pdf:0:3:OS-JET-ADV-03"
     references:
       - "https://rareskills.io/post/solana-cpi-with-invoke-and-invoke-signed"
       - "https://rareskills.io/post/solana-essential-security-checks"
@@ -432,6 +436,7 @@ variants:
       - "pashov:team/md/Enclave-security-review_2025-10-25.md:0:5:L-04"
       - "pashov:team/md/Saffron-security-review_2026-03-06.md:0:9:L-03"
       - "x23:x23:1629:1:broken-access-control-in-vault-initialization"
+      - "zellic:Pye - Zellic Audit Report.pdf:0:1:C-02"
     references:
       - "https://rareskills.io/post/solana-initialize-account"
       - "https://rareskills.io/post/solana-authority"
@@ -552,6 +557,7 @@ variants:
       - "pashov:team/md/PumpScience-security-review_2024-12-24.md:0:1:H-01"
       - "x23:x23:1990:3:lamport-griefing-attack-blocks-claimholding-emergency-exit"
       - "pashov:team/md/Gatekeeper-security-review_2025-06-28.md:0:4:L-03"
+      - "audit-archive:reports/cantina/n1xyz-nord-proton_bd1089e6.pdf:0:0:3.1.1"
     references:
       - "https://rareskills.io/post/solana-essential-security-checks"
       - "https://rareskills.io/post/solana-account-rent"

@@ -134,6 +134,11 @@ variants:
   - defihacklabs:20260819:AllbridgeCCTP
   - defihacklabs:20260520:MAPProtocol
   - defihacklabs:20241123:Ak1111
+  - immunefi-boosts:folks-finance:0:20:#33589
+  - oak:Router/2024-04-30 Audit Report - Router Chain 2 v1.0.pdf:0:3:4
+  - zellic:LayerZero TON - Zellic Audit Report.pdf:0:2:C-03
+  - cyfrin:reports_md/2025-04-24-cyfrin-yieldfi-v2.0.md:0:0:C-01
+  - audit-archive:reports/mixbytes/crosscurve-cdp-security-audit-report_4ed147f4.pdf:0:0:C-1
   incidents:
   - uid: defihacklabs:20260819:AllbridgeCCTP
     note: >-
@@ -349,6 +354,12 @@ variants:
   - x23:x23:881:6:proposals-mapping-key-collision
   - x23:x23:1443:14:withdrawal-by-snapshot-can-be-double-spent-across-different-bridges
   - code4rena:2024-03-zksync-findings:0:4:M-04
+  - >-
+    oak:Router/2024-05-29 Audit Report - Router EVM and NEAR Gateway Contracts and WASM Bindings v1.0.pdf:0:1:2
+  - x23:x23:1764:16:no-duplication-checks-for-peg-in-proofs
+  - >-
+    audit-archive:reports/halborn/damfinance-lmcv-part-3-smart-contract-security-audit-report-halborn-final_eaeeca69.pdf:0:0:HAL-01
+  - audit-archive:reports/openzeppelin/zaiffer-audit_072f8cf4.html:0:0:C01
 - id: XCH-05
   name: Destination failure recorded or acknowledged as success
   severity: high
@@ -402,6 +413,7 @@ variants:
   - code4rena:2024-06-thorchain-findings:0:1:H-02
   - code4rena:2023-05-maia-findings:0:26:H-27
   - sherlock-contests:857:0:27:M-23
+  - oak:Snowbridge/2024-05-24 Audit Report - Snowbridge v1.1.pdf:0:2:3
 - id: XCH-06
   name: No working retry, cancel or refund path for failed or stalled transfers
   severity: high
@@ -474,6 +486,8 @@ variants:
     x23:x23:1295:49:temporary-failed-l1-to-l2-token-transfers-might-lock-tokens-in-l1-if-replayed-after-migrating-to-native-usdc
   - sherlock-contests:857:0:9:M-5
   - sherlock-contests:857:0:18:M-14
+  - immunefi-boosts:idex:0:3:#34494
+  - oak:ZIGChain/2025-12-19 Audit Report - ZIGChain Update.pdf:0:0:1
 - id: XCH-07
   name: Destination gas limit user-controlled, zero or hardcoded without a safe minimum
   severity: medium
@@ -539,6 +553,7 @@ variants:
   - code4rena:2022-10-holograph-findings:0:2:H-03
   - x23:x23:1577:24:xchain-deposits-long-payloadbody-bricked
   - sherlock-contests:857:0:31:M-27
+  - audit-archive:reports/mixbytes/crosscurve-cdp-security-audit-report_4ed147f4.pdf:0:1:C-2
 - id: XCH-08
   name: Gas forwarding and minimum-gas checks ignore the 63/64 rule and caller overhead
   severity: medium
@@ -669,6 +684,8 @@ variants:
   - code4rena:2022-03-lifinance-findings:0:10:M-09
   - x23:x23:2739:12:invalid-overall-ether-accounting-within-the-system
   - sherlock-contests:1028:0:2:M-2
+  - immunefi-boosts:stacks-i-attackathon:0:22:#38458
+  - oak:Snowbridge/2024-05-24 Audit Report - Snowbridge v1.1.pdf:0:1:2
 - id: XCH-10
   name: Native value cannot be received or is unvalidated at a cross-chain hop
   severity: high
@@ -739,6 +756,8 @@ variants:
   - adminWithdraw / emergencyWithdraw / withdraw(token) on the bridge escrow
   - mint after transfer to _bridgeAddress where caller == _bridgeAddress
   - IAavePool.withdraw return value ignored
+  - >-
+    outbound L2-to-L1 messages emitted by a transaction kept in the block even when that transaction reverts
   questions:
   - >-
     Write the invariant minted_on_all_chains <= locked; which functions change each side, and are they
@@ -746,6 +765,9 @@ variants:
   - If an exchange rate is involved, is the rate fixed at source and carried in the payload?
   - Which privileged functions can move escrowed tokens outside the bridge flow?
   - Are returned amounts (from withdraw/redeem) used instead of requested amounts?
+  - >-
+    Are messages, receipts or withdrawal events produced by a reverted transaction discarded together
+    with its state changes?
   invariant: >
     Total supply of the bridged representation across all chains is always <= the amount locked (or burned)
     at the origin.
@@ -780,6 +802,7 @@ variants:
   - code4rena:2022-06-connext-findings:0:20:M-15
   - x23:x23:1825:1:burning-on-l2-not-reflected-in-total-supply
   - sherlock-contests:857:0:30:M-26
+  - immunefi-boosts:fuel-network-or-attackathon:0:47:#32965
 - id: XCH-12
   name: In-flight, cumulative or per-chain bridge balances mis-tracked
   severity: high
@@ -959,6 +982,9 @@ variants:
   - x23:x23:1441:34:permanent-failure-to-bridge-wrapped-erc721-using-bridge-senderc721usingnative
   - x23:x23:1925:0:bundle-transactions-never-execute-due-to-incorrect-implementation
   - sherlock-contests:857:0:36:M-32
+  - immunefi-boosts:folks-finance-wormhole-ntt-on-algorand:0:2:#57018
+  - oak:Router/2024-04-30 Audit Report - Router Asset Bridge v1.2.pdf:0:3:4
+  - cyfrin:reports_md/2025-04-24-cyfrin-yieldfi-v2.0.md:0:1:C-02
 - id: XCH-15
   name: Message fields used on the destination are not covered by the attested hash or proof
   severity: high
@@ -1071,6 +1097,9 @@ variants:
   - defihacklabs:20261121:Aramid
   - defimon:20260723:verus.io
   - sherlock-contests:857:0:23:M-19
+  - immunefi-boosts:lombard:0:14:#38342
+  - zellic:LayerZero TON - Zellic Audit Report.pdf:0:0:C-01
+  - audit-archive:reports/openzeppelin/taiko-protocol-audit_7a7ab3a1.html:0:1:C02
   incidents:
   - uid: defihacklabs:20260517:VerusBridge
     note: >-
@@ -1149,6 +1178,8 @@ variants:
   - sherlock:2024-02-tapioca-judging:0:9:H-10
   - sherlock:2024-02-tapioca-judging:0:10:H-11
   - defihacklabs:20210811:Poly Network
+  - audit-archive:reports/chainsecurity/sky_governance_oapp_9ef45e9a.pdf:0:0:CS-SOAG-001
+  - audit-archive:reports/nethermind/nm0366-final-ccdm_4e1268c9.pdf:0:2:6.3
   incidents:
   - uid: defihacklabs:20210811:Poly Network
     note: >-
@@ -1376,6 +1407,12 @@ variants:
   - >-
     warp-route handle() minting on the destination with no rate limit, per-message cap or check that the
     origin router actually locked or burned the amount
+  - >-
+    Fiat-Shamir or random subsampling of validator signatures that does not guarantee at least one honest
+    signer is included in the checked subset
+  - >-
+    BLS attestation verifier counts every bit of the relayer bitmap (including bits beyond the active
+    set) toward the signing threshold
   questions:
   - Who can change the validator set or threshold, and can it become empty or below a safe minimum?
   - Does verification bind to the currently active set, and can a compromised set be revoked?
@@ -1430,6 +1467,9 @@ variants:
   - defihacklabs:20220329:Ronin Network
   - defihacklabs:20210702:Chainswap
   - defimon:20261012:Autheo.com
+  - oak:Snowbridge/2025-12-29 Audit Report - Snowbridge Fiat Shamir Beefy Changes v1.0.pdf:0:0:1
+  - zellic:IBC Eureka - Zellic Audit Report.pdf:0:0:C-01
+  - cyfrin:reports_md/2026-09-29-cyfrin-highway-substrate-v2.1.md:0:0:C-01
   incidents:
   - uid: defihacklabs:20220624:Harmony's Horizon Bridge
     note: >-
@@ -1546,3 +1586,5 @@ variants:
   - cyfrin:reports_md/2026-09-29-cyfrin-highway-evm-v2.1.md:0:3:M-03
   - cyfrin:reports_md/2026-09-29-cyfrin-highway-substrate-v2.1.md:0:27:L-22
   - sherlock-contests:857:0:35:M-31
+  - immunefi-boosts:stacks-i-attackathon:0:6:#37718
+  - immunefi-boosts:lombard:0:15:#38344

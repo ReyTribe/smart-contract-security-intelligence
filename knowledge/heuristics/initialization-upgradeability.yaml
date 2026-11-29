@@ -475,6 +475,9 @@ variants:
   - x23:x23:1687:18:legacy-0017-72737145d93a
   - x23:x23:1169:12:operatorrewardscollector-missing-call-to-oz-_disableinitializers
   - defihacklabs:20171106:Parity
+  - immunefi-boosts:firelight:0:35:#59691
+  - osv:GHSA-5vp3-v4hc-gx76:0:0:GHSA-5vp3-v4hc-gx76
+  - audit-archive:reports/mixbytes/enso-wallet-security-audit-report_2f5ec2c8.pdf:0:0:C-1
   incidents:
   - uid: defihacklabs:20171106:Parity
     note: >-
@@ -979,6 +982,9 @@ variants:
   - >-
     custom proxy declaring address proxyAdmin as a normal state variable in slot 0 while the implementation
     inherits Initializable (bool initialized; bool initializing in slot 0)
+  - >-
+    standard-library helper (admin, ownership) stores its state under a fixed storage key that user-declared
+    storage can also derive
   questions:
   - Does each hard-coded slot constant equal the value computed from its documented formula?
   - Do proxy-level variables occupy slots also used by the implementation's layout?
@@ -1018,6 +1024,8 @@ variants:
   - x23:x23:235:1:TOB-ROCKET-002
   - defihacklabs:20231225:Telcoin
   - defihacklabs:20220723:Audius
+  - immunefi-boosts:fuel-network-or-attackathon:0:41:#32884
+  - audit-archive:reports/openzeppelin/zksync-layer-1-diff-audit_5872c572.html:0:0:C01
   incidents:
   - uid: defihacklabs:20231225:Telcoin
     note: >-
@@ -1079,6 +1087,7 @@ variants:
   - x23:x23:1782:10:inconsistent-use-of-the-gap-variable
   - x23:x23:690:10:f-2023-0821-standard-violation
   - sherlock:2022-09-notional-judging:0:20:M-16
+  - cyfrin:reports_md/2024-09-17-cyfrin-stake-link-v2.0.md:0:1:C-02
 - id: UPG-15
   name: >-
     Upgrade breaks continuity of live state (new state never initialized, changed keys, orphaned modules)

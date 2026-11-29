@@ -323,6 +323,8 @@ variants:
   - pashov:team/md/ForgottenPlayland-security-review.md:0:4:M-01
   - defihacklabs:20260525:WUSD.fi
   - sherlock-contests:1054:0:4:H-5
+  - movebit:reports/Navi-Smart-Contract-Audit-Report.pdf:0:3:CAL-04
+  - oak:Router/2024-04-29 Audit Report - Router Voyager Forwarder v1.0.pdf:0:2:3
   incidents:
   - uid: defihacklabs:20260525:WUSD.fi
     note: >-
@@ -670,6 +672,9 @@ variants:
   - 'modifier ongoingWithdrawals: claimEnd + withdrawalWindow < block.timestamp reverts'
   - block.timestamp - block.timestamp % 86400 + 28800
   - if (t == roundedTimestamp) special case in fee distributors
+  - >-
+    Checkpoints.upperLookupRecent(periodStart) includes a write made in the same timestamp, so an action
+    in the boundary block rewrites the start-of-period snapshot
   questions:
   - >-
     At exactly t == boundary, which functions are callable, and is that set consistent with the intended
@@ -710,6 +715,7 @@ variants:
   - code4rena:2024-03-taiko-findings:0:2:H-03
   - x23:x23:1248:13:oracle-expiry-calculations-can-resolve-to-future-timestamps
   - x23:x23:967:16:incorrect-reward-distribution-at-epoch-start
+  - immunefi-boosts:firelight-sep.2026-or-audit-competition:0:109:#89428
 - id: TIM-11
   name: Per-epoch claim or settlement not gated (current-epoch claim, repeat claim, stale eligibility)
   severity: high
@@ -726,6 +732,9 @@ variants:
   - claim() checks timing but no mapping(epoch => mapping(user => bool)) claimed
   - phaseUsers mapping not deleted in newEpoch()
   - claimAndRequestDeposit(owner) callable for any owner
+  - >-
+    vote-refresh helper (poke) that re-runs the per-epoch vote and its reward accrual without the once-per-epoch
+    modifier applied to vote/reset
   questions:
   - Before converting a request, does the code check the request's epoch is settled (has a price/rate)?
   - Which storage write prevents a second claim for the same epoch, and is it keyed by epoch?
@@ -758,6 +767,7 @@ variants:
   - sherlock:2024-03-amphor-judging:0:0:H-1
   - x23:x23:639:33:requirements-violation-multiple-claims-per-epoch
   - code4rena:2024-02-tapioca-findings:0:40:M-29
+  - immunefi-boosts:alchemix:0:7:#30634
 - id: TIM-12
   name: Schedule, promotion or epoch parameters not validated at creation
   severity: medium
@@ -1144,6 +1154,8 @@ variants:
   - x23:x23:955:18:time-manipulation-vulnerability-in-nft-release-function
   - sherlock:2024-08-flayer-judging:0:3:H-4
   - sherlock:2023-06-symmetrical-judging:0:0:H-1
+  - immunefi-boosts:quantus-or-audit-competition:0:76:#89438
+  - move-vuln-db:move-vulnerability-database:7:0:MVD-1
 - id: TIM-19
   name: Third party can trigger a claim/release that forfeits or misroutes the recipient's vesting
   severity: high

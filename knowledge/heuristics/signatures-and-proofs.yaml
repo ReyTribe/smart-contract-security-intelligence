@@ -149,6 +149,9 @@ variants:
   - defihacklabs:20260530:AROS
   - defihacklabs:20230703:AzukiDAO
   - defihacklabs:20261019:Argent
+  - oak:Anoma/2023-03-28 Audit Report - Namada Ethereum Bridge v1.0.pdf:0:1:2
+  - oak:IBCX/2023-04-29 Audit Report - IBCX v1.0.pdf:0:7:8
+  - oak:Nym/2023-03-27 Audit Report - Nym Mixnet and Vesting Contracts v1.0.pdf:0:4:5
   incidents:
   - uid: defihacklabs:20260530:AROS
     note: >-
@@ -233,6 +236,8 @@ variants:
   - x23:x23:3139:10:the-provisionhtlc-function-can-be-front-run
   - x23:x23:1188:27:potential-for-frontrunning-in-recover-function
   - pashov:team/md/Enclave-security-review_2025-10-25.md:0:0:C-01
+  - immunefi-boosts:belong:0:26:#57236
+  - oak:IBCX/2023-04-29 Audit Report - IBCX v1.0.pdf:0:6:7
 - id: SIG-03
   name: Signed payload omits critical parameters (repurposed or partially bound signature)
   severity: high
@@ -324,6 +329,7 @@ variants:
   - defihacklabs:20260423:GiddyVaultV3
   - defihacklabs:20250717:unverified
   - code4rena-reports:2026-01-olas:0:8:H-09
+  - immunefi-boosts:belong:0:126:#57875
   incidents:
   - uid: defihacklabs:20260423:GiddyVaultV3
     note: >-
@@ -394,6 +400,9 @@ variants:
   - x23:x23:536:5:insufficient-signature-verification-critical
   - x23:x23:1362:36:erc-7739-incorrect-verifyingcontract-address
   - x23:x23:640:37:signature-replay
+  - immunefi-boosts:quantus-or-audit-competition:0:87:#89819
+  - immunefi-boosts:belong:0:48:#57388
+  - zellic:Gasp Node and Monorepo - Zellic Audit Report.pdf:0:0:C-01
 - id: SIG-05
   name: Cross-chain replay (chain id not bound)
   severity: medium
@@ -454,6 +463,8 @@ variants:
   - pashov:team/md/Spicenet-security-review_2026-04-06.md:0:3:M-02
   - code4rena:2024-08-chakra-findings:0:21:M-08
   - sherlock:2023-02-gmx-judging:0:44:M-24
+  - immunefi-boosts:shardeum-core:0:13:#33473
+  - oak:DoraHacks/2024-03-04 Audit Report - DoraHacks Quadratic Grant Injective v1.0.pdf:0:0:1
 - id: SIG-06
   name: Domain separator cached at deploy or init (fork replay)
   severity: medium
@@ -689,6 +700,8 @@ variants:
   - x23:x23:1635:1:eip-6551-violation-unexpected-valid-signer
   - defihacklabs:20260625:LixirPermitDrain
   - defihacklabs:20260528:LegendaryMoneyMonNft
+  - immunefi-boosts:quantus-or-audit-competition:0:7:#88227
+  - audit-archive:reports/abdk/abdk-framework-conduit-solidity_fd29eaab.pdf:0:13:CVF-15
   incidents:
   - uid: defihacklabs:20260625:LixirPermitDrain
     note: >-
@@ -823,6 +836,7 @@ variants:
   - pashov:team/md/RipIt-security-review_2025-04-25.md:0:10:M-04
   - code4rena:2023-12-revolutionprotocol-findings:0:17:M-14
   - code4rena:2023-07-lens-findings:0:5:M-06
+  - audit-archive:reports/chainsecurity/polymarket_exchange_smart_contracts_4d82200e.pdf:0:4:CS-05
 - id: SIG-12
   name: Ambiguous hash preimage (abi.encodePacked collisions, truncated hashes, overlapping key packing)
   severity: medium
@@ -873,6 +887,9 @@ variants:
   - sherlock:2022-10-nftport-judging:0:0:M-1
   - code4rena:2022-09-party-findings:0:9:M-03
   - x23:x23:881:6:proposals-mapping-key-collision
+  - immunefi-boosts:belong:0:149:#57939
+  - osv:GHSA-cvcx-g7wh-x8rf:0:0:GHSA-cvcx-g7wh-x8rf
+  - oak:Comdex/2022-12-07 Audit Report - Comdex v1.0.pdf:0:2:3
 - id: SIG-13
   name: Permit front-running griefs the bundled action
   severity: medium
@@ -928,6 +945,8 @@ variants:
   - shieldify:StackingSalmon-Security-Review.md:0:7:M-06
   - pashov:team/md/TapiocaDAO-security-review-february.md:0:10:M-06
   - code4rena:2024-02-tapioca-findings:0:35:M-24
+  - immunefi-boosts:anvil:0:12:#36532
+  - immunefi-boosts:zerolend:0:5:#28938
 - id: SIG-14
   name: Permit or Permit2 data not validated against the operation it funds
   severity: high
@@ -1012,6 +1031,7 @@ variants:
   - x23:x23:1358:17:incorrect-integration-of-permit2-in-starbasedca-starbaselimitorder
   - defihacklabs:20250729:AnyswapWETHPermit
   - defihacklabs:20221123:- NUM
+  - audit-archive:reports/openzeppelin/beefy-zap-audit_25f496f6.html:0:0:C01
   incidents:
   - uid: defihacklabs:20250729:AnyswapWETHPermit
     note: >-
@@ -1182,6 +1202,7 @@ variants:
   - >-
     Umbrella-style oracle Chain.submit(blockId, root, keys, values, v[], r[], s[]) that recovers signers
     but never enforces that the recovered validators' combined power meets the required threshold
+  - threshold-signing (FROST/WSTS) round accepts a signer's reused or replayed nonce commitments
   questions:
   - >-
     Is each counted signer distinct (strictly increasing addresses or a seen-set), and is the empty array
@@ -1242,6 +1263,8 @@ variants:
   - defihacklabs:20210710:Chainswap
   - defihacklabs:20221020:BEGO
   - defihacklabs:20220508:Fortress Loans
+  - immunefi-boosts:shardeum-core-iii:0:13:#39678
+  - immunefi-boosts:stacks-i-attackathon:0:10:#37861
   incidents:
   - uid: defihacklabs:20250408:Laundromat
     note: >-
@@ -1405,6 +1428,9 @@ variants:
     cross-chain request handler whose state-commitment challengePeriod can be 0, so a message proven against
     a freshly stored root (including governance messages that change a token's admin) executes with no
     dispute window
+  - >-
+    Merkle root builder that duplicates the last node on odd levels without rejecting a tree whose final
+    two leaves are equal (CVE-2012-2459 style mutation)
   questions:
   - Is index < 2^(proof.length) (or == depth) enforced, and do all index bits affect the computed root?
   - What does the verifier return for an empty proof or a single-leaf tree?
@@ -1450,6 +1476,10 @@ variants:
   - x23:x23:2709:28:hnkl-3-commitments-can-be-overwritten-by-overflowing-the-tree
   - x23:x23:2728:2:default-values-and-out-of-bounds-panics-in-merkle-tree-implementation
   - defimon:20260413:Hyperbridge (Polytope Labs) TokenGateway
+  - osv:GHSA-8vv3-6qpc-gpw6:0:0:GHSA-8vv3-6qpc-gpw6
+  - zellic:IBC Eureka - Zellic Audit Report.pdf:0:1:C-02
+  - audit-archive:reports/chainsecurity/herodotus_cairo_libs_787e74ab.pdf:0:0:CS-HRDTCL-005
+  - audit-archive:reports/ottersec/view-pdf_39743891.pdf:0:1:OS-MTD-ADV-01
   incidents:
   - uid: defimon:20260413:Hyperbridge (Polytope Labs) TokenGateway
     note: >-
@@ -1482,6 +1512,9 @@ variants:
     count field (numRealTxs) read from proofData outside the hashed public-input header and used to bound
     the settlement loop
   - proof commits to whole inner-rollup chunks while settlement iterates exactly N transactions
+  - >-
+    swap-calldata verifier library decodes and checks one struct field (actions) while the router executes
+    other fields or trailing data it never inspected
   questions:
   - >-
     Is the data whose signature is verified byte-for-byte the same data later used for the action, decoded
@@ -1524,6 +1557,8 @@ variants:
   - x23:x23:896:7:valid-oppoke-schnorr-signatures-can-be-challenged-by-using-custom-calldata
   - shieldify:Etherspot-CredibleAccountModule-Security-Review.md:0:7:C-08
   - defihacklabs:20260614:Aztec Connect
+  - immunefi-boosts:alchemix-v3:0:31:#56517
+  - x23:x23:1764:23:peg-in-proofs-are-only-verified-for-top-level-calls
   incidents:
   - uid: defihacklabs:20260614:Aztec Connect
     note: >-
@@ -1544,6 +1579,9 @@ variants:
   - POST /sign endpoints forwarding arbitrary {domain, types, primaryType, message} to a wallet SDK
   - no allowlist of primaryType / domain / destination in signing service
   - snap/wallet RPC signing without a user confirmation prompt
+  - >-
+    node exposes a signing endpoint (signAppData, binary_sign) that signs payloads chosen by another peer,
+    which are later accepted as the node's own messages
   questions:
   - >-
     Which roles can request a signature, and is the set of signable message types restricted to what those
@@ -1572,6 +1610,7 @@ variants:
   - shieldify:PearProtocol-Vault-Offchain-Security-Review.md:0:1:C-02
   - x23:x23:1075:7:public-rpc-methods-and-consent-management
   - x23:x23:720:10:off-chain-signature-schema-may-be-a-target-for-phishing
+  - immunefi-boosts:shardeum-core:0:17:#33632
 - id: SIG-23
   name: ZK circuit leaves a public input unconstrained that on-chain settlement relies on
   severity: critical

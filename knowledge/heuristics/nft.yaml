@@ -307,6 +307,7 @@ variants:
   - code4rena:2024-06-krystal-defi-findings:0:3:M-04
   - code4rena:2023-01-astaria-findings:0:2:H-03
   - defihacklabs:20240216:ParticleTrade
+  - oak:Nawa/2025-10-15 Audit Report - Nawa Finance .pdf:0:3:4
   incidents:
   - uid: defihacklabs:20240216:ParticleTrade
     note: >-
@@ -880,6 +881,7 @@ variants:
   - x23:x23:1791:25:royalty-logic-unusable-for-typical-nft-market-values-due-to-u32-constraint
   - x23:x23:1441:27:incorrect-royalty-percentage-derivation-in-bridge-getroyaltypercentage
   - x23:x23:579:31:requirements-violation-royalties-not-enforced
+  - x23:x23:829:14:erc1155-sale-price-overstated-deductroyalty1155-length-not-amounts
 - id: NFT-14
   name: Royalty lookup trusts mutable or non-standard external sources at sale time
   severity: medium
@@ -1050,6 +1052,7 @@ variants:
   - code4rena:2023-04-party-findings:0:18:M-11
   - x23:x23:447:12:not-possible-to-sell-not-all-cards
   - defihacklabs:20220303:TreasureDAO
+  - immunefi-boosts:thundernft-or-iop:0:37:#34958
   incidents:
   - uid: defihacklabs:20220303:TreasureDAO
     note: >-

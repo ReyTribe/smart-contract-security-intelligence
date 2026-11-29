@@ -290,6 +290,8 @@ variants:
   - sherlock:2024-11-autonomint-judging:0:67:M-31
   - defihacklabs:20260110:FutureSwap
   - code4rena-reports:2026-01-olas:0:14:M-04
+  - immunefi-boosts:alchemix-v3:0:253:#57950
+  - oak:Amulet/2024-01-08 Audit Report - Amulet v1.0.pdf:0:1:2
   incidents:
   - uid: defihacklabs:20260110:FutureSwap
     note: >-
@@ -361,6 +363,8 @@ variants:
   - shieldify:Guanciale-Stake-Security-Review.md:0:0:C-01
   - code4rena:2021-09-sushitrident-findings:0:14:H-15
   - sherlock:2022-09-notional-judging:0:7:M-3
+  - immunefi-boosts:alchemix:0:134:#31478
+  - move-vuln-db:move-vulnerability-database:37:0:MVD-1
 - id: MTH-05
   name: Rounding direction favours the user on amounts owed to the protocol
   severity: medium
@@ -441,6 +445,7 @@ variants:
   - defihacklabs:20251103:BalancerV2
   - code4rena-reports:2025-08-gte-perps-and-launchpad:0:32:M-23
   - sherlock-contests:1066:0:0:H-1
+  - immunefi-boosts:swaylend_iop:0:12:#35815
   incidents:
   - uid: defihacklabs:20251103:BalancerV2
     note: >-
@@ -519,6 +524,7 @@ variants:
   - code4rena:2023-06-lybra-findings:0:5:H-06
   - x23:x23:1841:24:precision-loss-in-transfer
   - defihacklabs:20260831:BalancerV1BPool
+  - immunefi-boosts:alchemix-v3:0:309:#58131
   incidents:
   - uid: defihacklabs:20260831:BalancerV1BPool
     note: >-
@@ -772,6 +778,7 @@ variants:
   - defihacklabs:20241121:Matez
   - audit-archive:reports/ottersec/view-pdf_9818a01f.pdf:0:0:OS-REF-ADV-00
   - sherlock-contests:1054:0:34:M-22
+  - immunefi-boosts:plume-or-attackathon:0:168:#51771
   incidents:
   - uid: defihacklabs:20250328:Alkimiya_IO
     note: >-
@@ -850,6 +857,7 @@ variants:
   - x23:x23:849:2:F-2023-1443
   - x23:x23:280:20:unsafe-casts-potentially-leading-to-overflows
   - sherlock-contests:1054:0:23:M-11
+  - immunefi-boosts:folks-finance:0:33:#33675
 - id: MTH-12
   name: Broken abs / difference / sign-handling helper
   severity: medium
@@ -906,6 +914,7 @@ variants:
   - code4rena:2021-05-fairside-findings:0:7:H-08
   - sherlock:2023-07-perennial-judging:0:3:H-4
   - sherlock:2023-02-gmx-judging:0:58:M-38
+  - immunefi-boosts:fuel-network-or-attackathon:0:52:#33039
 - id: MTH-13
   name: Overflow undetected in unchecked blocks, assembly or custom wide-math
   severity: high
@@ -1308,6 +1317,7 @@ variants:
   - code4rena:2021-05-yield-findings:0:2:H-03
   - code4rena:2024-09-kakarot-findings:0:10:M-05
   - defihacklabs:20240705:DeFiPlaza
+  - immunefi-boosts:ethereum-protocol-or-attackathon:0:39:#38292
   incidents:
   - uid: defihacklabs:20240705:DeFiPlaza
     note: >-
@@ -1384,6 +1394,7 @@ variants:
   - defihacklabs:20230721:SUT
   - defihacklabs:20210915:NowSwap Platform
   - code4rena-reports:2025-07-gte-spot-clob-and-router:0:3:M-01
+  - move-vuln-db:move-vulnerability-database:70:3:MVD-4
   incidents:
   - uid: defihacklabs:20230721:SUT
     note: >-

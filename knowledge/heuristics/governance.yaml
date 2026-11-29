@@ -145,6 +145,7 @@ variants:
   - defihacklabs:20261024:X100Senate
   - defimon:20261024:X100.world
   - sherlock:2025-06-symbiotic-relay-judging:0:0:M-1
+  - oak:Astroport/2024-05-22 Audit Report - Astroport Hub Neutron Migration v1.0.pdf:0:0:1
   incidents:
   - uid: defihacklabs:20220416:BeanstalkFarms
     note: >-
@@ -227,6 +228,7 @@ variants:
   - x23:x23:1185:2:double-voting-by-delegaters
   - x23:x23:1973:12:removal-of-erc20votesupgradeable-might-allow-double-voting
   - code4rena:2023-08-verwa-findings:0:1:H-02
+  - immunefi-boosts:zerolend:0:4:#28912
 - id: GOV-03
   name: Same voter or id counted repeatedly (missing hasVoted / duplicate ids in arrays)
   severity: high
@@ -282,6 +284,9 @@ variants:
   - sherlock:2023-01-ajna-judging:0:5:H-6
   - x23:x23:104:7:gov-double-voting
   - x23:x23:1135:9:grandpa-does-not-verify-equivocatory-votes
+  - >-
+    oak:DAO DAO/2024-11-07 Audit Report - DAO DAO Rewards Distributor, x_onft Staked Voting, BitSong FanToken
+    Factory, Permission Granularity v1.2.pdf:0:2:3
 - id: GOV-04
   name: Delegation bookkeeping moves votes from the wrong account (inflate or double power)
   severity: high
@@ -352,6 +357,8 @@ variants:
   - pashov:team/md/KittenSwap-security-review_2025-05-07.md:0:5:H-04
   - code4rena:2023-08-livepeer-findings:0:1:H-02
   - sherlock:2022-11-frankendao-judging:0:0:H-1
+  - >-
+    audit-archive:reports/halborn/thorstarter-governance-smart-contract-security-audit-report-halborn-v1-1_e4652882.pdf:0:0:HAL-01
 - id: GOV-05
   name: Governance entry point callable by anyone on behalf of others
   severity: high
@@ -462,6 +469,7 @@ variants:
   - code4rena:2022-07-golom-findings:0:10:H-11
   - pashov:team/md/Hyperstable-security-review_2025-02-26.md:0:6:M-06
   - sherlock:2022-11-frankendao-judging:0:12:M-9
+  - immunefi-boosts:alchemix:0:112:#31413
 - id: GOV-07
   name: Voting-power ledger not updated when the underlying stake changes
   severity: high
@@ -490,6 +498,7 @@ variants:
   - >-
     clawback or recall of unvested tokens that back staked voting power, without burning or re-syncing
     the voting token
+  - slash reduces locked balance without reducing the voting power already delegated from it
   questions:
   - >-
     For every function that changes a staker's balance, is the corresponding votes checkpoint updated
@@ -538,6 +547,8 @@ variants:
   - code4rena:2022-08-olympus-findings:0:12:M-10
   - defihacklabs:20260805:StrongBlock
   - sherlock-contests:1176:0:2:M-3
+  - immunefi-boosts:celo:0:4:#37285
+  - oak:Zodiac Protocol/2024-03-18 Audit Report - Zodiac Protocol Periphery v1.0.pdf:0:5:6
   incidents:
   - uid: defihacklabs:20260805:StrongBlock
     note: >-
@@ -563,6 +574,9 @@ variants:
   - while (epochEnd <= endTimestamp) processing duration == 0 iterations
   - checkpoints[account][n] = Checkpoint(block.timestamp, votes); n++ without same-timestamp merge
   - UD60x18 / ud() wrapping raw integers not scaled by 1e18
+  - >-
+    binary search over checkpoints that returns the first instead of the last entry when several share
+    the same timestamp
   questions:
   - >-
     Is every lock end rounded to the same week grid used by slope_changes in _checkpoint, in every path
@@ -601,6 +615,7 @@ variants:
   - sherlock:2024-06-velocimeter-judging:0:8:H-9
   - shieldify:Guanciale-Stake-Security-Review.md:0:0:C-01
   - code4rena:2022-07-golom-findings:0:9:H-10
+  - immunefi-boosts:alchemix:0:10:#30655
 - id: GOV-09
   name: Lock NFT operations (split, merge, withdraw, transfer) bypass voted state or expiry
   severity: high
@@ -620,6 +635,9 @@ variants:
   - notVoted modifier on transfer/merge/withdraw relying on a period-based voted flag
   - merge() taking max(end) without checking ownership change or voted state
   - delegation/votes read from lock.amount ignoring lock.end
+  - >-
+    merge() checks only that the source lock has not voted, but carries its already-claimed or unclaimed
+    per-epoch reward accrual into the destination lock
   questions:
   - Does every path that records a vote also set the flag that blocks transfer/merge/split/withdraw?
   - Is the split amount strictly bounded by the source lock's amount, using signed arithmetic safely?
@@ -653,6 +671,8 @@ variants:
   - x23:x23:1798:96:voting-power-delegation-from-expired-lock-increases-delegatee-power
   - sherlock:2024-06-velocimeter-judging:0:12:M-4
   - code4rena:2022-07-golom-findings:0:13:M-03
+  - immunefi-boosts:alchemix:0:69:#31198
+  - immunefi-boosts:zerolend:0:23:#29095
 - id: GOV-10
   name: Gauge vote weights not reconciled on gauge removal, reset, poke or invalid targets
   severity: high
@@ -674,6 +694,9 @@ variants:
   - >-
     new gauge initialised from a global emission accumulator that was last checkpointed before the add,
     without checkpointing first
+  - >-
+    bribe/vote-weight withdraw path reduces the user's balance but not the aggregate totalVoting used
+    as the reward denominator
   questions:
   - >-
     When a gauge is removed or killed, can users reclaim the power they allocated to it, and is the gauge's
@@ -713,6 +736,10 @@ variants:
   - code4rena:2022-05-velodrome-findings:0:4:H-05
   - sherlock:2024-06-magicsea-judging:0:0:H-1
   - sherlock-contests:1102:0:5:M-5
+  - immunefi-boosts:alchemix:0:61:#31112
+  - immunefi-boosts:alchemix:0:109:#31408
+  - >-
+    audit-archive:reports/halborn/tenet-vetenet-smart-contract-security-assessment-report-halborn-final_ee101a2d.pdf:0:0:HAL-01
 - id: GOV-11
   name: Quorum or pass-threshold denominator wrong, manipulable or not snapshotted
   severity: medium
@@ -730,6 +757,9 @@ variants:
   - totalVotingPower += totalContributions (before fee deduction)
   - passThresholdBps read from global settings in accept/veto
   - quorum == 0 when supply is small; anyone can pass with zero votes
+  - >-
+    governor based on an outdated GovernorVotesQuorumFraction that reads the current quorum numerator
+    for past proposals, so lowering quorum revives defeated proposals
   questions:
   - >-
     Is the quorum denominator read at the same snapshot as votes, and does it include only power that
@@ -771,6 +801,8 @@ variants:
   - sherlock:2022-11-frankendao-judging:0:11:M-8
   - code4rena:2023-10-party-findings:0:5:M-04
   - code4rena:2023-04-party-findings:0:14:M-07
+  - immunefi-boosts:alchemix:0:1:#30556
+  - audit-archive:reports/openzeppelin/anvil-protocol-audit_c701d491.html:0:0:C01
 - id: GOV-12
   name: Vote tally or outcome logic counts the wrong side or option
   severity: high
@@ -817,6 +849,7 @@ variants:
   - code4rena:2022-09-nouns-builder-findings:0:32:M-28
   - sherlock:2023-01-ajna-judging:0:29:M-19
   - code4rena:2023-06-llama-findings:0:0:H-01
+  - oak:Neutron/2022-12-07 Audit Report - Neutron v1.0.pdf:0:0:1
 - id: GOV-13
   name: Proposal state machine allows re-execution, executing cancelled proposals or getting stuck
   severity: high
@@ -1078,6 +1111,8 @@ variants:
   - x23:x23:91:10:proposal-transactions-can-be-executed-separately-and-block-proposal-execute-call
   - x23:x23:33:10:timelock-spam-prevention-can-be-bypassed
   - code4rena:2023-10-party-findings:0:0:H-01
+  - osv:GHSA-vrw4-w73r-6mm8:0:0:GHSA-vrw4-w73r-6mm8
+  - oak:Astroport/2024-05-22 Audit Report - Astroport Hub Neutron Migration v1.0.pdf:0:1:2
 - id: GOV-18
   name: Voting window parameters wrong (block-time assumptions, no delay, unbounded durations)
   severity: medium

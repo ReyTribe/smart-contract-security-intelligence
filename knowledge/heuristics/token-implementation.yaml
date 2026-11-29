@@ -207,6 +207,7 @@ variants:
   - pashov:team/md/Gigaverse-security-review_2025-01-18.md:0:0:H-01
   - code4rena:2022-06-yieldy-findings:0:24:M-21
   - code4rena:2022-10-juicebox-findings:0:1:H-02
+  - immunefi-boosts:flare-fassets-or-mainnet-audit-comp:0:21:#45665
 - id: TKN-04
   name: Periodic emission or rate limit marker not updated (or updated in wrong order)
   severity: critical
@@ -932,6 +933,7 @@ variants:
   - pashov:team/md/Sofamon-security-review-August.md:0:3:M-01
   - code4rena:2023-09-ondo-findings:0:3:M-04
   - defihacklabs:20241022:Vista
+  - immunefi-boosts:zerolend:0:13:#29019
   incidents:
   - uid: defihacklabs:20241022:Vista
     note: >-
@@ -1292,6 +1294,7 @@ variants:
   - code4rena:2023-01-timeswap-findings:0:4:M-02
   - x23:x23:703:0:c01-wrong-logic
   - x23:x23:1825:1:burning-on-l2-not-reflected-in-total-supply
+  - immunefi-boosts:swaylend_iop:0:10:#35793
 - id: TKN-15
   name: >-
     Per-holder side ledger (checkpoints, dividends, votes, mirrored balances) not updated on every balance
@@ -1316,6 +1319,9 @@ variants:
   - >-
     dividend tracker setBalance(holder, IERC20(lpPair).balanceOf(holder)) called from the token's transfer
     hook while a swap/addLiquidity is mid-flight
+  - >-
+    transferable ERC4626 shares whose per-deposit lock or stake ledger is keyed by the original depositor
+    and not updated on share transfer
   questions:
   - >-
     Which per-holder variables depend on balance, and is each updated in the hook every transfer, mint
@@ -1361,6 +1367,7 @@ variants:
   - defihacklabs:20260623:RoyalRoyalties
   - defihacklabs:20241214:JHY
   - code4rena-reports:2025-08-gte-perps-and-launchpad:0:34:M-25
+  - immunefi-boosts:belong:0:81:#57635
   incidents:
   - uid: defihacklabs:20260623:RoyalRoyalties
     note: >-

@@ -168,6 +168,7 @@ variants:
   - defihacklabs:20240611:JokInTheBox
   - defimon:20260314:RisingSun (RSunTokenLocker)
   - defimon:20260225:HedgePay
+  - oak:Router/2024-04-30 Audit Report - Router Voyager Forwarder and CW Gateway v1.2.pdf:0:7:8
   incidents:
   - uid: defihacklabs:20250817:AutoPooledTradingBot
     note: >-
@@ -520,6 +521,7 @@ variants:
   - code4rena:2021-12-sublime-findings:0:6:H-07
   - sherlock:2022-10-union-finance-judging:0:17:M-12
   - code4rena:2022-01-sandclock-findings:0:8:M-04
+  - immunefi-boosts:flare-fassets-or-mainnet-audit-comp:0:109:#47060
 - id: WDR-07
   name: Exit-path integration call is malformed and always reverts
   severity: high
@@ -962,6 +964,9 @@ variants:
     errors
   - onMessageRecalled decoding parameters in the wrong order
   - rescueERC20 only, but contract receives native ETH
+  - >-
+    strategy or adapter allocate() returns early under a kill switch after the vault has already transferred
+    assets to it
   questions:
   - >-
     For each way value enters this contract, which variable is credited and which function lets the rightful
@@ -1001,6 +1006,7 @@ variants:
   - pashov:team/md/TapiocaDAO-security-review.md:0:4:H-02
   - x23:x23:2991:8:tko-03-incorrect-value-assigned-to-token-when-recalling-messages
   - x23:x23:2209:0:h-01-emergence-owner-cannot-withdraw-accumulated-eth
+  - immunefi-boosts:alchemix-v3:0:275:#58035
 - id: WDR-14
   name: Withdrawal batch paid out before its membership or rate is final
   severity: high
@@ -1068,6 +1074,7 @@ variants:
   - withdrawETH burns LP without calling _distributeETHRewardsToUserForToken / _onWithdraw
   - IUniswapV3Pool.burn(...) returns owed0/owed1 without collect() of tokensOwed fees
   - one withdraw override calls the reward hook, another inherited withdraw does not
+  - lock NFT burned on merge or withdraw before its pending ALCX/bribe rewards are claimed
   questions:
   - >-
     Which function settles the user's accrued value, and is it called on every path that reduces the position
@@ -1097,6 +1104,7 @@ variants:
   examples:
   - code4rena:2022-11-stakehouse-findings:0:18:H-19
   - pashov:team/md/Radiant-security-review-June.md:0:3:H-03
+  - immunefi-boosts:alchemix:0:50:#31008
 - id: WDR-16
   name: Removing an adapter, strategy or asset strands or blocks withdrawals
   severity: medium
@@ -1153,6 +1161,7 @@ variants:
   - sherlock:2022-10-union-finance-judging:0:8:M-3
   - sherlock:2024-02-rio-network-core-protocol-judging:0:7:H-8
   - x23:x23:683:0:c01-denial-of-service-vulnerability
+  - immunefi-boosts:thundernft-or-iop:0:1:#34496
 - id: WDR-17
   name: Amount clamped for the bookkeeping but the unclamped request is executed
   severity: critical
@@ -1221,6 +1230,7 @@ variants:
   examples:
   - x23:x23:3228:32:2022-06-yieldy_M-23
   - pashov:team/md/GainsNetwork-security-review_2025-05-26.md:0:1:H-01
+  - immunefi-boosts:flare-fassets-or-mainnet-audit-comp:0:62:#46378
 - id: WDR-18
   name: No void, refund or invalidation path when the settlement event never resolves
   severity: medium

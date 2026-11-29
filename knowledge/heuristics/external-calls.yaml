@@ -349,6 +349,7 @@ variants:
   - defihacklabs:20240424:YIEDL
   - defihacklabs:20240112:SocketGateway
   - defillama:20261118:K3 Capital
+  - immunefi-boosts:plume-or-attackathon:0:23:#49863
   incidents:
   - uid: defihacklabs:20250815:SizeFlashLoanLooping
     note: >-
@@ -538,6 +539,9 @@ variants:
   - x.send(v) without checking the return
   - precompile/HTS response code not compared with SUCCESS
   - exec(...) or cast() marks done before checking the call result
+  - >-
+    Compound-style mToken mint/redeemUnderlying returns a nonzero error code instead of reverting, and
+    the strategy ignores the return value
   questions:
   - >-
     For each low-level call, is the success flag checked, and if intentionally ignored, where does the
@@ -573,6 +577,8 @@ variants:
   - x23:x23:514:19:unchecked-call-return-value-hts-association
   - code4rena:2021-12-nftx-findings:0:1:H-02
   - sherlock:2022-09-notional-judging:0:8:M-4
+  - immunefi-boosts:alchemix-v3:0:326:#58203
+  - immunefi-boosts:puffer-finance:0:42:#29006
 - id: EXT-06
   name: Returned data from external call not validated or decoded incorrectly
   severity: medium
@@ -804,6 +810,8 @@ variants:
   - sherlock:2023-01-optimism-judging:0:2:H-3
   - code4rena:2022-04-axelar-findings:0:3:M-03
   - code4rena:2022-12-pooltogether-findings:0:0:M-01
+  - immunefi-boosts:puffer-finance:0:45:#29033
+  - x23:x23:1182:23:replay-of-authentication-token-after-revert
 - id: EXT-10
   name: try/catch assumed to catch every failure of the callee
   severity: medium
@@ -1118,6 +1126,8 @@ variants:
   - x23:x23:1407:3:erc-6492-allows-draining-of-any-wallet-with-spendpermissionmanager
   - x23:x23:1407:4:erc-6492-implementation-allows-draining-wallet-funds-by-manipulating-ownerindex
   - defihacklabs:20250123:ODOS
+  - audit-archive:reports/cantina/coinbase-spend-permissions-contract-audit_dc37c772.pdf:0:0:3.1.1
+  - audit-archive:reports/cantina/solady-smart-contract-library-audit_82a89d53.pdf:0:0:5.1.1
   incidents:
   - uid: defihacklabs:20250123:ODOS
     note: >-
@@ -1456,6 +1466,7 @@ variants:
   - x23:x23:1648:7:erc4626router-wrong-balance-for-vaults-with-fees
   - sherlock-contests:1073:0:12:M-11
   - sherlock-contests:1176:0:3:M-4
+  - immunefi-boosts:alchemix:0:94:#31335
 - id: EXT-17
   name: Dynamic cross-contract invocation whose arguments or return type do not match the callee
   severity: medium
@@ -1481,6 +1492,9 @@ variants:
     try_invoke_contract::<u128, E>(..., "scaled_total_supply", ...) matched with `Ok(Ok(v)) => v, _ =>
     0` while the callee returns i128
   - mock contract in tests that defines the same wrong signature as the caller
+  - >-
+    built-in interface (for example Vyper ERC4626.vyi) declares functions with default arguments, so calls
+    that pass the optional argument use a selector the target does not implement
   questions:
   - >-
     For every call made by name, do the argument count and types and the expected return type exactly
@@ -1519,3 +1533,4 @@ variants:
   examples:
   - code4rena-reports:2026-04-k2:0:26:M-09
   - code4rena-reports:2026-04-k2:0:37:M-20
+  - immunefi-boosts:ethereum-protocol-or-attackathon:0:29:#37634

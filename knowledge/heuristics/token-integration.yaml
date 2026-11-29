@@ -306,6 +306,7 @@ variants:
   - sherlock:2023-01-derby-judging:0:54:M-42
   - sherlock:2023-06-tokensoft-judging:0:4:M-4
   - sherlock:2025-06-notional-exponent-judging:0:23:M-13
+  - immunefi-boosts:plume-or-attackathon:0:241:#52397
 - id: TKI-05
   name: Residual allowance left on an untrusted or user-chosen spender
   severity: high
@@ -927,6 +928,7 @@ variants:
   - defihacklabs:20220313:Hundred Finance
   - defihacklabs:20210830:Cream Finance
   - defihacklabs:20200418:UniSwapV1
+  - audit-archive:reports/openzeppelin/notional-audit_39c5990b.html:0:32:C02
   incidents:
   - uid: defihacklabs:20220313:Hundred Finance
     note: >-

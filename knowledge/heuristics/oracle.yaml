@@ -106,6 +106,7 @@ variants:
   - sherlock:2023-05-USSD-judging:0:3:H-4
   - code4rena:2022-10-inverse-findings:0:14:M-15
   - sherlock-contests:1073:0:2:M-1
+  - immunefi-boosts:folks-finance:0:14:#33540
 - id: ORC-02
   name: Token decimals ignored when converting amount and price to value
   severity: high
@@ -270,6 +271,7 @@ variants:
   - sherlock:2023-02-blueberry-judging:0:12:M-3
   - code4rena:2023-05-venus-findings:0:5:M-05
   - defihacklabs:20260215:Moonwell
+  - move-vuln-db:move-vulnerability-database:87:5:MVD-6
   incidents:
   - uid: defihacklabs:20260215:Moonwell
     note: >-
@@ -353,6 +355,7 @@ variants:
   - x23:x23:626:0:ambiguous-third-party-integration
   - defihacklabs:20240816:Zenterest
   - sherlock:2022-09-notional-judging:0:6:M-2
+  - immunefi-boosts:zerolend:0:20:#29068
   incidents:
   - uid: defihacklabs:20240816:Zenterest
     note: >-
@@ -411,6 +414,7 @@ variants:
   - pashov:team/md/Omo-security-review_2025-01-25.md:0:22:M-04
   - x23:x23:1841:20:oracle-price-staleness-check-lacks-grace-period-for-minor-update-delays
   - code4rena:2022-09-y2k-finance-findings:0:21:M-13
+  - immunefi-boosts:alchemix:0:101:#31383
 - id: ORC-06
   name: Cached or pushed price stored without the source timestamp
   severity: high
@@ -619,6 +623,7 @@ variants:
   - sherlock:2023-05-perennial-judging:0:4:M-4
   - x23:x23:697:23:protocol-may-use-incorrect-prices
   - sherlock:2023-02-gmx-judging:0:41:M-21
+  - immunefi-boosts:swaylend_iop:0:8:#35767
 - id: ORC-09
   name: Chainlink minAnswer/maxAnswer circuit breaker not handled
   severity: medium
@@ -815,6 +820,7 @@ variants:
   - defihacklabs:20251104:Moonwell
   - defihacklabs:20240223:CompoundUni
   - code4rena-reports:2026-01-olas:0:22:M-12
+  - oak:Comdex/2022-12-07 Audit Report - Comdex v1.0.pdf:0:5:6
   incidents:
   - uid: defihacklabs:20251104:Moonwell
     note: >-
@@ -916,6 +922,7 @@ variants:
   - sherlock-contests:1073:0:0:H-1
   - sherlock-contests:1073:0:4:M-3
   - sherlock:2025-06-notional-exponent-judging:0:7:H-8
+  - oak:SendIt/2024-09-25 Audit Report - SendIt Contracts v1.0.pdf:0:7:8
   incidents:
   - uid: defihacklabs:20250527:UsualMoney
     note: >-
@@ -1228,6 +1235,7 @@ variants:
   - defihacklabs:20260425:SingularityDynaVault
   - defihacklabs:20241013:MorphoBlue
   - defihacklabs:20240813:VOW
+  - oak:Router/2024-04-30 Audit Report - Router Chain 2 v1.0.pdf:0:6:7
   incidents:
   - uid: defihacklabs:20260425:SingularityDynaVault
     note: >-
@@ -1319,6 +1327,9 @@ variants:
   - Oracle.update(newProvider) with no check newProvider.latest().timestamp >= old.latest().timestamp
   - _latestStale / _handleLatest waiting for old provider's latest >= last request with no timeout
   - commitRequested requiring publish time within [MIN_VALID, MAX_VALID] of the request
+  - >-
+    oracle contract rotation copies prices but not each feed's accepted-timestamp watermark, so older
+    updates become acceptable again
   questions:
   - >-
     During a provider switch, what condition finalises the old provider, and can it become impossible
@@ -1350,6 +1361,7 @@ variants:
   - sherlock:2023-09-perennial-judging:0:0:M-1
   - sherlock:2023-07-perennial-judging:0:8:M-3
   - sherlock:2023-07-perennial-judging:0:14:M-9
+  - immunefi-boosts:plether:0:233:#98014
 - id: ORC-19
   name: Internal TWAP/EMA/accumulator oracle not updated on every state change or computed incorrectly
   severity: high
@@ -1531,6 +1543,7 @@ variants:
   - defihacklabs:20221211:- Lodestar
   - defihacklabs:20230317:- ParaSpace NFT
   - defihacklabs:20211027:CreamFinance
+  - audit-archive:reports/mixbytes/curve-finance-stableswapng-security-audit-report_525f41c8.pdf:0:1:C-2
   incidents:
   - uid: defihacklabs:20260701:edel-xstock
     note: >-

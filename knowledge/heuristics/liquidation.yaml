@@ -123,6 +123,7 @@ variants:
   - x23:x23:1745:22:users-can-reduce-self-liquidation-fees-by-manipulating-the-swap
   - defihacklabs:20260828:AjnaFinance
   - defihacklabs:20260310:AlkemiEarn
+  - immunefi-boosts:plether:0:748:#99632
   incidents:
   - uid: defihacklabs:20260828:AjnaFinance
     note: >-
@@ -219,6 +220,9 @@ variants:
   - collateralBalance -= seized (checked math) or transfer(liquidator, seized) from a pooled contract
   - fee = min(totalCollateral, ...) where totalCollateral is read before closing fees are debited
   - adjustedDebtToBurn sent to transmuter without capping to account.collateralBalance
+  - >-
+    fee helper debits only the clamped amount from the account but returns (and transfers) the uncapped
+    fee, so the excess is paid from pooled collateral
   questions:
   - >-
     When the borrower's collateral is worth less than debt repaid times (1 + bonus), does the code revert,
@@ -228,6 +232,9 @@ variants:
   - >-
     If capped, does the debt cancelled shrink proportionally so the protocol does not cancel more debt
     than it covers?
+  - >-
+    Does the fee amount transferred to the liquidator equal the amount actually debited from the liquidated
+    account, or can the helper return a larger uncapped value?
   invariant: >
     A liquidation never moves more collateral than the liquidated position owns, and any position below
     the liquidation threshold can be liquidated.
@@ -259,6 +266,7 @@ variants:
   - sherlock:2023-05-perennial-judging:0:12:M-12
   - sherlock:2024-12-numa-audit-judging:0:7:M-6
   - code4rena-reports:2026-04-k2:0:47:M-30
+  - immunefi-boosts:alchemix-v3:0:356:#58320
 - id: LIQ-04
   name: Liquidation can leave the position less healthy or full reward with bad debt
   severity: high
@@ -319,6 +327,7 @@ variants:
   - code4rena:2022-10-inverse-findings:0:9:M-10
   - x23:x23:1841:5:excessive-perp-liquidation-penalty-worsens-liquidatee-health
   - code4rena-reports:2026-04-k2:0:0:H-01
+  - immunefi-boosts:alchemix-v3:0:429:#58515
 - id: LIQ-05
   name: All-or-nothing or exact-amount liquidation makes large positions unliquidatable
   severity: high
@@ -727,6 +736,7 @@ variants:
   - sherlock:2023-03-notional-judging:0:30:M-20
   - sherlock:2025-06-notional-exponent-judging:0:30:M-20
   - sherlock:2024-02-perpetual-judging:0:5:M-4
+  - immunefi-boosts:swaylend_iop:0:13:#35831
 - id: LIQ-12
   name: Liquidator incentive missing, mis-priced or wiped out
   severity: medium
@@ -796,6 +806,9 @@ variants:
   - withdrawCollateral(actualCollateralToLiquidate) without liquidationProtocolFeeAmount
   - _pickUpPlatformFees called twice on the same fees
   - fee transferred to a yieldBox/Penrose account with no sweep
+  - >-
+    liquidator fee is seized with the collateral, then paid only if the victim's post-seizure balance
+    still covers it, so the fee is stranded
   questions:
   - Can the liquidator influence the quantity from which the protocol fee is computed?
   - When the borrower cannot cover the full fee, is the remainder taken or the fee waived?
@@ -837,6 +850,7 @@ variants:
   - sherlock:2024-02-tapioca-judging:0:14:H-15
   - sherlock:2023-02-gmx-judging:0:46:M-26
   - code4rena-reports:2026-04-k2:0:53:M-36
+  - immunefi-boosts:alchemix-v3:0:416:#58472
 - id: LIQ-14
   name: Eligibility check inconsistent with the open/borrow check or mis-scaled
   severity: high
@@ -1081,6 +1095,7 @@ variants:
   - sherlock:2024-02-tapioca-judging:0:3:H-4
   - x23:x23:824:38:permanent-reward-accrual-after-liquidation
   - x23:x23:2971:2:operator-can-continue-to-utilize-the-protocol-after-being-liquidated
+  - oak:SendIt/2024-09-25 Audit Report - SendIt Contracts v1.0.pdf:0:6:7
 - id: LIQ-18
   name: Bad debt not recognised, written off or socialised correctly
   severity: high

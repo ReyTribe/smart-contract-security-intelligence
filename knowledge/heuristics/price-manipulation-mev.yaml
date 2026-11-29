@@ -1373,6 +1373,9 @@ variants:
   - >-
     TWAP local variable reassigned from slot0/spot before the deviation comparison, so the guard compares
     spot to spot (dead check)
+  - >-
+    TWAP over Chainlink rounds that walks roundId - 1 assuming consecutive ids, which breaks across aggregator
+    phase changes
   questions:
   - >-
     Is the cumulative value updated with the price that held during the elapsed interval, that is before
@@ -1434,6 +1437,7 @@ variants:
   - code4rena-reports:2026-01-olas:0:0:H-01
   - code4rena-reports:2026-01-olas:0:1:H-02
   - code4rena-reports:2026-01-olas:0:3:H-04
+  - immunefi-boosts:folks-finance:0:26:#33631
 - id: MEV-06
   name: Protocol trade sized or bounded from same-block pool state (self-referential slippage)
   severity: high
@@ -1761,7 +1765,7 @@ variants:
   - x23:x23:1934:43:trades-are-vulnerable-to-sandwich-attacks
   - code4rena:2021-10-mochi-findings:0:8:H-09
   - code4rena:2023-09-asymmetry-findings:0:4:H-05
-  - code4rena:2022-03-sublime-findings:0:4:M-03
+  - immunefi-boosts:alchemix:0:13:#30682
   - x23:x23:1003:101:sandwich-claim-reward-swap
   - defihacklabs:20251110:DRLVaultV3
   - defihacklabs:20250822:Unverified_6f7a
@@ -2722,6 +2726,7 @@ variants:
   - defihacklabs:20250304:Pump
   - code4rena-reports:2025-08-gte-perps-and-launchpad:0:23:H-09
   - code4rena-reports:2025-08-gte-perps-and-launchpad:0:30:M-21
+  - pashov:team/md/MoarCandy-security-review.md:0:2:C-03
   incidents:
   - uid: defihacklabs:20250211:FourMeme
     note: >-

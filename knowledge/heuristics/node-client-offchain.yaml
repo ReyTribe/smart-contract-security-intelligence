@@ -138,11 +138,13 @@ variants:
   - Vec::with_capacity(len) / HashMap::with_capacity / IndexMap::with_capacity on decoded values
   - uint32 size computed as end - start that can underflow when offsets are out of order
   - infallible allocation APIs where try_with_capacity / try_reserve exist
+  - "gossipsub message_id_fn or payload decode snappy-decompresses the untrusted message before checking its decoded length against the max gossip size"
   questions:
   - Where is the maximum for this length enforced, and is it checked before the allocation?
   - Is the declared length compared to the number of bytes left in the input, so an n-element claim requires n elements of data?
   - Can the size computation underflow or overflow (end - start, len * elemSize) before the allocation?
   - Is the message broadcast or relayed (block announce, gossip), so one payload crashes many nodes?
+  - "Is the decompressed length (snap decompress_len or the declared length) checked against the protocol maximum before any buffer is allocated, including inside the gossipsub message-id hook that runs before validation?"
   invariant: >
     Memory allocated while decoding a message is bounded by a constant multiple of that message's size
     and by a protocol maximum.
@@ -171,6 +173,11 @@ variants:
   - x23:x23:1134:15:panics-in-indexmap-and-hashbrown-libraries
   - x23:x23:1162:8:panic-when-unmarshalling-untrusted-ssz-data-from-p2p
   - sherlock-contests:1140:0:4:M-1
+  - "immunefi-boosts:base:0:113:#75962"
+  - "immunefi-boosts:movement-labs-attackathon:0:43:#42233"
+  - "immunefi-boosts:shardeum-core-iii:0:17:#39811"
+  - "immunefi-boosts:stacks-i-attackathon:0:8:#37811"
+  - "immunefi-boosts:ethereum-protocol-or-attackathon:0:19:#37466"
 - id: NODE-03
   name: User-controlled value makes a block hook or consensus handler panic (chain halt)
   severity: critical
@@ -229,6 +236,12 @@ variants:
   - sherlock:2024-12-seda-protocol-judging:0:18:H-19
   - sherlock-contests:857:0:22:M-18
   - sherlock-contests:857:0:33:M-29
+  - "immunefi-boosts:movement-labs-attackathon:0:72:#42941"
+  - "immunefi-boosts:base:0:16:#74569"
+  - oak:Cosmos/2023-06-23 Audit Report - Cosmos Interchain Security v1.0.pdf:0:0:1
+  - oak:Noble/2023-07-08 Audit Report - Noble Tariff Module v1.0.pdf:0:0:1
+  - oak:ZIGChain/2026-11-26 Audit Report - ZIG Chain v6.pdf:0:2:3
+  - zellic:Babylon Genesis Chain - Zellic Audit Report.pdf:0:9:C-10
 - id: NODE-04
   name: Unmetered or unbounded work in block-level execution (chain halt by cheap spam)
   severity: critical
@@ -248,6 +261,8 @@ variants:
   - WASI / host imports that do not call the gas charging function
   - per-block queues with no cap on entries per block (stake removals, data requests, commits/reveals)
   - "end-of-block auction (cron) iterates every resting IOC order under an infinite gas meter, and the minimum order size check is ineffective for one side"
+  - "VM instruction priced by a size other than the bytes it actually copies (code copy charged on contract size, not copy length)"
+  - "per-extrinsic base weight or signature-verification cost left at the upstream benchmark after the signature scheme was replaced by a costlier one"
   questions:
   - For each loop in a block hook, what bounds its length, and what does it cost an attacker to add one more element?
   - Is there a per-block processing cap with carry-over, or does the hook process everything due at that height?
@@ -286,6 +301,10 @@ variants:
   - sherlock:2024-12-seda-protocol-judging:0:14:H-15
   - sherlock:2024-12-seda-protocol-judging:0:11:H-12
   - sherlock-contests:1066:0:16:M-14
+  - "immunefi-boosts:fuel-network-or-attackathon:0:15:#32465"
+  - "immunefi-boosts:shardeum-core-iii:0:2:#39149"
+  - "immunefi-boosts:movement-labs-attackathon:0:19:#41669"
+  - "immunefi-boosts:quantus-or-audit-competition:0:22:#88529"
 - id: NODE-05
   name: Non-deterministic state transition (consensus split or app-hash mismatch)
   severity: high
@@ -305,6 +324,9 @@ variants:
   - keeper struct fields (pointers, caches) written during queries such as eth_estimateGas or eth_call
   - usize / int arithmetic on lengths in code that runs on both a sequencer and a 32-bit prover
   - process_proposal reading an external RPC (bitcoin checkpoint, oracle) whose answer differs per node
+  - "byte slice shallow-copied (aliased) into a cached or persisted object and later mutated, so nodes compute different state"
+  - "consensus-path JSON unmarshalling of acknowledgements or app data that is not canonical, so nodes decode the same bytes differently"
+  - "time.Now() or local wall-clock read inside a message handler or block hook instead of ctx.BlockTime()"
   questions:
   - Does any value written to state or used for gas depend on map iteration order, goroutine timing, system time or local randomness?
   - Can a read-only query (simulation, estimateGas, trace) mutate a field on a keeper that later affects transaction execution?
@@ -345,6 +367,12 @@ variants:
   - x23:x23:3011:21:usize-arithmetic-can-lead-to-non-determinism-and-panics
   - x23:x23:1764:17:non-determinism-of-bitcoin_checkpoint_block_hash-in-abci-process_proposal
   - x23:x23:1302:27:non-deterministic-behavior-due-to-system-clock-usage-in-dispersal-logic
+  - "immunefi-boosts:fuel-network-or-attackathon:0:34:#32825"
+  - "immunefi-boosts:ethereum-protocol-or-attackathon:0:8:#37199"
+  - osv:GHSA-jg6f-48ff-5xrw:0:0:GHSA-jg6f-48ff-5xrw
+  - oak:Archway/2023-06-05 Audit Report - Archway Rewards Module v1.0.pdf:0:0:1
+  - oak:Avail/2026-01-15 Audit Report - Avail Cosmos and Backend Changes v1.0.pdf:0:2:3
+  - oak:Gno/2025-01-27 Audit Report - Gno Sprint 2 v1.0.pdf:0:0:1
 - id: NODE-06
   name: Fork-unaware or stale cached state in block import (consensus split)
   severity: critical
@@ -365,6 +393,8 @@ variants:
   - sorting or batching of trie/storage operations across several blocks
   - reorg detection comparing indices with off-by-one depth
   - "verification result cached under a key that omits one of the verified inputs (Prysm left kzg_commitments out of the inclusion-proof cache key)"
+  - "post-execution consensus check (withdrawals root, requests hash) skipped when the parent state is not available in memory or on a raw import path"
+  - "parallel transaction execution where per-thread state is seeded from global state without propagating deletions or ordering constraints applied by earlier clusters"
   questions:
   - Is every piece of derived consensus state keyed by block hash (or fork identity), and is it loaded by parent hash when importing a block?
   - If two forks write the same key (same epoch, same height), which value wins, and does that depend on arrival order?
@@ -402,6 +432,9 @@ variants:
   - x23:x23:1302:18:l1-reorg-handling-not-robust-in-correctly-replaying-proposals
   - sherlock-contests:1140:0:2:H-3
   - sherlock-contests:1140:0:5:M-2
+  - "immunefi-boosts:base:0:145:#76500"
+  - "immunefi-boosts:base:0:61:#75220"
+  - oak:Stellar/2025-10-17 Audit Report - Stellar Core Protocol 23 Changes v1.0.pdf:0:0:1
 - id: NODE-07
   name: Two implementations of the same rule disagree (multi-client, emulation or fraud-proof replay)
   severity: high
@@ -422,12 +455,15 @@ variants:
   - fork-activation checks (isPrague/isCancun) duplicated in multiple places
   - dynamic-gas precompiles routed through a preimage oracle or accelerator
   - safety checkers that rely on reachability analysis of bytecode
+  - "ZK or fault-proof executor uses a different precompile table or hardfork spec than normal block execution"
+  - "stateless proof executor collapses revm's destroyed / destroyed-and-recreated / changed account states, deleting accounts recreated after selfdestruct"
   questions:
   - Where else is this rule implemented (other client, prover, fraud-proof VM, contract), and do both reject exactly the same inputs?
   - Does each check run even when the containing loop has zero iterations (empty block, empty tx list)?
   - Can any input make the replay path need more gas, memory or steps than the original execution allowed?
   - Does the emulation of each opcode/precompile match the spec on edge cases (empty accounts, precompile addresses, zero balance)?
   - Will a future fork that assigns meaning to an unassigned opcode invalidate an assumption in the checker?
+  - "Does the prover or proof program use exactly the same per-hardfork precompile set and gas schedule as the execution client, including newly activated caps and repricings?"
   invariant: >
     Every implementation of a consensus rule accepts and rejects exactly the same set of inputs and
     produces identical results, and every executed block is provable by the dispute/proof system.
@@ -459,6 +495,12 @@ variants:
   - x23:x23:138:4:reachability-analysis-invalidated-by-future-evm-changes-split-checks-and-ban-unsafe-unassigned-opcodes-in-runtime
   - x23:x23:1828:8:incorrect-handling-of-kzg-point-evaluation-precompile-0x0a-in-cancun-fork
   - sherlock-contests:1140:0:0:H-1
+  - "immunefi-boosts:base:0:54:#75101"
+  - "immunefi-boosts:base:0:112:#75950"
+  - "immunefi-boosts:ethereum-protocol-or-attackathon:0:18:#37462"
+  - "immunefi-boosts:firedancer-v0.1:0:14:#34501"
+  - "immunefi-boosts:shardeum-core:0:15:#33520"
+  - osv:GHSA-2chg-86hq-7w38:0:0:GHSA-2chg-86hq-7w38
 - id: NODE-08
   name: Proposal and vote-extension handlers accept content the block cannot finalise
   severity: high
@@ -477,6 +519,7 @@ variants:
   - PrepareProposal using LocalLastCommit vote extensions without re-verifying them
   - vote-extension quorum computed against total voting power including validators that could not vote
   - vote extensions referencing chains or batches that do not exist
+  - "ProcessProposal that returns ACCEPT without re-validating injected vote-extension data that later mutates bridge state"
   questions:
   - Is every invariant that FinalizeBlock relies on (one payload per height, valid vote extensions, valid tx bytes) enforced in ProcessProposal?
   - Can a vote extension reach PrepareProposal without having passed VerifyVoteExtension (late or slow precommits), and does PrepareProposal re-verify?
@@ -509,6 +552,13 @@ variants:
   - sherlock:2024-12-seda-protocol-judging:0:0:H-1
   - sherlock:2024-12-seda-protocol-judging:0:29:M-11
   - x23:x23:1300:23:vote-extensions-may-occur-on-non-existent-chains
+  - informal:Celestia/Celestia Q2 2025 _ High-Throughput Recovery Audit Report_Final v2.pdf:0:1:IF-02
+  - oak:Avail/2026-01-15 Audit Report - Avail Cosmos and Backend Changes v1.0.pdf:0:1:2
+  - oak:Avail/2026-01-15 Audit Report - Avail Cosmos and Backend Changes v1.0.pdf:0:0:1
+  - zellic:Astria Shared Sequencer April - Zellic Audit Report.pdf:0:0:C-01
+  - x23:x23:1300:14:missing-address-validation-in-verifyvoteextension
+  - audit-archive:reports/cantina/beaconkit_5fae3e27.pdf:0:1:5.1.2
+  - audit-archive:reports/ottersec/view-pdf_0c81df8a.pdf:0:0:OS-ETC-ADV-00
 - id: NODE-09
   name: EVM integration and native state diverge (StateDB, precompiles, hooks, nonces, gas)
   severity: high
@@ -528,6 +578,8 @@ variants:
   - ResetGasMeterAndConsumeGas on error paths
   - PostTxProcessing hooks that return errors for all transactions or swallow errors they should propagate
   - "EVM StateDB changes not committed (journal not flushed) before a stateful precompile reads or writes native module state"
+  - "precompile (ICS20, bank, staking) that calls back into nested EVM execution without snapshotting or reverting the outer StateDB changes on failure"
+  - "precompiles or native contracts reachable through DELEGATECALL or CALLCODE act on the caller's context (msg.sender, balances) as if called directly"
   questions:
   - When a precompile modifies native state, is that write visible to and preserved by the StateDB commit, and is it reverted if the EVM call reverts?
   - Can the same native state be changed through the EVM path and a native path in one transaction, and which one wins at commit?
@@ -565,6 +617,12 @@ variants:
   - code4rena:2022-11-canto-findings:0:2:M-01
   - sherlock-contests:857:0:1:H-2
   - sherlock-contests:857:0:24:M-20
+  - osv:GHSA-3fp5-2xwh-fxm6:0:0:GHSA-3fp5-2xwh-fxm6
+  - osv:GHSA-54gx-3cgr-7mfm:0:0:GHSA-54gx-3cgr-7mfm
+  - bounty-writeups:https://pwning.mirror.xyz/okyEG4lahAuR81IMabYL5aUdvAsZ8cRCbYBXh8RHFuE:0:0:BB-1
+  - oak:Evmos/2023-07-08 Audit Report - Evmos EVM Extensions v1.0.pdf:0:0:1
+  - audit-archive:reports/cantina/monad_13e9ea8f.pdf:0:0:5.1.1
+  - audit-archive:reports/cantina/tezos-kernel_97c90794.pdf:0:0:5.1.1
 - id: NODE-10
   name: Gossip and sync accept unbounded, replayed or unverified peer data
   severity: high
@@ -584,6 +642,7 @@ variants:
   - sync code that returns an error on first bad response instead of iterating peers
   - deterministic peer ordering for requests
   - outdated CometBFT / libp2p versions with known blocksync advisories
+  - "transactions received by gossip skip the pre-processing/validation step (precrack, appData derivation) that locally submitted transactions go through"
   questions:
   - Which messages are stored for later processing, what bounds that storage, and when are entries evicted?
   - Is the dedup cache large enough to cover every valid message within the acceptance time window?
@@ -622,6 +681,12 @@ variants:
   - x23:x23:1145:10:insufficient-validation-of-blocksyncresponse-message-resulting-in-dos
   - sherlock:2024-06-allora-judging:0:22:M-8
   - x23:x23:1145:4:deterministic-peer-ordering-can-be-abused
+  - "immunefi-boosts:movement-labs-attackathon:0:41:#42153"
+  - "immunefi-boosts:quantus-or-audit-competition:0:83:#89613"
+  - "immunefi-boosts:shardeum-core-ii:0:9:#35707"
+  - "immunefi-boosts:shardeum-core:0:29:#33922"
+  - "immunefi-boosts:base:0:40:#74856"
+  - osv:GHSA-rch7-f4h5-x9rj:0:0:GHSA-rch7-f4h5-x9rj
 - id: NODE-11
   name: Resource exhaustion in node and service I/O (no timeouts, unbounded buffers, leaks, costly RPC)
   severity: medium
@@ -643,12 +708,15 @@ variants:
   - TraceTx / debug_trace / eth_call accepting unbounded predecessors or gas
   - conn.SetReadLimit with large values and no per-client rate limit
   - timeout_ms + constant without saturating_add
+  - "single select loop serving node requests blocks on a full downstream channel, so an unauthenticated RPC flood stalls block production"
+  - "libp2p swarm built without connection_limits, or with limits counted only after the handshake, so unauthenticated pending connections exhaust file descriptors or memory"
   questions:
   - For each outbound call and inbound handshake, what timeout applies and what happens to the waiting goroutine/task when it fires?
   - Which buffers grow with producer speed or unique inputs, and what evicts or bounds them?
   - Is memory allocated per block or per error ever released (C allocations, leaked strings)?
   - Which RPC methods do work proportional to user parameters (predecessor txs, gas, block range), and are they capped and rate limited?
   - Can a critical service (sequencer fee service, liquidation loop) block forever on a third-party endpoint?
+  - "Are inbound connections capped per IP and in total before the (possibly expensive, post-quantum) handshake runs, and are configured peer limits actually wired into the swarm?"
   invariant: >
     Each request, connection or block consumes bounded resources for bounded time, and resources are released
     after use.
@@ -682,6 +750,10 @@ variants:
   - code4rena:2023-11-zetachain-findings:0:15:M-02
   - code4rena:2024-03-phala-network-findings:0:3:M-04
   - x23:x23:5:10:server-implements-no-rate-limiting-functionality
+  - "immunefi-boosts:base:0:148:#76527"
+  - "immunefi-boosts:movement-labs-attackathon:0:103:#43246"
+  - "immunefi-boosts:base:0:81:#75371"
+  - "immunefi-boosts:quantus-or-audit-competition:0:62:#89171"
 - id: NODE-12
   name: Off-chain observer, relayer or keeper loop stalls on one bad item
   severity: high
@@ -704,6 +776,7 @@ variants:
   - event-driven backends with no rate limiting on cheap chains
   - "inbound scanner pages transactions newest-first with a fixed page size and advances the cursor even when the last scanned transaction was not reached"
   - "finalization parser expects a fixed instruction count in a transaction, and anyone can append extra instructions to that transaction"
+  - "off-chain relayer re-queues failed transactions for retry with no cap on attempts or fees, spending its wallet on a permanently failing request"
   questions:
   - If processing one event or item fails, does the loop retry that item, skip it with a record, or abort/advance past everything in the range?
   - Can a user craft an item (oversized payload, unusual gas, unexpected event type) that always fails processing?
@@ -744,6 +817,10 @@ variants:
   - x23:x23:1355:4:the-back-end-can-be-event-spammed
   - sherlock-contests:857:0:7:M-3
   - sherlock-contests:857:0:40:M-36
+  - "immunefi-boosts:base:0:143:#76494"
+  - "immunefi-boosts:movement-labs-attackathon:0:6:#41334"
+  - "immunefi-boosts:stacks-ii-attackathon:0:11:#42747"
+  - oak:Persistence/2022-01-20 Audit Report - Persistence Bridge - v1.0.pdf:0:4:5
 - id: NODE-13
   name: Validator, observer or consensus-builder voting logic miscounts or lets a minority act
   severity: high
@@ -766,6 +843,7 @@ variants:
   - DKG messages carrying a participant identifier that is not tied to the authenticated peer key
   - "majority computed as n/2 (integer division) so with an even node count exactly half passes as a majority"
   - "removing an observer updates the observer set but not the voter list of ballots already open, so the threshold counts a voter who can no longer vote"
+  - "a single threshold signer can abort every signing round by sending an invalid share or nonce, with no exclusion of the faulty signer"
   questions:
   - Does every state change that should require a quorum actually go through the ballot/tally path, including deprecated handlers?
   - Can one participant vote more than once per ballot (same key, different message variants, different committee bits)?
@@ -809,6 +887,8 @@ variants:
   - code4rena-reports:2025-11-swafe:0:2:M-03
   - sherlock-contests:857:0:6:M-2
   - sherlock-contests:857:0:17:M-13
+  - "immunefi-boosts:shardeum-core-ii:0:3:#35601"
+  - "immunefi-boosts:stacks-i-attackathon:0:24:#38477"
 - id: NODE-14
   name: State-root, output-root or dispute-game input not bound to authenticated data
   severity: critical
@@ -828,6 +908,7 @@ variants:
   - game uuid = hash(gameType, rootClaim, extraData) without parentHash
   - l2BlockNumber from extraData with no upper bound against the claimed root
   - parentMetaHash == 0 accepted after genesis
+  - "execution order of DA blobs taken from the order they appear on the DA layer, where anyone can re-post or front-run digests"
   questions:
   - For each field used after verification, trace it back - is it derived from or hashed into an already-authenticated value?
   - Can an attacker set the monotonic key (block number, l2BlockNumber) to type(uint256).max and permanently block updates?
@@ -865,6 +946,9 @@ variants:
   - code4rena:2024-03-taiko-findings:0:13:M-09
   - x23:x23:1861:17:risk-of-inconsistencies-from-duplicate-information-in-bootloader
   - sherlock:2024-08-morphl2-judging:0:1:H-2
+  - "immunefi-boosts:base:0:135:#76386"
+  - "immunefi-boosts:movement-labs-attackathon:0:54:#42749"
+  - audit-archive:reports/cantina/eco-routes_bbf0f54d.pdf:0:1:3.1.2
 - id: NODE-15
   name: Signing keys and secrets of off-chain components exposed or weakly protected
   severity: high
@@ -927,6 +1011,8 @@ variants:
   - x23:x23:2999:2:TOB-UNIMOB-003
   - x23:x23:1147:3:flz-04-flutter-securesharedstorage-used-for-storing-encryption-keys-and-mnemonic-phrase
   - code4rena-reports:2025-11-swafe:0:5:M-06
+  - oak:Persistence/2022-01-20 Audit Report - Persistence Bridge - v1.0.pdf:0:0:1
+  - zellic:Click Signer - Zellic Audit Report.pdf:0:1:C-02
 - id: NODE-16
   name: Off-chain API, wallet or front end trusts caller-controlled identity, origin or content
   severity: high
@@ -950,6 +1036,9 @@ variants:
   - "callbacks or implicit messages with from = SYSTEM_ACTOR"
   - tokenURI / SVG built by string concatenation of symbol(), name or user bio without escaping
   - img src from metadata allowing data or javascript URL schemes
+  - "data-availability or batch_write RPC accepts blobs from any caller and pays the DA fee from the node's wallet"
+  - "admin RPC namespace (postUnsafePayload and similar) mounted on a socket bound to 0.0.0.0 by default"
+  - "proxy or RPC rate limiter keys on the client-supplied X-Forwarded-For header"
   questions:
   - For each privileged endpoint, what cryptographic proof binds the request to the identity it acts for?
   - Can a holder of one API key or session act for another user by changing an id parameter?
@@ -991,6 +1080,10 @@ variants:
   - x23:x23:845:5:ctrlchar-markdown-injection-in-rendersigntransaction-rendersignalltransactions
   - x23:x23:757:18:malicious-asset-injects-javascript
   - code4rena:2023-12-revolutionprotocol-findings:0:2:H-03
+  - "immunefi-boosts:movement-labs-attackathon:0:111:#43290"
+  - "immunefi-boosts:base:0:34:#74772"
+  - "immunefi-boosts:quantus-or-audit-competition:0:107:#90408"
+  - "immunefi-boosts:base:0:17:#74580"
 - id: NODE-17
   name: Resource or gas charged after the expensive operation, through an accounting primitive that cannot abort
   severity: high
@@ -1014,6 +1107,10 @@ variants:
   - "a metering call that only records (use-and-trace / use-gas) where the bounded variant (use-gas-bounded returning an error) exists and is used elsewhere"
   - "a decoder that clones one buffer per vector entry (get-bytes in a loop) before charging, so repeated handles to one buffer amplify"
   - "the same bytes charged twice (once in the decoder, once in the caller hook) - a tell that metering was bolted on, not designed in"
+  - "runtime decodes an opaque nested call (multisig proposal, batch) without a depth or size limit before the weight check runs"
+  - "P2P block validation runs execution or hashing work before the cheap signature/sender check"
+  - "native (precompile-like) function performs storage reads or issuance computation before charging gas, or charges no gas for it"
+  - "ConsumeGas called only on the success path, so a transaction that fails after the expensive step pays nothing for it"
   questions:
   - For each expensive host operation, is the cost charged before or after the work, and can the charge reject the call before any allocation happens?
   - Does the metering primitive return an out-of-gas error that halts the loop, or does it only record usage and continue (overdraw)?
@@ -1055,6 +1152,14 @@ variants:
   - sherlock:2024-12-seda-protocol-judging:0:33:M-15
   - sherlock:2024-12-seda-protocol-judging:0:14:H-15
   - pashov:team/md/Hydration-security-review-October.md:0:3:M-03
+  - "immunefi-boosts:quantus-or-audit-competition:0:50:#89058"
+  - "immunefi-boosts:base:0:85:#75398"
+  - "immunefi-boosts:vechain-hayabusa-upgrade-or-attackathon:0:15:#56513"
+  - oak:Comdex/2022-11-23 Audit Report - Comdex Lend and Liquidation Modules v1.0.pdf:0:0:1
+  - oak:CosmWasm/2023-10-17 Audit Report - wasmd v1.0.pdf:0:0:1
+  - "oak:Filecoin Foundation/2023-03-09 Audit Report - Filecoin EVM (FEVM) v1.1.pdf:0:1:2"
+  - oak:Gno/2026-01-09 Audit Report - Gno Updates v1.0.pdf:0:1:2
+  - audit-archive:reports/cantina/fluent-base-rwasm_3ce483ec.pdf:0:2:3.1.3
 - id: NODE-18
   name: >-
     Observer accepts a reported source-chain transaction without proving it succeeded, is final and matches
@@ -1145,3 +1250,272 @@ variants:
   - code4rena:2023-11-zetachain-findings:0:2:H-03
   - code4rena:2023-11-zetachain-findings:0:40:M-27
   - cyfrin:reports_md/2026-04-25-cyfrin-predict-cre-integration-v2.1.md:0:1:M-02
+  - bounty-writeups:https://www.asymmetric.re/blog/polygon-log-confusion:0:0:BB-1
+  - oak:Anoma/2023-03-28 Audit Report - Namada Ethereum Bridge v1.0.pdf:0:0:1
+  - oak:Router/2024-04-30 Audit Report - Router Orchestrator v1.0.pdf:0:3:4
+  - "oak:Syndicate/2025-09-09 Audit Report - Syndicate Stage 1C (Milestone 1).pdf:0:0:1"
+  - zellic:LayerZero Endpoint V2 - Zellic Audit Report.pdf:0:0:C-01
+  - zellic:Relay Protocol Oracle - Zellic Audit Report.pdf:0:0:C-01
+  - zellic:Relay Protocol Oracle - Zellic Audit Report.pdf:0:1:C-02
+  - zellic:ZetaChain - 6.30.23 Zellic Audit Report.pdf:0:0:C-01
+- id: NODE-19
+  name: >-
+    Sequencer or batcher treats a rejected or failed data-availability submission as done (size limits,
+    partial submission, stuck submit loop)
+  severity: high
+  root_cause: >
+    Rollup sequencers, batchers and DA light nodes package blocks into blobs or batches and post them
+    to a data-availability layer (Celestia, Avail, Ethereum blobs) and often to a settlement layer. The
+    submitter does not enforce the target's hard limits before posting (Celestia's blob size cap, a gRPC
+    or tonic message limit, an encoder's maximum frame), so an attacker who fills a block with large transactions
+    makes the post fail. The failure is then mishandled: the sequencer advances its local chain as if
+    the batch were published (a one-sided fork), retries the identical batch forever in a loop that never
+    yields or never releases its in-progress lock, or posts to DA but not to the settlement layer and
+    repays fees for a batch it re-posts. Block production, batch submission or finality halts, or the
+    local chain diverges from what the DA layer holds.
+  preconditions:
+  - Users or peers can influence the size or number of transactions in a block or batch.
+  - >-
+    The node posts batches to an external DA or settlement layer with its own size, fee or format limits.
+  code_signals:
+  - >-
+    blob or batch submitted to Celestia/Avail/L1 with no check of the encoded size against the layer's
+    maximum (for example the 2 MiB Celestia blob cap) and no splitting into several blobs
+  - gRPC or tonic client calls (batch_write) whose request can exceed the default 4 MiB message limit
+  - >-
+    submit loop that on an encoder or post error calls requeue() and continue without an await, backoff
+    or drop of the offending batch, so the same bytes are retried forever
+  - in-progress mutex or flag (batchInProcess) set before submission and not released on the error path
+  - local head, safe head or nonce advanced before the DA post is confirmed
+  - >-
+    DA submission and settlement-layer submission done as two independent steps with no rollback or resume
+    of the second when it fails
+  - "default max frame size does not reserve the version byte or encoding overhead, so a full frame can never be packed into a blob"
+  questions:
+  - >-
+    What is the largest block or batch an attacker can force (transaction count times maximum transaction
+    size), and does it fit the DA layer's blob limit and the RPC transport's message limit?
+  - >-
+    When a DA post fails, does the sequencer split, drop or retry with backoff, or does it keep building
+    on a batch that was never published?
+  - On every error path of the submit loop, is the in-progress lock released and does the loop yield?
+  - >-
+    If the DA post succeeds but the settlement post fails, is the batch resumed from the settlement step,
+    or re-posted and paid for again?
+  invariant: >
+    A block counts as published only after the DA layer accepted it; every batch the sequencer builds
+    fits the DA and transport limits or is split, and a failing submission never stalls all later submissions.
+  false_positive_guards:
+  - >-
+    Block building caps the encoded block size below the DA blob limit and the transport limit, with margin
+    for encoding overhead.
+  - >-
+    The submitter splits oversized batches across several blobs and only advances the head after inclusion
+    is confirmed.
+  exploit_scenario: >
+    An attacker submits about thirty maximum-size transactions. The sequencer packs them into one block
+    whose blob exceeds Celestia's 2 MiB cap; Celestia rejects it, but the sequencer has already executed
+    the block locally and moves on, so followers that read from Celestia never see it and the chain splits.
+    On a second deployment the batch_write RPC to the light node exceeds the 4 MiB tonic limit and every
+    later write fails behind it, halting the chain.
+  poc_recipe:
+  - >-
+    In a node integration test, fill the mempool with maximum-size transactions until a block exceeds
+    the DA blob limit or the RPC message limit.
+  - Run the block-building and submission step against a mock DA client that enforces the real limit.
+  - >-
+    Assert that the local head advanced without inclusion, or that later submissions all fail, or that
+    the submit loop spins on the same batch.
+  fix: >
+    Bound block and batch size below the DA and transport limits at build time, split oversized batches,
+    advance local state only after confirmed inclusion, release locks and back off on every error path,
+    and make DA plus settlement submission resumable.
+  protocol_types:
+  - rollup
+  - sequencer
+  - data-availability
+  - l2
+  examples:
+  - immunefi-boosts:movement-labs-attackathon:0:36:#41987
+  - immunefi-boosts:movement-labs-attackathon:0:80:#43114
+  - immunefi-boosts:movement-labs-attackathon:0:49:#42495
+  - immunefi-boosts:base:0:143:#76494
+  - oak:Dymension/2024-07-09 Audit Report - Dymension Point 1D Stream 3_ Dymint v1.1.pdf:0:4:5
+  - oak:Dymension/2024-07-09 Audit Report - Dymension Point 1D Stream 3_ Dymint v1.1.pdf:0:6:7
+  - "immunefi-boosts:base:0:76:#75333"
+- id: NODE-20
+  name: >-
+    Mempool admission or replacement rules let invalid, duplicate or unpayable transactions in (or keep
+    valid ones out)
+  severity: high
+  root_cause: >
+    A node's transaction pool is the gate in front of block building and DA posting. Its admission checks
+    diverge from what execution will accept: the pool checks affordability with the base fee while execution
+    charges base plus priority fee, skips signature or balance checks under some configuration, treats
+    sequence number 0 or a new account's default as "unused" so the same transaction is admitted repeatedly,
+    lets a garbage collector undercount in-flight transactions, deduplicates on a field that is not verified
+    at admission, or keeps two internal indexes that can fall out of sync. Attackers then fill the pool
+    and the DA layer with transactions that fail only at execution (paid for by the sequencer or by nobody),
+    replay a user's transaction, or push honest transactions out. The opposite failure, a replacement
+    rule that never matches, leaves users unable to bump a stuck transaction.
+  preconditions:
+  - Anyone can submit transactions to the node's RPC or gossip them to its pool.
+  - Admission checks are cheaper than, or different from, the checks run at execution or proposal time.
+  code_signals:
+  - >-
+    affordability or balance check at admission that uses only base fee, or no balance check at all, while
+    execution charges the full fee
+  - signature or prevalidation step skipped when a whitelist or feature flag is empty
+  - >-
+    used-sequence-number lookups that default to 0, so sequence number 0 (or a new account) is never marked
+    used; TOO_NEW tolerance windows that are not advanced for such accounts
+  - >-
+    in-flight or pool-size counters decremented by a garbage collector on a timer rather than on inclusion
+    or rejection
+  - deduplication keyed on a nullifier, id or field that is not verified until pre_dispatch or execution
+  - a list plus map (or several subpools) that must stay in sync, with a wrapper cap that undercuts them
+  - per-peer admission caps applied only to one ingress path (RPC versus P2P tx messages)
+  - replacement-by-fee lookups keyed so that a resubmission with the same sequence number never replaces
+  - "intrinsic gas or gas-limit check at pool admission computed differently from the EVM's (missing floor, missing gas-limit cap)"
+  questions:
+  - >-
+    List each check execution applies (signature, nonce, balance including priority fee, size); which
+    of them does the pool skip, weaken or defer, and who pays for a transaction that fails later?
+  - >-
+    Can the same signed transaction be admitted twice, for example with sequence number 0, from a new
+    account, after a GC sweep, or with a tampered unsigned field such as an id or priority?
+  - >-
+    Are per-peer and global admission limits enforced on every ingress path, and can a wrapper cap starve
+    the inner subpools?
+  - Does a fee-bumped resubmission with the same sequence number actually replace the original?
+  invariant: >
+    Every transaction admitted to the pool would pass the signature, nonce, fee and size checks that block
+    execution applies, each signed transaction occupies at most one slot, and admission limits hold on
+    every ingress path.
+  false_positive_guards:
+  - >-
+    The pool runs the same validation function as execution (ante handler or equivalent) and charges the
+    submitter for failures.
+  - The fields used for deduplication are covered by the verified signature.
+  exploit_scenario: >
+    A fresh account signs one transaction with sequence number 0. Because the used-sequence pool reads
+    a missing entry as 0 and does not mark 0 as used, the attacker resubmits the same bytes thousands
+    of times; each copy passes admission, is sequenced and posted to the DA layer at the sequencer's cost,
+    and fails at execution. Honest transactions wait behind them and the sequencer wallet drains.
+  poc_recipe:
+  - Start the node or its mempool component in a test harness.
+  - >-
+    Submit the same transaction repeatedly (sequence 0, new account, after GC, with a changed unsigned
+    field), or submit transactions whose balance covers only the base fee.
+  - >-
+    Assert that more than one copy is admitted or forwarded to block building, or that an unpayable transaction
+    reaches the DA layer.
+  fix: >
+    Run full execution-equivalent validation at admission, mark every sequence number including 0 as used,
+    decrement in-flight counters on inclusion or rejection, deduplicate on verified data only, keep pool
+    indexes consistent, enforce caps on every ingress path and implement replacement rules that match
+    the execution nonce model.
+  protocol_types:
+  - l1
+  - rollup
+  - sequencer
+  - appchain
+  - node
+  examples:
+  - immunefi-boosts:movement-labs-attackathon:0:98:#43222
+  - immunefi-boosts:movement-labs-attackathon:0:15:#41531
+  - immunefi-boosts:movement-labs-attackathon:0:64:#42930
+  - immunefi-boosts:quantus-or-audit-competition:0:20:#88485
+  - code4rena-reports:2025-09-monad:0:2:H-03
+  - osv:GHSA-w24w-wp77-qffm:0:0:GHSA-w24w-wp77-qffm
+  - osv:CVE-2026-104429:0:0:CVE-2026-104429
+  - x23:x23:1927:2:rise-03-permanent-mempool-dos-through-subpool-configuration-mismatch
+  - oak:BeeZee/BeeZee Phase 1 - Audit Report.pdf:0:9:10
+  - sherlock:2024-12-seda-protocol-judging:0:9:H-10
+  - "immunefi-boosts:ethereum-protocol-or-attackathon:0:42:#38427"
+  - "immunefi-boosts:ethereum-protocol-or-attackathon:0:38:#38278"
+  - "immunefi-boosts:movement-labs-attackathon:0:11:#41466"
+  - "immunefi-boosts:base:0:42:#74891"
+- id: NODE-21
+  name: >-
+    Memory-unsafe handling of untrusted bytes in native node, signer or SDK code (out-of-bounds read or
+    write, heap overflow, uninitialised buffers)
+  severity: critical
+  root_cause: >
+    Validator clients, wallets, hardware-wallet apps and low-level SDKs written in C, C++ or unsafe Rust
+    parse packets, shreds, QUIC frames, serialized messages or transaction text straight into fixed buffers.
+    A length, offset or element count taken from the input is trusted (or computed with an unchecked subtraction),
+    a translation step writes more bytes than the destination holds, a generic copy helper uses the size
+    of an unsized type, or a buffer is handed to a callback before it is initialised. A remote peer or
+    a crafted transaction then reads or writes outside the allocation, which crashes the process at best
+    and gives the attacker code execution or memory disclosure in the validator or signer at worst. Inter-process
+    boundaries (tiles, workers, enclave interfaces) are often treated as trusted, so a compromise of one
+    component corrupts the next.
+  preconditions:
+  - The component is written in a memory-unsafe language or uses unsafe blocks for zero-copy parsing.
+  - Bytes from the network, a peer process, a dApp or a user transaction reach the parser.
+  code_signals:
+  - >-
+    memcpy, fd_memcpy, ptr::copy or slice::from_raw_parts with a length derived from packet fields and
+    no check against the destination capacity
+  - unsigned subtraction on sizes (sz - hdr_len, chunk - base) without first checking ordering
+  - >-
+    per-message fragment metadata (seq, sig, chunk, sz) from another tile or process used to index shared
+    memory without bounds validation
+  - >-
+    character or format translation loops (Unicode escaping, hex expansion) that can emit more bytes per
+    input byte than the output buffer budget assumes
+  - unsafe generic helpers with T ?Sized that copy size_of::<T>() or size_of_val incorrectly
+  - >-
+    uninitialised buffers (MaybeUninit, Vec::with_capacity then set_len) passed to user-provided read
+    callbacks
+  questions:
+  - >-
+    For each parser of untrusted input, where is every length or offset checked against the buffer it
+    indexes, and can any subtraction underflow first?
+  - >-
+    Which inter-process or inter-tile messages are trusted, and what happens if one producer is compromised
+    or sends a malformed fragment?
+  - >-
+    Can an output translation (escaping, display formatting) expand the input beyond the destination size?
+  - >-
+    Has the code been fuzzed with sanitizers (ASan, MSan, Miri) on the exact network-facing entry points?
+  invariant: >
+    No byte sequence received from a peer, process or user can cause a read or write outside the allocated
+    buffer or expose uninitialised memory.
+  false_positive_guards:
+  - >-
+    All parsing goes through bounds-checked safe abstractions and the unsafe code is limited to audited
+    primitives with explicit length checks.
+  - >-
+    The input size is capped below the buffer size before any copy, and the cap is enforced on every path.
+  exploit_scenario: >
+    An attacker sends a crafted shred whose declared payload size exceeds the slot allocated in the FEC
+    resolver. The shred tile copies the attacker-controlled bytes past the end of the heap allocation,
+    overwriting adjacent metadata; with a chosen layout this yields code execution inside the validator,
+    and repeated packets crash every reachable node.
+  poc_recipe:
+  - Build the parser or tile entry point with AddressSanitizer (or run unsafe Rust under Miri).
+  - >-
+    Feed a fuzzer-generated or hand-crafted packet with oversized length fields, short buffers and boundary
+    sizes (0, 1, max).
+  - Assert that the sanitizer reports an out-of-bounds access, use of uninitialised memory or a crash.
+  fix: >
+    Validate every length, offset and count against the actual buffer before use, perform size arithmetic
+    with checked operations, treat inter-process messages as untrusted, bound output expansion, initialise
+    buffers before exposing them, and fuzz network-facing parsers continuously under sanitizers.
+  protocol_types:
+  - l1
+  - validator-client
+  - wallet
+  - sdk
+  - node
+  examples:
+  - immunefi-boosts:firedancer-v0.1:0:12:#34272
+  - immunefi-boosts:firedancer-v0.1:0:15:#34564
+  - immunefi-boosts:firedancer-v0.1:0:4:#33669
+  - immunefi-boosts:firedancer-v0.1:0:7:#33774
+  - osv:CVE-2018-3972:0:0:CVE-2018-3972
+  - osv:GHSA-gvcp-948f-8f2p:0:0:GHSA-gvcp-948f-8f2p
+  - zellic:Cosmos SDK Sign Mode Textual - Zellic Audit Report.pdf:0:0:C-01
+  - zellic:Pinocchio and p-token - Zellic Audit Report.pdf:0:0:C-01

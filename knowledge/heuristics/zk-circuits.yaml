@@ -144,6 +144,10 @@ variants:
   - x23:x23:1789:12:unconstrained-domain-in-dkim-signature
   - sherlock-contests:873:0:0:H-1
   - sherlock-contests:873:0:1:H-2
+  - osv:GHSA-ww9q-8r59-xv46:0:0:GHSA-ww9q-8r59-xv46
+  - zellic:Axiom October - Zellic Audit Report.pdf:0:5:C-02
+  - zellic:Blobstream X - Zellic Audit Report.pdf:0:2:C-03
+  - audit-archive:reports/chainsecurity/intmax_2_zkp_circuits_97980210.pdf:0:2:CS-03
   references:
   - https://rareskills.io/post/underconstrained-circom
   - https://rareskills.io/post/circom-intermediate-signals
@@ -175,6 +179,9 @@ variants:
   - byte array packed into one field element (32 bytes > 253 bits)
   - >-
     AIR: limbs recombined by a linear equation without a byte range lookup; timestamp columns never bounded
+  - >-
+    RLP or integer decoding inside a circuit that does not reject leading zero bytes, so several encodings
+    of the same index or value verify
   questions:
   - >-
     For each amount, length, index or timestamp, which constraint bounds it, and is the bound small enough
@@ -231,6 +238,9 @@ variants:
   - code4rena:2023-10-zksync-findings:0:4:H-05
   - sherlock-contests:873:0:2:H-3
   - sherlock-contests:873:0:11:M-2
+  - zellic:Axiom October - Zellic Audit Report.pdf:0:4:C-01
+  - zellic:Barretenberg Bigfield - Zellic Audit Report.pdf:0:4:C-05
+  - audit-archive:reports/abdk/abdk-nilfoundation-blockchainverifier-v-2-0_edf3033d.pdf:0:7:CVF-69
   references:
   - https://rareskills.io/post/circom-aliascheck
   - https://rareskills.io/post/rank-1-constraint-system
@@ -301,6 +311,9 @@ variants:
   - x23:x23:2709:2:hnkl-6-attackers-can-make-interactions-untraceable-for-users
   - x23:x23:2709:7:hnkl-10-no-on-chain-enforcement-of-most-fees
   - x23:x23:44:23:reportunauthorizedsigning-not-bound-to-reporter
+  - immunefi-boosts:base:0:58:#75116
+  - informal:Zenrock/Zenrock Q1 2026 - Hush Privacy Protocol Audit Report.pdf:0:0:IF-01
+  - oak:Hyvechain precompiles/2026-05-15 Audit Report - Hyvechain precompiles v1.0.pdf:0:1:2
   references:
   - https://rareskills.io/post/circom-public-private-inputs
 - id: ZK-04
@@ -375,6 +388,11 @@ variants:
   - >-
     x23:x23:1255:5:withdrawal-roots-can-be-specifically-crafted-such-that-multiple-withdrawals-are-possible
   - x23:x23:2005:1:forced-withdrawal-can-be-blocked-by-spending-requested-nullifiers-during-delay
+  - informal:Zenrock/Zenrock Q1 2026 - Hush Privacy Protocol Audit Report.pdf:0:4:IF-05
+  - zellic:Singularity - Zellic Audit Report.pdf:0:0:C-01
+  - audit-archive:reports/chainsecurity/intmax_2_zkp_circuits_97980210.pdf:0:1:CS-02
+  - audit-archive:reports/nethermind/nm0393-final-dop-labs_0419a437.pdf:0:0:6.1
+  - audit-archive:reports/ottersec/view-pdf_5af16c99.pdf:0:0:OS-ELV-ADV-00
   references:
   - https://rareskills.io/post/zk-friendly-hash
 - id: ZK-05
@@ -400,6 +418,9 @@ variants:
   - selector flags not constrained to b*(b-1) === 0 or their sum not constrained to 1
   - 'IsLt array: diff marker can point at an index whose limbs are equal (no nonzero-difference check)'
   - point-at-infinity flag handled inconsistently between add and double
+  - >-
+    identity / zero point accepted as a stealth address or signature element, so a degenerate value satisfies
+    the ring-signature equations for any key image
   questions:
   - >-
     For every inverse or division, what happens when the denominator is zero, and is that case either
@@ -442,6 +463,8 @@ variants:
   - x23:x23:1688:4:lack-of-zero-check-in-inverse-computation-for-tower-extensions
   - x23:x23:1556:11:isltarraysubair-is-unsound
   - x23:x23:662:1:ellipticcurveadd-mishandles-points-at-infinity
+  - immunefi-boosts:zano-iop:0:0:#40970
+  - osv:GHSA-452v-w3gx-72wg:0:0:GHSA-452v-w3gx-72wg
   references:
   - https://rareskills.io/post/circom-if-statement
   - https://rareskills.io/post/quadratic-constraints
@@ -508,6 +531,8 @@ variants:
   - x23:x23:1556:36:weak-fiat-shamir-implementation-logup
   - sherlock-contests:1140:0:3:H-4
   - sherlock-contests:873:0:8:H-9
+  - audit-archive:reports/abdk/abdk-nebra-specaudit-parti-v-1-0_c9d5c433.pdf:0:23:CVF-24
+  - audit-archive:reports/openzeppelin/linea-verifier-audit_97880da6.html:0:0:C01
   references:
   - https://rareskills.io/post/bulletproofs-zkp
 - id: ZK-07
@@ -572,6 +597,7 @@ variants:
   - x23:x23:2709:23:hnkl-25-empty-leaf-nodes-map-to-non-zero-commitments
   - x23:x23:2709:28:hnkl-3-commitments-can-be-overwritten-by-overflowing-the-tree
   - x23:x23:1861:18:the-zero-leaf-can-be-verified-on-zkchains
+  - audit-archive:reports/nethermind/nm0078-world-final_63bd9e76.pdf:0:1:7.2
   references:
   - https://rareskills.io/post/merkle-tree-second-preimage-attack
   - https://rareskills.io/post/zk-friendly-hash
@@ -645,6 +671,9 @@ variants:
   - sherlock:2024-03-axis-finance-judging:0:7:H-8
   - sherlock-contests:873:0:5:H-6
   - sherlock-contests:873:0:9:H-10
+  - osv:GHSA-7p92-x423-vwj6:0:0:GHSA-7p92-x423-vwj6
+  - zellic:Nebra Universal Proof Aggregator - Zellic Audit Report.pdf:0:0:C-01
+  - zellic:Nori Bridge - Zellic Audit Report.pdf:0:1:C-02
   references:
   - https://rareskills.io/post/r1cs-zkp
 - id: ZK-09
@@ -664,6 +693,9 @@ variants:
   - verifier upgrade with no timelock while forcedWithdrawal uses the same verifier
   - verifier address supplied per pool/order by users without an extcodehash pin
   - verifyProof() external non-view that mutates instance state with no access control
+  - >-
+    SP1 or other zkVM proof verified without pinning the program verification key (vk_root, vkey hash)
+    in the public values, so a proof of a different program is accepted
   questions:
   - >-
     Who can change the verifier or verifying key, how fast, and does the change also apply to the censorship-resistant
@@ -703,6 +735,8 @@ variants:
   - x23:x23:2005:11:verifier-upgrade-can-break-forced-withdrawal-escape-hatch
   - x23:x23:31:12:verifiers-need-to-be-pure-but-its-very-difficult-to-validate-pureness
   - x23:x23:2991:1:tko-05-sgx-verifyproof-allows-front-running-to-prevent-proving-l2-blocks
+  - zellic:Nori Bridge - Zellic Audit Report.pdf:0:0:C-01
+  - audit-archive:reports/openzeppelin/taiko-shasta-protocol-audit_50bcd6ad.html:0:4:C05
 - id: ZK-10
   name: Trusted setup or ceremony contribution not validated (zero toxic waste, infinity points)
   severity: high
@@ -858,6 +892,7 @@ variants:
   - sherlock-contests:873:0:3:H-4
   - sherlock-contests:873:0:4:H-5
   - sherlock-contests:873:0:12:M-3
+  - zellic:Scroll zkEVM - Zellic Audit Report.pdf:0:0:C-01
   references:
   - https://rareskills.io/post/zkvm
   - https://rareskills.io/post/stateful-zk

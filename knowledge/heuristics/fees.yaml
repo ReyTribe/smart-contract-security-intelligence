@@ -263,6 +263,7 @@ variants:
   - sherlock-contests:1066:0:9:M-7
   - sherlock-contests:1154:0:8:M-1
   - sherlock-contests:1154:0:11:M-4
+  - immunefi-boosts:belong:0:124:#57872
 - id: FEE-05
   name: Fee charged or counted twice
   severity: high
@@ -437,6 +438,7 @@ variants:
   - sherlock:2024-12-seda-protocol-judging:0:16:H-17
   - code4rena:2022-07-golom-findings:0:7:H-08
   - code4rena:2022-02-skale-findings:0:1:H-02
+  - oak:Yieldmos/2024-05-17 Audit Report - Yieldmos Outposts Osmosis v1.0.pdf:0:1:2
 - id: FEE-08
   name: Time-based fee accrued over a stale or wrong window
   severity: high
@@ -542,6 +544,7 @@ variants:
   - x23:x23:2136:7:m-03-liquidstakedv2-setyieldfee-retroactive-fee-application
   - x23:x23:1394:5:new-protocol-fee-applies-retroactively-on-debt-before-fee-change
   - code4rena:2023-01-popcorn-findings:0:30:M-19
+  - immunefi-boosts:plume-or-attackathon:0:335:#53037
 - id: FEE-10
   name: Fee not snapshotted for committed orders or pending requests
   severity: medium
@@ -773,6 +776,7 @@ variants:
   - code4rena:2022-02-concur-findings:0:1:H-02
   - sherlock:2024-11-autonomint-judging:0:49:M-13
   - sherlock-contests:857:0:20:M-16
+  - immunefi-boosts:flare-fassets-or-mainnet-audit-comp:0:60:#46320
 - id: FEE-14
   name: Fee-per-share accumulator not checkpointed on balance changes
   severity: high
@@ -972,6 +976,9 @@ variants:
   - platformFee -= referralFee where platformFee can be 0
   - reward * 9 / 10 to player and (reward * 9 / 10) / 10 to referrer
   - batch distribute recomputing share from address(this).balance each call
+  - >-
+    user commission charged with ceiling division while the validator is credited with floor division
+    per segment
   questions:
   - >-
     Sum every payout computed from one fee; is it exactly equal to the amount taken from the user in all
@@ -1013,6 +1020,8 @@ variants:
   - pashov:team/md/Dumont-security-review.md:0:7:M-05
   - x23:x23:2514:1:h-02-resellercommunityrewards-distribute-later-batches-underpaid
   - x23:x23:351:0:incorrect-fee-calculations
+  - immunefi-boosts:plume-or-attackathon:0:344:#53061
+  - osv:GHSA-p7gw-2pcp-5pf8:0:0:GHSA-p7gw-2pcp-5pf8
 - id: FEE-17
   name: Referral fee self-dealing, overwrite or uncapped referral share
   severity: medium

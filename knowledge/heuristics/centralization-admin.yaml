@@ -189,6 +189,8 @@ variants:
   - sherlock-contests:1066:0:8:M-6
   - sherlock:2023-02-gmx-judging:0:24:M-4
   - sherlock:2025-06-symbiotic-relay-judging:0:4:M-5
+  - immunefi-boosts:alchemix-v3:0:27:#56491
+  - immunefi-boosts:belong:0:18:#57061
 - id: CEN-03
   name: Admin parameter change can race in-flight user transactions (no user-supplied bound)
   severity: medium
@@ -372,6 +374,8 @@ variants:
   - x23:x23:1158:10:strategy-removal-always-fails-when-deposits-exist
   - shieldify:ColbFinance-Vault-Extended-Security-Review.md:0:0:M-01
   - x23:x23:2380:0:airdrop-deallocatelocktoken-airdrop-lock-token-de-allocation-may-break-pending-claims
+  - immunefi-boosts:thundernft-or-iop:0:17:#34642
+  - oak:Mars/2022-02-17 Audit Report - Mars v1.0.pdf:0:0:1
 - id: CEN-06
   name: Replacing a dependency address without migrating funds or accounting
   severity: medium
@@ -496,6 +500,7 @@ variants:
   - sherlock:2024-08-perennial-v2-update-3-judging:0:1:H-2
   - sherlock:2024-08-perennial-v2-update-3-judging:0:13:M-7
   - code4rena-reports:2026-04-k2:0:25:M-08
+  - immunefi-boosts:alchemix-v3:0:389:#58400
 - id: CEN-08
   name: Documented supply cap or fixed constant not enforced on privileged mint/setter
   severity: medium
@@ -601,6 +606,7 @@ variants:
   - x23:x23:173:19:owners-and-governance-can-set-fees-and-other-parameters-to-any-value
   - x23:x23:739:53:zero-duration-will-fail-all-repayment-attempt
   - pashov:team/md/Nume-security-review.md:0:8:M-03
+  - immunefi-boosts:alchemix-v3:0:75:#56800
 - id: CEN-10
   name: Role holds broader power than its documented scope
   severity: medium
@@ -661,6 +667,7 @@ variants:
   - x23:x23:875:14:sockowner-role-can-hijack-sockaccount
   - x23:x23:91:11:proposals-could-allow-timelock-admin-takeover
   - x23:x23:844:11:the-deployer-of-governancetimelock-gets-privileged-access-to-the-system
+  - immunefi-boosts:plume-or-attackathon:0:266:#52649
 - id: CEN-11
   name: Privileged or registered contract can move tokens from any approving user
   severity: high
@@ -757,6 +764,9 @@ variants:
   - >-
     initialize stores the first admin in both POOL_ADMIN and EMERGENCY_ADMIN but accept_admin rotates
     only POOL_ADMIN
+  - >-
+    user consent (migration or operator permit) can only be changed while the counterparty still holds
+    its role, so a permit granted before role revocation cannot be revoked and reactivates on re-grant
   questions:
   - >-
     For each role, which function removes it, who can call it, and does it actually clear the storage
@@ -806,6 +816,7 @@ variants:
   - defihacklabs:20260316:unverified
   - code4rena-reports:2026-04-k2:0:27:M-10
   - sherlock:2023-04-gmx-judging:0:10:M-6
+  - immunefi-boosts:folks-finance-staking-contracts:0:61:#69898
   incidents:
   - uid: defihacklabs:20260316:unverified
     note: >-
@@ -873,6 +884,8 @@ variants:
   - code4rena:2021-06-realitycards-findings:0:5:M-02
   - sherlock:2025-04-burve-judging:0:10:M-2
   - sherlock-contests:1054:0:18:M-6
+  - immunefi-boosts:alchemix-v3:0:132:#57123
+  - immunefi-boosts:plether:0:414:#98650
 - id: CEN-14
   name: User exits depend on a privileged keeper/operator action with no fallback
   severity: medium

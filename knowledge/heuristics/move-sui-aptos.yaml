@@ -77,6 +77,7 @@ variants:
   - "place_limit_order<Base, Quote>(market: &mut Market, ...) without type_name::get<Base>() == market.base_type"
   - "generic ASSET parameter chosen by the caller in an execute or settle function that pops a queued item"
   - "shared object passed by &mut where several instances of the same type can exist"
+  - "function generic over T<CoinType> but internally hardcodes a concrete token type (or vice versa), so the type argument and the stored asset diverge"
   questions:
   - For every object argument, which assertion proves it is the instance the protocol registered rather than another object of the same type?
   - For every generic type parameter, where is it compared with the type stored at creation (type_name, type_info)?
@@ -105,6 +106,9 @@ variants:
   - "audit-archive:reports/ottersec/view-pdf_946820e3.pdf:0:1:OS-BFN-ADV-01"
   - "audit-archive:reports/ottersec/view-pdf_7321c283.pdf:0:0:OS-ECL-ADV-00"
   - "audit-archive:reports/ottersec/view-pdf_f0c9dbe3.pdf:0:0:OS-MSF-ADV-00"
+  - "move-vuln-db:move-vulnerability-database:0:7:MVD-8"
+  - "move-vuln-db:move-vulnerability-database:124:1:MVD-2"
+  - "move-vuln-db:move-vulnerability-database:96:3:MVD-4"
 
 - id: MOV-02
   name: Hot-potato receipt or request object not bound to the instance that issued it
@@ -148,6 +152,7 @@ variants:
   examples:
   - "audit-archive:reports/ottersec/view-pdf_7a8fa641.pdf:0:0:OS-CLO-ADV-00"
   - "zellic:XAGm - Zellic Audit Report.pdf:0:0:C-01"
+  - "move-vuln-db:move-vulnerability-database:66:5:MVD-6"
 
 - id: MOV-03
   name: Signer-generating capability reachable by unauthorised callers (SignerCapability, ExtendRef)
@@ -190,6 +195,7 @@ variants:
   examples:
   - "audit-archive:reports/ottersec/view-pdf_39743891.pdf:0:0:OS-MTD-ADV-00"
   - "zellic:Pontem Liquidswap - Zellic Audit Report.pdf:0:3:L-04"
+  - "move-vuln-db:move-vulnerability-database:2:0:MVD-1"
 
 - id: MOV-04
   name: Capability possession treated as authority without revocation, rotation or registry check
@@ -233,6 +239,7 @@ variants:
   - "audit-archive:reports/ottersec/view-pdf_66d53dc1.pdf:0:1:OS-AMP-ADV-01"
   - "audit-archive:reports/ottersec/view-pdf_0d5e59b6.pdf:0:0:OS-GIH-ADV-00"
   - "zellic:Stork Oracle - Zellic Audit Report.pdf:0:2:L-03"
+  - "move-vuln-db:move-vulnerability-database:5:1:MVD-2"
 
 - id: MOV-05
   name: Package upgrade leaves old versions callable (missing version gate on shared state)
@@ -410,6 +417,7 @@ variants:
   - "zellic:Move and Sui Security Assessment - Zellic Audit Report.pdf:0:1:C-02"
   - "zellic:Initia - Zellic Audit Report.pdf:0:0:C-01"
   - "zellic:Initia - Zellic Audit Report.pdf:0:1:C-02"
+  - "immunefi-boosts:movement-labs-attackathon:0:121:#43333"
 
 - id: MOV-09
   name: Move assets mirrored in a host chain's bank module diverge (double burn, denom mapping)

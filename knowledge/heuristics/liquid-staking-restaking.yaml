@@ -114,6 +114,9 @@ variants:
   - pashov:team/md/Increment-security-review.md:0:8:M-03
   - x23:x23:1661:0:beaconchainethstrategy-queued-withdrawals-excluded-from-slashable-shares
   - x23:x23:1781:9:qa-penalty-can-be-avoided-by-early-unstake
+  - immunefi-boosts:shardeum-core-ii:0:11:#35839
+  - oak:Router/2024-04-30 Audit Report - Router Chain 2 v1.0.pdf:0:5:6
+  - audit-archive:reports/chainsecurity/intmax_2_smart_contracts_75c9f314.pdf:0:2:CS-03
 - id: LST-02
   name: Exit or unregister delay shorter than the slashing/challenge window
   severity: high
@@ -311,6 +314,8 @@ variants:
   - >-
     x23:x23:1391:42:slashing-not-executed-for-veto-slasher-because-only-middleware-can-execute-and-it-cannot
   - code4rena:2024-07-karak-findings:0:1:H-02
+  - oak:Lido Finance/2021-11-23 Audit Report - Lido Finance stLuna v1.2.pdf:0:0:1
+  - cyfrin:reports_md/2026-01-05-cyfrin-statusl2-v2.0.md:0:0:C-01
 - id: LST-05
   name: Slash amount mis-sized (relative percentage, rounding, over-slashing, uncounted debits)
   severity: medium
@@ -431,6 +436,8 @@ variants:
   - sherlock:2024-05-andromeda-ado-judging:0:7:M-7
   - code4rena:2024-07-karak-findings:0:5:M-02
   - code4rena-reports:2026-01-olas:0:18:M-08
+  - oak:Escher/2025-04-09 Audit Report - Escher v1.0.pdf:0:3:4
+  - zellic:Babylon Genesis Chain - Zellic Audit Report.pdf:0:4:C-05
 - id: LST-07
   name: Share price or accounting cannot represent losses (monotonic rebase, fixed principal)
   severity: high
@@ -595,6 +602,7 @@ variants:
   - sherlock:2023-11-covalent-judging:0:2:M-3
   - x23:x23:1751:19:reward-distribution-enables-front-running-attacks-and-reward-siphoning
   - pashov:team/md/Rivus-security-review-October.md:0:3:M-03
+  - immunefi-boosts:jito-restaking:0:4:#37295
 - id: LST-10
   name: TVL / exchange rate miscounts in-flight stake (unverified, queued, idle, capped)
   severity: high
@@ -654,6 +662,7 @@ variants:
   - sherlock:2024-02-rio-network-core-protocol-judging:0:1:H-2
   - pashov:team/md/Elytra-security-review_2025-07-10.md:0:3:H-01
   - sherlock:2024-02-rio-network-core-protocol-judging:0:15:M-8
+  - immunefi-boosts:puffer-finance:0:46:#29054
 - id: LST-11
   name: Operator or external protocol action breaks LRT accounting (forced undelegation, removal)
   severity: high
@@ -825,6 +834,7 @@ variants:
   - sherlock:2024-02-rio-network-core-protocol-judging:0:0:H-1
   - sherlock:2024-02-rio-network-core-protocol-judging:0:5:H-6
   - x23:x23:2215:6:queued-withdrawals-can-become-uncompleteable-due-to-reverts-causing-funds-to-be-lost
+  - immunefi-boosts:puffer-finance:0:26:#28788
 - id: LST-14
   name: LST withdrawal queue constraints ignored (Lido min/max, hints, capacity, dust requests)
   severity: medium
@@ -1064,6 +1074,7 @@ variants:
   - sherlock:2024-02-rio-network-core-protocol-judging:0:7:H-8
   - pashov:team/md/Karak-security-review-June.md:0:10:M-04
   - code4rena:2022-09-frax-findings:0:8:M-07
+  - immunefi-boosts:vechain-or-stargate-hayabusa:0:24:#59802
 - id: LST-18
   name: Restaked coverage counted for borrowers exceeds what is actually slashable
   severity: high

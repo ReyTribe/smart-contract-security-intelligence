@@ -87,6 +87,9 @@ variants:
   - "osv:GHSA-3whq-64q2-qfj6:0:0:GHSA-3whq-64q2-qfj6"
   - "osv:GHSA-qhr6-mgqr-mchm:0:0:GHSA-qhr6-mgqr-mchm"
   - "audit-archive:reports/chainsecurity/vyper_compiler_abi_decoder_and_v0_4_0_pull_requests_c5e8e913.pdf:0:0:CS-01"
+  - "immunefi-boosts:ethereum-protocol-or-attackathon:0:45:#38505"
+  - "immunefi-boosts:ethereum-protocol-or-attackathon:0:32:#37985"
+  - "osv:GHSA-3vcg-j39x-cwfm:0:0:GHSA-3vcg-j39x-cwfm"
 
 - id: VYP-02
   name: Compiler memory corruption, buffer overlap or missing input clamps
@@ -138,6 +141,7 @@ variants:
   - "osv:GHSA-9p8r-4xp4-gw5w:0:0:GHSA-9p8r-4xp4-gw5w"
   - "osv:GHSA-4mrx-6fxm-8jpg:0:0:GHSA-4mrx-6fxm-8jpg"
   - "osv:GHSA-c7pr-343r-5c46:0:0:GHSA-c7pr-343r-5c46"
+  - "immunefi-boosts:ethereum-protocol-or-attackathon:0:51:#38682"
 
 - id: VYP-03
   name: Decorator semantics not enforced by the compiler (nonpayable default, nonreentrant on default or empty key)

@@ -730,6 +730,7 @@ variants:
   - code4rena:2024-01-init-capital-invitational-findings:0:4:M-02
   - defihacklabs:20260921:DoinGud
   - defimon:20260719:BSC NFT Auction Marketplace
+  - hackenproof:audits/0xMarkets Final Report.pdf:0:2:ZEROMARK-872
   incidents:
   - uid: defihacklabs:20260921:DoinGud
     note: >-
@@ -1119,6 +1120,7 @@ variants:
   - code4rena:2022-06-putty-findings:0:16:M-13
   - code4rena:2022-09-nouns-builder-findings:0:20:M-16
   - code4rena:2023-03-mute-findings:0:0:H-01
+  - immunefi-boosts:thundernft-or-iop:0:26:#34800
 - id: AUC-17
   name: Attacker-inflatable bids, orders or dust block settlement, refunds or ending
   severity: medium
@@ -1190,6 +1192,7 @@ variants:
   - code4rena-reports:2025-08-gte-perps-and-launchpad:0:1:H-02
   - code4rena-reports:2025-07-gte-spot-clob-and-router:0:1:H-02
   - code4rena-reports:2025-07-gte-spot-clob-and-router:0:6:M-04
+  - audit-archive:reports/openzeppelin/augur-core-v2-audit_e9ec74fa.html:0:3:C05
 - id: AUC-18
   name: Sale proceeds, refunds and claims paid to the wrong party, twice, or locked by claim ordering
   severity: high

@@ -313,6 +313,12 @@ variants:
     lending pool where depositExactAmount/withdrawExactAmount round shares down on deposit and down on
     withdraw-by-amount, so with pseudoTotalPool tiny the attacker loops deposit(2*pool-1)/withdraw to
     double the share price each round
+  - >-
+    tranche or vault with a fixed virtual-share offset whose share supply can be pumped toward 2^256 by
+    repeated deposits at dust NAV, overflowing later conversions
+  - >-
+    payout or slash transfers assets out without burning shares, so totalAssets reaches 0 with supply
+    outstanding and the virtual-offset conversion lets a 1 wei deposit mint a large share of supply
   questions:
   - >-
     If the attacker owns all shares, can deposit(totalAssets + 1) mint exactly 1 share and withdraw(1
@@ -376,6 +382,8 @@ variants:
   - defihacklabs:20230827:Balancer
   - defihacklabs:20240112:WiseLending
   - sherlock:2025-01-peapods-finance-judging:0:1:H-2
+  - immunefi-boosts:plether:0:540:#99070
+  - immunefi-boosts:firelight-sep.2026-or-audit-competition:0:17:#88330
   incidents:
   - uid: defihacklabs:20230827:Balancer
     note: >-
@@ -457,6 +465,7 @@ variants:
   - pashov:team/md/Rivus-security-review.md:0:0:C-01
   - pashov:team/md/Coinflip-security-review_2025-02-19.md:0:7:M-06
   - defihacklabs:20260615:Thetanuts
+  - immunefi-boosts:firelight-sep.2026-or-audit-competition:0:78:#88960
   incidents:
   - uid: defihacklabs:20260615:Thetanuts
     note: >-
@@ -622,6 +631,7 @@ variants:
   - pashov:team/md/Omo-security-review_2025-01-25.md:0:17:H-11
   - pashov:team/md/Nexus-security-review_2024-11-29.md:0:2:C-03
   - sherlock:2025-07-mellow-flexible-vaults-judging:0:5:H-6
+  - oak:Valdora/2026-04-17 Audit Report - Valdora Vault Contract.pdf:0:1:2
 - id: VLT-06
   name: totalAssets omits, double counts or misattributes value
   severity: high
@@ -662,6 +672,9 @@ variants:
   - >-
     getPricePerFullShare = (balance()+balanceAave()+balanceFulcrum()+...)/totalSupply over hardcoded external
     addresses
+  - >-
+    strategy reports Stargate pool.redeemable() (instantly withdrawable credit) as its assets instead
+    of the LP position value
   questions:
   - >-
     List every component of totalAssets; for each, is it marked to market, and does it include losses
@@ -736,6 +749,7 @@ variants:
   - defihacklabs:20230724:Palmswap
   - defihacklabs:20230413:yearnFinance
   - code4rena-reports:2025-08-gte-perps-and-launchpad:0:13:M-12
+  - immunefi-boosts:alchemix-v3:0:168:#57464
   incidents:
   - uid: defihacklabs:20260916:Flamincome
     note: >-
@@ -838,6 +852,7 @@ variants:
   - sherlock:2023-02-olympus-judging:0:1:H-2
   - defihacklabs:20221107:MooCAKECTX
   - defihacklabs:20240617:Dyson_money
+  - immunefi-boosts:yeet:0:31:#41624
   incidents:
   - uid: defihacklabs:20221107:MooCAKECTX
     note: >-
@@ -915,6 +930,7 @@ variants:
   - pashov:team/md/Blueberry-security-review_2025-03-12.md:0:2:H-04
   - sherlock:2022-12-notional-judging:0:3:H-4
   - x23:x23:1629:23:multiple-unstake-calls-at-the-same-position-can-drain-the-vault
+  - immunefi-boosts:folks-liquid-staking:0:1:#37661
 - id: VLT-09
   name: Accounting uses requested/nominal amount instead of actually moved amount
   severity: high
@@ -940,6 +956,9 @@ variants:
   - >-
     router ignores the amount returned by burn_scaled and derives remaining debt or deficit from the requested
     amount
+  - >-
+    adapter deallocate() returns the requested amount instead of the amount actually received from the
+    external strategy
   questions:
   - >-
     When the vault pulls from a strategy/external vault, does it use the returned/measured amount for
@@ -994,6 +1013,9 @@ variants:
   - pashov:team/md/TapiocaDAO-security-review-february.md:0:0:C-01
   - code4rena-reports:2026-04-k2:0:13:H-14
   - sherlock:2025-04-burve-judging:0:0:H-1
+  - immunefi-boosts:alchemix-v3:0:118:#57041
+  - >-
+    oak:Structured/2025-09-19 Audit Report - Structured Private Deposit Minter and Oracle Contracts v1.0.pdf:0:1:2
 - id: VLT-10
   name: Share/asset unit, decimal or width confusion
   severity: high
@@ -1066,6 +1088,7 @@ variants:
   - code4rena:2023-07-pooltogether-findings:0:1:H-02
   - pashov:team/md/Nexus-security-review_2024-11-29.md:0:1:C-02
   - defihacklabs:20210516:bEarn
+  - immunefi-boosts:belong:0:47:#57374
   incidents:
   - uid: defihacklabs:20210516:bEarn
     note: >-
@@ -1372,6 +1395,7 @@ variants:
   - sherlock:2025-07-mellow-flexible-vaults-judging:0:2:H-3
   - sherlock-contests:1102:0:6:M-6
   - sherlock:2023-12-notional-update-5-judging:0:10:M-8
+  - immunefi-boosts:firelight-sep.2026-or-audit-competition:0:15:#88313
 - id: VLT-15
   name: Async/epoch redemption queue accounting flaws
   severity: high
@@ -1434,6 +1458,7 @@ variants:
   - pashov:team/md/stHYPE-security-review_2025-10-13.md:0:0:M-01
   - sherlock:2025-04-aegis-op-grant-judging:0:2:M-2
   - sherlock:2023-02-fair-funding-judging:0:1:H-2
+  - cyfrin:reports_md/2025-10-16-cyfrin-accountable-v2.0.md:0:0:C-01
 - id: VLT-16
   name: Multi-asset vault prices different deposit assets at par or accepts unregistered assets
   severity: high
@@ -1700,6 +1725,7 @@ variants:
   - defihacklabs:20210502:Spartan
   - defihacklabs:20240430:Yield
   - defimon:20260312:Goose Finance
+  - oak:Zodiac Protocol/2024-03-18 Audit Report - Zodiac Protocol Periphery v1.0.pdf:0:4:5
   incidents:
   - uid: defihacklabs:20261009:BitBay
     note: >-

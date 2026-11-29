@@ -130,6 +130,8 @@ variants:
   - pashov:team/md/apDAO-security-review_2024-10-03.md:0:4:H-03
   - defihacklabs:20210916:SushiSwap Miso
   - defihacklabs:20200804:Opyn Protocol
+  - >-
+    x23:x23:991:3:c01-reusable-msg-value-allows-multiple-lot-creation-with-single-payment-in-multicall-function
   incidents:
   - uid: defihacklabs:20210916:SushiSwap Miso
     note: >-
@@ -228,6 +230,8 @@ variants:
   - defihacklabs:20250603:PegaBall
   - defihacklabs:20220309:Fantasm Finance
   - defihacklabs:20220206:Meter
+  - >-
+    audit-archive:reports/halborn/chiliz-bridge-updates-smart-contract-security-audit-report-halborn-final_a25023ff.pdf:0:0:HAL-01
   incidents:
   - uid: defihacklabs:20250603:PegaBall
     note: >-
@@ -356,6 +360,7 @@ variants:
   - shieldify:BullasV2-Security-Review.md:0:0:H-01
   - code4rena:2022-09-party-findings:0:18:M-12
   - code4rena:2024-05-olas-findings:0:21:M-20
+  - immunefi-boosts:swaylend_iop:0:4:#35750
 - id: ETH-05
   name: Refund logic computes the wrong amount or the excess never comes back
   severity: high
@@ -424,6 +429,7 @@ variants:
   - shieldify:GlueX-Security-Review.md:0:1:M-02
   - defihacklabs:20250427:multitransferswap
   - sherlock:2023-12-notional-update-5-judging:0:1:H-2
+  - immunefi-boosts:flare-fassets-or-mainnet-audit-comp:0:66:#46486
   incidents:
   - uid: defihacklabs:20250427:multitransferswap
     note: >-

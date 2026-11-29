@@ -1156,6 +1156,7 @@ variants:
   - defihacklabs:20210509:RariCapital
   - defihacklabs:20210508:Value Defi
   - defihacklabs:20221024:Market
+  - audit-archive:reports/chainsecurity/silo_finance_curve_convex_feature_6f732073.pdf:0:1:CS-02
   incidents:
   - uid: defihacklabs:20230926:XSDWETHpool
     note: >-
@@ -1221,6 +1222,9 @@ variants:
   - >-
     remove_liquidity sending raw ETH before updating balances while add_liquidity shares the same lock
     key
+  - >-
+    reentrancy guard enforced by the hub only on its own entry points while pools can register arbitrary
+    hooks that re-enter through another path
   questions:
   - >-
     What exactly is the guard variable, and which functions can write it while the guarded function is
@@ -1263,6 +1267,8 @@ variants:
   - x23:x23:26:9:reentrancy-misplaced-guard-tokens
   - code4rena:2021-12-defiprotocol-findings:0:4:M-04
   - defihacklabs:20230730:Curve
+  - cyfrin:reports_md/2025-06-10-cyfrin-bunni-v2.1.md:0:0:C-01
+  - audit-archive:reports/openzeppelin/gnoswap-extended-audit_82f28025.html:0:1:C02
   incidents:
   - uid: defihacklabs:20230730:Curve
     note: >-

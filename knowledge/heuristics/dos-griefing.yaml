@@ -109,6 +109,7 @@ variants:
       - "code4rena-reports:2025-11-swafe:0:4:M-05"
       - "code4rena-reports:2025-08-gte-perps-and-launchpad:0:0:H-01"
       - "sherlock:2025-06-symbiotic-relay-judging:0:3:M-4"
+      - "immunefi-boosts:alchemix:0:107:#31399"
 
   - id: DOS-02
     name: Organically growing global iteration with no pagination
@@ -269,6 +270,7 @@ variants:
       - "pashov:team/md/EVTerminal-security-review.md:0:0:M-01"
       - "x23:x23:734:4:dos-through-expensive-eth-receiver"
       - "pashov:team/md/Nume-security-review.md:0:0:C-01"
+      - "immunefi-boosts:belong:0:63:#57458"
 
   - id: DOS-05
     name: Token blocklist or pause on a third-party recipient blocks a shared flow
@@ -335,6 +337,7 @@ variants:
       - "while (head < tail) { _process(queue[head]); head++; }"
       - "batchRelease() requiring each item's minAmount check to pass"
       - "queued withdrawal tied to a list of strategies, completion calls each strategy"
+      - "ERC-7540 requestRedeem/requestDeposit accept an arbitrary controller without its authorization, so anyone can plant a dust request at the head of another controller's FIFO claim queue"
     questions:
       - Can any entry's processing revert, and if so does the head pointer still advance?
       - What inputs at request time (receiver, amount, token, strategy) are left unvalidated until processing?
@@ -366,6 +369,8 @@ variants:
       - "code4rena:2023-04-eigenlayer-findings:0:3:M-02"
       - "x23:x23:1869:2:malicious-deposit-with-dust-sensitive-minamount-can-cause-dos-on-batchrelease"
       - "code4rena:2024-04-renzo-findings:0:6:H-07"
+      - "immunefi-boosts:plether:0:584:#99173"
+      - "oak:Nym/2023-03-27 Audit Report - Nym Mixnet and Vesting Contracts v1.0.pdf:0:0:1"
 
   - id: DOS-07
     name: Ordered cross-chain or off-chain channel jammed by an unexecutable message
@@ -420,6 +425,8 @@ variants:
       - "pashov:team/md/StationX-security-review.md:0:5:H-03"
       - "sherlock-contests:857:0:19:M-15"
       - "sherlock-contests:857:0:29:M-25"
+      - "oak:Neutron/2022-12-07 Audit Report - Neutron v1.0.pdf:0:1:2"
+      - "pashov:team/md/HoneyJar-security-review.md:0:0:C-01"
 
   - id: DOS-08
     name: Exact-balance or strict-equality check broken by a donation
@@ -438,6 +445,7 @@ variants:
       - "require(balanceAfter == 0) / require(cnote.balanceOf(treasury) == 0)"
       - "require(curBalance + buffer == totalRefund)"
       - "addLiquidity with amountMin == amountDesired into a pair anyone can sync()"
+      - "chain upgrade handler that requires a predetermined address (pool, faucet, burner) to be empty or non-existent, so a dust transfer to it makes the upgrade panic"
     questions:
       - Which checks use strict equality against a live balance, and can that balance be increased by a plain transfer or selfdestruct?
       - Can the contract legitimately hold extra balance (fees, rewards) that also breaks the equality?
@@ -467,6 +475,8 @@ variants:
       - "pashov:team/md/Bunni-security-review-August.md:0:9:H-04"
       - "shieldify:HarmonixFinance-TokenSale-Hyperliquid-Security-Review.md:0:1:H-02"
       - "pashov:team/md/Stardusts-security-review_2024-12-19.md:0:0:C-01"
+      - "oak:ZIGChain/2026-10-05 Audit Report - ZIGChain v5 v2.0.pdf:0:2:3"
+      - "cyfrin:reports_md/2025-08-29-cyfrin-atum-solana-v2.0.md:0:0:C-01"
 
   - id: DOS-09
     name: Front-running a permissionless step so the victim's transaction reverts or no-ops
@@ -574,6 +584,9 @@ variants:
       - "x23:x23:1779:6:permanent-dos-via-funding-un-initialised-pda-accounts"
       - "pashov:team/md/StationX-security-review.md:0:14:H-12"
       - "sherlock:2025-06-notional-exponent-judging:0:36:M-26"
+      - "immunefi-boosts:belong:0:104:#57738"
+      - "immunefi-boosts:folks-finance:0:35:#33687"
+      - "immunefi-boosts:lombard:0:1:#38066"
 
   - id: DOS-11
     name: Third party resets or poisons a victim's per-user timer, lock or state
@@ -636,6 +649,9 @@ variants:
       - "pashov:team/md/Aegis-security-review-September.md:0:0:C-01"
       - "code4rena-reports:2026-04-k2:0:24:M-07"
       - "sherlock-contests:1054:0:15:M-3"
+      - "immunefi-boosts:plume-or-attackathon:0:180:#51860"
+      - "immunefi-boosts:quantus-or-audit-competition:0:3:#88222"
+      - "oak:Membrane/2023-06-15 Audit Report - Membrane v1.0.pdf:0:7:8"
 
   - id: DOS-12
     name: Untrusted callback or user-supplied contract in a mandatory path
@@ -948,3 +964,6 @@ variants:
       - "x23:x23:1583:8:setmaxdeposits-can-be-front-run-and-prevent-proper-deposit-management"
       - "pashov:team/md/Increment-security-review.md:0:7:M-02"
       - "pashov:team/md/RegnumAurum-security-review_2025-08-12.md:0:8:L-04"
+      - "immunefi-boosts:plether:0:176:#97849"
+      - "immunefi-boosts:flare-fassets-or-mainnet-audit-comp:0:85:#46838"
+      - "immunefi-boosts:plume-or-attackathon:0:33:#49963"

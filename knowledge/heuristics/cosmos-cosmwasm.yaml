@@ -133,6 +133,7 @@ variants:
   - x23:x23:2909:2:mastercontractv3_onft-batchsend-mastercontractv3_proxy-batchsend-lack-of-a-check-of-the-native-coin-amount-sent
   - x23:x23:2671:16:xmqutils-mintnft-excess-native-token-not-refunded
   - x23:x23:1567:11:native-assets-lost-when-pool-has-no-native-currencies
+  - oak:Astroport/2024-01-11 Audit Report - Astroport Incentives v1.0.pdf:0:0:1
 - id: COS-02
   name: Contract or module balance changes without the contract running (bank sends, denom-admin force transfer or burn, slashing, auto-unbond)
   severity: high
@@ -212,6 +213,7 @@ variants:
   - code4rena:2023-11-zetachain-findings:0:46:M-33
   - x23:x23:1439:17:donated-token-inflates-balance-and-reduces-deposit-worth
   - code4rena:2021-10-badgerdao-findings:0:0:H-01
+  - oak:Cosmos/2023-06-23 Audit Report - Cosmos Interchain Security v1.0.pdf:0:1:2
 - id: COS-03
   name: Denom identity not pinned (unvalidated, changeable while value is outstanding, IBC and tokenfactory denoms confused)
   severity: high
@@ -274,6 +276,10 @@ variants:
   - 'zellic:Rujira - Zellic Audit Report.pdf:0:1:I-01'
   - 'zellic:Penumbra - Zellic Audit Report.pdf:0:3:C-04'
   - x23:x23:1521:12:unbounded-reward-denoms-in-rewards-plans-can-be-exploited-to-permissionlessly-halt-chain
+  - oak:Astroport/2024-01-30 Audit Report - Astroport Transmuter Pool v1.0.pdf:0:0:1
+  - oak:Escher/2025-04-29 Audit Report - Escher.pdf:0:32:1
+  - oak:ixo/2024-03-15 Audit Report - IxoSwap v1.0.pdf:0:1:2
+  - audit-archive:reports/halborn/kryptonite-protocol-cosmwasm-smart-contract-security-assessment-report-halborn-f_69b7896b.pdf:0:4:HAL-05
 - id: COS-04
   name: Submessage and reply semantics misread (ReplyOn mode, partial failure, swallowed errors, state before dispatch)
   severity: medium
@@ -365,6 +371,7 @@ variants:
   - 'wasm keeper configured with Stargate / Any message acceptance or custom message plugins'
   - 'tax / fee helper iterating BankMsg::Send but not WasmMsg::Execute { funds }'
   - 'gas meter set to infinite for privileged or module-originated messages'
+  - "ante handler inspects only tx.GetMsgs() top-level messages, so messages wrapped in authz MsgExec or group proposals skip the whitelist or fee checks"
   questions:
   - >-
     For each rule enforced in an AnteHandler decorator, can the same message reach the msg server as a submessage
@@ -406,6 +413,10 @@ variants:
   - sherlock:2024-05-andromeda-ado-judging:0:4:M-4
   - code4rena:2024-11-nibiru-findings:0:12:M-07
   - code4rena:2023-11-zetachain-findings:0:23:M-10
+  - osv:GHSA-v6rw-hhgg-wc4x:0:0:GHSA-v6rw-hhgg-wc4x
+  - oak:1Matrix/2026-01-08 Audit Report - 1Matrix.pdf:0:0:1
+  - oak:Dymension/2024-03-08 Audit Report - Dymension Point 0D v1.0.pdf:0:2:3
+  - oak:Security Audit Report ZIGChain v4/Security Audit Report ZIGChain v4 v1.2.pdf:0:0:1
 - id: COS-06
   name: Addresses compared as strings or stored unvalidated (case, prefix, unchecked Addr)
   severity: medium
@@ -454,6 +465,9 @@ variants:
   - 'zellic:DojoSwap - Zellic Audit Report.pdf:0:3:L-02'
   - code4rena:2023-07-axelar-findings:0:4:M-03
   - 'zellic:Astria Bridge - Zellic Audit Report.pdf:0:4:L-01'
+  - oak:Interchain Foundation/2022-07-20 Audit Report - Liquidity Staking Cosmos SDK Modules v1.0.pdf:0:0:1
+  - oak:Router/2024-04-30 Audit Report - Router Voyager Forwarder and CW Gateway v1.2.pdf:0:5:6
+  - oak:Stride/2022-09-26 Audit Report - Stride v1.0.pdf:0:1:2
 - id: COS-07
   name: Contract lifecycle on Cosmos (migrate entry point, contract admin, instantiate and address pre-emption)
   severity: medium
@@ -592,6 +606,8 @@ variants:
   - 'store keys built with fmt.Sprintf("%s/%s/%d", channel, port, seq) with no prefix'
   - 'forwarded packets with user-chosen timeout and no cap'
   - 'channel opened with Order::Ordered for user-triggered packets'
+  - "IBC receive hook (ibc-hooks, OnRecvPacket) that trusts the packet's denom, sender or memo without checking the source port/channel against the configured counterparty"
+  - "contract authenticates the IBC sender address of a transfer that arrived through Packet Forward Middleware, where the visible sender is an intermediate derived address any chain can produce"
   questions:
   - >-
     For every packet handler, which fields establish who sent the packet, and are they bound to an expected channel
@@ -637,6 +653,13 @@ variants:
   - pashov:team/md/Initia-security-review_2025-06-17.md:0:14:L-11
   - x23:x23:1970:9:packet-commitment-not-deleted-in-timeoutonclose
   - sherlock:2024-06-allora-judging:0:28:M-14
+  - osv:GHSA-j496-crgh-34mx:0:0:GHSA-j496-crgh-34mx
+  - oak:Amulet/2024-02-07 Audit Report - Amulet Neutron PoS Strategy v1.0.pdf:0:5:6
+  - oak:Fairblock/2023-10-02 Audit Report - FairBlock fairyring v1.0.pdf:0:10:11
+  - oak:MilkyWay/2024-12-16 Audit Report - Milkyway Celestia Restaking v1.0.pdf:0:0:1
+  - oak:ZIGChain/2025-08-25 Audit Report - ZIGChain.pdf:0:1:2
+  - oak:MilkyWay/2025-05-15 Audit Report - MilkyWay Staking Updates v1.0.pdf:0:0:1
+  - oak:Router/2024-04-30 Audit Report - Router Voyager Forwarder and CW Gateway v1.2.pdf:0:14:15
 - id: COS-10
   name: Code run by the chain itself (sudo, block-hook contract calls, registered callbacks) without gas bounds or error isolation
   severity: high
@@ -657,6 +680,8 @@ variants:
   - 'MsgRegisterContract / cron / clock registration without fee, cap or gas limit'
   - 'for _, item := range items { if err := ...; err != nil { continue } } after partial writes'
   - 'fn sudo(deps, env, msg: SudoMsg) handling several callers or callback types'
+  - "EndBlocker or BeginBlocker iterates over every user-created object (farming plans, queued stakings, pending unlocks) with no per-block bound or gas metering"
+  - "BeginBlocker or epoch hook that returns an error midway without a CacheContext, so partial state writes are committed while the rest of the logic is skipped"
   questions:
   - >-
     For each piece of code the chain runs on its own, what limits its gas, and what happens to the block if it
@@ -699,6 +724,14 @@ variants:
   - x23:x23:1521:14:unmetered-beginblock-iteration-over-balances-exposes-low-cost-on-demand-chain-halt
   - 'zellic:Babylon Genesis Chain - Zellic Audit Report.pdf:0:3:C-04'
   - sherlock:2024-06-allora-judging:0:6:H-7
+  - oak:All in Bits/2022-04-04 Audit Report - Budget and Farming Cosmos SDK Modules v1.0.pdf:0:0:1
+  - oak:BeeZee/BeeZee Phase 1 - Audit Report.pdf:0:1:2
+  - oak:Comdex/2022-11-23 Audit Report - Comdex Lend and Liquidation Modules v1.0.pdf:0:3:4
+  - oak:Fairblock/2023-10-02 Audit Report - FairBlock fairyring v1.0.pdf:0:3:4
+  - oak:Neutron/2022-12-07 Audit Report - Neutron v1.0.pdf:0:2:3
+  - oak:Persistence/2024-01-26 Audit Report - pSTAKE Native Auto-Compounding and Rebalancing v1.0.pdf:0:1:2
+  - audit-archive:reports/cantina/milkyway_a41ab337.pdf:0:0:3.1.1
+  - audit-archive:reports/halborn/umee-wasm-integration-cosmos-security-audit-report-halborn-final_7e74fccd.pdf:0:0:HAL-01
 - id: COS-11
   name: Cosmos SDK message validation and authority gaps (amount signs, Coins validity, ValidateBasic, gov authority, unregistered servers)
   severity: high
@@ -772,6 +805,7 @@ variants:
   - 'MintCoins without a corresponding escrow or burn path'
   - 'distribution amounts computed with truncation and paid in full to the last claimer'
   - 'a second balance store (EVM StateDB, pool reserves) synced only on some bank calls'
+  - "module account registered in maccPerms without the Burner (or Minter) permission its handler later needs, so the call panics inside a block hook"
   questions:
   - >-
     Which module accounts hold coins, are they all in the blocked-address list, and what happens if someone sends
@@ -811,3 +845,5 @@ variants:
   - code4rena:2024-11-nibiru-findings:0:13:M-08
   - sherlock:2024-06-allora-judging:0:8:H-9
   - 'zellic:Penumbra - Zellic Audit Report.pdf:0:2:C-03'
+  - oak:Dymension/2024-03-08 Audit Report - Dymension Point 0D v1.0.pdf:0:3:4
+  - "oak:Neutron/2026-04-09 Audit Report – Neutron Auction and Undelegations Contract, Chain Upgrade (Phase 2 _ Report 2).pdf:0:0:1"

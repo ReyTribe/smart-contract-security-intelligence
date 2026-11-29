@@ -175,6 +175,7 @@ variants:
   - "code4rena:2024-09-kakarot-findings:0:15:M-10"
   - "x23:x23:1344:20:starknet-bridge-missing-ierc721metadata-check"
   - "x23:x23:1919:1:inconsistent-handling-of-u128-abi-field-in-event-decoder"
+  - "immunefi-boosts:iop-paradex:0:23:#47310"
   references:
   - "https://rareskills.io/post/cairo-type-casting"
   - "https://rareskills.io/post/cairo-integers"
@@ -577,6 +578,7 @@ variants:
   - "code4rena:2024-09-kakarot-findings:0:8:M-03"
   - "code4rena:2024-09-kakarot-findings:0:16:M-11"
   - "code4rena:2024-09-kakarot-findings:0:7:M-02"
+  - "audit-archive:reports/nethermind/nm0056-final-zkx_e651e09c.pdf:0:3:5.4.1"
   references:
   - "https://rareskills.io/post/cairo-syscalls"
 

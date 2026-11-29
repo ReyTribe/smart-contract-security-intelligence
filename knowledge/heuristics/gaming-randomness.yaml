@@ -531,6 +531,7 @@ variants:
   - code4rena:2021-10-pooltogether-findings:0:1:H-02
   - x23:x23:2980:9:TOB-ENTR-7
   - x23:x23:1877:24:inadequate-validation-of-s-requestconfirmations
+  - cyfrin:reports_md/2023-11-20-cyfrin-mode-earnm.md:0:0:C-01
 - id: RND-08
   name: Randomness callback can revert, run out of gas or never arrive, leaving the game stuck
   severity: medium
@@ -648,6 +649,7 @@ variants:
   - x23:x23:579:11:dos-cancelled-chainlink-subscription
   - x23:x23:579:0:ambiguous-third-party-integration-chainlink-keyhash
   - shieldify:TollanUniverse-Security-Review.md:0:4:L-04
+  - immunefi-boosts:plume-or-attackathon:0:171:#51801
 - id: RND-10
   name: Request/fulfilment bookkeeping not bound to the request (id unchecked, not consumed, state lost)
   severity: medium
@@ -815,6 +817,7 @@ variants:
   - shieldify:Yeet-Cup-Security-Review.md:0:5:M-02
   - x23:x23:579:15:dos-insufficient-unique-random-winners
   - code4rena:2022-10-holograph-findings:0:3:H-04
+  - immunefi-boosts:yeet:0:112:#42710
 - id: RND-13
   name: Odds, payout multipliers or weights inconsistent with the actual probabilities
   severity: high

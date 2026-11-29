@@ -137,6 +137,9 @@ variants:
   - buyout/refinance that moves a lien between vaults without adjusting the vault slope/rate accumulator
   - aggregate decremented by `needed - profit` while the per-user record is decremented by `needed`
   - aggregate overwritten (`= previousTotal + netPL`) when a counter like noOfDeposits returns to 0
+  - >-
+    per-account earmarked/queued debt reduced in a forced-repay path while the global cumulative counter
+    is left unchanged
   questions:
   - >-
     For every function that changes a position's debt or deposit, which aggregate counter must move by
@@ -193,6 +196,8 @@ variants:
   - sherlock:2024-11-autonomint-judging:0:11:H-12
   - sherlock:2024-11-autonomint-judging:0:26:H-27
   - sherlock:2024-11-autonomint-judging:0:53:M-17
+  - immunefi-boosts:alchemix-v3:0:158:#57345
+  - oak:Starlay/2024-03-06 Audit Report - Starlay Protocol Wasm v1.0.pdf:0:11:12
 - id: LND-03
   name: Checks or snapshots taken against a stale interest index
   severity: high
@@ -420,6 +425,7 @@ variants:
   - defihacklabs:20230427:Silo finance
   - defihacklabs:20261017:BiFi
   - sherlock:2025-07-malda-judging:0:2:M-2
+  - oak:Mars/2023-08-01 Audit Report - Mars Red Bank Updates v1.0.pdf:0:2:3
   incidents:
   - uid: defihacklabs:20230427:Silo finance
     note: >-
@@ -537,6 +543,7 @@ variants:
   - defihacklabs:20250626:ResupplyFi
   - defihacklabs:20240130:MIMSpell
   - code4rena-reports:2026-04-k2:0:10:H-11
+  - oak:SendIt/2024-09-25 Audit Report - SendIt Contracts v1.0.pdf:0:4:5
   incidents:
   - uid: defihacklabs:20260909:ZentraFinance
     note: >-
@@ -681,6 +688,7 @@ variants:
   - defihacklabs:20230313:- EulerFinance
   - defihacklabs:20240528:Tradeonorion
   - defihacklabs:20261116:MOREDeFi
+  - immunefi-boosts:anvil-letters-of-credit:0:1:#36910
   incidents:
   - uid: defihacklabs:20250112:Unilend
     note: >-

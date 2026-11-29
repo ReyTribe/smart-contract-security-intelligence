@@ -1237,6 +1237,7 @@ variants:
   - >-
     x23:x23:2412:0:lilypadmoduledirectory-transfermoduleownership-lack-of-caller-verification-in-transfermoduleownership-function
   - defihacklabs:20230617:Pawnfi
+  - immunefi-boosts:zerolend:0:54:#29288
   incidents:
   - uid: defihacklabs:20230617:Pawnfi
     note: >-
@@ -1320,6 +1321,9 @@ variants:
   - pashov:team/md/Astrolab-security-review.md:0:0:C-01
   - sherlock:2023-01-ajna-judging:0:1:H-2
   - defihacklabs:20260908:OrderFactory
+  - immunefi-boosts:zerolend:0:29:#29123
+  - oak:Mars/2023-01-13 Audit Report - Mars Outposts v1.0.pdf:0:0:1
+  - oak:Starlay/2024-03-06 Audit Report - Starlay Protocol Wasm v1.0.pdf:0:1:2
   incidents:
   - uid: defihacklabs:20260908:OrderFactory
     note: >-
@@ -1388,6 +1392,7 @@ variants:
   - sherlock:2022-11-frankendao-judging:0:3:H-4
   - code4rena:2022-05-velodrome-findings:0:1:H-02
   - defihacklabs:20240610:Bazaar
+  - oak:Starlay/2024-03-06 Audit Report - Starlay Protocol Wasm v1.0.pdf:0:6:7
   incidents:
   - uid: defihacklabs:20240610:Bazaar
     note: >-
@@ -2577,6 +2582,7 @@ variants:
   - x23:x23:692:14:TOB-ATL-22
   - defihacklabs:20250728:SuperRare
   - code4rena-reports:2026-04-k2:0:34:M-17
+  - oak:Burnt (XION)/2023-09-22 Audit Report - XION and Burnt Contracts v1.1.pdf:0:0:1
   incidents:
   - uid: defihacklabs:20250728:SuperRare
     note: >-
@@ -2661,6 +2667,7 @@ variants:
   - x23:x23:1167:39:unprotected-storage-allows-compromise-during-deployment
   - defihacklabs:20250524:RICE
   - defihacklabs:20261018:AlpsCon
+  - immunefi-boosts:iop-paradex:0:7:#46843
   incidents:
   - uid: defihacklabs:20250524:RICE
     note: >-
@@ -2734,6 +2741,8 @@ variants:
   - defihacklabs:20250418:BTNFT
   - code4rena-reports:2026-04-k2:0:38:M-21
   - sherlock:2022-09-notional-judging:0:26:M-22
+  - immunefi-boosts:quantus-or-audit-competition:0:36:#88841
+  - immunefi-boosts:alchemix-v3:0:224:#57770
   incidents:
   - uid: defihacklabs:20250418:BTNFT
     note: >-

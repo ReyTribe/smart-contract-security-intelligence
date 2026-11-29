@@ -211,6 +211,7 @@ variants:
   - sherlock:2023-02-notional-judging:0:2:H-3
   - sherlock:2023-02-notional-judging:0:3:H-4
   - x23:x23:774:11:f-2023-0437-flashloan-attack-front-running-attack-critical
+  - immunefi-boosts:belong:0:60:#57452
 - id: SWP-03
   name: User-supplied slippage parameter ignored, overwritten or never applied
   severity: high
@@ -642,6 +643,7 @@ variants:
   - defihacklabs:20210204:Yearn YDai
   - sherlock-contests:1066:0:13:M-11
   - sherlock:2024-02-perpetual-judging:0:10:M-9
+  - immunefi-boosts:alchemix-v3:0:267:#57995
   incidents:
   - uid: defihacklabs:20230801:NeutraFinance
     note: >-
@@ -828,6 +830,8 @@ variants:
   - sherlock:2025-01-peapods-finance-judging:0:3:H-4
   - code4rena:2024-01-decent-findings:0:4:M-01
   - sherlock:2025-01-peapods-finance-judging:0:29:M-23
+  - immunefi-boosts:plume-or-attackathon:0:127:#51283
+  - immunefi-boosts:yeet:0:114:#42718
 - id: SWP-12
   name: Swap calldata, path, tokens or recipient not bound to the expected assets
   severity: high
@@ -1759,6 +1763,7 @@ variants:
   - x23:x23:2097:23:M-03-stableswap-missing-check-input-and-output-not-same
   - pashov:team/md/Kekotron-security-review.md:0:8:L-05
   - defihacklabs:20261110:Unifund
+  - move-vuln-db:move-vulnerability-database:28:1:MVD-2
   incidents:
   - uid: defihacklabs:20211130:MonoX Finance
     note: >-
@@ -2313,3 +2318,4 @@ variants:
   - code4rena:2021-09-sushitrident-2-findings:0:16:H-17
   - code4rena:2023-12-particle-findings:0:1:H-02
   - code4rena:2024-08-superposition-findings:0:5:H-06
+  - movebit:reports/Cetus-Concentrated-Liquidity-Protocol-Aptos-Audit-Report.pdf:0:12:MB-13

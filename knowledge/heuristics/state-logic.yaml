@@ -73,6 +73,9 @@ variants:
     amount withdrawn at the current point computed as liquidity * sqrtPrice / 2**96 (floor) and later
     used as the condition for updating state.liquidity, so small burns at extreme low prices round to
     zero and skip the update
+  - >-
+    internal tracked-holdings counter (e.g. _mytSharesDeposited) decremented on repay/withdraw but not
+    on liquidation or force-repay outflows
   questions:
   - >-
     For each aggregate variable, which functions write it, and which functions write the per-entity values
@@ -141,6 +144,7 @@ variants:
   - sherlock:2023-02-gmx-judging:0:16:H-17
   - defihacklabs:20260918:Likwid
   - defihacklabs:20261124:BiswapPoolV3
+  - immunefi-boosts:alchemix-v3:0:102:#56936
   incidents:
   - uid: defihacklabs:20260918:Likwid
     note: >-
@@ -379,6 +383,7 @@ variants:
   - x23:x23:640:7:data-consistency-id-reuse-active-deal
   - sherlock:2024-06-allora-judging:0:12:H-13
   - defihacklabs:20230720:FFIST
+  - oak:Nym/2023-03-27 Audit Report - Nym Mixnet and Vesting Contracts v1.0.pdf:0:6:7
   incidents:
   - uid: defihacklabs:20230720:FFIST
     note: >-
@@ -443,6 +448,7 @@ variants:
   - code4rena:2021-06-realitycards-findings:0:12:M-09
   - code4rena:2023-05-maia-findings:0:6:H-07
   - pashov:solo/md/Hypercerts-security-review.md:0:2:M-01
+  - immunefi-boosts:plume-or-attackathon:0:334:#53035
 - id: LOG-06
   name: Wrong index, key or variable used in an otherwise correct computation
   severity: high
@@ -464,6 +470,8 @@ variants:
   - >-
     an emergency or fallback resolution that resolves getCurrentEpoch()/currentRound while the period
     that needs resolving (the one tokens were minted in) has already ended
+  - >-
+    payment splitter released/total counters not keyed by token while payouts can be made in several tokens
   questions:
   - >-
     For every indexed access, what is the index's base (0 or 1) and which collection was it derived from;
@@ -509,6 +517,8 @@ variants:
   - sherlock-contests:1054:0:17:M-5
   - sherlock:2023-02-gmx-judging:0:17:H-18
   - sherlock:2023-04-gmx-judging:0:7:M-3
+  - immunefi-boosts:belong:0:87:#57676
+  - immunefi-boosts:firelight-sep.2026-or-audit-competition:0:103:#89303
 - id: LOG-07
   name: Swap-and-pop removal leaves the index mapping stale
   severity: medium
@@ -560,6 +570,7 @@ variants:
   - code4rena:2023-05-maia-findings:0:24:H-25
   - code4rena:2023-01-timeswap-findings:0:8:M-06
   - code4rena-reports:2025-08-gte-perps-and-launchpad:0:11:M-10
+  - cyfrin:reports_md/2025-09-01-cyfrin-licredity-v2.0.md:0:1:C-02
 - id: LOG-08
   name: Removal or reset leaves dangling state or clears incompletely
   severity: medium
@@ -644,6 +655,9 @@ variants:
   - >-
     claimMultiple(uint256[] epochs, address to) iterating epochs without checking for duplicates or marking
     claimed per element before the loop continues
+  - >-
+    zero-amount deposit appends the same pool id to a position's collateral list again, so the collateral
+    is summed twice
   questions:
   - For every insertion into a stored list, what prevents inserting the same element twice?
   - >-
@@ -697,6 +711,7 @@ variants:
   - defihacklabs:20230502:Level
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:6:M-04
   - sherlock:2023-02-gmx-judging:0:12:H-13
+  - immunefi-boosts:folks-finance:0:1:#33269
   incidents:
   - uid: defihacklabs:20260415:XLootStaking
     note: >-
@@ -805,6 +820,9 @@ variants:
   - defihacklabs:20250223:HegicOptions
   - defihacklabs:20221116:- SheepFarm
   - defimon:20260312:Sareon (SARE)
+  - immunefi-boosts:plether:0:547:#99086
+  - oak:Zodiac Protocol/2024-01-02 Audit Report - Zodiac Protocol Core v1.0.pdf:0:0:1
+  - audit-archive:reports/nethermind/nm0451-0486-final-vana_26506316.pdf:0:2:6.3
   incidents:
   - uid: defihacklabs:20260921:DoinGud
     note: >-
@@ -879,6 +897,10 @@ variants:
   - x23:x23:1315:0:bypass-ask-abortion-validation-in-turbo-mode
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:0:H-01
   - code4rena-reports:2025-07-gte-spot-clob-and-router:0:0:H-01
+  - >-
+    oak:Astroport/2025-03-17 Audit Report - Astroport PCL Neutron Duality Orderbook Integration v1.0.pdf:0:1:2
+  - oak:Streamswap/2023-03-16 Audit Report - Streamswap v1.1.pdf:0:1:2
+  - shieldify-pdf:reports/Etherspot-CAM-Security-Review.pdf:0:3:C-04
 - id: LOG-12
   name: Default zero value treated as a valid state or colliding with a sentinel
   severity: high
@@ -941,6 +963,7 @@ variants:
   - x23:x23:1188:38:unnecessary-token-id-validation
   - code4rena:2023-10-wildcat-findings:0:1:H-02
   - defihacklabs:20220802:Nomad Bridge
+  - audit-archive:reports/cantina/solady-smart-contract-library-audit_82a89d53.pdf:0:1:5.1.2
   incidents:
   - uid: defihacklabs:20220802:Nomad Bridge
     note: >-
@@ -1028,6 +1051,8 @@ variants:
   - code4rena:2022-07-fractional-findings:0:4:H-05
   - defihacklabs:20260511:HumaFinance
   - defihacklabs:20250720:Stepp2p
+  - immunefi-boosts:term-structure-institutional_iop:0:8:#47115
+  - immunefi-boosts:stacks-i-attackathon:0:7:#37777
   incidents:
   - uid: defihacklabs:20260511:HumaFinance
     note: >-
@@ -1101,6 +1126,7 @@ variants:
   - code4rena-reports:2026-01-olas:0:7:H-08
   - sherlock-contests:1102:0:2:M-2
   - sherlock:2023-02-gmx-judging:0:10:H-11
+  - immunefi-boosts:alchemix:0:53:#31076
 - id: LOG-15
   name: Operations applied in the wrong order (check before deduction, subtract before add)
   severity: medium
@@ -1117,6 +1143,7 @@ variants:
   - a - b + c where b can exceed a
   - (x + y * 1e3) / z where (x + y) * 1e3 / z was intended
   - filtered := ...; (filtered never assigned back before insert)
+  - balance "before" snapshot taken after the withdrawal call, so the measured delta is always zero
   questions:
   - >-
     For each check in the function, is it evaluated on the value the user actually ends up with (post-fee,
@@ -1158,6 +1185,7 @@ variants:
   - pashov:team/md/GainsNetwork-security-review-May.md:0:2:H-02
   - sherlock:2024-06-allora-judging:0:1:H-2
   - code4rena-reports:2026-04-k2:0:5:H-06
+  - immunefi-boosts:alchemix-v3:0:400:#58424
 - id: LOG-16
   name: Validation enforced on one path or flag combination but not a sibling path
   severity: high
@@ -1223,6 +1251,7 @@ variants:
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:2:H-03
   - code4rena-reports:2025-07-gte-spot-clob-and-router:0:2:H-03
   - sherlock:2024-02-perpetual-judging:0:6:M-5
+  - immunefi-boosts:shardeum-core-ii:0:6:#35695
 - id: LOG-17
   name: Parameter change applied retroactively without checkpointing existing positions
   severity: medium
@@ -1610,6 +1639,9 @@ variants:
     totalRewards = address(this).balance (or token.balanceOf(this)) recomputed at the start of every batch
   - auto-vote or delegation settings that remain editable after the epoch ends and before the last batch
   - no lock on transfers, voting or staking while a finalisation cursor is in progress
+  - >-
+    distributeYieldWithLimit-style batches that read live holder balances and holder indices, so tokens
+    moved between batches are paid twice
   questions:
   - >-
     Which inputs does each batch read, and can any participant change them between the first and the last
@@ -1653,3 +1685,4 @@ variants:
   - sherlock-contests:1154:0:1:H-2
   - sherlock-contests:1154:0:3:H-4
   - x23:x23:2513:9:resellercommunityrewards-distribute-batch-reward-shrink
+  - immunefi-boosts:plume-or-attackathon:0:167:#51754

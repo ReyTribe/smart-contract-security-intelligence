@@ -322,6 +322,7 @@ variants:
   - x23:x23:1287:2:paymaster-may-incur-losses-due-to-penalties-for-unused-gas
   - x23:x23:1770:6:postop-reverts-can-lead-to-uncompleted-repayment-of-paymaster-and-stuck-funds
   - code4rena:2024-03-coinbase-findings:0:1:M-01
+  - audit-archive:reports/mixbytes/kinto-core-security-audit-report_d7e3284b.pdf:0:1:C-2
 - id: AA-05
   name: >-
     Validation phase violates ERC-4337 / ERC-7562 semantics (reverts, early returns, banned storage or
@@ -1077,6 +1078,8 @@ variants:
   - shieldify-pdf:reports/Rewardy-Dual-Entry-SA-Security-Review.pdf:0:4:L-02
   - x23:x23:1698:5:newly-delegated-eoa-is-not-guaranteed-to-have-nonce-of-0
   - defihacklabs:20260802:MOKE
+  - immunefi-boosts:flare-fassets-or-mainnet-audit-comp:0:36:#45956
+  - audit-archive:reports/nethermind/nm00687-fina-justanaccount_77f9e79e.pdf:0:0:6.1
   incidents:
   - uid: defihacklabs:20260802:MOKE
     note: >-
