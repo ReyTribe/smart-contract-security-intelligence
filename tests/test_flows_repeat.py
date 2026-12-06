@@ -82,3 +82,23 @@ def test_repeat_brief_and_yield(tmp_path):
     assert row["continue"] is True
     assert repeat.brief(tmp_path, "gap-economic")[1] == 3
     assert repeat.split("path-P01-r2") == ("path-P01", 2) and repeat.prefix("path-P01") == "PTH-P01"
+
+
+def test_copies_merge_and_entry_points_take_turns(tmp_path):
+    swaps = [_flow(), _flow(), _flow(sink_kind="accounting-write", sink="reserves update"),
+             _flow(sink_kind="external-call", sink="hook call")]
+    provide = _flow(entry="src/Pool.sol:addLiquidity", priority=1, sink_kind="value-in", sink="lp mint")
+    audit = _audit(tmp_path, swaps + [provide])
+    result = flows.build(audit, per_batch=1, max_batches=2)
+    assert result["flows"] == 5 and result["distinct"] == 4  # the identical swap route counted once
+    # swap has three distinct routes but addLiquidity still gets the second batch
+    assert [b["entries"] for b in result["batches"]] == [["src/Pool.sol:swap"], ["src/Pool.sol:addLiquidity"]]
+    assert result["missing"] == []
+    assert "Same route drawn by another mapper: F002" in (audit / "paths" / "P01.md").read_text()
+
+
+def test_routes_through_a_function_cover_it(tmp_path):
+    flow = _flow()
+    flow["trace"] = flow["trace"] + ["src/Pool.sol:55 addLiquidity - reached internally"]
+    audit = _audit(tmp_path, [flow])
+    assert flows.build(audit)["missing"] == []

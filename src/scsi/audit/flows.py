@@ -42,16 +42,30 @@ SINK_KINDS = {
 }
 GAP_FAMILIES = {"gap-business-logic", "gap-economic", "gap-consistency", "gap-lifecycle", "gap-spec",
                 "gap-boundary"}
-INTERNAL_ACCESS = ("internal", "private", "library", "host-internal", "test", "deployer", "constructor")
+INTERNAL_ACCESS = ("internal", "private", "library", "host-internal", "test", "deployer", "constructor",
+                   "owner", "onlyowner", "admin", "governance")  # trusted roles: context.md decides otherwise
 CARDS_PER_BATCH = 6
 STOPWORDS = set("""a an and are as at be by can for from has in into is it its no not of on or that the
 this to was when where which while with without does do than then their them they""".split())
 
 
+NOT_ROUTES = ("query", "get_", "instantiate", "migrate", "constructor", "initialize", "supports_interface")
+DISPATCHERS = {"execute", "sudo", "receive", "fallback", "entry", "process_instruction"}
+
+
+def _name(function: str) -> str:
+    """'src/a.rs:execute[Swap] -> x' -> 'execute'."""
+    return re.split(r"[\[\s(]", function.rsplit(":", 1)[-1].strip(), maxsplit=1)[0]
+
+
 def reachable(note: dict) -> bool:
-    """A function an outside actor can call that changes something (free-text access label)."""
+    """A function an outside actor can call that changes something (free-text access label).
+    Queries, getters, setup (instantiate, migrate) and bare dispatchers are not routes of their own."""
     access = str(note.get("access", "")).strip().lower()
     if not access or access.startswith(INTERNAL_ACCESS) or "view" in access or "pure" in access:
+        return False
+    name = _name(str(note.get("function", ""))).lower()
+    if name.startswith(NOT_ROUTES) or name in DISPATCHERS or "[" in str(note.get("function", "")):
         return False
     return bool(note.get("writes") or note.get("value_flow") or note.get("external_calls"))
 
@@ -130,9 +144,42 @@ def score(flow: dict) -> float:
 
 
 def uncovered_entries(audit_dir: Path, flows: list[dict]) -> list[str]:
+    """Reachable functions no route starts at or passes through (a trace hop in the same file that
+    names it: create_farm is covered by a fill_farm route that calls it)."""
     notes, _ = load_notes(audit_dir)
     entries = {flow["entry"] for flow in flows}
-    return sorted(note["function"] for note in notes if reachable(note) and note["function"] not in entries)
+    hops = [str(hop) for flow in flows for hop in flow["trace"]]
+    missing = []
+    for note in notes:
+        function = note["function"]
+        if not reachable(note) or function in entries:
+            continue
+        path, name = function.rsplit(":", 1)[0], _name(function)
+        if not any(hop.startswith(path + ":") and re.search(rf"\b{re.escape(name)}\b", hop) for hop in hops):
+            missing.append(function)
+    return sorted(set(missing))
+
+
+def _locations(flow: dict) -> set[str]:
+    return {m.group(0) for hop in flow["trace"] for m in [LOCATION_PREFIX_RE.match(str(hop).strip())] if m}
+
+
+def dedupe(flows: list[dict]) -> list[dict]:
+    """Two mappers often draw the same route (the math and the flow module both reach swap). Same
+    entry, same sink kind and mostly the same hops: keep the higher scoring copy, note the other."""
+    kept: list[dict] = []
+    for flow in sorted(flows, key=lambda f: -score(f)):
+        here = _locations(flow)
+        for other in kept:
+            there = _locations(other)
+            overlap = len(here & there) / (min(len(here), len(there)) or 1)
+            sink = len(_words(flow["sink"]) & _words(other["sink"])) / (len(_words(flow["sink"]) | _words(other["sink"])) or 1)
+            if other["entry"] == flow["entry"] and other["sink_kind"] == flow["sink_kind"] and overlap >= 0.6 and sink >= 0.3:
+                other.setdefault("also", []).append(flow["id"])
+                break
+        else:
+            kept.append(flow)
+    return kept
 
 
 def _words(text: str) -> set[str]:
@@ -171,14 +218,19 @@ def match_cards(flows: list[dict], limit: int = CARDS_PER_BATCH) -> list[tuple[s
 
 
 def batches(flows: list[dict], per_batch: int = 3, max_batches: int = 12) -> list[list[dict]]:
-    """Highest scoring flows first; flows from the same entry point stay together."""
+    """Flows of one entry point stay together, but entry points take turns: every entry point's best
+    group comes before any entry point's second group, so a function with many routes (swap) cannot
+    take every batch while provide or withdraw get none."""
     by_entry: dict[str, list[dict]] = defaultdict(list)
     for flow in sorted(flows, key=lambda f: -score(f)):
         by_entry[flow["entry"]].append(flow)
-    groups: list[list[dict]] = []
-    for entry_flows in sorted(by_entry.values(), key=lambda fs: -score(fs[0])):
-        for start in range(0, len(entry_flows), per_batch):
-            groups.append(entry_flows[start:start + per_batch])
+    rounds: list[list[list[dict]]] = []
+    for entry_flows in by_entry.values():
+        for n, start in enumerate(range(0, len(entry_flows), per_batch)):
+            if len(rounds) <= n:
+                rounds.append([])
+            rounds[n].append(entry_flows[start:start + per_batch])
+    groups = [g for layer in rounds for g in sorted(layer, key=lambda g: -max(score(f) for f in g))]
     # Fill small groups with the next group of the same contract when it fits.
     merged: list[list[dict]] = []
     for group in groups:
@@ -209,6 +261,7 @@ def _flow_text(flow: dict) -> list[str]:
             f"- Sink: {flow['sink']}",
             f"- Invariants: {', '.join(map(str, flow['invariants'])) or '-'}",
             f"- Why it matters: {flow['risk']}",
+            *([f"- Same route drawn by another mapper: {', '.join(flow['also'])}"] if flow.get("also") else []),
             "- Trace:", *[f"  {n}. {hop}" for n, hop in enumerate(flow["trace"], 1)], ""]
 
 
@@ -220,7 +273,8 @@ def build(audit_dir: Path, per_batch: int = 3, max_batches: int = 12) -> dict:
     """Validate flows, write flows.md, paths/P*.md briefs and paths/batches.json."""
     flows, errors = load_flows(audit_dir)
     missing = uncovered_entries(audit_dir, flows) if (audit_dir / "map").exists() else []
-    groups = batches(flows, per_batch, max_batches)
+    distinct = dedupe(flows)
+    groups = batches(distinct, per_batch, max_batches)
     out = audit_dir / "paths"
     out.mkdir(exist_ok=True)
     for stale in out.glob("P*.md"):
@@ -246,15 +300,17 @@ def build(audit_dir: Path, per_batch: int = 3, max_batches: int = 12) -> dict:
     (out / "batches.json").write_text(json.dumps(plan, indent=1), encoding="utf-8")
 
     lines = ["# Attacker flows", "",
-             f"{len(flows)} flows from {len({f['entry'] for f in flows})} entry points; "
+             f"{len(flows)} flows ({len(distinct)} after merging copies) from "
+             f"{len({f['entry'] for f in flows})} entry points; "
              f"{len(hunted)} in {len(plan)} path batches.", "",
              "| Flow | Score | Entry | Actor | Sink | Batch |", "|---|---|---|---|---|---|"]
     batch_of = {fid: b["batch"] for b in plan for fid in b["flows"]}
     for flow in sorted(flows, key=lambda f: -score(f)):
         lines.append(f"| {flow['id']} | {score(flow):.1f} | `{flow['entry']}` | {_cell(flow['actor'])} | "
-                     f"{flow['sink_kind']}: {_cell(flow['sink'])} | {batch_of.get(flow['id'], 'not hunted')} |")
+                     f"{flow['sink_kind']}: {_cell(flow['sink'])} | "
+                     f"{batch_of.get(flow['id'], 'not hunted') if flow in distinct else 'copy'} |")
     if missing:
         lines += ["", "## Reachable entry points with no flow", ""] + [f"- `{m}`" for m in missing]
     (audit_dir / "flows.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return {"errors": errors, "flows": len(flows), "batches": plan, "missing": missing,
-            "not_hunted": [f["id"] for f in flows if f["id"] not in hunted]}
+    return {"errors": errors, "flows": len(flows), "distinct": len(distinct), "batches": plan, "missing": missing,
+            "not_hunted": [f["id"] for f in distinct if f["id"] not in hunted]}

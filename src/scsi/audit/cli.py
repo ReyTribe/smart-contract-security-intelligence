@@ -398,7 +398,7 @@ def run(args) -> int:
         result = flows.build(Path(args.audit_dir), args.per_batch, args.max_batches)
         for message in result["errors"]:
             print(f"! {message}")
-        print(f"{result['flows']} flows; {len(result['batches'])} path batches written to paths/ "
+        print(f"{result['flows']} flows ({result['distinct']} distinct); {len(result['batches'])} path batches written to paths/ "
               f"({len(result['not_hunted'])} flows not hunted, listed in flows.md)")
         for batch in result["batches"]:
             print(f"  {batch['batch']}: {', '.join(batch['flows'])} | {', '.join(batch['entries'])} | "
