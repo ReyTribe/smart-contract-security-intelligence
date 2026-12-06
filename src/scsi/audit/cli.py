@@ -81,6 +81,10 @@ def add_commands(sub) -> None:
     map_cmd.add_argument("audit_dir")
     map_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
 
+    leads_cmd = audit_sub.add_parser("leads", help="Open leads hunters wrote to open-leads/: which no hypothesis "
+                                                   "covers yet -> open-leads.md (input for the lead closer)")
+    leads_cmd.add_argument("audit_dir")
+
     flows_cmd = audit_sub.add_parser("flows", help="Validate flow-mapper notes, rank attacker flows, write "
                                                    "flows.md and one path-hunter brief per batch (paths/P01.md)")
     flows_cmd.add_argument("audit_dir")
@@ -392,6 +396,16 @@ def run(args) -> int:
             print(f"{len(unexplained)} entry points not explained by any mapper:")
             print("\n".join(f"  {point}" for point in unexplained))
         return 1 if errors else 0
+
+    if args.audit_cmd == "leads":
+        from scsi.audit import leads
+        result = leads.collect(Path(args.audit_dir))
+        for message in result["errors"]:
+            print(f"! {message}")
+        print(f"{result['total']} leads, {len(result['open'])} open -> open-leads.md")
+        for lead in result["open"]:
+            print(f"  {lead['source']}/{lead['id']}: {lead['title']}")
+        return 1 if result["errors"] else 0
 
     if args.audit_cmd == "flows":
         from scsi.audit import flows

@@ -469,8 +469,13 @@ Hunter prompt (fill the placeholders):
 >    and `recommendation` (the concrete fix, one or two sentences).
 >    Start `description` with a value trace: concrete inputs, intermediate values and the resulting
 >    state, each step with file:line, then three to five plain sentences a non-Solidity reader can
->    check against those lines. An idea you cannot trace that far is not a hypothesis: list it in
->    your reply as a lead with the next check it needs, instead of dropping it.
+>    check against those lines. An idea you cannot trace that far is not a hypothesis: write it to
+>    `{AUDIT}/open-leads/{FAMILY}.json` (a JSON list of `{"id": "L1", "title", "locations": ["path:line"],
+>    "next_check": "the one check that would confirm or kill it"}`), never only in your reply: replies
+>    are not read again. When the only missing piece is behaviour outside the code you can read (a
+>    chain module such as tokenfactory force-transfer or send hooks, a library, a precompile), it is a
+>    hypothesis with that behaviour in `preconditions` and confidence low, not a lead (Mantra H-09 was
+>    lost this way).
 >    If `{AUDIT}/program-rules.md` exists (read it before the code), also: `attacker_position` (one of
 >    its positions: the WEAKEST position that can run the attack; an attack that needs a cluster
 >    member, peer, relay or leader is not an outsider attack), `impact_class` (slashing|key-exposure|
@@ -563,7 +568,10 @@ hunters (key `path-P01`, family `path`, id prefix `PTH-P01`). Prompt:
 >    `{SCSI} kb search "<terms>" -n 8` for analogous past bugs and cite their uids.
 > 4. Before writing a hypothesis, try to disprove it: re-read every cited line, look for the guard
 >    elsewhere, and confirm the actor in the route really controls the inputs you need. What you
->    cannot trace to concrete lines is a lead for your reply, not a hypothesis.
+>    cannot trace to concrete lines is a lead: write it to `{AUDIT}/open-leads/path-{BATCH}.json`
+>    (`{"id": "L1", "title", "locations": ["path:line"], "next_check"}`). Missing knowledge of behaviour
+>    outside the readable code (a chain module, a library) makes it a low-confidence hypothesis with
+>    that dependency in `preconditions`, not a lead.
 > 5. Write `{AUDIT}/hypotheses/path-{BATCH}.json` with the hunters' schema (step 8 of the hunter
 >    prompt, including the program-rule fields when program-rules.md exists): family "path",
 >    variant = a card id or "novel", ids `PTH-{BATCH}-H1`..., and name the route id (F0xx) in the
@@ -578,8 +586,9 @@ SendMessage: a fresh context is the point) with the original prompt for that hun
 
 > This is repeat round {N}. Read `{AUDIT}/repeats/{KEY}-r{N}.md` first: it lists what earlier rounds
 > reported, which you must not restate, and where they did not look. Spend your effort on new root
-> causes. Write `{AUDIT}/hypotheses/{KEY}-r{N}.json` (ids `{PREFIX}-R{N}-H1`...) and
-> `{AUDIT}/coverage/{KEY}-r{N}.json`; an empty list is a valid answer.
+> causes; close the open leads it lists first. Write `{AUDIT}/hypotheses/{KEY}-r{N}.json` (ids
+> `{PREFIX}-R{N}-H1`...), `{AUDIT}/coverage/{KEY}-r{N}.json` and `{AUDIT}/open-leads/{KEY}-r{N}.json`;
+> an empty list is a valid answer.
 
 Default budget: one repeat for every gap hunter and for the top half of the path batches. After the
 repeats reply, `SCSI audit repeat "AUDIT" --yield` reports per round how many hypotheses match nothing
@@ -593,6 +602,20 @@ at the under-covered entry points, told to examine exactly those functions
 in depth and everything they call.
 
 ## Phase 5: merge
+
+Lead closing first: `SCSI audit leads "AUDIT"` lists the open leads no hypothesis covers
+(`AUDIT/open-leads.md`). For every 8 open leads launch one lead closer:
+
+> You are a lead closer in an automated smart-contract audit. Target `{PROJECT}`, audit dir `{AUDIT}`;
+> read `{AUDIT}/context.md`. Hunters left these leads open: {LEADS, with source/id, title, locations,
+> next_check}. For each, do its next check in the code. If it holds, write a hypothesis to
+> `{AUDIT}/hypotheses/lead-closer-{N}.json` (hunters' schema, family "lead-closer", ids `LDC{N}-H1`...,
+> name the lead in the first line of `description`); behaviour you cannot see outside the code goes
+> in `preconditions` with confidence low. Otherwise append `{"source", "id", "verdict": "dismissed",
+> "reason"}` to `{AUDIT}/open-leads/verdicts/closer.json` (one shared list: read it, append, rewrite).
+> Reply with one line per lead.
+
+Rerun `SCSI audit leads "AUDIT"` until nothing is OPEN.
 
 Merge only when EVERY hunter, gap hunter, path hunter, repeat round and the fuzzer has replied (a hunter that finishes after the merge
 is never reviewed: Charon lost its DKG hunter that way). If a hypotheses file is newer than merged.json,

@@ -100,6 +100,7 @@ def brief(audit_dir: Path, key: str, scope_prefixes: tuple[str, ...] = ()) -> tu
             lines.append(f"- r{n} {h.id} [{h.severity}] {h.title} ({', '.join(h.locations[:3])})")
         if not hyps:
             lines.append(f"- r{n}: nothing")
+    lines += _own_leads(audit_dir, key)
     if key.startswith("path-"):
         lines += ["", "## Where to look first", ""] + _path_targets(audit_dir, key.removeprefix("path-"))
     else:
@@ -113,6 +114,25 @@ def brief(audit_dir: Path, key: str, scope_prefixes: tuple[str, ...] = ()) -> tu
     path = out / f"{key}-r{number}.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path, number, id_prefix
+
+
+def _own_leads(audit_dir: Path, key: str) -> list[str]:
+    """Earlier rounds' open leads come first: a lead is the cheapest finding to complete."""
+    from scsi.audit import leads
+    from scsi.audit.hypotheses import load_hypotheses
+
+    own, _ = leads.load(audit_dir, key)
+    hypotheses, _ = load_hypotheses(audit_dir)
+    pending = [lead for lead in own if not leads.covered_by(lead, hypotheses)]
+    if not pending:
+        return []
+    return ["", "## Your open leads (close these first)", "",
+            "Earlier rounds suspected these but stopped short of a full trace. For each, do the next check: "
+            "file it as a hypothesis if it holds (a lead that depends on chain or library behaviour you cannot "
+            "see is still a hypothesis, with that dependency in `preconditions` and confidence low), or say in "
+            "your reply why it does not hold.", "",
+            *[f"- {lead['id']} {lead['title']} ({', '.join(lead['locations'][:2])}); next check: {lead['next_check']}"
+              for lead in pending]]
 
 
 def _path_targets(audit_dir: Path, batch: str) -> list[str]:

@@ -116,3 +116,22 @@ def test_path_repeat_brief_stays_on_its_routes(tmp_path):
     text = path.read_text()
     assert id_prefix == "PTH-P01-R2" and "F002 `src/Pool.sol:swap`" in text
     assert "src/Other.sol" not in text and "epoch" not in text
+
+
+def test_open_leads_feed_repeats_and_drop_once_covered(tmp_path):
+    from scsi.audit import leads
+
+    (tmp_path / "hypotheses").mkdir()
+    (tmp_path / "hypotheses" / "gap-economic.json").write_text(json.dumps(
+        [_hyp("GEC-H1", "Swap output ignores fee", "src/Pool.sol:30")]))
+    (tmp_path / "open-leads").mkdir()
+    (tmp_path / "open-leads" / "gap-economic.json").write_text(json.dumps([
+        {"id": "L1", "title": "Reward denom admin can block every claim", "locations": ["src/Farm.sol:102"],
+         "next_check": "does the chain's tokenfactory allow force transfer?"},
+        {"id": "L2", "title": "Swap output ignores fee", "locations": ["src/Pool.sol:31"], "next_check": "x"},
+        {"id": "L3", "title": "no location", "locations": ["somewhere"], "next_check": "x"}]))
+    result = leads.collect(tmp_path)
+    assert [lead["id"] for lead in result["open"]] == ["L1"] and len(result["errors"]) == 1
+    assert "covered by GEC-H1" in (tmp_path / "open-leads.md").read_text()
+    text = repeat.brief(tmp_path, "gap-economic")[0].read_text()
+    assert "Your open leads" in text and "L1 Reward denom admin" in text and "L2 " not in text
