@@ -1519,3 +1519,152 @@ variants:
   - osv:GHSA-gvcp-948f-8f2p:0:0:GHSA-gvcp-948f-8f2p
   - zellic:Cosmos SDK Sign Mode Textual - Zellic Audit Report.pdf:0:0:C-01
   - zellic:Pinocchio and p-token - Zellic Audit Report.pdf:0:0:C-01
+- id: NODE-22
+  name: Peer authentication handshake not bound to its own connection (challenge relay and impersonation)
+  severity: high
+  root_cause: >
+    Two nodes authenticate by signing each other's random challenge, but the signed bytes contain only the
+    challenge: not the connection (both ephemeral keys, addresses, a session transcript hash) nor the direction.
+    An attacker who opens one session to A receives A's challenge, forwards it as its own challenge in a second
+    session to B, gets B's signature over it and returns that to A. A now believes it is talking to B. The node
+    then trusts the transport identity for peer discovery, rate limits, reputation and mempool attribution.
+  preconditions:
+  - Peers authenticate with a challenge-response or signed-nonce handshake on an unauthenticated transport.
+  - Later logic (peer tables, per-peer limits, gossip, sync, attribution) trusts the identity the handshake established.
+  code_signals:
+  - sign(challenge) or verify(peer_pubkey, challenge, sig) where the message is the bare nonce
+  - a node answers a peer's challenge before verifying the peer's own signature (both directions in flight at once)
+  - no transcript hash, no ephemeral key or channel binding, no role or direction tag in the signed payload
+  - identity stored as verified_peer_address and then used for peer discovery or per-peer rate limiting
+  questions:
+  - What exact bytes does each side sign during the handshake, and do they name this connection (both ephemeral keys or a transcript hash) and the signer's role?
+  - Can a node be made to sign an arbitrary challenge for someone who has not yet proven an identity (a signing oracle)?
+  - If the attacker relays A's challenge to B and B's signature back to A, which check on A fails?
+  - Is the transport encrypted with keys derived from the same handshake, so a relayed session cannot be used afterwards?
+  - Which components trust the peer identity (discovery, limits, scoring, mempool, sync), and what can an impersonator do in each?
+  invariant: >
+    A completed handshake proves that the holder of the claimed key took part in this connection in this role;
+    a signature produced for one session can never complete another.
+  false_positive_guards:
+  - The signature covers a transcript that includes both ephemeral keys (Noise, TLS 1.3, libp2p secio/noise), so relaying fails.
+  - Every later message is encrypted or MACed with session keys the relaying attacker does not hold.
+  - The established identity is not used for any decision (purely informational logging).
+  exploit_scenario: >
+    The attacker connects to node A and sends any challenge; A replies with its own challenge c1. The attacker
+    opens a second session to node B and sends c1 as its challenge; B signs c1. The attacker returns B's signature
+    to A, which verifies and records the attacker as B. The attacker then gossips peer lists and floods
+    transactions as B, evading per-peer limits and framing B (Somnia, HackenProof SOMNIAAC-131).
+  poc_recipe:
+  - Start three nodes in the project's network test harness (attacker, A, B) with fixed keys.
+  - Patch the attacker to forward A's challenge to B and B's signature back to A.
+  - Assert that A logs a completed handshake with B's address while connected to the attacker's socket.
+  fix: >
+    Sign a transcript hash that includes both parties' ephemeral keys and a role or direction tag (or adopt Noise
+    or TLS 1.3 with identity binding), verify the peer before answering its challenge, and derive the session
+    encryption keys from the same handshake.
+  protocol_types:
+  - l1
+  - node
+  - p2p
+  - validator-client
+  examples:
+  - hackenproof:audits/Somnia Final Report.pdf:0:11:SOMNIAAC-131
+  - code4rena-reports:2025-09-monad:0:4:M-01
+  - trailofbits:reviews/2024-08-elixir-technologies-ltd-elixir-protocol-securityreview.pdf:0:15:I-04
+  - x23:x23:1764:14:lack-of-authentication-of-peers-during-dkg
+- id: NODE-23
+  name: Protocol state machine accepts a later message before an earlier stage completed (skipped stage, unset state)
+  severity: critical
+  root_cause: >
+    A multi-step protocol (handshake, DKG round, sync session, consensus phase) checks only one flag before
+    handling the final message, and that flag is set by an earlier stage than the one that fills the data the
+    handler uses. A peer that skips a step reaches the handler with that data unset: a null pointer or empty
+    optional is dereferenced (remote crash), or an unverified peer is treated as verified.
+  preconditions:
+  - A remote party drives the state transitions by the messages it sends.
+  - The handler for a later stage reads values that only an intermediate stage assigns.
+  code_signals:
+  - if (state != READY_TO_FINISH) return false; followed by *verified_peer_address or similar
+  - one state flag advanced in stage 1 that also gates stage 3
+  - separate incoming and outgoing state enums where only one is checked
+  - Option or pointer fields filled in a middle step and unwrapped or dereferenced in the last step
+  questions:
+  - For every message type, which state values must already be set, and does the guard check all of them (both directions)?
+  - Which stage sets each field the final handler reads, and can a peer reach the final handler without sending that stage's message?
+  - What happens when messages arrive twice, out of order, or for a round that already finished?
+  - Does a skipped stage also skip a cryptographic check (identity, share, signature), not just a field assignment?
+  invariant: >
+    Every protocol message is processed only in the exact state whose preconditions it needs; no ordering of peer
+    messages reaches code that reads a value an unexecuted stage should have set.
+  false_positive_guards:
+  - The final handler checks the specific values it uses (non-null, verified flag) and returns an error otherwise.
+  - The transport enforces ordering and the earlier stage's message is required to construct the later one (for example, a signature over its content).
+  - The process isolates the session (recover or catch_unwind) and the skipped check grants no privilege.
+  exploit_scenario: >
+    An attacker opens a connection to a Somnia node, sends the first handshake message (which sets the incoming
+    state to READY_TO_FINISH), skips the challenge response that would set verified_peer_address, and sends
+    FinishedHandshakeMessage. The guard passes and the node logs *verified_peer_address, dereferencing null and
+    crashing; repeated against every node it halts the network (HackenProof SOMNIAAC-132).
+  poc_recipe:
+  - In the project's network test, patch one node so it never sends the middle-stage message.
+  - Send the final-stage message directly and assert the target crashes or accepts an unverified peer.
+  fix: >
+    Model the protocol as an explicit state machine whose transitions require the previous stage's outputs,
+    check every value a handler uses, and reject out-of-order or repeated messages with an error.
+  protocol_types:
+  - l1
+  - node
+  - p2p
+  - validator-client
+  examples:
+  - hackenproof:audits/Somnia Final Report.pdf:0:4:SOMNIAAC-132
+  - x23:x23:1835:0:incorrect-error-handling-in-state-machine
+  - immunefi-boosts:stacks-i-attackathon:0:9:#37814
+- id: NODE-24
+  name: Decoder accepts a value that breaks its own type's invariant (bits beyond capacity, non-canonical or wrong-type data)
+  severity: high
+  root_cause: >
+    A deserialiser checks that enough bytes exist but not that the decoded value obeys the invariants the rest of
+    the code assumes: a bitset with bits set beyond its declared capacity, a length field larger than the data it
+    describes, a type tag that does not match the payload, or a non-canonical encoding of the same value. Later
+    code iterates or indexes with those values and hits a release assertion, an out-of-range index or a
+    double-counted entry, often before signatures are checked.
+  preconditions:
+  - The value arrives from the network or a transaction and is decoded before it is fully validated.
+  - Later code relies on an invariant the constructor enforces but the decoder does not (capacity, ordering, canonical form, type).
+  code_signals:
+  - Decode copies raw cells or bytes into a struct whose constructor normally enforces a bound (Bitset{capacity} then memcpy)
+  - ForEachTrue or iteration over set bits with no index < capacity check
+  - RELEASE_ASSERT or panic on an index derived from decoded data
+  - generic deserialisers (accountDeserializer, fixDeserialized*) that trust a type field in the payload
+  questions:
+  - For each custom Decode, which invariants does the normal constructor guarantee, and does Decode re-check every one of them?
+  - Can two different encodings decode to values that compare unequal but mean the same thing (double counting signers or votes)?
+  - Where is the decoded value first used, and does that happen before the message signature or quorum is verified?
+  - Does any later code abort (assert, unwrap) instead of returning an error when the invariant is broken?
+  invariant: >
+    Every value produced by deserialising untrusted bytes satisfies the same invariants as a value built by the
+    type's constructor, or decoding fails.
+  false_positive_guards:
+  - The decoder validates the invariant (no bits past capacity, canonical form, matching type tag) and rejects otherwise.
+  - Every consumer bounds-checks and returns an error, and nothing aborts the process.
+  exploit_scenario: >
+    An attacker gossips a transaction whose quorum-signature bitset declares capacity 10 but sets bit 63. The node
+    stores it, then verifies the quorum: ForEachTrue yields index 63, GetNumVotes(63) hits
+    RELEASE_ASSERT(index < committee size) and the node aborts; sent to every validator it halts the chain
+    (HackenProof SOMNIAAC-225). Shardeum's account and EVM-account deserialisers trusted payload types the same way.
+  poc_recipe:
+  - Write a unit test that decodes hand-crafted bytes violating the invariant (bits beyond capacity, mismatched type tag).
+  - Pass the decoded value to the real consumer (signature or quorum verification) and assert it aborts or double counts.
+  fix: >
+    Re-establish every constructor invariant inside Decode (mask or reject bits beyond capacity, require canonical
+    encodings, check type tags), and make consumers bounds-check and return errors instead of asserting.
+  protocol_types:
+  - l1
+  - node
+  - p2p
+  - validator-client
+  examples:
+  - hackenproof:audits/Somnia Final Report.pdf:0:6:SOMNIAAC-225
+  - immunefi-boosts:shardeum-core-iii:0:33:#40000
+  - audit-archive:reports/abdk/abdk-zkswap-phase2-0-9-8-rust-v-1-0_3cd91ccc.pdf:0:11:CVF-12
