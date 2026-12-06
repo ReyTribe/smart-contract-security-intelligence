@@ -100,15 +100,10 @@ def brief(audit_dir: Path, key: str, scope_prefixes: tuple[str, ...] = ()) -> tu
             lines.append(f"- r{n} {h.id} [{h.severity}] {h.title} ({', '.join(h.locations[:3])})")
         if not hyps:
             lines.append(f"- r{n}: nothing")
-    lines += ["", "## Where to look first", "",
-              "Earlier rounds examined the functions listed in coverage; start with the in-scope entry points "
-              "they did not examine, then revisit the examined ones from a different angle: a different actor, "
-              "the call order reversed, a second transaction, edge values, and state left behind by other "
-              "functions.", ""]
-    lines += [f"- `{point}`" for point in unexamined[:60]] or ["- (every entry point was examined; go deeper "
-                                                               "instead: callees, internal helpers, sibling code)"]
-    if len(unexamined) > 60:
-        lines.append(f"- ... and {len(unexamined) - 60} more in audit-map.json")
+    if key.startswith("path-"):
+        lines += ["", "## Where to look first", ""] + _path_targets(audit_dir, key.removeprefix("path-"))
+    else:
+        lines += _entry_targets(unexamined)
     lines += ["", "## Output", "",
               f"- `hypotheses/{key}-r{number}.json`: same schema as round 1, ids `{id_prefix}-H1`, `{id_prefix}-H2`, ...; "
               "an empty list when nothing new holds up.",
@@ -118,6 +113,42 @@ def brief(audit_dir: Path, key: str, scope_prefixes: tuple[str, ...] = ()) -> tu
     path = out / f"{key}-r{number}.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path, number, id_prefix
+
+
+def _path_targets(audit_dir: Path, batch: str) -> list[str]:
+    """A path repeat stays on its routes: re-attack them from another angle, then take the routes of the
+    same entry points and contracts that no batch hunted (they were cut by the batch budget)."""
+    from scsi.audit import flows
+
+    plan = json.loads((audit_dir / "paths" / "batches.json").read_text(encoding="utf-8"))
+    mine = next((b for b in plan if b["batch"] == batch), None)
+    if mine is None:
+        return [f"- (batch {batch} is not in paths/batches.json; re-read paths/{batch}.md)"]
+    hunted = {fid for b in plan for fid in b["flows"]}
+    files = {entry.split(":")[0] for entry in mine["entries"]}
+    distinct = flows.dedupe(flows.load_flows(audit_dir)[0])
+    near = [f for f in sorted(distinct, key=lambda f: -flows.score(f)) if f["id"] not in hunted
+            and (f["entry"] in mine["entries"] or f["entry"].split(":")[0] in files)]
+    lines = [f"Your routes are in `paths/{batch}.md` ({', '.join(mine['flows'])}). Round 1 followed them once. "
+             "First attack them again from a different angle: another actor, the calls reversed, a second "
+             "transaction, edge values (zero, one unit, max, other decimals, 3 or 4 assets), and state that "
+             "other functions leave behind. Then take these routes of the same entry points and contracts that "
+             "no batch hunted (full traces in `flows/*.json`, ranked in `flows.md`):", ""]
+    lines += [f"- {f['id']} `{f['entry']}` -> {f['sink_kind']}: {f['risk']}" for f in near[:12]]
+    return lines if near else lines + ["- (none: every route of these entry points was hunted)"]
+
+
+def _entry_targets(unexamined: list[str]) -> list[str]:
+    lines = ["", "## Where to look first", "",
+              "Earlier rounds examined the functions listed in coverage; start with the in-scope entry points "
+              "they did not examine, then revisit the examined ones from a different angle: a different actor, "
+              "the call order reversed, a second transaction, edge values, and state left behind by other "
+              "functions.", ""]
+    lines += [f"- `{point}`" for point in unexamined[:60]] or ["- (every entry point was examined; go deeper "
+                                                               "instead: callees, internal helpers, sibling code)"]
+    if len(unexamined) > 60:
+        lines.append(f"- ... and {len(unexamined) - 60} more in audit-map.json")
+    return lines
 
 
 def yield_report(audit_dir: Path) -> list[dict]:

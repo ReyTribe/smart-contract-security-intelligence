@@ -102,3 +102,17 @@ def test_routes_through_a_function_cover_it(tmp_path):
     flow["trace"] = flow["trace"] + ["src/Pool.sol:55 addLiquidity - reached internally"]
     audit = _audit(tmp_path, [flow])
     assert flows.build(audit)["missing"] == []
+
+
+def test_path_repeat_brief_stays_on_its_routes(tmp_path):
+    swaps = [_flow(), _flow(sink_kind="accounting-write", sink="reserves update", priority=1),
+             _flow(entry="src/Other.sol:g", sink="other payout")]
+    audit = _audit(tmp_path, swaps)
+    flows.build(audit, per_batch=1, max_batches=2)  # P01 = swap value-out, P02 = Other.g; F002 not hunted
+    (audit / "hypotheses").mkdir()
+    (audit / "hypotheses" / "path-P01.json").write_text(json.dumps(
+        [_hyp("PTH-P01-H1", "Swap output ignores fee", "src/Pool.sol:30", family="path")]))
+    path, number, id_prefix = repeat.brief(audit, "path-P01")
+    text = path.read_text()
+    assert id_prefix == "PTH-P01-R2" and "F002 `src/Pool.sol:swap`" in text
+    assert "src/Other.sol" not in text and "epoch" not in text
