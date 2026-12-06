@@ -1,6 +1,6 @@
 ---
 name: scsi-audit
-description: Audit a smart-contract codebase with the SCSI knowledge bank - recon, a function-by-function system map, an invariant ledger, one specialist hunter per vulnerability family (driven by heuristic cards distilled from ~42k past audit findings and real exploits), invariant fuzzing, skeptic review, chaining, Foundry proof-of-concept verification and a tiered report. Use when the user asks to audit, review or hunt bugs in a Solidity/Foundry project with this system.
+description: Audit a smart-contract codebase with the SCSI knowledge bank - recon, a function-by-function system map, an invariant ledger, one specialist hunter per vulnerability family (driven by heuristic cards distilled from ~42k past audit findings and real exploits), attacker-flow path hunters, repeat runs, invariant fuzzing, skeptic review, chaining, Foundry proof-of-concept verification and a tiered report. Use when the user asks to audit, review or hunt bugs in a Solidity/Foundry project with this system.
 ---
 
 # SCSI automated audit
@@ -277,6 +277,48 @@ sentinel and the exact amount, whenever the normal preconditions hold. Add the i
 to the notes' `invariants` where they apply and rerun `SCSI audit map` (it
 checks the references).
 
+## Phase 3b: attacker flows (parallel flow mappers)
+
+Family hunters read the whole codebase through one lens each; path hunters (Phase 4) read one
+attacker route at a time through every lens. Both run. The routes come from flow mappers: one per
+map module (the same split as Phase 2), launched in one message right after `invariants.json`
+exists, with:
+
+> You are a flow mapper in an automated smart-contract audit. Target: `{PROJECT}`; audit dir:
+> `{AUDIT}`. Read `{AUDIT}/context.md`, `{AUDIT}/invariants.json` and the notes in
+> `{AUDIT}/map/{MODULE}.json`. Your entry points: every function in those notes that someone outside
+> the trusted roles can call and that changes state, moves value or calls out (skip views, internal
+> helpers and functions only a trusted admin can call, unless context.md says that role is not trusted).
+> Do not hunt for bugs; you are drawing the routes other agents will attack.
+> For each entry point, read the code and list every MATERIALLY DIFFERENT route the caller can drive
+> through it: a different branch of a validation or auth check, a different mode or order type, a
+> callback or hook that hands control to someone else, a different token/asset kind, a path that ends
+> in a different sink. Do not split routes that differ only in a cosmetic helper. Follow calls across
+> files and into libraries until the route reaches its sink: value leaving or entering
+> (transfer, mint, burn, send), an accounting write (balances, shares, debt, reserves, indices), an
+> authority change (roles, owners, approvals, signers), an external call to an address the caller
+> influences, or a state-machine step.
+> Write `{AUDIT}/flows/{MODULE}.json`: a JSON list, one object per route, with exactly these fields:
+> `entry` ("path:function" as in the map), `actor` (the weakest position that can drive it: "anyone",
+> "any LP", "a pool creator", "role:keeper"...), `attacker_controls` (the inputs and state the actor
+> picks: arguments, token choice, timing, prior deposits, callback code), `trace` (ordered hops from
+> entry to sink, each starting with `path:line` then the symbol and what it does to the attacker's
+> input: parsing, checks, conversions, rounding, writes, calls), `sink` (the final operation),
+> `sink_kind` (value-out | value-in | accounting-write | authority-change | external-call |
+> state-transition | other), `families` (the knowledge families whose bugs could live on this route,
+> names from `{KNOWLEDGE}/heuristics/*.yaml`, plus gap-* names), `invariants` (INV ids this route can
+> break), `risk` (one sentence: why this route deserves an attacker's time) and `priority` (3 = moves
+> value or authority with attacker-chosen inputs, 2 = writes accounting that later value moves read,
+> 1 = the rest). Cite only lines you read. Validate with `python3 -m json.tool`. Do not modify the
+> target. Reply with the route count and the three routes you would attack first.
+
+Then run `SCSI audit flows "AUDIT" --max-batches <N>` (N about 6 under 3,000 in-scope lines, 12 above;
+`--per-batch` 3 by default). It validates the files, lists reachable entry points that have no
+route (send them back to that mapper with SendMessage and rerun), ranks routes, groups the top
+ones into batches and writes `AUDIT/flows.md` and one brief per batch, `AUDIT/paths/P01.md`...,
+holding the routes and the heuristic cards that fit them. Routes outside the batches stay listed in
+flows.md as "not hunted": raise `--max-batches` if the high-score ones were cut.
+
 ## Phase 4: investigate (parallel)
 
 Pick families from the map's "Specialists to run" (all with score >= 1.5,
@@ -444,7 +486,7 @@ Hunter prompt (fill the placeholders):
 >    (id, severity, title) and anything that blocked you.
 
 Family prefixes are in `src/scsi/knowledge/heuristics.py` (`PREFIX`); gap
-hunters use `GBL`, `GEC`, `GCP` (consistency), `GLC` (lifecycle), `GSP` (spec) and `GBD` (boundary).
+hunters use `GBL`, `GEC`, `GCP` (consistency), `GLC` (lifecycle), `GSP` (spec) and `GBD` (boundary); path hunters use `PTH-P01`, `PTH-P02`... and repeat rounds add `-R2`, `-R3` (`GEC-R2-H1`).
 
 Invariant fuzzer prompt:
 
@@ -499,6 +541,51 @@ Invariant fuzzer prompt:
 > unrealistic inputs is a bound to tighten, not a bug.
 > Reply with one line per invariant (Foundry, and Halmos/Echidna where run).
 
+Path hunters: one per batch in `AUDIT/paths/batches.json`, launched in the same waves as the family
+hunters (key `path-P01`, family `path`, id prefix `PTH-P01`). Prompt:
+
+> You are a path hunter in an automated smart-contract audit: you own a few attacker routes and follow
+> each one end to end with every lens at once. CLI: run `{SCSI} ...` (one command, nothing before it).
+> Knowledge folder: `{KNOWLEDGE}`. Target: `{PROJECT}`. Audit directory: `{AUDIT}`. {EVAL_NOTE or nothing}
+> 1. Read `{AUDIT}/context.md`, `{AUDIT}/invariants.json`, `{AUDIT}/money-map.md` and your brief
+>    `{AUDIT}/paths/{BATCH}.md` (routes plus matching heuristic cards). Read `{AUDIT}/program-rules.md`
+>    first if it exists.
+> 2. For each route, read every hop in the code yourself (the trace is a map, not evidence), including
+>    callees, modifiers and the state other functions leave behind. At each check on the route, write
+>    down what it actually proves and compare it with what later hops assume: a check on a different
+>    variable, an unscaled or pre-fee value, a stale cached value, a bound that ignores decimals, a
+>    branch that skips it. At each conversion or rounding step, state who the rounding favours and
+>    whether the attacker can repeat it. At each external call, state what the callee can do before
+>    control returns.
+> 3. Try the attacker inputs the route exposes at their edges (zero, one unit, max, equal ids, empty
+>    lists, first and last user), in a different order, across two transactions, and with a second
+>    actor acting in between. Use the cards' questions and false-positive guards as leads; search
+>    `{SCSI} kb search "<terms>" -n 8` for analogous past bugs and cite their uids.
+> 4. Before writing a hypothesis, try to disprove it: re-read every cited line, look for the guard
+>    elsewhere, and confirm the actor in the route really controls the inputs you need. What you
+>    cannot trace to concrete lines is a lead for your reply, not a hypothesis.
+> 5. Write `{AUDIT}/hypotheses/path-{BATCH}.json` with the hunters' schema (step 8 of the hunter
+>    prompt, including the program-rule fields when program-rules.md exists): family "path",
+>    variant = a card id or "novel", ids `PTH-{BATCH}-H1`..., and name the route id (F0xx) in the
+>    first line of `description`. Write `{AUDIT}/coverage/path-{BATCH}.json` (every function you
+>    examined). Do not modify the target. Reply with one line per hypothesis and per open lead.
+
+Repeat runs: a second sample of the same task finds what the first one missed. When a gap hunter or
+a path hunter has replied, run `SCSI audit repeat "AUDIT" <key> --scope <in-scope prefixes>` (key:
+`gap-economic`, `path-P01`, ...). It writes `AUDIT/repeats/<key>-r2.md` (what earlier rounds reported,
+and the entry points they never examined) and prints the id prefix. Launch a NEW agent (not
+SendMessage: a fresh context is the point) with the original prompt for that hunter plus:
+
+> This is repeat round {N}. Read `{AUDIT}/repeats/{KEY}-r{N}.md` first: it lists what earlier rounds
+> reported, which you must not restate, and where they did not look. Spend your effort on new root
+> causes. Write `{AUDIT}/hypotheses/{KEY}-r{N}.json` (ids `{PREFIX}-R{N}-H1`...) and
+> `{AUDIT}/coverage/{KEY}-r{N}.json`; an empty list is a valid answer.
+
+Default budget: one repeat for every gap hunter and for the top half of the path batches. After the
+repeats reply, `SCSI audit repeat "AUDIT" --yield` reports per round how many hypotheses match nothing
+found before; repeat again (round 3, at most) only the hunters it marks "repeat again". Record
+repeats in usage as stage `investigate` with label `<key>-r<N>`.
+
 After the hunters finish run
 `SCSI audit coverage "AUDIT" --scope <in-scope prefixes> --min 2` and send
 one extra general hunter (family "gap-coverage", prefix GCV, no heuristics)
@@ -507,7 +594,7 @@ in depth and everything they call.
 
 ## Phase 5: merge
 
-Merge only when EVERY hunter, gap hunter and the fuzzer has replied (a hunter that finishes after the merge
+Merge only when EVERY hunter, gap hunter, path hunter, repeat round and the fuzzer has replied (a hunter that finishes after the merge
 is never reviewed: Charon lost its DKG hunter that way). If a hypotheses file is newer than merged.json,
 merge again and send only the new ids to skeptics; `SCSI audit report "AUDIT" --preview` lists any
 medium+ hypothesis with no skeptic verdict.

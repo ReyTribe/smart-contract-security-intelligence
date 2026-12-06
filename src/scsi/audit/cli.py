@@ -81,6 +81,20 @@ def add_commands(sub) -> None:
     map_cmd.add_argument("audit_dir")
     map_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
 
+    flows_cmd = audit_sub.add_parser("flows", help="Validate flow-mapper notes, rank attacker flows, write "
+                                                   "flows.md and one path-hunter brief per batch (paths/P01.md)")
+    flows_cmd.add_argument("audit_dir")
+    flows_cmd.add_argument("--per-batch", type=int, default=3, help="Flows per path hunter (default 3)")
+    flows_cmd.add_argument("--max-batches", type=int, default=12, help="Path hunters to plan (default 12)")
+
+    repeat_cmd = audit_sub.add_parser("repeat", help="Repeat runs: brief a fresh agent with what a hunter already "
+                                                     "found (repeats/<key>-rN.md), or --yield to measure rounds")
+    repeat_cmd.add_argument("audit_dir")
+    repeat_cmd.add_argument("key", nargs="?", help="Hunter key: a family (gap-economic) or a path batch (path-P01)")
+    repeat_cmd.add_argument("--scope", nargs="*", default=[], help="Path prefixes that are in scope")
+    repeat_cmd.add_argument("--yield", dest="show_yield", action="store_true",
+                            help="Report new vs duplicate hypotheses per repeat round -> repeats/yield.json")
+
     replay_cmd = audit_sub.add_parser("replay", help="Exploit replay: audit a hacked contract blind to the hack, "
                                                      "then judge whether the report found the exploited bug")
     replay_cmd.add_argument("action", choices=["list", "show", "score", "judge"])
@@ -378,6 +392,45 @@ def run(args) -> int:
             print(f"{len(unexplained)} entry points not explained by any mapper:")
             print("\n".join(f"  {point}" for point in unexplained))
         return 1 if errors else 0
+
+    if args.audit_cmd == "flows":
+        from scsi.audit import flows
+        result = flows.build(Path(args.audit_dir), args.per_batch, args.max_batches)
+        for message in result["errors"]:
+            print(f"! {message}")
+        print(f"{result['flows']} flows; {len(result['batches'])} path batches written to paths/ "
+              f"({len(result['not_hunted'])} flows not hunted, listed in flows.md)")
+        for batch in result["batches"]:
+            print(f"  {batch['batch']}: {', '.join(batch['flows'])} | {', '.join(batch['entries'])} | "
+                  f"cards {', '.join(batch['cards']) or '-'}")
+        if result["missing"]:
+            print(f"{len(result['missing'])} reachable entry points have no flow (send back to the flow mapper):")
+            print("\n".join(f"  {m}" for m in result["missing"]))
+        return 1 if result["errors"] else 0
+
+    if args.audit_cmd == "repeat":
+        from scsi.audit import repeat
+        audit_dir = Path(args.audit_dir)
+        if args.show_yield:
+            rows = repeat.yield_report(audit_dir)
+            if not rows:
+                print("no repeat rounds yet")
+            for row in rows:
+                print(f"{row['hunter']} r{row['round']}: {row['reported']} reported, {row['new']} new "
+                      f"({row['new_medium_plus']} medium+), {len(row['duplicates'])} duplicates -> "
+                      f"{'repeat again' if row['continue'] else 'stop'}")
+            return 0
+        if not args.key:
+            print("give a hunter key, or --yield")
+            return 2
+        try:
+            path, number, id_prefix = repeat.brief(audit_dir, args.key, tuple(args.scope))
+        except ValueError as exc:
+            print(f"! {exc}")
+            return 1
+        print(f"round {number} brief: {path}")
+        print(f"ids {id_prefix}-H1..; write hypotheses/{args.key}-r{number}.json and coverage/{args.key}-r{number}.json")
+        return 0
 
     if args.audit_cmd == "report":
         audit_dir = Path(args.audit_dir)

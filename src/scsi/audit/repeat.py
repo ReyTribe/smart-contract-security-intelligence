@@ -1,0 +1,157 @@
+"""
+Repeat runs: a fresh agent re-runs a hunter's task, told what was already found.
+
+A second sample of the same task finds bugs the first missed, mostly because
+the first run spent its attention elsewhere. The repeat is a NEW agent (fresh
+context, so it does not follow the same reasoning ruts) that gets:
+
+- every hypothesis the earlier rounds of that hunter wrote (title, locations),
+  to skip, not restate;
+- the in-scope entry points those rounds never examined, to start from.
+
+It writes `hypotheses/<key>-r<N>.json` and `coverage/<key>-r<N>.json`.
+`yield_report` then measures each round: hypotheses that merge with nothing
+found before it are new. A round with no new medium+ result ends repeats for
+that hunter; the numbers tell us over time which hunters repay a second run.
+"""
+
+import json
+import re
+from pathlib import Path
+
+from scsi.audit.coverage import entry_points
+from scsi.audit.hypotheses import HYPOTHESIS_FIELDS, Hypothesis, _normalize, _validate, same_issue
+from scsi.knowledge import heuristics
+
+
+ROUND_RE = re.compile(r"^(?P<key>.+)-r(?P<round>\d+)$")
+GAP_PREFIX = {"gap-business-logic": "GBL", "gap-economic": "GEC", "gap-consistency": "GCP",
+              "gap-lifecycle": "GLC", "gap-spec": "GSP", "gap-boundary": "GBD", "gap-coverage": "GCV"}
+MEDIUM_PLUS = {"critical", "high", "medium"}
+
+
+def prefix(key: str) -> str:
+    if key.startswith("path-"):
+        return "PTH-" + key.removeprefix("path-")
+    return GAP_PREFIX.get(key) or heuristics.PREFIX.get(key) or key.upper()[:4]
+
+
+def split(stem: str) -> tuple[str, int]:
+    """'gap-economic-r2' -> ('gap-economic', 2); 'gap-economic' -> ('gap-economic', 1)."""
+    match = ROUND_RE.match(stem)
+    return (match["key"], int(match["round"])) if match else (stem, 1)
+
+
+def _load_file(path: Path) -> list[Hypothesis]:
+    try:
+        items = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    out = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        item = _normalize(item)
+        if not _validate(item, path.name):
+            out.append(Hypothesis(**{k: item[k] for k in HYPOTHESIS_FIELDS}))
+    return out
+
+
+def rounds(audit_dir: Path, key: str) -> dict[int, list[Hypothesis]]:
+    found: dict[int, list[Hypothesis]] = {}
+    for path in (audit_dir / "hypotheses").glob(f"{key}*.json"):
+        stem_key, number = split(path.stem)
+        if stem_key == key:
+            found[number] = _load_file(path)
+    return dict(sorted(found.items()))
+
+
+def _examined(audit_dir: Path, key: str) -> set[str]:
+    seen = set()
+    for path in (audit_dir / "coverage").glob(f"{key}*.json"):
+        if split(path.stem)[0] != key:
+            continue
+        try:
+            items = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        seen.update(str(item.get("function") if isinstance(item, dict) else item) for item in items or [])
+    return seen
+
+
+def brief(audit_dir: Path, key: str, scope_prefixes: tuple[str, ...] = ()) -> tuple[Path, int, str]:
+    """Write repeats/<key>-r<N>.md for the next round; returns (path, round, id prefix)."""
+    earlier = rounds(audit_dir, key)
+    if not earlier:
+        raise ValueError(f"no hypotheses/{key}.json yet: run the hunter once before repeating it")
+    number = max(earlier) + 1
+    id_prefix = f"{prefix(key)}-R{number}"
+    examined = _examined(audit_dir, key)
+    unexamined = []
+    if (audit_dir / "audit-map.json").exists():
+        unexamined = sorted(point for point in entry_points(audit_dir, scope_prefixes) if point not in examined)
+    lines = [f"# Repeat round {number} for {key}", "",
+             f"Rounds 1 to {number - 1} of this hunter reported the hypotheses below. Do not restate them, "
+             "and do not report a variant of one unless the root cause differs (then say how in the description). "
+             "A new location for the same root cause is a duplicate, not a new finding.", "",
+             "## Already reported", ""]
+    for n, hyps in earlier.items():
+        for h in hyps:
+            lines.append(f"- r{n} {h.id} [{h.severity}] {h.title} ({', '.join(h.locations[:3])})")
+        if not hyps:
+            lines.append(f"- r{n}: nothing")
+    lines += ["", "## Where to look first", "",
+              "Earlier rounds examined the functions listed in coverage; start with the in-scope entry points "
+              "they did not examine, then revisit the examined ones from a different angle: a different actor, "
+              "the call order reversed, a second transaction, edge values, and state left behind by other "
+              "functions.", ""]
+    lines += [f"- `{point}`" for point in unexamined[:60]] or ["- (every entry point was examined; go deeper "
+                                                               "instead: callees, internal helpers, sibling code)"]
+    if len(unexamined) > 60:
+        lines.append(f"- ... and {len(unexamined) - 60} more in audit-map.json")
+    lines += ["", "## Output", "",
+              f"- `hypotheses/{key}-r{number}.json`: same schema as round 1, ids `{id_prefix}-H1`, `{id_prefix}-H2`, ...; "
+              "an empty list when nothing new holds up.",
+              f"- `coverage/{key}-r{number}.json`: every function you examined in this round."]
+    out = audit_dir / "repeats"
+    out.mkdir(exist_ok=True)
+    path = out / f"{key}-r{number}.md"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path, number, id_prefix
+
+
+def yield_report(audit_dir: Path) -> list[dict]:
+    """Per repeat round: how many of its hypotheses match nothing found before it (by any hunter's round 1
+    or this hunter's earlier rounds). Written to repeats/yield.json."""
+    files = sorted((audit_dir / "hypotheses").glob("*.json"))
+    first_round, by_key = [], {}
+    for path in files:
+        key, number = split(path.stem)
+        if path.stem.startswith("skeptic-"):
+            continue
+        hyps = _load_file(path)
+        if number == 1:
+            first_round.extend(hyps)
+        else:
+            by_key.setdefault(key, {})[number] = hyps
+    report = []
+    for key, numbered in sorted(by_key.items()):
+        before = list(first_round)
+        for number, hyps in sorted(numbered.items()):
+            new, dup = [], []
+            for h in hyps:
+                match = next((b for b in before if same_issue(b, h)), None)
+                (dup if match else new).append((h, match))
+            new_medium = [h for h, _ in new if h.severity in MEDIUM_PLUS]
+            report.append({
+                "hunter": key, "round": number, "reported": len(hyps), "new": len(new),
+                "new_medium_plus": len(new_medium),
+                "new_ids": [h.id for h, _ in new],
+                "duplicates": {h.id: m.id for h, m in dup},
+                "continue": bool(new_medium),
+            })
+            before += hyps
+    out = audit_dir / "repeats"
+    out.mkdir(exist_ok=True)
+    (out / "yield.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    return report
