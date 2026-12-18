@@ -1,0 +1,431 @@
+family: bitcoin-utxo
+version: 1
+summary: >
+  Bugs in code that reads Bitcoin transactions to decide who owns value somewhere else: client-side
+  validation protocols (RGB consignments, single-use seals, tapret and opret commitments), asset and
+  inscription indexers (Runes, BRC-20, Taproot Assets), Bitcoin staking and bridge watchers, and SPV
+  light clients. Bitcoin itself only orders transactions; everything the protocol believes (an asset was
+  transferred, a deposit was made, a stake was unbonded) is a claim the code derives from transaction
+  bytes, inclusion proofs and confirmation depth. Inflation and double spends follow when that derivation
+  accepts a proof for a transaction that was never mined, credits an output that does not pay what it
+  claims, misses one of several spends in a transaction, or keeps a credit after a reorg removes it.
+specialist_brief: >
+  Start by writing down the protocol's claim and its evidence: for each value-moving event (deposit, mint,
+  transfer, unbond, withdrawal), which Bitcoin transaction, which input or output, which proof and which
+  confirmation depth make the protocol believe it. Then follow the bytes. Read every parser of untrusted
+  Bitcoin data (transaction, script, witness, merkle branch, varint, commitment) and check length, index
+  and type checks before slicing or indexing. Read every inclusion proof check and confirm that the leaf
+  position is bound to the tree depth and that 64 byte transactions cannot pose as inner nodes. Read every
+  place a credit is computed from an output and confirm that the script, amount and asset it credits are
+  the ones in that exact output. Map how the code handles a transaction that spends several tracked
+  outputs at once, and what it does on a reorg deeper than its confirmation depth. For wallets, bridges
+  and signers, read the coin selection: can it pick an unconfirmed, replaceable or asset carrying output.
+  For client-side validation (RGB), also read how the validator checks that each seal was closed exactly
+  once by the witness transaction it names, and that each state transition conserves supply. Prove bugs
+  with the project's own test runner (cargo test or go test) on crafted transaction bytes.
+triggers:
+- "bitcoin::Transaction"
+- "bitcoin::OutPoint"
+- "Txid"
+- "script_pubkey"
+- "TxOut"
+- "consignment"
+- "single_use_seals"
+- "commit_verify"
+- "tapret"
+- "opret"
+- "merkle_proof"
+- "MerkleBlock"
+- "verifyHash256Merkle"
+- "BitcoinLightClient"
+- "btcutil"
+- "wire.MsgTx"
+- "confirmation_depth"
+- "list_unspent"
+variants:
+- id: BTC-01
+  name: Inclusion proof accepted without binding the leaf position to the tree depth (forged SPV inclusion)
+  severity: high
+  root_cause: >
+    A Bitcoin merkle branch is verified by hashing a leaf up to a root, but the verifier does not require the
+    claimed index to be below 2 to the power of the branch length, does not reject 64 byte transactions that
+    can be read as a pair of inner node hashes, or accepts a branch whose length disagrees with the block's
+    transaction count. The same leaf then validates at several positions, or an attacker proves inclusion of
+    a transaction that was never mined by presenting an inner node as a transaction.
+  preconditions:
+  - The protocol credits value (mint, deposit, unlock) on the strength of a merkle inclusion proof against a block header.
+  - The verifier takes the index and branch from the prover and checks only that the computed root matches.
+  code_signals:
+  - "verifyHash256Merkle(proof, index) or ValidateSPV.prove(txid, root, proof, index) with no check index < 2**(proof.length / 32)"
+  - "merkle branch verification that accepts any branch length, or never checks the raw transaction is not 64 bytes"
+  - "txid computed from caller supplied bytes and then proven against a header root with a caller supplied position"
+  questions:
+  - Does the inclusion check bind the index to the branch length, so a leaf can be proven at only one position?
+  - Can a 64 byte transaction, or an inner node presented as a transaction, pass the proof check, and what would the protocol credit for it?
+  - Is the branch length compared with the depth implied by the block's transaction count or by a coinbase proof of the same depth?
+  invariant: >
+    A transaction passes the inclusion check only if it is in the block, at exactly one position.
+  false_positive_guards:
+  - The verifier requires index < 2**depth, rejects 64 byte transactions, and checks a coinbase proof of the same depth (or uses a full node RPC instead of SPV).
+  exploit_scenario: >
+    A bridge mints wrapped BTC for any transaction proven against a stored header. The verifier hashes up
+    the branch without checking the index range, so the attacker reuses one real deposit proof at several
+    indices and is credited for each, or crafts a 64 byte transaction whose two halves equal a real inner
+    node pair and proves a deposit that never happened.
+  poc_recipe:
+  - Take a real block header and the merkle branch of one of its transactions; build the proof at index i and at i + 2**depth.
+  - Call the verifier with both and assert both pass and both are credited; for the 64 byte form, present an inner node pair as the transaction and assert acceptance.
+  fix: >
+    Require index < 2**depth, reject 64 byte transactions, and check the branch depth against a coinbase
+    inclusion proof (or the block's transaction count) before accepting any proof.
+  protocol_types: [bridge, staking, bitcoin-l2]
+  examples:
+  - "x23:x23:1963:10:spv-merkle-proof-duplication-allows-forged-transaction-inclusion"
+  - "x23:x23:44:49:verifyhash256merkle-allows-same-leaf-multiple-locations"
+  - "osv:CVE-2017-12842:0:0:CVE-2017-12842"
+  - "audit-archive:reports/cantina/citrea_15db6770.pdf:0:2:3.2.1"
+
+- id: BTC-02
+  name: Value credited before enough confirmations, or not reverted when a reorg removes it
+  severity: critical
+  root_cause: >
+    The protocol treats a Bitcoin transaction as final after too few blocks, or reads it from the mempool,
+    and credits value on another system that does not unwind when Bitcoin reorganises. A reorg (natural
+    or bought) that drops or replaces the transaction lets the attacker keep the credit and spend the
+    bitcoin again. Reorg handling code that compares the wrong heights or reuses stale database state
+    after a reorg deeper than its configured depth turns the same event into a stuck or inconsistent state.
+  preconditions:
+  - A watcher, observer, indexer or light client credits value from a Bitcoin event.
+  - The confirmation threshold is low, configurable to a low value, missing on one path, or the credit is irreversible.
+  code_signals:
+  - "confirmations >= 1 or 2, or a depth constant far below the value at stake"
+  - "observer or indexer reading unconfirmed transactions (mempool, getrawtransaction without blockhash)"
+  - "reorg detection comparing block hashes at mismatched indices, or status cached in a database reused after rollback"
+  questions:
+  - How many confirmations does each crediting path wait for, and is that number enforced on every path (including fast or express paths)?
+  - If Bitcoin reorganises deeper than that depth, which credits are reversed, and which are kept by the attacker?
+  - Does the reorg handler compare the same height on both chains, and does it discard every cached status derived from removed blocks?
+  invariant: >
+    Value is credited only for Bitcoin transactions buried deeper than the protocol's finality depth, and
+    any credit derived from a block that leaves the best chain is reversed.
+  false_positive_guards:
+  - The confirmation depth is fixed at a level appropriate to the value at risk, enforced on every path, and credits above a size cap wait longer.
+  exploit_scenario: >
+    An observer credits BTC deposits after one confirmation. The attacker deposits, receives the wrapped
+    asset, then publishes a competing block (or relies on a one block reorg) that double spends the deposit
+    back to themselves. The wrapped asset stays minted with no bitcoin behind it.
+  poc_recipe:
+  - On regtest, send a deposit, mine the threshold number of blocks, and let the watcher credit it.
+  - Invalidate the block, mine a longer chain that spends the same input elsewhere, and assert the credit is still present.
+  fix: >
+    Raise and enforce a finality depth sized to the value at risk on every path, delay large credits, and
+    make reorg handling roll back all state derived from removed blocks.
+  protocol_types: [bridge, staking, bitcoin-l2, indexer]
+  examples:
+  - "zellic:ZetaChain - 6.30.23 Zellic Audit Report.pdf:0:4:C-05"
+  - "zellic:Relay Protocol Oracle - Zellic Audit Report.pdf:0:2:H-01"
+  - "code4rena:2023-11-zetachain-findings:0:40:M-27"
+  - "x23:x23:1224:28:reorg-overflow-status-consensus"
+  - "x23:x23:1802:7:logic-error-in-reorg-detection-triggers-unnecessary-reorg-handling"
+
+- id: BTC-03
+  name: Untrusted Bitcoin transaction, script or witness bytes parsed without length, type or varint checks
+  severity: high
+  root_cause: >
+    Transaction, script, witness and commitment bytes come from the attacker, yet the parser slices fixed
+    offsets, assumes a script type (P2TR, P2WPKH), assumes single byte varints, or indexes witness items
+    without checking they exist. In Rust and Go this panics and halts the watcher, signer or prover; in
+    Solidity it reverts or misreads. A parser that reads a different value than consensus does (wrong
+    varint width, unchecked outpoint length) also credits the wrong amount or destination.
+  preconditions:
+  - Anyone can submit or cause the protocol to parse a transaction, script or witness (deposit request, proof, peer message).
+  - The parser runs in a process whose crash or misread affects other users (signer, watcher, light client, prover).
+  code_signals:
+  - "script_pubkey.as_bytes()[2..34] or witness[i] with no length or index check"
+  - "varint read as a single byte (assumes counts < 0xfd)"
+  - "unwrap() / expect() / panic on parsed transaction fields in a long running service"
+  - "outpoint or script accepted with arbitrary length"
+  questions:
+  - For each parser of attacker supplied Bitcoin bytes, which lengths, script types and indexes does it check before slicing or indexing?
+  - Does the parser read varints, scripts and witnesses exactly as Bitcoin consensus does, including multi byte varints and empty witnesses?
+  - If the parser panics or errors, which process stops, and does it retry the same input forever?
+  invariant: >
+    Any byte string an attacker submits is either parsed exactly as consensus parses it or rejected, without
+    crashing the process.
+  false_positive_guards:
+  - Parsing uses a consensus grade library (rust-bitcoin, btcd) for the whole structure, and the code only reads typed fields it has checked.
+  exploit_scenario: >
+    A bridge signer extracts the x only key of a deposit's script with script_pubkey[2..34]. An attacker
+    submits a deposit paying a P2WPKH script; the slice panics, the signer process restarts and reads the
+    same deposit again, halting deposits and withdrawals for every user.
+  poc_recipe:
+  - Build the malformed input with the project's own types (short script, non P2TR output, 0xfd varint, missing witness item).
+  - Feed it to the parsing entry point in a cargo or go test and assert a panic, an error that blocks the queue, or a misread amount.
+  fix: >
+    Parse with a consensus grade library, check lengths and script types before every slice, and treat a
+    malformed input as rejected rather than as a fatal error.
+  protocol_types: [bridge, staking, bitcoin-l2, indexer]
+  examples:
+  - "x23:x23:3224:29:spv-proofs-dont-support-many-inputs-outputs"
+  - "x23:x23:44:2:bitcoin-spv-multiple-integer-under-overflows"
+  - "x23:x23:1829:0:CMT-01"
+  - "x23:x23:1828:6:inconsistent-witness-commitment-handling-can-crash-light-client-prover"
+  - "immunefi-boosts:stacks-i-attackathon:0:27:#38582"
+
+- id: BTC-04
+  name: Credit not bound to the output that pays it (destination script, amount or asset not checked)
+  severity: critical
+  root_cause: >
+    The protocol proves that a transaction exists but then credits value without checking that the specific
+    output pays the expected script (the bridge's multisig, the staking script with the right keys and
+    timelock), carries the claimed amount, or carries the claimed asset. Any mined transaction, or a
+    transaction paying the attacker's own script, then mints or unlocks value.
+  preconditions:
+  - Crediting takes a transaction reference and an amount or recipient from the submitter.
+  - The output's script_pubkey and value are not recomputed and compared with the expected destination.
+  code_signals:
+  - "mint(txid, vout, amount, recipient) that checks inclusion but never compares tx.output[vout].script_pubkey with the expected address"
+  - "deposit script parsed from the request (deposit_script, reclaim_script) and trusted without rebuilding the expected script"
+  - "amount taken from the request instead of tx.output[vout].value"
+  questions:
+  - For each credit, does the code rebuild the expected output script from protocol keys and compare it byte for byte with the proven output?
+  - Is the credited amount read from the proven output itself, and is the same output prevented from being credited twice?
+  - Can the submitter choose any part of the script (reclaim path, timelock, keys) that changes who can spend the output later?
+  invariant: >
+    Every credit equals the value of one specific proven output that pays exactly the protocol's expected
+    script, and each output is credited at most once.
+  false_positive_guards:
+  - The expected script is derived from protocol state and compared with the proven output, the amount is read from that output, and credited outpoints are recorded.
+  exploit_scenario: >
+    A bridge verifies that a Bitcoin transaction is included and then mints the amount the minter supplies.
+    A transaction that pays the attacker's own address passes inclusion, so wrapped BTC is minted with no
+    BTC reaching the bridge.
+  poc_recipe:
+  - Build a transaction whose output pays a script that is not the protocol's (or carries less value) and prove its inclusion.
+  - Call the crediting entry point and assert the credit is applied.
+  fix: >
+    Rebuild the expected script from protocol keys, compare it with the proven output, read the amount from
+    the output, and mark each outpoint as consumed.
+  protocol_types: [bridge, staking, bitcoin-l2]
+  examples:
+  - "x23:x23:1831:7:malicious-owner-can-mint-wrapped-btc-from-arbitrary-bitcoin-transactions"
+  - "immunefi-boosts:stacks-i-attackathon:0:31:#38740"
+  - "bounty-writeups:https://pwning.mirror.xyz/jlT8OgtwN3mQf3KdYmXdcSXbE4s95JzT3eR3wxiLmpw:0:0:BB-1"
+
+- id: BTC-05
+  name: Transaction that spends several tracked outputs is processed only in part
+  severity: high
+  root_cause: >
+    An indexer or watcher assumes one tracked input or output per transaction. When one Bitcoin transaction
+    spends several staking outputs, or a staking output and an unbonding output together, or moves several
+    asset allocations, the code processes the first match and skips the rest. The skipped events never
+    update protocol state: stakes stay active after withdrawal, assets are counted twice, or transfers are
+    truncated.
+  preconditions:
+  - Users can build their own Bitcoin transactions that touch more than one tracked output.
+  - The indexer returns or handles a single match per transaction (first input, first output, one event per txid).
+  code_signals:
+  - "getSpentStakingTx returning the first matching input and breaking out of the loop"
+  - "switch on transaction type that handles staking or unbonding, never both in one transaction"
+  - "events keyed by txid only, so a second event from the same transaction overwrites the first"
+  - "transfers aggregated within one query window or page, truncating the rest"
+  questions:
+  - When one transaction spends several tracked outputs, does the code process every one of them?
+  - Are events keyed by (txid, vin) or (txid, vout), so two events in one transaction cannot overwrite each other?
+  - Can a user mix kinds of spend (staking and unbonding, two asset allocations) in one transaction to skip an update?
+  invariant: >
+    Every tracked output spent on Bitcoin is marked spent in the protocol, whatever else the spending
+    transaction does.
+  false_positive_guards:
+  - The indexer iterates every input and output of each transaction and keys state by outpoint.
+  exploit_scenario: >
+    A staker withdraws two staking outputs in one Bitcoin transaction. The indexer marks only the first as
+    withdrawn; the second stays active, so the staker keeps voting power and rewards on bitcoin they already
+    took back.
+  poc_recipe:
+  - Build a transaction spending two tracked outputs (or one staking and one unbonding output).
+  - Feed it to the indexer in a test and assert that only one is marked spent.
+  fix: >
+    Iterate every input and output, key state by outpoint, and treat each tracked spend independently.
+  protocol_types: [staking, indexer, bridge]
+  examples:
+  - "x23:x23:1224:38:staking-indexer-multiple-staking-inputs"
+  - "x23:x23:1224:19:indexer-misses-withdrawal-when-tx-spends-both-staking-and-unbonding"
+  - "sherlock-reports:audits/2024.11.28 - Final - RuneMine by Mine Labs’ Audit Report.pdf:0:8:M-2"
+
+- id: BTC-06
+  name: Coin selection spends unsafe outputs (unconfirmed, replaceable or asset carrying)
+  severity: high
+  root_cause: >
+    A service wallet (bridge, DA poster, signer) selects UTXOs without checking that they are confirmed,
+    not replaceable, and free of assets. An attacker funds the wallet with a low fee RBF output that stays
+    unconfirmed, so every transaction built on it stalls; or makes the wallet spend an output that carries
+    runes, inscriptions or RGB allocations as plain sats, burning or transferring them; or exploits an
+    amount comparison that lets selection stop short of the target.
+  preconditions:
+  - Anyone can send outputs to the service wallet, or the wallet holds asset carrying outputs.
+  - Coin selection filters only by value (dust threshold) and not by confirmation, safety or asset content.
+  code_signals:
+  - "list_unspent() / ListUnspent with min confirmations 0, or no check of the safe flag"
+  - "if value <= minimumDustThreshold { continue } used as the only guard against spending asset carrying outputs"
+  - "selection loop comparing the running total with a target that was already reduced"
+  questions:
+  - Can an outsider send the service wallet an output that coin selection will pick, and can that output stay unconfirmed or be replaced?
+  - How does coin selection know an output carries runes, inscriptions or RGB allocations, and can an attacker make such an output look like plain sats?
+  - Does selection always reach the target amount, including fees and change?
+  invariant: >
+    The service wallet only spends confirmed outputs it owns, and never spends an asset carrying output as
+    plain bitcoin.
+  false_positive_guards:
+  - Selection uses only confirmed, safe outputs the service created, and asset outputs are tracked by outpoint and excluded explicitly.
+  exploit_scenario: >
+    A bridge skips outputs below a dust threshold to avoid spending rune UTXOs. The attacker sends a rune
+    UTXO with value above the threshold; the bridge spends it as fees or change, and the runes are burned
+    or land where the attacker can claim them.
+  poc_recipe:
+  - Seed the wallet in a test with an asset carrying output above the threshold, or an unconfirmed RBF output.
+  - Run the transaction builder and assert it selects that output.
+  fix: >
+    Select only confirmed, safe outputs the service created, track asset outputs by outpoint and exclude
+    them, and recheck totals after fees.
+  protocol_types: [bridge, bitcoin-l2, indexer]
+  examples:
+  - "sherlock-reports:audits/2024.11.28 - Final - RuneMine by Mine Labs’ Audit Report.pdf:0:1:H-2"
+  - "x23:x23:1963:12:unsafe-utxo-selection-allows-dos-via-rbf-attack-on-da-service"
+  - "code4rena:2023-11-zetachain-findings:0:8:H-09"
+  - "x23:x23:1963:6:insufficient-funds-due-to-incorrect-amount-comparison"
+
+- id: BTC-07
+  name: Client-side validation lets a state transition create value (supply not conserved across inputs and outputs)
+  severity: critical
+  root_cause: >
+    In client-side validation the receiver, not a chain, checks that each transfer conserves supply. The rule
+    often lives in a schema or VM script rather than in the core validator: the seal check proves only that the
+    witness transaction spent the old outputs, not that amounts balance. A sum that overflows, an input type the
+    script does not count, a previous-state vector shorter than the declared inputs, or an input that never
+    belonged to this contract lets a transition assign more than it consumes, and an honest receiver accepts
+    the inflated asset.
+  preconditions:
+  - Amount conservation is checked by schema logic, a VM script or a commitment over a subset of inputs.
+  - Some input or assignment kind, numeric edge case or input-to-contract link is not covered by that check.
+  code_signals:
+  - "validate_transition / validate_script where prev_state passed to the script is built separately from the declared inputs"
+  - "fungible sum computed in a VM script (AluVM, tapd vm.go) with u64 arithmetic, or over only one assignment type"
+  - "inputs looked up by Opout or outpoint without checking they were produced by a validated ancestor of the same contract"
+  - "input split commitment or conservation check that covers outputs but not every input"
+  questions:
+  - Where exactly is the rule that outputs do not exceed inputs enforced (core code or schema script), and which assignment types and input kinds does it sum?
+  - Can the sum overflow or wrap, or can a zero, empty or duplicate input change the total?
+  - Is every consumed input proven to be an output of an already validated transition of this same contract?
+  invariant: >
+    For every validated transition, the total amount of each asset assigned to outputs equals the total
+    consumed from inputs that belong to the contract, except for issuance the schema explicitly allows.
+  false_positive_guards:
+  - Conservation is enforced in core code over all inputs and all assignment types with checked arithmetic, and inputs are seeded only from validated ancestors.
+  exploit_scenario: >
+    A fungible schema's validator script sums only one assignment type. The attacker builds a transition that
+    spends 10 units and assigns 10 units plus a second assignment of 1,000,000 units of another type the script
+    ignores, closes the seals correctly, and sends the consignment. The receiver's wallet validates it and
+    shows the inflated balance, which the attacker then sells.
+  poc_recipe:
+  - In the project's own test suite (for RGB, rgb-tests tests/validation.rs helpers such as replace_transition_in_bundle), build a transition whose outputs exceed its inputs through the suspected gap.
+  - Run cargo test and assert the consignment validates as valid for an honest receiver.
+  fix: >
+    Enforce conservation in core validation with checked arithmetic over every input and assignment type, and
+    seed inputs only from validated ancestors of the same contract.
+  protocol_types: [client-side-validation, asset-protocol]
+  examples:
+  - "informal:Zenrock/Zenrock Q1 2026 - Hush Privacy Protocol Audit Report.pdf:0:6:IF-07"
+  - "osv:GHSA-cgc5-v3f2-8m2v:0:0:GHSA-cgc5-v3f2-8m2v"
+  - "zellic:Penumbra - Zellic Audit Report.pdf:0:1:C-02"
+  references:
+  - "https://github.com/rgb-protocol/rgb-consensus/blob/af951d80890258cbecaafa15bcd81c7c323fe70d/src/validation/logic.rs"
+  - "https://github.com/rgb-protocol/rgb-consensus/blob/af951d80890258cbecaafa15bcd81c7c323fe70d/src/seals/txout/witness.rs"
+  - "https://github.com/lightninglabs/taproot-assets/issues/163"
+  - "https://github.com/RGB-WG/rgb-std/issues/55"
+
+- id: BTC-08
+  name: One anchor or commitment admits two readings (output position, commitment method or MPC slot ambiguity)
+  severity: critical
+  root_cause: >
+    A Bitcoin transaction commits to off-chain state through a deterministic commitment: a tapret or opret
+    output, a multi-protocol commitment tree, an inclusion proof. If the rules leave any freedom (which output
+    carries the commitment, which method applies, which tree slot or depth belongs to the protocol), the same
+    transaction can be shown to commit to two different messages. Two receivers then each validate a
+    different history for the same seal, which is a double spend that no single validator sees.
+  preconditions:
+  - The validator takes the commitment's position, method or tree path from the prover's proof rather than deriving it uniquely from the transaction.
+  - A transaction can contain more than one candidate commitment output, or the commitment tree can be built with different depths or slot assignments.
+  code_signals:
+  - "DBC proof method chosen from the anchor rather than from the output kind (tapret vs opret, MethodMismatch handling)"
+  - "commitment searched in 'an' OP_RETURN or taproot output instead of exactly the first one"
+  - "MPC / LNPBP-4 tree verification that accepts a caller supplied depth or protocol slot (Anchor::convolve)"
+  questions:
+  - Given only the witness transaction, is there exactly one output and one method that can carry the commitment, and does the validator derive it rather than read it from the proof?
+  - Can two different bundle ids or messages convolve to the same commitment under different tree depths, slots or methods?
+  - If a transaction carries both a tapret and an opret candidate, which one does every implementation read?
+  invariant: >
+    Each anchor commits to exactly one message per protocol, and every validator derives that same message
+    from the transaction alone.
+  false_positive_guards:
+  - The rules fix the commitment to one derivable output and method, reject transactions with extra candidates, and bind tree depth and slot to the protocol id.
+  exploit_scenario: >
+    The attacker closes a seal with a transaction that carries two candidate commitments. They send receiver A
+    a consignment whose proof points at the first and receiver B one that points at the second; each validates,
+    and both believe they received the same asset.
+  poc_recipe:
+  - Build a witness transaction with an extra candidate commitment output or a malleable MPC proof (for RGB, rgb-tests helpers update_anchor and append_bundle).
+  - Validate two consignments that spend the same seal to different owners and assert both pass.
+  fix: >
+    Derive the commitment output and method from the transaction, reject ambiguous transactions, and bind MPC
+    depth and slot to the protocol id.
+  protocol_types: [client-side-validation, asset-protocol, bridge]
+  examples:
+  - "oak:Hyvechain precompiles/2026-05-15 Audit Report - Hyvechain precompiles v1.0.pdf:0:5:6"
+  - "osv:CVE-2017-12842:0:0:CVE-2017-12842"
+  - "x23:x23:36:38:txfinalization-abstraction-merkle-checks"
+  references:
+  - "https://github.com/rgb-protocol/rgb-consensus/blob/af951d80890258cbecaafa15bcd81c7c323fe70d/src/dbc/anchor.rs"
+  - "https://github.com/rgb-protocol/rgb-consensus/blob/af951d80890258cbecaafa15bcd81c7c323fe70d/src/validation/commitments.rs"
+  - "https://rgb.tech/blog/release-v0-11-beta-7/"
+  - "https://github.com/orgs/RGB-WG/discussions/135"
+
+- id: BTC-09
+  name: Non-canonical encoding lets the committed id differ from the data that was validated
+  severity: high
+  root_cause: >
+    Ids that commitments refer to (operation id, bundle id, contract id, transaction id) are hashes of an
+    encoding. If two encodings decode to the same object, or an object re-encodes to different bytes, the
+    validator can check one reading while the anchor commits to another, or one output gets two ids that
+    are tracked separately. Leading zeros, unordered maps, length prefixes and optional fields are the usual
+    sources.
+  preconditions:
+  - Ids are computed by hashing bytes that come from the sender rather than a canonical re-encoding.
+  - The decoder accepts non-canonical forms (leading zeros, unsorted maps, redundant length prefixes, trailing data).
+  code_signals:
+  - "id = hash(raw_bytes) where raw_bytes come from the consignment, not from re-serialising the decoded object"
+  - "decoder that does not reject trailing bytes or non-minimal integers"
+  - "map or set types serialised in insertion order"
+  questions:
+  - Is every committed id computed from a canonical re-encoding of the decoded object rather than from received bytes?
+  - Does the decoder reject non-minimal integers, unsorted or duplicate map keys, and trailing data?
+  - Can one output or operation obtain two different ids that the protocol tracks as distinct?
+  invariant: >
+    Decoding then re-encoding any accepted object yields the exact bytes its id commits to, and each object
+    has one id.
+  false_positive_guards:
+  - The codec is strict (round-trip tests exist and pass on adversarial inputs) and ids are computed after canonical re-encoding.
+  exploit_scenario: >
+    A transaction format accepts leading zeros in a length field. The same transaction hashes to two ids, so
+    the attacker exits the same output twice, once under each id.
+  poc_recipe:
+  - Encode one object two ways (leading zero, reordered map, trailing byte) and decode both with the project's codec.
+  - Assert both decode to equal objects but produce different ids, then show both are accepted in validation.
+  fix: >
+    Use a strict canonical codec, reject non-canonical inputs, and hash only re-encoded objects.
+  protocol_types: [client-side-validation, asset-protocol, bridge]
+  examples:
+  - "x23:x23:36:36:rlpreader-leading-zeroes-duplicate-ids"
+  - "audit-archive:reports/cantina/megaeth-salt_1482beb9.pdf:0:0:3.1.1"
+  references:
+  - "https://github.com/rgb-protocol/rgb-strict-encoding"

@@ -101,3 +101,18 @@ def test_soroban_contractimpl_functions_are_entry_points(tmp_path):
     assert m.ecosystem == "soroban" and m.test_command == "cargo test"
     assert _entries(m) == {"contracts/pool/src/lib.rs": ["supply", "transfer"]}
     assert any(p.family == "external-calls" and "relevant to soroban code" in p.reasons for p in m.plan)
+
+
+def test_bitcoin_protocol_code_gets_the_bitcoin_specialist(tmp_path):
+    from scsi.audit.native import detect
+
+    rgb = _project(tmp_path / "rgb", {"Cargo.toml": '[dependencies]\nrgb-consensus = "0.11"\nstrict_encoding = "2"\n',
+                                      "src/validation.rs": "pub fn validate(consignment: &Consignment) -> Status {}\n"})
+    assert detect(rgb) == ("bitcoin-rust", "cargo test")
+    plan = {p.family: p for p in recon(rgb, compile_project=False).plan}
+    assert "relevant to bitcoin-rust code" in plan["bitcoin-utxo"].reasons
+    tapd = _project(tmp_path / "tapd", {"go.mod": "module x\nrequire github.com/btcsuite/btcd v0.24.0\n",
+                                        "proof/verify.go": "package proof\nfunc Verify() {}\n"})
+    assert detect(tapd) == ("bitcoin-go", "go test ./...")
+    plain = _project(tmp_path / "plain", {"Cargo.toml": '[dependencies]\nserde = "1"\n', "src/lib.rs": "pub fn f() {}\n"})
+    assert detect(plain) == ("rust", "cargo test")

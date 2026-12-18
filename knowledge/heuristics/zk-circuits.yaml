@@ -1134,3 +1134,247 @@ variants:
   - x23:x23:1789:9:participants-are-partially-de-anonymized
   - informal:Zenrock/Zenrock Q1 2026 - Hush Privacy Protocol Audit Report.pdf:0:11:IF-12
   - sherlock-contests:873:0:13:M-4
+- id: ZK-16
+  name: Proof's committed public values (journal) not fully checked by the on-chain consumer
+  severity: high
+  root_cause: >
+    A zkVM guest commits a list of public values (start and end root, block range, timestamp, config hash),
+    and the contract verifies the proof and then uses only some of those fields, or never compares them with
+    its own state and with the request it made. The guest may also commit a value that differs from what was
+    asked for (a shorter range than requested, a zero digest, an expired timestamp). A valid proof of the
+    wrong statement then finalises a state root or attestation the protocol never meant to accept.
+  preconditions:
+  - The contract accepts a zkVM proof together with an encoded public values blob or journal.
+  - At least one committed field is not compared with contract state, the caller's request or block values, or the guest can commit a different value from the one requested.
+  code_signals:
+  - "abi.decode(publicValues, (...)) followed by use of only some of the decoded fields"
+  - "verifyProof(programVKey, publicValues, proof) where publicValues is passed through and fields such as endBlock, l2BlockNumber, timestamp or configHash are not compared"
+  - "guest code that lowers a requested target on EndOfSource and still commits the original target"
+  - "Steel.validateCommitment or similar accepting a zero digest"
+  questions:
+  - For every field the guest commits, which line of the contract compares it with contract state, the caller's request or block values?
+  - Can the guest legitimately stop early or fall back to a default (end of data, missing input, zero digest) while still committing the requested values?
+  - Are freshness fields (timestamp, block number, certificate expiry) checked against current chain time by the consumer, not only inside the guest?
+  invariant: >
+    A proof is accepted only when every committed public value equals what the contract expected for this
+    request, so the proven statement is exactly the one the contract acts on.
+  false_positive_guards:
+  - The contract rebuilds the public values from its own state and the request and compares the hash, or the guest enforces the same check on values the contract pins.
+  exploit_scenario: >
+    A rollup asks for a proof that the L2 reached block N. The guest runs out of L1 data at block M < N,
+    stops early, and commits the root at M labelled as block N. The contract checks only the root and the
+    proof, so an output root for a block that was never derived is finalised and withdrawals are proven
+    against it.
+  poc_recipe:
+  - Produce or mock (with the real verifier interface) public values whose fields differ from the request in one field, such as a shorter range, an old timestamp or a zero digest.
+  - Submit to the consumer and assert acceptance; for guest side issues, run the guest program in execute mode on truncated input and show the committed values.
+  fix: >
+    Rebuild the expected public values in the contract from its own request and state, compare all of them,
+    and make the guest fail rather than commit a value different from the one requested.
+  protocol_types: [zk-rollup, bridge, zk-coprocessor, attestation]
+  examples:
+  - "immunefi-boosts:base:0:114:#75972"
+  - "immunefi-boosts:base:0:121:#76065"
+  - "trailofbits:reviews/2025-02-automata-dcap-attestation-onchain-pccs-securityreview.pdf:0:6:H-03"
+  - "osv:GHSA-gjv3-89hh-9xq2:0:0:GHSA-gjv3-89hh-9xq2"
+
+- id: ZK-17
+  name: Guest program trusts host-supplied input it never verifies inside the proof
+  severity: critical
+  root_cause: >
+    In a zkVM, only what the guest checks is proven. Values the host passes in (block heights, headers,
+    roots, witnesses, an expected end state) are prover controlled. When the guest reads such a value and
+    uses it without verifying it against something committed or hashed into the public values, the prover
+    can pick it freely and the proof attests to a statement about invented data.
+  preconditions:
+  - The guest reads inputs with sp1_zkvm::io::read, env::read or similar.
+  - At least one of those inputs decides the outcome and is neither committed nor verified against a committed hash, header chain or Merkle root.
+  code_signals:
+  - "let height = sp1_zkvm::io::read::<u64>(); used directly without checking it against a committed header"
+  - "env::read() of a root, header or claimed block number later used as a trusted fact"
+  - "executor or witness code that proves an output root without proving the claimed block number was reached"
+  questions:
+  - "List every value the guest reads from the host: which are committed as public values, which are verified against a committed hash, and which are trusted as given?"
+  - For a trusted input, what proof would a prover produce if it chose that input freely, and what would the contract then accept?
+  - Do host-side checks (in the prover server or SDK) duplicate checks missing in the guest, giving a false sense that they are enforced?
+  invariant: >
+    Every input that affects the committed result is either committed itself or verified inside the guest
+    against committed data.
+  false_positive_guards:
+  - The input is hashed into a committed value the contract checks, or verified inside the guest against a committed header chain or root.
+  exploit_scenario: >
+    A light-client guest takes the trusted and target block heights as separate inputs and proves a
+    header range between them, but never checks those heights against the headers it verifies. A prover
+    passes heights that do not match the headers and the contract stores a data root under the wrong
+    height, letting forged data be bridged.
+  poc_recipe:
+  - Run the guest in execute mode with one host input changed (height, root, claimed block) while the rest stays honest.
+  - Show it still completes and commits public values the contract accepts.
+  fix: >
+    Verify every outcome-deciding input inside the guest against committed data, or commit it so the
+    contract can check it.
+  protocol_types: [zk-rollup, bridge, light-client, zk-coprocessor]
+  examples:
+  - "audit-archive:reports/ottersec/view-pdf_d284e418.pdf:0:0:OS-BSP-ADV-00"
+  - "immunefi-boosts:base:0:151:#76540"
+  - "immunefi-boosts:base:0:89:#75423"
+
+- id: ZK-18
+  name: State root not continuous between proven batches (previous root taken from the prover)
+  severity: critical
+  root_cause: >
+    A validity rollup or proven settlement system must chain each batch's start root to the previous
+    batch's end root. When the previous root is a caller argument, read from a slot the prover controls,
+    or not linked inside an aggregated set of transitions, a prover can prove a valid transition from a
+    state that never existed and finalise it, or freeze the chain by committing a batch that no honest proof
+    can follow.
+  preconditions:
+  - Batches are committed and proven separately, or several transitions are aggregated into one proof.
+  - The start root used in the proof is not forced to equal the stored end root of the previous finalised batch.
+  code_signals:
+  - "finalizeBatch(prevStateRoot, newStateRoot, proof) with prevStateRoot from calldata"
+  - "aggregation loop over transitions that never checks transitions[i].parentHash == transitions[i-1].hash"
+  - "finalization checks the final shnarf or root but not the parent root against stateRootHashes"
+  questions:
+  - Where does the proof's start root come from, and is it compared with the stored end root of the last finalised batch?
+  - When several transitions are aggregated, is each one's parent linked to the previous one inside the proof or in the contract?
+  - Can a batch be committed with a start root that no honest prover can match, freezing finalisation?
+  invariant: >
+    The start root of every proven batch equals the end root of the previously finalised batch.
+  false_positive_guards:
+  - The contract stores the last finalised root and passes it into the public values itself, and aggregation links parents inside the circuit.
+  exploit_scenario: >
+    A rollup accepts prevStateRoot from the committer. An attacker commits a batch whose previous root is
+    fake, the chain cannot finalise past it, and the attacker wins challenge deposits from honest provers
+    who cannot produce a matching proof.
+  poc_recipe:
+  - Commit or finalise a batch whose start root differs from the stored previous root, using the real verifier path or a fork.
+  - Assert acceptance, or assert that no later batch can finalise.
+  fix: >
+    Take the start root from storage, put it in the public values the verifier checks, and link parents
+    inside aggregation.
+  protocol_types: [zk-rollup, proven-settlement]
+  examples:
+  - "sherlock:2024-08-morphl2-judging:0:1:H-2"
+  - "audit-archive:reports/openzeppelin/taiko-shasta-protocol-audit_50bcd6ad.html:0:2:C03"
+  - "x23:x23:1205:3:inconsistent-state-root-hash"
+  - "trailofbits:reviews/2023-09-scroll-zkEVM-wave3-securityreview.pdf:0:9:H-01"
+
+- id: ZK-19
+  name: Proof valid on another chain, fork or deployment (chain id or domain not in the public values)
+  severity: high
+  root_cause: >
+    The public values of a proof do not include the chain id, the contract address, a fork identifier or a
+    nonce, so the same proof verifies on a forked chain, a second deployment (testnet and mainnet sharing a
+    verification key), or a second time on the same contract. Proven state or messages are then replayed
+    where they were never produced.
+  preconditions:
+  - The same program verification key or verifier is used on more than one chain or deployment, or the chain can fork.
+  - Public values omit chain id, contract address, a sequence number or a nonce, and the contract does not record used proofs.
+  code_signals:
+  - "public values hashed without block.chainid or address(this)"
+  - "same programVKey on testnet and mainnet verifiers"
+  - "step or update function that verifies a proof but never records the slot or period it covers"
+  questions:
+  - Do the public values bind the chain id, the consuming contract and a sequence number, and does the contract check all three?
+  - Is the same verification key used on any other chain or deployment, including testnets, and could a proof made there be submitted here?
+  - Is a proof or the period it covers recorded so it cannot be submitted twice?
+  invariant: >
+    A proof is accepted at most once, by the one chain and contract it was produced for.
+  false_positive_guards:
+  - Chain id, contract address and a monotonic sequence number are part of the public values the contract checks, and the verification key differs per deployment.
+  exploit_scenario: >
+    After a chain split, an operator finalises on one chain a batch proven for the other, because the
+    proof's public values carry no chain id. Withdrawals proven on the fork then pay out on the canonical chain.
+  poc_recipe:
+  - Take a valid proof and public values from one deployment (or a forked chain id on anvil) and submit it to a second deployment.
+  - Assert acceptance, or submit the same proof twice and assert both succeed.
+  fix: >
+    Put the chain id, the consuming contract address and a sequence number in the public values, check
+    them, and record used proofs.
+  protocol_types: [zk-rollup, bridge, light-client, proven-settlement]
+  examples:
+  - "x23:x23:2720:4:malicious-operator-might-finalize-data-from-a-forked-linea-chain"
+  - "zellic:Succinct Telepathy - Zellic Audit Report.pdf:0:0:H-01"
+  - "immunefi-boosts:base:0:58:#75116"
+
+- id: ZK-20
+  name: Aggregation or recursion does not bind which inner proofs it verified, or how many
+  severity: critical
+  root_cause: >
+    An aggregation layer proves that it verified some inner proofs, but it does not check that there is at
+    least one, that each inner proof is of the expected program or circuit, or that the number and order of
+    inner proofs match the batch. A prover can aggregate zero proofs, proofs of a different program, or extra
+    proofs, and the outer proof still verifies.
+  preconditions:
+  - Proofs are aggregated or recursively compressed before the on-chain verifier checks them.
+  - The outer statement does not commit to the inner program identity, an allowlist root, or the count of inner proofs.
+  code_signals:
+  - "aggregation circuit or program iterating over inner proofs with no non-empty check"
+  - "recursion vk_root or inner program id read from public values without comparison to a trusted constant"
+  - "per-proof arrays indexed by a prover supplied count without bounds checks"
+  questions:
+  - Does the outer proof commit to the identity (vkey, program id) of every inner proof, compared against a trusted value?
+  - Is the number of inner proofs checked to be non-zero and equal to what the batch requires?
+  - Can the prover add, drop or reorder inner proofs or AIRs without changing what the outer verifier sees?
+  invariant: >
+    The outer proof verifies only if it verified exactly the expected inner proofs, each of the expected
+    program, in the expected order.
+  false_positive_guards:
+  - Inner program identities and counts are committed in the outer public values and compared with constants the contract or circuit pins.
+  exploit_scenario: >
+    An aggregation circuit accepts an empty list of inner proofs, generates an empty witness and fabricates
+    the aggregated public inputs. The on-chain verifier accepts the outer proof and finalises a state
+    transition that no inner proof covered.
+  poc_recipe:
+  - Build an aggregation input with zero inner proofs, or with an inner proof of a different program.
+  - Show the outer proof (or the verifier circuit in a test) accepts it.
+  fix: >
+    Require a non-empty, expected count of inner proofs, commit their identities, and compare them with
+    trusted constants.
+  protocol_types: [zk-rollup, zkvm, proven-settlement]
+  examples:
+  - "trailofbits:reviews/2025-04-scroll-euclid-phase1-securityreview.pdf:0:0:H-01"
+  - "code4rena-reports:2025-09-succinct:0:1:M-01"
+  - "x23:x23:1556:0:additional-airs-can-be-added-to-proof"
+
+- id: ZK-21
+  name: Escape hatch or forced withdrawal path can be disabled, forged or skipped
+  severity: high
+  root_cause: >
+    Users of a proven settlement system rely on an escape hatch (forced withdrawal, forced inclusion, exit
+    after operator stall) when the operator stops. That path often runs less tested code: it may depend on
+    the same mutable verifier, stay callable after it was meant to be retired, accept a proof it should not,
+    or be closed by an operator action such as pausing, raising a bond or rotating the verifier. Either funds
+    are stolen through it, or users lose their exit exactly when they need it.
+  preconditions:
+  - The system has a forced withdrawal, escape hatch or stall timeout path.
+  - That path shares mutable components with normal operation, or has its own proof or bond logic.
+  code_signals:
+  - "forcedWithdrawal or escapeHatch verifying proofs through the same verifier that setVerifier can replace"
+  - "processRollup or exit path reachable on a deprecated or retired contract"
+  - "stall timeout, bond size or escape-hatch address settable without a delay longer than the exit window"
+  questions:
+  - Which components does the escape hatch depend on (verifier, vkey, bond, pause flag, operator), and can any of them be changed so the exit stops working?
+  - Does the escape hatch path verify proofs and state as strictly as the normal path, including on deprecated deployments that still hold funds?
+  - Can a retired or replaced escape hatch contract still act (select candidates, punish, pay out)?
+  invariant: >
+    While the operator is offline, every user can exit with exactly their own balance, and no one can exit
+    with more.
+  false_positive_guards:
+  - The escape hatch uses an immutable verifier and parameters, and changes to them take effect only after a delay longer than the exit window.
+  exploit_scenario: >
+    A deprecated rollup keeps users' L1 deposits for escape hatch withdrawals. Its escape hatch rollup
+    processing accepts a forged proof, so an attacker submits a crafted rollup and withdraws other users'
+    escrowed deposits.
+  poc_recipe:
+  - On a fork, trigger the escape hatch path (stall the operator or call the exit function on the deployed contract).
+  - Show a forged or replayed proof is accepted, or that an operator action closes the exit for an honest user.
+  fix: >
+    Make the escape hatch verifier and parameters immutable or timelocked beyond the exit window, verify as
+    strictly as the main path, and disable retired contracts fully.
+  protocol_types: [zk-rollup, proven-settlement, privacy-pool]
+  examples:
+  - "defimon:20260614:Aztec Connect (RollupProcessorV3)"
+  - "audit-archive:reports/cantina/aztec-hatch_02de5f7f.pdf:0:3:3.2.3"
+  - "x23:x23:2005:11:verifier-upgrade-can-break-forced-withdrawal-escape-hatch"

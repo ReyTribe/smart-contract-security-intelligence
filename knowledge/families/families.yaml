@@ -106,13 +106,16 @@ families:
     scope: "info.funds reconciliation, balances that change without the contract running (bank sends, tokenfactory force transfer/burn, slashing, auto-unbond, reward auto-withdraw), denom identity (native, IBC, tokenfactory), submessages and reply, contract-dispatched messages bypassing AnteHandler/authz rules, address validation, migrate/admin lifecycle, staking and distribution semantics, IBC packet handling, chain-invoked code (sudo, block hooks), msg server validation and authority, module accounts and supply invariants."
   zk-circuits:
     name: "Zero-knowledge circuits and verifiers"
-    scope: "Under-constrained signals (<-- vs <==), missing range and alias checks, unconstrained public inputs, nullifier and commitment design, Fiat-Shamir transcript gaps, field overflow, verifier contracts (Groth16/PLONK) and trusted setup handling."
+    scope: "Under-constrained signals (<-- vs <==), missing range and alias checks, unconstrained public inputs, nullifier and commitment design, Fiat-Shamir transcript gaps, field overflow, verifier contracts (Groth16/PLONK) and trusted setup handling; zkVM guest programs and proven settlement (public values checked by the consumer, host inputs, state root continuity, proof replay, aggregation binding, escape hatches)."
   move-sui-aptos:
     name: "Move programs on Sui and Aptos"
     scope: "Object and type-argument identity, capabilities (issue, revoke, rotate, store ability), SignerCapability/ExtendRef exposure, resource account and object address pre-emption, hot-potato receipts and request objects, package upgrade version gates, shared objects, coin and fungible asset stores (frozen stores, dispatchable hooks, zero-value operations), dynamic fields, Move VM/verifier and host-chain integration."
   vyper:
     name: "Vyper language and compiler"
     scope: "Compiler-version bugs (side-effect order and double evaluation, memory corruption, missing clamps, decorator semantics such as nonpayable or nonreentrant default functions), raw_call semantics (revert_on_failure, value on static/delegate calls, success value), external call return handling (default_return_value, skip_contract_check)."
+  bitcoin-utxo:
+    name: "Bitcoin UTXO protocols and client-side validation"
+    scope: "Code that reads Bitcoin transactions to move value elsewhere: client-side validation (RGB consignments, single-use seals, tapret/opret commitments, MPC/DBC proofs), asset and inscription indexers (Runes, BRC-20, Taproot Assets), staking and bridge watchers, SPV light clients. Inclusion proofs, confirmation depth and reorgs, transaction and script parsing, output and amount binding, UTXOs carrying assets spent as plain sats, supply conservation across transitions."
   hygiene:
     name: "Code quality (no cards)"
     scope: "Pragmas, naming, events, unused code, docs, gas micro-optimizations, generic input-validation reminders."

@@ -1,0 +1,36 @@
+{
+ "program": "RGB Protocol Association bug bounty (consignment validation; self-hosted)",
+ "applies_to": [
+  "github.com/rgb-protocol/rgb-consensus",
+  "github.com/rgb-protocol/rgb-ops",
+  "github.com/rgb-protocol/rgb-schemas",
+  "github.com/rgb-protocol/rgb-api",
+  "github.com/rgb-protocol/rgb-aluvm",
+  "github.com/rgb-protocol/rgb-strict-types",
+  "github.com/rgb-protocol/rgb-strict-encoding"
+ ],
+ "retrieved": "2026-12-18",
+ "sources": {
+  "BB": "https://rgbprotocol.org/bug-bounty/",
+  "SEC": "https://github.com/rgb-protocol/rgb-consensus/blob/af951d80890258cbecaafa15bcd81c7c323fe70d/SECURITY.md"
+ },
+ "positions": ["consignment_sender", "witness_tx_author", "outsider", "receiver"],
+ "caps": [],
+ "poc": {
+  "required_for": ["critical", "high", "medium", "low"],
+  "tagged_release": false,
+  "source": "BB",
+  "text": "Every submission must include a working Rust test case that compiles against the official rgb-protocol repositories and demonstrates the exploit, with a written explanation of the exploit elements, the attack scenario and the impact. Reports without a reproducible proof of concept will not be reviewed or rewarded. The rgb-tests suite (tests/validation.rs) is the natural harness."
+ },
+ "known_issues": [],
+ "out_of_scope": [
+  {"source": "BB", "rule": "Anything that is not Critical: the program accepts Critical severity submissions only (inflation, double-spend, or any consensus-level break). Minor issues, code quality observations, best-practice suggestions and theoretical concerns are out of scope."},
+  {"source": "BB", "rule": "The RGB CLI repository; forks, unofficial implementations, outdated versions and third-party projects; any code outside the rgb-protocol GitHub organization (including the older RGB-WG repositories)."},
+  {"source": "BB", "rule": "Any report without a working Rust test case."},
+  {"source": "SEC", "rule": "Public disclosure through GitHub issues, discussions or pull requests: report by e-mail to rgb.bugbounty@proton.me with the affected repository and version (tag, branch or commit) and steps to reproduce; coordinated disclosure."}
+ ],
+ "priorities": [
+  {"source": "BB", "text": "10,000 USD per valid and demonstrated critical vulnerability, paid after the Association and the rgb-protocol team confirm it and a fix exists."},
+  {"source": "BB", "text": "The main target is RGB consignment validation. Any attack involving a malicious consignment that goes undetected by an honest receiver is considered valid."}
+ ]
+}

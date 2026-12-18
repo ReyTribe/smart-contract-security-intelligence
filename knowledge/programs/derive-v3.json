@@ -1,0 +1,142 @@
+{
+ "program": "Derive v3 (zk-proven options, perps and spot exchange; Immunefi)",
+ "applies_to": [
+  "immunefi.com/bug-bounty/derive-v3",
+  "0xd330145C17fB6EF2a21ACf1275Ce683A305F58BB",
+  "0xE366CcA474968e33b777E13905829A3b800CFAD3",
+  "0x7c743D79C9C595cE332314503d84cBBb4E85FA63",
+  "0x2e7dF4fAf35a1599979C7E764444e112d936ec42",
+  "0xB8B9bE9497811B11B7a7b93Eb446b5e73F8732ff",
+  "0xFec48bBC648bd2284520d862Ec67fc68F709915e"
+ ],
+ "retrieved": "2026-12-18",
+ "sources": {
+  "INFO": "https://immunefi.com/bug-bounty/derive-v3/information/",
+  "SCOPE": "https://immunefi.com/bug-bounty/derive-v3/scope/",
+  "DOCS": "https://docs.derive.xyz/getting-started/introduction"
+ },
+ "positions": [
+  "outsider",
+  "account_owner",
+  "session_key",
+  "trader",
+  "block_trade_submitter",
+  "liquidation_bidder",
+  "vault_shareholder",
+  "vault_curator",
+  "depositor",
+  "bridge_user",
+  "escape_hatch_withdrawer",
+  "trusted_role"
+ ],
+ "caps": [
+  {
+   "positions": [
+    "trusted_role"
+   ],
+   "max": "info",
+   "unless": [],
+   "source": "SCOPE",
+   "quote": "Attacks that need a trusted role to act maliciously or to be compromised are out of scope: the owner (the governance Safes and the Timelock), the guardian and the pausers of the WithdrawalOutbox, the batch submitter, the sequencer, the prover, the keepers, the feed signers and feed providers, the LayerZero OApp owners and delegates (including the DVN configuration they set), the DRV minter roles, the upgrade authority of the Solana OFT program, and the funders of DividendsV2 and WeeklyDrip. A bug that lets anyone else act as one of these roles is in scope."
+  }
+ ],
+ "poc": {
+  "required_for": [
+   "critical",
+   "high",
+   "medium",
+   "low"
+  ],
+  "tagged_release": false,
+  "source": "INFO",
+  "text": "A PoC is required for all severity levels. Contracts: a runnable PoC on a fork of mainnet (or of the origin chain for adapters), against the contracts deployed at the listed addresses. Never on mainnet. The PoC must call the real in-scope code; mocks of in-scope components do not prove an impact. zk program: a runnable script against https://testnet.api.derive.xyz/v3/ and a Sepolia RPC, with the transaction hashes, the Sepolia block number, programVKey() of the testnet and mainnet VerifiableApp at that time, and the testnet submitBatch transaction whose WithdrawalOutbox WithdrawalPaid event pays funds the recipient was not entitled to (or, for a freeze, the withdrawal never paid). API responses alone do not prove a finding. The issue must hold with mainnet parameters."
+ },
+ "known_issues": [
+  {
+   "id": "KI-01",
+   "source": "INFO",
+   "class": "WithdrawalOutbox throttle exhaustion",
+   "summary": "The WithdrawalOutbox throttle can be used up by cycling funds, which delays other users' withdrawals until the throttle refills (27 November 2026)."
+  },
+  {
+   "id": "KI-02",
+   "source": "INFO",
+   "class": "Private audit findings",
+   "summary": "Derive v3 and the zk program have been audited; the reports are private. Findings Derive acknowledged in those audits before a report is submitted are known issues (cannot be checked in advance)."
+  },
+  {
+   "id": "KI-03",
+   "source": "SCOPE",
+   "class": "Expected behaviour: liquidation and withdrawals",
+   "summary": "Dutch auction liquidation (StartAuction and bid ops); withdrawals blocked for accounts in auction and any balance change ends the auction; throttled and queued withdrawals, pause and guardian refill; an L1 withdrawal that fails the risk check or runs with missing feeds is skipped and funds stay in the account; transfers between risk universes go through an insolvency gate."
+  },
+  {
+   "id": "KI-04",
+   "source": "SCOPE",
+   "class": "Expected behaviour: owner powers and stall timeout",
+   "summary": "Owner powers setRoot, setVKey, setVerifier, setBatchSubmitter and setSubmitterStallTimeout (up to 28 days). After clearBatchSubmitter a batch still needs a valid proof; prover availability is not a contract bug."
+  },
+  {
+   "id": "KI-05",
+   "source": "SCOPE",
+   "class": "Expected behaviour: dust, caps and socialization",
+   "summary": "Rounding dust; supply, borrow and OI caps; universe freeze; loss socialization."
+  }
+ ],
+ "out_of_scope": [
+  {
+   "source": "SCOPE",
+   "rule": "Everything on the Derive chain (957), including DRV, stDRV and the legacy Solana receivers there."
+  },
+  {
+   "source": "SCOPE",
+   "rule": "Contracts not listed in Assets in Scope, including all Derive v2 contracts (v2-core, v2-matching) and the TSA contracts."
+  },
+  {
+   "source": "INFO",
+   "rule": "Code that exists only in a repository and is not deployed; for proxies, issues already fixed in a deployed implementation or one queued in the Timelock."
+  },
+  {
+   "source": "SCOPE",
+   "rule": "Succinct's SP1 verifier gateway and LayerZero endpoints, message libraries, DVNs and executors, unless the report shows how their failure puts funds held by the listed contracts at risk, lets Derive reduce that exposure, and is the first notice."
+  },
+  {
+   "source": "SCOPE",
+   "rule": "Off-chain components (sequencer, prover servers, keepers, frontends); a valid report shows a root cause in a listed contract or in the zk program."
+  },
+  {
+   "source": "INFO",
+   "rule": "zk program findings in a testnet version whose programVKey is neither the mainnet vkey nor an audited release candidate (listed in the Derive changelog or queued in the Timelock for setVKey)."
+  },
+  {
+   "source": "SCOPE",
+   "rule": "Price moves live markets cannot produce (instantaneous many-times moves, leverage the margin rules do not allow); show moves on a fork with the deployed feeds."
+  },
+  {
+   "source": "INFO",
+   "rule": "Any testing on mainnet (disqualification); testnet denial of service, flooding, spamming deposits or withdrawals, or stalling batch settlement by volume."
+  },
+  {
+   "source": "INFO",
+   "rule": "Primacy of Rules: only the listed impacts pay; impacts not on the list are out of scope whatever their effect."
+  }
+ ],
+ "priorities": [
+  {
+   "source": "INFO",
+   "text": "Critical $20k to $250k, High $2k to $20k (10% of funds directly affected), Medium flat $2k, Low flat $1k, paid in USDC on Ethereum."
+  },
+  {
+   "source": "INFO",
+   "text": "Funds directly affected are those that can leave the listed contracts before the WithdrawalOutbox throttle and a guardian pause stop them, counting 6 hours from the first malicious transaction; an attack the automatic invariant pause stops is still Critical at the $20k minimum. Repeats within 24 hours count at 50%, 25% and so on."
+  },
+  {
+   "source": "INFO",
+   "text": "zk program: a state transition the VerifiableApp should have rejected is valued at the mainnet funds it would let the attacker move or freeze. Black-box testing on Sepolia is allowed for this case only; the zk program is closed source (SP1 Hypercube zkVM, RISC-V, PLONK proof on L1)."
+  },
+  {
+   "source": "DOCS",
+   "text": "Margining, settlement and permissioning are defined in the protocol, compiled into a RISC-V binary, and proven off-chain with the SP1 Hypercube zkVM. Withdrawals pay out as soon as their batch is verified on L1, subject to withdrawal rate limits."
+  }
+ ]
+}

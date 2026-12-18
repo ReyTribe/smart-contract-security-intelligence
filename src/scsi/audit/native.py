@@ -1,6 +1,8 @@
 """
 Recon for non-EVM codebases: Solana (Anchor or native), CosmWasm, Cosmos SDK
-chains, Move (Sui, Aptos), Cairo (Starknet), Stellar Soroban, and plain Rust or Go.
+chains, Move (Sui, Aptos), Cairo (Starknet), Stellar Soroban, Bitcoin protocol
+code (client-side validation such as RGB, asset and staking indexers, bridges,
+in Rust or Go), and plain Rust or Go.
 
 There is no solc AST here, so functions and entry points come from each
 framework's conventions (an Anchor `#[program]` module, CosmWasm
@@ -17,6 +19,9 @@ from pathlib import Path
 from scsi.audit.recon import ContractMap, FunctionInfo
 
 
+BITCOIN_RUST = (r"(?m)^\s*(?:rgb-[\w-]+|rgb_[\w]+|bp-[\w-]+|commit_verify|single_use_seals|bitcoin|bitcoincore-rpc"
+                r"|bdk[\w-]*|ordinals|runes?-[\w-]+|strict_encoding)\s*=")
+
 # (ecosystem, manifest, required text in the manifest or None, test command)
 ECOSYSTEMS = [
     ("solana-anchor", "Anchor.toml", None, "anchor test"),
@@ -28,11 +33,15 @@ ECOSYSTEMS = [
     ("aptos-move", "Move.toml", r"(?i)aptos", "aptos move test"),
     ("move", "Move.toml", None, "sui move test"),
     ("cairo", "Scarb.toml", None, "snforge test"),
+    # Bitcoin protocol code: RGB / client-side validation (rgb-*, bp-*, commit_verify, single_use_seals),
+    # rust-bitcoin based indexers, bridges and wallets. Checked after the chain frameworks above.
+    ("bitcoin-rust", "Cargo.toml", BITCOIN_RUST, "cargo test"),
     ("rust", "Cargo.toml", None, "cargo test"),
+    ("bitcoin-go", "go.mod", r"btcsuite/btcd|lightninglabs/taproot-assets|lightningnetwork/lnd", "go test ./..."),
     ("go", "go.mod", None, "go test ./..."),
 ]
-SUFFIX = {"solana-anchor": ".rs", "solana": ".rs", "cosmwasm": ".rs", "soroban": ".rs", "rust": ".rs", "cosmos-sdk": ".go",
-          "go": ".go", "sui-move": ".move", "aptos-move": ".move", "move": ".move", "cairo": ".cairo"}
+SUFFIX = {"solana-anchor": ".rs", "solana": ".rs", "cosmwasm": ".rs", "soroban": ".rs", "rust": ".rs", "bitcoin-rust": ".rs",
+          "cosmos-sdk": ".go", "go": ".go", "bitcoin-go": ".go", "sui-move": ".move", "aptos-move": ".move", "move": ".move", "cairo": ".cairo"}
 SKIP_PARTS = {"target", "vendor", "node_modules", "tests", "test", "testutil", "mocks", "mock", "build", ".git",
               ".scsi-audit", "simulation", "e2e", "interchaintest", "scripts", "docs"}
 # Families that matter for these ecosystems beyond the protocol category.
@@ -47,6 +56,9 @@ FAMILIES = {
     "sui-move": ["move-sui-aptos", "access-control", "state-logic", "arithmetic-precision", "dos-griefing"],
     "aptos-move": ["move-sui-aptos", "access-control", "state-logic", "arithmetic-precision", "dos-griefing"],
     "move": ["move-sui-aptos", "access-control", "state-logic", "arithmetic-precision", "dos-griefing"],
+    "bitcoin-rust": ["bitcoin-utxo", "signatures-and-proofs", "arithmetic-precision", "state-logic",
+                     "node-client-offchain", "dos-griefing"],
+    "bitcoin-go": ["bitcoin-utxo", "cross-chain", "node-client-offchain", "state-logic", "dos-griefing"],
     "go": ["node-client-offchain", "dos-griefing"],
     "rust": ["node-client-offchain", "arithmetic-precision"],
 }
@@ -153,7 +165,7 @@ def _functions(path: Path, rel: str, ecosystem: str) -> tuple[list[FunctionInfo]
         visibility = "pub" if public else "internal"
         functions.append(FunctionInfo(name=name, visibility=visibility, mutability="",
                                       modifiers=[], location=f"{rel}:{_line(text, match.start())}"))
-    if ecosystem in {"rust", "go"}:  # no framework convention: public functions are the surface
+    if ecosystem in {"rust", "go", "bitcoin-rust", "bitcoin-go"}:  # no framework convention: public functions are the surface
         entries = {f.name for f in functions if f.visibility == "pub"}
     return functions, entries
 
