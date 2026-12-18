@@ -195,6 +195,14 @@ def test_scope_constants_and_context_remappings(tmp_path):
     assert (tmp_path / "harness" / "src" / "Vault" / "contracts" / "Vault.sol").exists()
     assert onchain.clone_contract_name(clone) == "Vault"
 
+    # Verified layout: libraries sit under src/lib/ but the remapping still says lib/ (Derive v3 clones).
+    verified = tmp_path / "verified"
+    (verified / "src" / "lib" / "oz" / "contracts").mkdir(parents=True)
+    (verified / "lib" / "forge-std").mkdir(parents=True)
+    (verified / "remappings.txt").write_text("forge-std/=lib/forge-std/src/\nopenzeppelin-contracts/=lib/oz/contracts/\n")
+    assert onchain.merge_clone(verified, tmp_path / "harness", "App") == [
+        "src/App/:openzeppelin-contracts/=src/App/lib/oz/contracts/"]
+
     readme = onchain.scope_readme("Fence", "avalanche", [
         {"constant": "VAULT", "address": A, "implementation": None, "source": "verified", "contract": "Vault",
          "sources": "src/Vault/", "interface": "src/interfaces/IVault.sol"},
@@ -233,3 +241,21 @@ def test_heimdall_decompiles_in_the_sandbox(tmp_path):
     assert (tmp_path / "decompiled" / "decompiled.sol").exists() and (tmp_path / "decompiled" / "abi.json").exists()
     assert result["cfg"] and (tmp_path / "cfg" / "cfg.dot").exists()
     assert not (tmp_path / ".bifrost").exists()                                         # its config went to a throwaway home
+
+
+def test_harness_adopts_via_ir_and_newest_evm_from_verified_builds(tmp_path):
+    harness, a, b = tmp_path / "h", tmp_path / "a", tmp_path / "b"
+    for folder in (harness, a, b):
+        folder.mkdir()
+    (harness / "foundry.toml").write_text(onchain.FOUNDRY_TOML)
+    (a / "foundry.toml").write_text('[profile.default]\nvia_ir = true\nevm_version = "prague"\n')
+    (b / "foundry.toml").write_text('[profile.default]\nevm_version = "shanghai"\n')
+    assert onchain.adopt_compiler_settings(harness, [a, b]) == ["via_ir = true, optimizer = true", "evm_version = prague"]
+    text = (harness / "foundry.toml").read_text()
+    assert "via_ir = true" in text and 'evm_version = "prague"' in text and "cancun" not in text
+    assert onchain.adopt_compiler_settings(harness, [a, b]) == []   # idempotent
+    harness2 = tmp_path / "h2"
+    harness2.mkdir()
+    (harness2 / "foundry.toml").write_text(onchain.FOUNDRY_TOML)
+    (a / "foundry.toml").write_text('[profile.default]\nvia_ir = true\noptimizer = false\n')
+    assert onchain.adopt_compiler_settings(harness2, [a]) == ["via_ir = true, optimizer = false"]

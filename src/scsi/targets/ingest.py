@@ -558,6 +558,7 @@ def from_scope(contracts: list[tuple[str, str]], chain: str, name: str = "scope"
     interfaces: dict[str, str] = {}
     remappings: list[str] = []
     entries: list[dict] = []
+    clones: list[Path] = []
     for address, label in unique.items():
         implementation = proxy_implementation(address, chain) if follow_proxy else None
         audited = implementation or address
@@ -575,6 +576,7 @@ def from_scope(contracts: list[tuple[str, str]], chain: str, name: str = "scope"
                  "contract": contract_name, "source": "verified" if verified else "bytecode"}
         if verified:
             folder = onchain.pascal_name(constant)
+            clones.append(clone)
             remappings += onchain.merge_clone(clone, harness, folder)
             entry["sources"] = f"src/{folder}/"
             found = onchain.clone_interface(clone, contract_name, "I" + folder)
@@ -594,6 +596,9 @@ def from_scope(contracts: list[tuple[str, str]], chain: str, name: str = "scope"
     sources = {e["source"] for e in entries}
     target.source = sources.pop() if len(sources) == 1 else "mixed"
     onchain.write_fork_harness(base, chain, target.fork_block, constants, interfaces)
+    settings = onchain.adopt_compiler_settings(harness, clones)
+    if settings:
+        target.notes.append(f"harness compiler settings from the verified builds: {', '.join(settings)}")
     if remappings:
         with (harness / "remappings.txt").open("a") as out:
             out.write("".join(line + "\n" for line in remappings))

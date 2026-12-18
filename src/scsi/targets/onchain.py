@@ -386,6 +386,34 @@ def clone_contract_name(clone: Path) -> str | None:
     return name if isinstance(name, str) and IDENTIFIER.match(name) else None
 
 
+EVM_ORDER = ["london", "paris", "shanghai", "cancun", "prague", "osaka"]
+
+
+def adopt_compiler_settings(harness: Path, clones: list[Path]) -> list[str]:
+    """Carry the verified builds' via_ir and newest evm_version into the harness foundry.toml: code deployed
+    with via_ir often does not compile without it (stack too deep), and newer opcodes need the newer EVM."""
+    configs = [(c / "foundry.toml").read_text(errors="replace") for c in clones if (c / "foundry.toml").is_file()]
+    if not configs:
+        return []
+    toml = harness / "foundry.toml"
+    text, changed = toml.read_text(), []
+    if any(re.search(r"(?m)^\s*via_ir\s*=\s*true", c) for c in configs) and "via_ir" not in text:
+        # Same optimizer setting as the deployed build: via_ir code that compiled without the optimizer can hit
+        # stack too deep with it (Derive v3's VerifiableApp), and vice versa.
+        optimizer = {m for c in configs for m in re.findall(r"(?m)^\s*optimizer\s*=\s*(true|false)", c)}
+        flag = optimizer.pop() if len(optimizer) == 1 else "true"
+        text = text.replace('auto_detect_solc = true\n', f'auto_detect_solc = true\nvia_ir = true\noptimizer = {flag}\n', 1)
+        changed.append(f"via_ir = true, optimizer = {flag}")
+    versions = [m for c in configs for m in re.findall(r'(?m)^\s*evm_version\s*=\s*"(\w+)"', c) if m in EVM_ORDER]
+    current = re.search(r'evm_version = "(\w+)"', text)
+    newest = max(versions, key=EVM_ORDER.index) if versions else None
+    if newest and current and current.group(1) in EVM_ORDER and EVM_ORDER.index(newest) > EVM_ORDER.index(current.group(1)):
+        text = text.replace(current.group(0), f'evm_version = "{newest}"', 1)
+        changed.append(f"evm_version = {newest}")
+    toml.write_text(text)
+    return changed
+
+
 def merge_clone(clone: Path, harness: Path, folder: str) -> list[str]:
     """Copy a verified clone's sources into the harness as src/<folder>/ and return its remappings with a
     context (`src/<folder>/:prefix=src/<folder>/...`), so two clones that both remap `@openzeppelin/` (to
@@ -398,8 +426,15 @@ def merge_clone(clone: Path, harness: Path, folder: str) -> list[str]:
     remappings = clone / "remappings.txt"
     for line in (remappings.read_text().splitlines() if remappings.is_file() else []):
         prefix, _, path = line.strip().partition("=")
-        if not path.startswith("src/") or ":" in prefix:
-            continue  # forge-std and other libraries come from the harness's own lib/
+        if ":" in prefix or not path:
+            continue
+        if not path.startswith("src/"):
+            # Verified builds keep their libraries inside the sources (src/lib/...) while the remapping still
+            # says lib/...; keep it when that is where the library sits, so imports such as
+            # openzeppelin-contracts/ or @sp1-contracts/ resolve in the harness.
+            if (clone / path).exists() or not (clone / "src" / path).exists():
+                continue  # forge-std and other libraries come from the harness's own lib/
+            path = f"src/{path}"
         lines.append(f"src/{folder}/:{prefix}=src/{folder}/{path.removeprefix('src/')}")
     return lines
 
