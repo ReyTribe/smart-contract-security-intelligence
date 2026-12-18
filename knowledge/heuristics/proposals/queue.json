@@ -1,5 +1,186 @@
 {
- "updated_at": "2026-11-29T02:15:29+00:00",
- "pending": 0,
- "exploits": []
+ "updated_at": "2026-12-18T11:05:38+00:00",
+ "pending": 30,
+ "exploits": [
+  {
+   "uid": "defihacklabs:20261216:FCNY",
+   "date": "2026-12-16",
+   "name": "FCNY",
+   "loss": "16,225.956638 USDT realized in the first tx (628,740 FCNY minted against ~0.0000881 FAIR of collateral)"
+  },
+  {
+   "uid": "defihacklabs:20261216:Meshswap",
+   "date": "2026-12-16",
+   "name": "Meshswap",
+   "loss": "13.03 WETH lent against ~11.3 WETH of LP (1.43 WETH to the attacker)"
+  },
+  {
+   "uid": "defihacklabs:20261215:Lo0p",
+   "date": "2026-12-15",
+   "name": "Lo0p",
+   "loss": "~96.26 ETH gross from the LOOP/ETH pool (attacker nets ~19.2 ETH, ~$26.5K)"
+  },
+  {
+   "uid": "defihacklabs:20261215:SOLAURUM",
+   "date": "2026-12-15",
+   "name": "SOLAURUM",
+   "loss": "486.88 SOL (BEP-20 SOL, the pair's whole SOL reserve; attacker kept 455.87 SOL + 47.62 USDT)"
+  },
+  {
+   "uid": "defihacklabs:20261215:YYDS",
+   "date": "2026-12-15",
+   "name": "YYDS",
+   "loss": "~69.1K USDT (69,121.66 USDT, swapped to 161.85 BNB)"
+  },
+  {
+   "uid": "defimon:20261215:PoolTogether.com",
+   "date": "2026-12-15",
+   "name": "PoolTogether.com",
+   "loss": "~$142.18K"
+  },
+  {
+   "uid": "defihacklabs:20261214:ATR",
+   "date": "2026-12-14",
+   "name": "ATR",
+   "loss": "~3.37K USDT (3,378.44 USDT from the ATR/USDT pair in two transactions; 3,369.54 USDT to the attacker)"
+  },
+  {
+   "uid": "defihacklabs:20261214:Jarvis",
+   "date": "2026-12-14",
+   "name": "Jarvis",
+   "loss": "~8.3K USDC of LP collateral (1,000.88 USDC to the attacker)"
+  },
+  {
+   "uid": "defihacklabs:20261214:RootNFTStaking",
+   "date": "2026-12-14",
+   "name": "RootNFTStaking",
+   "loss": "7.355 WBNB (~3.3K USD, the staking contract's whole WBNB balance)"
+  },
+  {
+   "uid": "defihacklabs:20261210:PREDICT",
+   "date": "2026-12-10",
+   "name": "PREDICT",
+   "loss": "14.599298967413452269 BNB on the single constructor tx (the 1,245 later copycat swaps that drained the refilled pool are out of scope); this PoC asserts the measured on-chain figure. Forking BNB Chain one block before the exploit tx (parent of block 138432319) inherits the real pre-attack pool: 1,151,981.020357906994052522 PREDICT and the live price. A fresh contract drives the real verified PREDICT token and the real Uniswap v4 PoolManager through unlock -> swap -> take/sync/transfer/settle with typed calls, reproducing 14.599298967413452269 BNB to the wei. The 800,000-PREDICT balanceOf cliff comes entirely from PREDICT's own deployed code; there is no vm.store, no vm.mock, no vm.prank of the token or the manager, and no deal() of PREDICT. The test asserts the attacker EOA and the attack contract both start with zero PREDICT and that the manager's real PREDICT balance is unchanged at the end, isolating v4 difference settlement reading the token's threshold-gated balanceOf as the drain vector"
+  },
+  {
+   "uid": "defihacklabs:20261210:SpaceDog",
+   "date": "2026-12-10",
+   "name": "SpaceDog",
+   "loss": "52 SPCXB from the vault (~6.5K USDT, 6,480.59 USDT to the attacker)"
+  },
+  {
+   "uid": "defihacklabs:20261207:BAKStaking",
+   "date": "2026-12-07",
+   "name": "BAKStaking",
+   "loss": "3,583.69 DOT (~1.8K USD, the staking contract held 3,583.99 DOT)"
+  },
+  {
+   "uid": "defihacklabs:20261207:Xave",
+   "date": "2026-12-07",
+   "name": "Xave",
+   "loss": "~$49.5K USD across the two incidents (~16,978 USDC on the HLP/tagPHP-USDC pool and ~32,476 USDC on the XSGD:USDC pool); this PoC asserts the measured on-chain figures. Two test functions fork Polygon at the parent block of each exploit tx (98643267 for the HLP/tagPHP-USDC pool, 98642725 for the XSGD:USDC pool) so pool reserves and the Chainlink parity oracle are the real pre-exploit state. A named attacker contract takes a real Balancer V2 USDC flash loan (300,000 USDC for incident A, 25,000 USDC for incident B, with no USDC dealt) and loops a buy-then-sell round trip built from typed originSwap/targetSwap calls on the real forked pool: incident A runs 20 round trips of 2,000,000 PHP exact-out and nets 16,979.54 USDC, incident B runs 85 round trips of 20,900 XSGD exact-out and nets 32,476.19 USDC, each after the flash loan is repaid in full. No raw attacker calldata is replayed, no vm.mock, no vm.store and no vm.prank of the pool or oracle identity. The spread would be zero if targetSwap and originSwap were priced consistently against each other, which isolates the missing cross-direction consistency check as the drain vector"
+  },
+  {
+   "uid": "defimon:20261207:MST",
+   "date": "2026-12-07",
+   "name": "MST",
+   "loss": "~$1.37M"
+  },
+  {
+   "uid": "defimon:20261206:Hegic.co",
+   "date": "2026-12-06",
+   "name": "Hegic.co",
+   "loss": "~$1.88M"
+  },
+  {
+   "uid": "defihacklabs:20261204:MaverickBinPool",
+   "date": "2026-12-04",
+   "name": "MaverickBinPool",
+   "loss": "~552 USDT"
+  },
+  {
+   "uid": "defihacklabs:20261204:MaverickBinPool02",
+   "date": "2026-12-04",
+   "name": "MaverickBinPool02",
+   "loss": "267.63 USDT and 0.1467 ETH"
+  },
+  {
+   "uid": "defihacklabs:20261203:BitCat",
+   "date": "2026-12-03",
+   "name": "BitCat",
+   "loss": "~4.3K USD to the attacker (2,600.80 USDT in, 6,942.42 USDT out over 107 transactions); 854.76M of the 925.34M reward LP taken"
+  },
+  {
+   "uid": "defihacklabs:20261203:ORAC",
+   "date": "2026-12-03",
+   "name": "ORAC",
+   "loss": "~2.27K USDT (2,270.35 USDT from the ORAC/USDT pair)"
+  },
+  {
+   "uid": "defihacklabs:20261202:PeakDeFi",
+   "date": "2026-12-02",
+   "name": "PeakDeFi",
+   "loss": "~$33.8K USD referral pool drained, of which the attacker kept ~$15.2K USDC + ~1.07 ETH (the ~$16.9K remainder was paid to the protocol's own market wallet as commission leftover, not attacker profit). This PoC asserts the measured on-chain figures. Forking the mainnet alias one block before the exploit tx (block 26556846) and inheriting the settled victim state, one fresh contract calls nextPhase() to close cycle 19, takes a real 50M USDC Morpho Blue flash loan, depositUSDC(50M, referrer) in that same block to mint its caller-chosen referrer about 99.9995% of the peakReferralToken supply, redeems cycle 19 through peakReferralRedeemCommissionForCycle for essentially the whole ~33.8K USDC commission pool, then withdrawUSDC burns the referral weight and returns the principal to repay the loan. Measured profit 15,218.95 USDC + 1.068324894159664321 ETH, matching the on-chain 15,218.44 USDC + 1.0677 WETH; the referrer auto-registers via the regUser modifier with no PEAK stake, and nextPhase, the flash loan, depositUSDC, the redeem and withdrawUSDC are all permissionless. Typed interface calls on the real verified PeakDeFi contracts, a real Morpho flash loan, no vm.mock, no vm.store, no vm.prank of a protocol identity and no load-bearing deal(). A negative control runs a fresh referrer that never made the deposit and its cycle-19 redeem pays 0, isolating the same-block deposit against the current-block MiniMe snapshot as the drain vector"
+  },
+  {
+   "uid": "defihacklabs:20261129:EOS",
+   "date": "2026-11-29",
+   "name": "EOS",
+   "loss": "~$68.7K USD reported (estimate); this PoC asserts the measured on-chain figure. Forking the bsc alias one block before the exploit tx (block 136510890) and inheriting the settled EOS/WBNB pair (681556.43 EOS / 124.70 WBNB) and the attacker's real pre-held EOS, the attack is replayed with typed calls on the real verified contracts: burn(692849680681943412647198) collapses _tTotal and drops the pair's EOS balance to 1 wei, pair.sync() bakes reserve0 = 1 in, burn(3) reflates the pair's balance to 6821.34 EOS while the cached reserve stays 1, and pair.swap(0, reserve1-1) pays out the pair's entire WBNB. Measured profit 124.702548070145220571 WBNB, with zero WBNB spent. The attacker's EOS seed is genuine permissionlessly-acquired state: the holder contract bought EOS on a DEX in 2021 (block 7615321) when the token's transfer fee was 0. The token now carries a 600x fee that underflows and reverts every taxed transfer, so the seed cannot be re-bought from the pool today; the PoC therefore seeds only the attacker's real on-chain EOS and never deal()s EOS, with no vm.store, no vm.mock and no vm.prank of a protocol identity. A negative control runs the same drain swap without the burn manipulation and the pair rejects it for having no input, netting zero, which isolates the reflection-burn unit confusion as the drain vector"
+  },
+  {
+   "uid": "defimon:20261129:Eyeon-thesky.com",
+   "date": "2026-11-29",
+   "name": "Eyeon-thesky.com",
+   "loss": "$68.89K"
+  },
+  {
+   "uid": "defimon:20261129:potsdefi.com",
+   "date": "2026-11-29",
+   "name": "potsdefi.com",
+   "loss": "$5.71M"
+  },
+  {
+   "uid": "defihacklabs:20261127:SVT",
+   "date": "2026-11-27",
+   "name": "SVT",
+   "loss": "~$56.7K USD reported (estimate); this PoC asserts the measured on-chain figures. Forking the bsc alias one block before the exploit tx (block 135822760) and inheriting the settled pool (75,085 SVT / 103.17 WBNB, phase 1 with the quota gate live), a fresh contract takes a real 112.499 WBNB Moolah flash loan, buys 39,100.000000000000007762 SVT by routing the swap recipient to the PancakeRouter so the token does not see a buy (no quota, no 3% tax, no anti-flash guard) and sweeping the router with a removeLiquidity call, runs 185 sell-and-skim rounds that drive the pool SVT reserve from 75,085 down to 128.497570260136666171 while the WBNB reserve holds, then dumps the stock to drain the pool's WBNB to 0.728440940897613394 and repays the loan. Measured profit kept 102.437715467240565497 WBNB, against the on-chain 102.436390926578912251 (a 0.0013 WBNB drift from the fresh LP seed), with the pool left holding 0.728 WBNB. Typed interface calls on the real verified contracts, no vm.mock, no vm.store, no vm.prank of a protocol identity, no opaque calldata replay, and no deal() of borrowed capital; the only deal() is a 1 SVT (about $0.0014) own-capital seed for the dust LP ticket that drives the router sweep, immaterial next to the ~102 WBNB taken and not a source of the drain. A negative control runs the identical buy and dump with no burn loop in between and the round trip returns 112.23 WBNB of the 112.50 put in, unable to repay a loan, isolating the sell-side reserve burn as the drain vector"
+  },
+  {
+   "uid": "defihacklabs:20251102:BTS",
+   "date": "2025-11-02",
+   "name": "BTS",
+   "loss": "~1.86K USDT"
+  },
+  {
+   "uid": "defihacklabs:20240512:PATTON",
+   "date": "2024-05-12",
+   "name": "PATTON",
+   "loss": "~0.94 ETH"
+  },
+  {
+   "uid": "defihacklabs:20240413:YZZ",
+   "date": "2024-04-13",
+   "name": "YZZ",
+   "loss": "~0.73 WBNB"
+  },
+  {
+   "uid": "defihacklabs:20240327:MOON",
+   "date": "2024-03-27",
+   "name": "MOON",
+   "loss": "~24.2 BNB moved out of the MOON token (~0.69 WBNB to the attacker)"
+  },
+  {
+   "uid": "defihacklabs:20240102:ChannelsFinance02",
+   "date": "2024-01-02",
+   "name": "ChannelsFinance02",
+   "loss": "~250K USD (BUSD 167,200, ETH 6.25, BTCB 0.78, BNB 92.18 and seven other tokens)"
+  },
+  {
+   "uid": "defihacklabs:20231019:ETF",
+   "date": "2023-10-19",
+   "name": "ETF",
+   "loss": "~0.76 WETH"
+  }
+ ]
 }

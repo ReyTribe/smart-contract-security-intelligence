@@ -913,6 +913,13 @@ variants:
   - >-
     ERC4626 staking token whose ETH deposit path is custom (depositETH payable) but inherited mint(shares,
     receiver) still public
+  - >-
+    the same asset valued by two different code paths: a purchase, swap or mint path that prices it at
+    one rate and a collateral, NAV or accounting path that books it at another (exchange rate from stake
+    pool state vs spot pool price vs cached rate)
+  - >-
+    liquid staking token held as protocol collateral whose bookkeeping rate can be moved within one transaction
+    (flash loan, pool swap) while the rate it was acquired at is not
   questions:
   - >-
     For each accepted LST, what rate is used to mint, what rate to redeem, and can a user enter at one
@@ -923,12 +930,22 @@ variants:
   - >-
     Does every inherited ERC4626 entry point of the liquid staking token actually take the underlying
     (ETH or WETH) before minting shares?
+  - >-
+    List every place the protocol values each asset (mint, redeem, swap, collateral ratio, NAV, liquidation,
+    fees): does any asset have two valuations, and can a user enter at the lower one and be credited at
+    the higher one?
+  - >-
+    Can the rate used to book an asset be moved within one transaction by a flash loan or a pool trade,
+    and what is the largest gap between that rate and the rate the protocol actually paid?
   invariant: >
     Depositing and immediately withdrawing (or across assets) never returns more value than deposited
     after fees.
   false_positive_guards:
   - Withdrawals have a delay and settle at the rate at completion, and fees exceed the feed deviation.
   - Only one asset is accepted and mint/redeem use the same internal rate.
+  - >-
+    Every path values the asset from one shared rate function, and that rate cannot be moved within a
+    transaction (time weighted, or derived from protocol state the caller cannot change).
   exploit_scenario: >
     An LRT prices stETH deposits at the Chainlink stETH/ETH feed (0.5% deviation) and pays withdrawals
     in ETH at the internal rate. When the market discount exceeds fees, an attacker buys discounted stETH,
@@ -952,11 +969,19 @@ variants:
   - sherlock:2025-06-notional-exponent-judging:0:16:M-6
   - x23:x23:1265:12:potentially-outdated-ezeth-eth-rate-on-l2-can-cause-insolvency
   - defihacklabs:20250617:MetaPool
+  - defillama:20261211:Hylo Protocol
   incidents:
   - uid: defihacklabs:20250617:MetaPool
     note: >-
       See VLT-19 (customised ERC4626 leaves an inherited entry point without payment logic): mpETH's mint()
       minted shares without receiving ETH; minted mpETH was dumped into the mpETH/ETH pools.
+  - uid: defillama:20261211:Hylo Protocol
+    note: >-
+      On 11 Dec 2026 an attacker drained Hylo (Solana) with 11 flash loans in 12 seconds by exploiting
+      how Hylo valued hyloSOL, its liquid staking token (The Block, 12 Dec 2026; about 5.2M USD net).
+      Researcher analysis (kai, kurtosis) describes the root cause as Hylo paying for hyloSOL at one rate
+      and booking it at another about 13% apart, a financial model flaw visible without reading the program
+      code.
 - id: LST-16
   name: Delegator funds or rewards controlled or misrouted by the validator/operator
   severity: high
