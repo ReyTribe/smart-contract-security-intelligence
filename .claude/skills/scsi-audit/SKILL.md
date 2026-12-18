@@ -163,7 +163,9 @@ close collaborators. Launch one mapper per module in one message:
 > `reads` and `writes` (state variables), `external_calls` (target.function,
 > including token transfers and callbacks), `value_flow` (assets in/out and to
 > whom, or ""), `assumptions` (what must hold for it to be correct: caller
-> checks, token behaviour, ordering, units/decimals, oracle freshness, ...),
+> checks, token behaviour, ordering, units/decimals, oracle freshness, ...; and for every call it
+> makes into another in-scope function, what it EXPECTS that callee to check, written as
+> "expects X.f() to check Y: found at path:line" or "expects X.f() to check Y: not found"),
 > `invariants` (properties it must preserve, as short sentences; ids come later),
 > and `spec` (what this function is PROMISED to do by the interface it
 > implements, its NatSpec, the README or a standard it claims (ERC-4337, ERC-1271,
@@ -222,7 +224,11 @@ Then write `AUDIT/money-map.md` and give it to every hunter: pick the values the
 right (balances, totals, accumulators, roots, queues, counters, roles); for each, every writer with
 its direction (`+=`, `-=`, `=`, push, delete) and every reader, from the map notes, then checked by
 hand; and an asymmetry table of functions that move the underlying asset or authority without the
-matching write, or write it in one branch only. Add a "last user out" invariant to the ledger: every
+matching write, or write it in one branch only. Open the money map with the assets ranked by what
+is at stake (for an on-chain target, the live balances of the deployed contracts; otherwise the
+pool, vault or insurance fund that holds the most), and order **Hot spots** the same way: hunters
+work backwards from the biggest asset to every path that can move it, so effort goes where the
+payout is. Add a "last user out" invariant to the ledger: every
 user exits in the worst order and the last one is still paid in full.
 Write `AUDIT/context.md` with:
 
@@ -366,6 +372,14 @@ and drop ones that clearly do not apply. Add the gap hunters:
   StableSwap / Curve-style pool, fill in the function-by-function comparison sheet in
   `defi-reference.md` section 1 for every function the port has (the `slippage-swaps`
   hunter checks the same pools with cards SWP-22 to SWP-25).
+- `gap-regression` (prefix `GRG`; only when PROJECT has git history): bugs a later change
+  introduced into code that was once safe (a $1M bounty in 2026 was such a regression). For each hot
+  spot and each function in the money map's asymmetry table run `git -C {PROJECT} log -L
+  :<function>:<file> --since "18 months ago"` (or `git log -p -S '<check expression>'` for a
+  check that moved), list every check, bound, ordering or accrual call a commit removed, weakened or
+  moved after an external call, and decide whether what it protected still holds by another route.
+  Also read commit messages and changelogs for "known issue", "intended" and "by design" notes:
+  they mark duplicates and design decisions, so record them in its reply for the skeptics.
 - `gap-boundary`: input-domain and resource edges, function by function. For every external
   function and every math helper it calls, list the edge values of each input and state, and
   trace what the code does at each one. Write the table to `{AUDIT}/boundaries.md` (function,
@@ -416,7 +430,7 @@ Hunter prompt (fill the placeholders):
 > 2. Read the section for your family in `{AUDIT}/static-signals.md` (if it exists):
 >    deterministic detector hits. Check every high/medium one against the code; a
 >    detector hit becomes a hypothesis only with a concrete attack path, and most are
->    noise or intended behaviour. Mention the ones you dismissed and why in your reply.
+>    noise or intended behaviour. Log each one you dismiss in your dismissed file (step 7a).
 > 3. Read your knowledge: `{KNOWLEDGE}/heuristics/{FAMILY}.yaml` (variants with
 >    code signals, questions, false-positive guards, PoC recipe and real
 >    `incidents`). Gap hunters: no file; use the invariants (`gap-spec` reads
@@ -439,7 +453,8 @@ Hunter prompt (fill the placeholders):
 > 5. For each variant: decide whether its preconditions exist; if so, answer
 >    every question against the code with file:line evidence; apply each
 >    false-positive guard. For each assumption in the map that touches your
->    family, ask whether an attacker can make it false. Where the map states a
+>    family, ask whether an attacker can make it false. Every caller expectation the map marks
+>    "not found" is a lead you must settle: find the check or trace what breaks without it. Where the map states a
 >    plain fact that contradicts a promise (a function "returns a constant" whose
 >    `spec` says it returns a hash, a factory that "reverts if already deployed"
 >    under a standard that says return the address), that fact is a lead, not
@@ -459,6 +474,15 @@ Hunter prompt (fill the placeholders):
 >    could not tie to specific lines.
 > 7. One root cause per hypothesis. A second, distinct problem you notice is
 >    its own hypothesis, never a side remark (side remarks die with the main claim).
+> 7a. Log every idea you drop, with why, to `{AUDIT}/dismissed/{FAMILY}.json`: a JSON list of
+>    `{"id": "D1", "title", "locations": ["path:line"], "reason_class", "reason"}`, reason_class one of
+>    guarded (name the guard's file:line), unreachable, duplicate, out-of-scope, by-design, trust, other.
+>    Do not judge the trust model or design intent yourself: when the only thing that stops an
+>    attack is that a role, oracle, keeper or integration "is trusted" or that the behaviour "looks
+>    intended", and no document you can quote says so, write the hypothesis with that assumption in
+>    `preconditions`; the skeptics decide. Ideas you log as trust or by-design are reopened as leads.
+>    Benchmarks of AI harnesses found most missed bugs had been seen by a hunter and argued away on a
+>    wrong trust assumption.
 > 8. Write `{AUDIT}/hypotheses/{FAMILY}.json`: a JSON list (possibly empty) of objects
 >    with exactly these fields: `id` ("{PREFIX}-H1", ...), `family` ("{FAMILY}"),
 >    `variant` (card id like "VLT-03", or "novel"), `title`, `severity`
@@ -491,7 +515,8 @@ Hunter prompt (fill the placeholders):
 >    (id, severity, title) and anything that blocked you.
 
 Family prefixes are in `src/scsi/knowledge/heuristics.py` (`PREFIX`); gap
-hunters use `GBL`, `GEC`, `GCP` (consistency), `GLC` (lifecycle), `GSP` (spec) and `GBD` (boundary); path hunters use `PTH-P01`, `PTH-P02`... and repeat rounds add `-R2`, `-R3` (`GEC-R2-H1`).
+hunters use `GBL`, `GEC`, `GCP` (consistency), `GLC` (lifecycle), `GSP` (spec), `GBD` (boundary), `GRG` (regression)
+and `CMB` (combiners, Phase 5); path hunters use `PTH-P01`, `PTH-P02`... and repeat rounds add `-R2`, `-R3` (`GEC-R2-H1`).
 
 Invariant fuzzer prompt:
 
@@ -571,7 +596,9 @@ hunters (key `path-P01`, family `path`, id prefix `PTH-P01`). Prompt:
 >    cannot trace to concrete lines is a lead: write it to `{AUDIT}/open-leads/path-{BATCH}.json`
 >    (`{"id": "L1", "title", "locations": ["path:line"], "next_check"}`). Missing knowledge of behaviour
 >    outside the readable code (a chain module, a library) makes it a low-confidence hypothesis with
->    that dependency in `preconditions`, not a lead.
+>    that dependency in `preconditions`, not a lead. Log every route you drop and why to
+>    `{AUDIT}/dismissed/path-{BATCH}.json` (step 7a of the hunter prompt); never drop one on trust or
+>    design grounds you cannot quote from the docs.
 > 5. Write `{AUDIT}/hypotheses/path-{BATCH}.json` with the hunters' schema (step 8 of the hunter
 >    prompt, including the program-rule fields when program-rules.md exists): family "path",
 >    variant = a card id or "novel", ids `PTH-{BATCH}-H1`..., and name the route id (F0xx) in the
@@ -608,7 +635,10 @@ Lead closing first: `SCSI audit leads "AUDIT"` lists the open leads no hypothesi
 
 > You are a lead closer in an automated smart-contract audit. Target `{PROJECT}`, audit dir `{AUDIT}`;
 > read `{AUDIT}/context.md`. Hunters left these leads open: {LEADS, with source/id, title, locations,
-> next_check}. For each, do its next check in the code. If it holds, write a hypothesis to
+> next_check}. For each, do its next check in the code. A lead from `dismissed/` was dropped by a
+> hunter on trust or design grounds: do not repeat that judgment; if the attack path holds once the
+> assumption is set aside, write the hypothesis with the assumption in `preconditions` and let the
+> skeptics weigh it against the docs. If it holds, write a hypothesis to
 > `{AUDIT}/hypotheses/lead-closer-{N}.json` (hunters' schema, family "lead-closer", ids `LDC{N}-H1`...,
 > name the lead in the first line of `description`); behaviour you cannot see outside the code goes
 > in `preconditions` with confidence low. Otherwise append `{"source", "id", "verdict": "dismissed",
@@ -616,6 +646,21 @@ Lead closing first: `SCSI audit leads "AUDIT"` lists the open leads no hypothesi
 > Reply with one line per lead.
 
 Rerun `SCSI audit leads "AUDIT"` until nothing is OPEN.
+
+Shared-state combiners: `SCSI audit combine "AUDIT"` finds the state variables (from the mappers'
+`writes`) that two or more hunters mentioned in hypotheses, leads or dismissed ideas, and writes one
+brief per variable (`AUDIT/combine/C01.md`, at most 8). Launch one combiner per brief, in one wave:
+
+> You are a combiner in an automated smart-contract audit. Target `{PROJECT}`, audit dir `{AUDIT}`.
+> Read `{AUDIT}/context.md`, `{AUDIT}/money-map.md` and your brief `{AUDIT}/combine/{UNIT}.md`:
+> one state variable and what several hunters said about it. Read every writer and reader yourself.
+> Your job is the bug that needs two of those observations together: a value one path leaves stale
+> or inflated that another path then trusts, a write one branch skips that another relies on, an
+> ordering of their calls neither hunter tried. Write `{AUDIT}/hypotheses/combine-{UNIT}.json`
+> (hunters' schema, family "combiner", ids `CMB-{UNIT}-H1`..., cite the source ids in
+> `related_findings` and the first line of `description`), dismissed ideas to
+> `{AUDIT}/dismissed/combine-{UNIT}.json`. A restatement of one hunter's hypothesis is not new.
+> Reply with one line per hypothesis.
 
 Merge only when EVERY hunter, gap hunter, path hunter, repeat round and the fuzzer has replied (a hunter that finishes after the merge
 is never reviewed: Charon lost its DKG hunter that way). If a hypotheses file is newer than merged.json,
@@ -646,7 +691,10 @@ For each batch launch a skeptic with:
 > id: name it). Judge each hypothesis on its WORST REALISTIC case, not on the
 > mildest example the hunter gave. A trust assumption only refutes it if the
 > attack REQUIRES the trusted party to make a mistake or act maliciously;
-> ordinary configuration is not a mistake. If you cannot refute it with
+> ordinary configuration is not a mistake. A trust or design claim counts only when you can quote
+> it from context.md, the program rules or the project's docs; one the hunter assumed is not a
+> refutation. Before calling a behaviour intended, check the git history and docs for a note that
+> says so (`AUDIT/history.md`, the gap-regression reply). If you cannot refute it with
 > specific code, say `needs-poc`, not `invalid`. Severity calibration
 > (Sherlock/Code4rena norms): loss of user funds through a missing protection
 > (e.g. no min-out/slippage bound) is Medium even when an integrated protocol

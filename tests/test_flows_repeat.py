@@ -135,3 +135,61 @@ def test_open_leads_feed_repeats_and_drop_once_covered(tmp_path):
     assert "covered by GEC-H1" in (tmp_path / "open-leads.md").read_text()
     text = repeat.brief(tmp_path, "gap-economic")[0].read_text()
     assert "Your open leads" in text and "L1 Reward denom admin" in text and "L2 " not in text
+
+
+def test_trust_dismissals_reopen_as_leads(tmp_path):
+    from scsi.audit import leads
+
+    (tmp_path / "dismissed").mkdir()
+    (tmp_path / "dismissed" / "oracle.json").write_text(json.dumps([
+        {"id": "D1", "title": "Beacon can report a stale index", "locations": ["src/Perp.sol:40"],
+         "reason_class": "trust", "reason": "beacon is operated by the team"},
+        {"id": "D2", "title": "Zero price", "locations": ["src/Perp.sol:44"], "reason_class": "guarded",
+         "reason": "require at line 45"},
+        {"id": "D3", "title": "bad class", "locations": ["src/Perp.sol:44"], "reason_class": "vibes", "reason": "x"}]))
+    result = leads.collect(tmp_path)
+    assert [lead["id"] for lead in result["open"]] == ["D1"] and result["dismissed"] == 2
+    assert len(result["errors"]) == 1 and "skeptics judge" in result["open"][0]["next_check"]
+
+
+def test_combiner_units_for_state_two_hunters_touch(tmp_path):
+    from scsi.audit import combine
+
+    (tmp_path / "map").mkdir()
+    (tmp_path / "map" / "core.json").write_text(json.dumps([
+        {"function": "src/Perp.sol:withdrawFees", "writes": ["totalMargin", "owner"]},
+        {"function": "src/Perp.sol:liquidate", "writes": ["Perp.totalMargin (-=)", "badDebt"]}]))
+    (tmp_path / "hypotheses").mkdir()
+    (tmp_path / "hypotheses" / "fees.json").write_text(json.dumps(
+        [_hyp("FEE-H1", "Fee withdrawal skips totalMargin haircut", "src/Perp.sol:30", family="fees")]))
+    (tmp_path / "open-leads").mkdir()
+    (tmp_path / "open-leads" / "liquidation.json").write_text(json.dumps([
+        {"id": "L1", "title": "Socialisation divides by stale totalMargin", "locations": ["src/Perp.sol:90"],
+         "next_check": "is totalMargin updated before badDebt is spread?"}]))
+    units = combine.plan(tmp_path)
+    assert [u["variable"] for u in units] == ["totalMargin"]
+    assert units[0]["owners"] == ["fees", "liquidation"]
+    text = (tmp_path / "combine" / "C01.md").read_text()
+    assert "FEE-H1" in text and "liquidation/L1" in text and "withdrawFees" in text
+
+
+def test_miss_trace_finds_where_a_miss_was_lost(tmp_path):
+    from scsi.audit.evaluate import trace_misses
+
+    (tmp_path / "dismissed").mkdir()
+    (tmp_path / "dismissed" / "oracle.json").write_text(json.dumps([
+        {"id": "D1", "title": "Stale beacon price has no freshness check", "locations": ["src/Perp.sol:40"],
+         "reason_class": "trust", "reason": "beacon is trusted"}]))
+    (tmp_path / "coverage").mkdir()
+    (tmp_path / "coverage" / "fees.json").write_text(json.dumps(["src/Fees.sol:withdraw"]))
+    gt = [{"id": "H-10", "severity": "high", "title": "Stale beacon price has no freshness check",
+           "locations": ["src/Perp.sol:42"], "summary": "beacon index used without freshness check"},
+          {"id": "M-07", "severity": "medium", "title": "Fee withdrawal bypasses socialisation",
+           "locations": ["src/Fees.sol:10"], "summary": "fees leave before bad debt"},
+          {"id": "M-11", "severity": "medium", "title": "Blacklisted owner blocks liquidation",
+           "locations": ["src/Liq.sol:10"], "summary": "usdc blacklist"}]
+    result = trace_misses(tmp_path, gt, [], {})
+    stages = {row["id"]: row["stage"] for row in result["misses"]}
+    assert stages == {"H-10": "dismissed-by-hunter:trust", "M-07": "examined-not-raised",
+                      "M-11": "never-examined"}
+    assert result["mentioned_but_dismissed"] == 1

@@ -6,6 +6,15 @@ Held-out contests (knowledge/families/holdout.json) are audited with the
 were excluded from every family dossier, so no heuristic card was distilled
 from them, and every knowledge-bank search ran with `--before` the contest.
 
+Since 2026-12-18 `audit score` also writes `miss_trace` into score.json: for
+each missed finding, the stage where it was lost (refuted by a skeptic,
+dismissed by a lead closer, left as a lead, dismissed by a hunter with its
+reason class, examined but never raised, or never examined) and the count of
+misses that were "mentioned but dismissed". Fix the stage, not the codebase:
+a miss lost to trust reasoning points at the skeptic rules, a miss never
+examined points at coverage, and a miss examined but not raised becomes a
+general question on its family's card.
+
 ## 2026-10-17: Sherlock 2025-07 Allbridge Core Yield (2 Mediums)
 
 584 LOC (6 files), Hardhat project built with forge via an added foundry.toml.

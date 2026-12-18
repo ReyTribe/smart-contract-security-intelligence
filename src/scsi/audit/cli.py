@@ -85,6 +85,11 @@ def add_commands(sub) -> None:
                                                    "covers yet -> open-leads.md (input for the lead closer)")
     leads_cmd.add_argument("audit_dir")
 
+    combine_cmd = audit_sub.add_parser("combine", help="Shared-state combiners: state variables two or more hunters "
+                                                       "touched -> combine/C01.md briefs")
+    combine_cmd.add_argument("audit_dir")
+    combine_cmd.add_argument("--max", type=int, default=8, help="Combiner units to plan (default 8)")
+
     flows_cmd = audit_sub.add_parser("flows", help="Validate flow-mapper notes, rank attacker flows, write "
                                                    "flows.md and one path-hunter brief per batch (paths/P01.md)")
     flows_cmd.add_argument("audit_dir")
@@ -191,7 +196,7 @@ def run(args) -> int:
         return 0 if gt else 1
 
     if args.audit_cmd == "score":
-        from scsi.audit.evaluate import candidates, load_for_scoring, score
+        from scsi.audit.evaluate import candidates, load_for_scoring, score, trace_misses
         audit_dir = Path(args.audit_dir)
         gt, hypotheses = load_for_scoring(audit_dir)
         (audit_dir / "eval-candidates.md").write_text(candidates(gt, hypotheses))
@@ -199,7 +204,9 @@ def run(args) -> int:
         if not judgments_path.exists():
             print(f"wrote {audit_dir / 'eval-candidates.md'}; judge it into judgments.json, then rerun")
             return 0
-        result = score(gt, hypotheses, json.loads(judgments_path.read_text()))
+        judgments = json.loads(judgments_path.read_text())
+        result = score(gt, hypotheses, judgments)
+        result["miss_trace"] = trace_misses(audit_dir, gt, hypotheses, judgments)
         (audit_dir / "score.json").write_text(json.dumps(result, indent=1))
         print(json.dumps(result, indent=1))
         return 0
@@ -402,10 +409,19 @@ def run(args) -> int:
         result = leads.collect(Path(args.audit_dir))
         for message in result["errors"]:
             print(f"! {message}")
-        print(f"{result['total']} leads, {len(result['open'])} open -> open-leads.md")
+        print(f"{result['total']} leads, {len(result['open'])} open, {result['dismissed']} dismissed ideas logged "
+              f"-> open-leads.md")
         for lead in result["open"]:
             print(f"  {lead['source']}/{lead['id']}: {lead['title']}")
         return 1 if result["errors"] else 0
+
+    if args.audit_cmd == "combine":
+        from scsi.audit import combine
+        units = combine.plan(Path(args.audit_dir), max_units=args.max)
+        print(f"{len(units)} combiner units -> combine/")
+        for unit in units:
+            print(f"  {unit['id']} {unit['variable']}: {', '.join(unit['owners'])} ({len(unit['items'])} mentions)")
+        return 0
 
     if args.audit_cmd == "flows":
         from scsi.audit import flows
