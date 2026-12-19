@@ -248,6 +248,9 @@ variants:
     vault swap helper that computes a required minimum output from (tokenIn, amountIn) it chose, then
     executes caller-supplied router calldata and checks only the BOLD/output received, never that the
     router spent that tokenIn and amountIn
+  - >-
+    settlement or router contract that holds standing user approvals and executes a caller-supplied target
+    and calldata (executeSwap, execute, multicall)
   questions:
   - >-
     Which values in the opaque payload (amountIn, minOut, recipient, tokenIn/out, path) duplicate the
@@ -286,6 +289,12 @@ variants:
   - >-
     Does the swap check confirm that exactly the input token and amount used to compute the output requirement
     left the vault, or only that enough output arrived?
+  - >-
+    Can a caller choose a target and calldata that make the settlement contract call transferFrom on a
+    token from a third party who approved it, without a signed order from that party?
+  - >-
+    Is the minimum received checked from actual balance changes of the user's tokens, or from a value
+    the route or token reports?
   invariant: >
     The externally executed payload can only produce the exact transfer the protocol validated: input
     spent <= validated amount, output >= validated minimum, and output delivered to the validated recipient.
@@ -311,6 +320,9 @@ variants:
   - >-
     The vault measures the balance change of every token it holds across the call (input spent == amountIn,
     no other token moved), or the calldata is decoded and bound to tokenIn, amountIn and recipient.
+  - >-
+    Targets are allow-listed, calls to token contracts are rejected, and every pull of user funds is bound
+    to a verified order signed by that user.
   exploit_scenario: >
     A liquidation helper takes `dexTxnData` and only checks its PAR balance grew. The liquidator passes
     data for swapExactTokensForETH with a tiny amount and their contract as ETH recipient; during the
@@ -350,6 +362,7 @@ variants:
   - defihacklabs:20240112:SocketGateway
   - defillama:20261118:K3 Capital
   - immunefi-boosts:plume-or-attackathon:0:23:#49863
+  - defillama:20261113:Pennysia
   incidents:
   - uid: defihacklabs:20250815:SizeFlashLoanLooping
     note: >-
@@ -384,6 +397,11 @@ variants:
       token and amount the router actually took, so attackers satisfied the output check while the router
       took a different input than the one the requirement was computed from (~$3.42M; root cause per SlowMist's
       alert, no PoC or full write-up yet).
+  - uid: defillama:20261113:Pennysia
+    note: >-
+      Pennysia, 12 Nov 2026, about 5K USD: per CD Security, malicious token interactions routed through
+      PennysiaSettlement.executeSwap bypassed spending restrictions and used four wallets' standing approvals
+      to take USDC, wstETH and YUNO. The exact calldata path was not independently reproduced.
 - id: EXT-03
   name: Low-level call or delegatecall to an address with no code treated as success
   severity: medium

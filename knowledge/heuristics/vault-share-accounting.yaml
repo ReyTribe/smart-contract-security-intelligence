@@ -99,6 +99,9 @@ variants:
   - >-
     withdraw() burns amount.rayDiv(liquidityIndex) scaled units without requiring the scaled amount to
     be nonzero, so at an extreme index real underlying leaves while zero scaled units are burned
+  - >-
+    lending market exchange rate or interest index computed as a ratio over total supply or cash, with
+    no minimum supply and no cap on how far the index can move in one update
   questions:
   - >-
     With totalSupply == 0, what does the first deposit mint, and can the depositor then redeem down to
@@ -158,6 +161,12 @@ variants:
   - >-
     Does burn or mint revert when the scaled amount rounds to zero, or can a deposit and withdraw cycle
     at an inflated index move underlying without changing scaled balances?
+  - >-
+    Can a user drive a market's supply (or debt) down to one base unit, and what do the exchange rate
+    and interest index become at that point and on the way back up from zero?
+  - >-
+    Can collateral value rise by orders of magnitude in one update without a matching increase in assets
+    the market can actually realise, and is a nearly empty or deprecated market still accepted as collateral?
   invariant: >
     For any deposit of A assets into a vault with supply S > 0, convertToAssets(sharesMinted) >= A - epsilon,
     independent of donations made before the deposit; a deposit never mints zero shares.
@@ -191,6 +200,9 @@ variants:
     The fork uses Aave V3.1 or later virtual accounting (premiums and liquidity tracked internally, donations
     ignored) and every reserve keeps a non-withdrawable seed supply, so premiums cannot concentrate on
     a single scaled unit.
+  - >-
+    The market keeps a permanent minimum supply (dead shares) and caps per-update index growth, and empty
+    or deprecated markets are excluded from collateral.
   exploit_scenario: >
     Attacker front-runs the first deposit of 100e18 DAI by depositing 1 wei (receives 1 share) and transferring
     100e18 DAI directly to the vault. Victim's deposit mints 100e18 * 1 / (100e18 + 1) = 0 shares. Attacker
@@ -235,6 +247,7 @@ variants:
   - defihacklabs:20240102:RadiantCapital
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:20:M-18
   - defihacklabs:20260317:dTRINITY dLEND
+  - defillama:20261114:Kava Lend
   incidents:
   - uid: defihacklabs:20260420:ThetanutsVaultShareRounding
     note: >-
@@ -288,6 +301,13 @@ variants:
       cbBTC to the aToken and run about 150 self-paid flash loans whose premiums compounded liquidityIndex
       to about 6.2e33; the dust position then backed a dUSD borrow while rounding-free withdrawals recovered
       the cbBTC (~$257K).
+  - uid: defillama:20261114:Kava Lend
+    note: >-
+      Kava Lend (Cosmos SDK, Go), November 2026, about 3.7M USD: per CD Security, the attacker reduced
+      a nearly empty BUSD market's supply to a tiny non-zero value, the interest-index calculation inflated
+      collateral claims by about 243,000 times, and the attacker borrowed KAVA repeatedly. No full official
+      post-mortem was available. The classic empty-market rounding attack applies to Go modules as much
+      as to Compound forks.
 - id: VLT-02
   name: Inflation via repeated rounding (no donation needed) or broken bootstrap guard
   severity: high
@@ -1483,6 +1503,9 @@ variants:
   - >-
     payable mint() on a BTC-denominated (uniBTC-style) vault that mints msg.value of the BTC receipt token,
     i.e. ETH treated 1:1 with BTC, often inherited from an ETH-LST template
+  - >-
+    multi-asset deposit (depositMulti, addLiquidity(uint256[] amounts)) that does not require amounts.length
+    to equal the number of pool assets before valuing the deposit
   questions:
   - Is each deposit token valued with its own price (oracle or pool) before computing shares?
   - Can an unregistered token pass the support check through a default mapping value?
@@ -1500,6 +1523,11 @@ variants:
   - >-
     For each accepted asset including native ETH, is the minted amount converted by that asset's price
     and decimals relative to the receipt token's underlying, or does a native-value path mint 1:1?
+  - >-
+    If the amounts array is shorter, longer, reordered or has duplicates, which assets does the valuation
+    count, and can a deposit of one asset mint shares priced as if it covered all of them?
+  - >-
+    Does a deposit followed by an immediate withdrawal at the same prices return more value than was deposited?
   invariant: >
     The value of shares minted equals the market value of the assets deposited regardless of which supported
     token is used; unsupported tokens cannot mint shares.
@@ -1509,6 +1537,9 @@ variants:
   - >-
     The native path is disabled (no payable mint) on chains/vaults whose receipt token is not ETH-denominated,
     or it converts via an oracle with decimals normalisation.
+  - >-
+    The function requires amounts.length == tokens.length and mints from the value actually received across
+    every pool asset.
   exploit_scenario: >
     A stablecoin vault mints shares 1:1 for DAI, USDT and 3CRV. The attacker flash-loans the cheapest
     token, deposits, and withdraws the most valuable one, extracting the spread from other depositors
@@ -1531,6 +1562,7 @@ variants:
   - code4rena:2023-05-maia-findings:0:68:M-34
   - defihacklabs:20260905:Reddio
   - defihacklabs:20240926:Bedrock_DeFi
+  - defillama:20261108:ACryptoS
   incidents:
   - uid: defihacklabs:20260905:Reddio
     note: >-
@@ -1542,6 +1574,12 @@ variants:
     note: >-
       Bedrock's uniBTC vault minted 1 uniBTC per 1 ETH sent to mint(); the attacker minted uniBTC with
       flash-borrowed ETH and swapped it to WBTC (~$1.7M).
+  - uid: defillama:20261108:ACryptoS
+    note: >-
+      ACryptoS, November 2026, about 665K USD across 77 vaults on five chains: per CD Security, depositMulti
+      did not require the amount array to match the pool's asset count; a single amount for a two-asset
+      vault left the second asset out of the valuation, so small deposits minted disproportionate shares
+      redeemable against both assets.
 - id: VLT-17
   name: Strategy allocation and rebalance math ignores constraints
   severity: medium

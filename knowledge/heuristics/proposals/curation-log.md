@@ -123,3 +123,9 @@ Batch 25 is the first fed by the live alert sources (Defimon via Telegram, DeFiL
 ## exploits-32 (2026-12-19, Guardian PerpCity consolidated review v4)
 
 - New candidate "Mark price blends a live AMM price the trader can move with averages that lag" became PRP-19 (derivatives-perps). No existing variant covered a blended mark read by margin, liquidation and fees in the same block: PRP-03 is about funding inputs, ORC-19 about how an internal average is computed, MEV-01 about spot price used directly as an oracle.
+
+## Backlog curated 2026-12-19 (exploits-26, 27, 30)
+
+- exploits-26 and exploits-27 both proposed "Protocol liquidity can be forced to trade into a caller-chosen market that the caller created and controls" (Premia V3, lien.finance, Hook H-04). Merged into PRP-20 with the union of examples; exploits-27's pricing-model questions folded in.
+- exploits-27 "Custom transfer branch falls through to the default transfer" became TKN-19 (NEX, Behodler H-03, WAI): no TKN variant covered a double parent transfer.
+- exploits-30 "Accrued interest derived from a baseline that is not checkpointed when principal changes" became LND-25 (Planet.finance, GLIF M-15): LND-03 covers stale indexes at check time, not a baseline that principal changes leave behind.

@@ -312,6 +312,9 @@ variants:
   - txnHash = keccak256(payload) where payload lacks srcChain/srcAddress
   - nonceAndID = (uint64(depositNonce) << 8) | originDomainID with a wide domain id
   - finalizedWithdrawals / processed mapping keyed by a hash that changes across migrations or versions
+  - >-
+    withdrawal receipt or attestation that references a source deposit but whose token, recipient and
+    amount are not checked against that deposit's own record
   questions:
   - >-
     Which storage write makes the second execution of the same message revert, and does it happen before
@@ -322,6 +325,13 @@ variants:
     Can the same logical withdrawal be executed through two routes (legacy and new messenger, two bridges,
     snapshot vs proof)?
   - Is the receive function reentrant through the receiver callback?
+  - >-
+    Is each release keyed by the source event identifier (chain id, transaction, log index) and marked
+    consumed, so a second receipt for the same deposit fails even if it changes the token, recipient or
+    amount?
+  - >-
+    Does the destination check that the signed fields match the canonical source event, or does a valid
+    signature alone release funds?
   invariant: >
     Each message originated on a source chain produces its destination effect at most once, and distinct
     messages never share a processed key.
@@ -330,6 +340,9 @@ variants:
     The underlying transport (e.g. LayerZero endpoint nonce, CCIP offRamp, Wormhole VAA hash consumed
     in the core bridge) already guarantees single delivery and the app does not expose another entry point.
   - The effect is idempotent.
+  - >-
+    The consumed set is keyed by the source event id alone, and the release recomputes the message hash
+    from the source event's own fields.
   exploit_scenario: >
     A Starknet settlement contract does not check that a cross-chain message id is still UNKNOWN. An attacker
     resubmits an already processed message with the original valid validator signatures and the handler
@@ -360,6 +373,14 @@ variants:
   - >-
     audit-archive:reports/halborn/damfinance-lmcv-part-3-smart-contract-security-audit-report-halborn-final_eaeeca69.pdf:0:0:HAL-01
   - audit-archive:reports/openzeppelin/zaiffer-audit_072f8cf4.html:0:0:C01
+  - defillama:20261109:Ankr Bridge
+  incidents:
+  - uid: defillama:20261109:Ankr Bridge
+    note: >-
+      Ankr Bridge, November 2026, about 305K USD: per CD Security, the attacker submitted five withdrawal
+      receipts referencing one already redeemed Optimism deposit, each changing recipient, asset and amount,
+      and the bridge accepted their signatures. Why the signer produced or accepted those receipts is
+      unproven.
 - id: XCH-05
   name: Destination failure recorded or acknowledged as success
   severity: high

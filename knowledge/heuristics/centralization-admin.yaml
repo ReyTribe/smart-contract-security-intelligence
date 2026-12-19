@@ -791,6 +791,9 @@ variants:
   - >-
     user consent (migration or operator permit) can only be changed while the counterparty still holds
     its role, so a permit granted before role revocation cannot be revoked and reactivates on re-grant
+  - >-
+    deployer or initial upgrader address that keeps upgrade, admin or minter rights after deployment hands
+    control to a multisig or governance
   questions:
   - >-
     For each role, which function removes it, who can call it, and does it actually clear the storage
@@ -809,12 +812,18 @@ variants:
   - >-
     When the admin is transferred, is every secondary role the old admin was given at initialisation (emergency,
     upgrade, guardian) rotated or cleared too?
+  - >-
+    After deployment, which roles does the deployer EOA still hold (proxy admin, DEFAULT_ADMIN_ROLE, owner
+    of a factory or registry), and can it upgrade or reconfigure live pools without a timelock?
   invariant: >
     After an authorised revocation completes, the revoked party and any address it controls through that
     role can no longer pass the role check.
   false_positive_guards:
   - Only a higher role can grant the role, so a revoked holder cannot have pre-delegated it.
   - Revocation clears all mappings read by the check, and there is no pending-state precondition.
+  - >-
+    The deployment script renounces or transfers every deployer role in the same transaction, and tests
+    assert the deployer holds no role afterwards.
   exploit_scenario: >
     A compromised MINTER is detected. The owner tries to remove it, but the contract only has addMinter
     (via _setupRole) and no revoke path; the DEFAULT_ADMIN_ROLE was never set. The minter keeps inflating
@@ -841,12 +850,18 @@ variants:
   - code4rena-reports:2026-04-k2:0:27:M-10
   - sherlock:2023-04-gmx-judging:0:10:M-6
   - immunefi-boosts:folks-finance-staking-contracts:0:61:#69898
+  - defillama:20261107:LiquidCore
   incidents:
   - uid: defihacklabs:20260316:unverified
     note: >-
       A deprecated operator contract with a permissive allow-all flag remained trusted by the paymaster,
       so anyone could route calls through it to make the pool pay a checkout amount out of pool excess
       (~$86k).
+  - uid: defillama:20261107:LiquidCore
+    note: >-
+      LiquidCore (HyperEVM), November 2026, about 137K USD: per CD Security, a compromised deployer or
+      upgrader wallet modified two liquidity-pool contracts and enabled withdrawals. How the key was compromised
+      is unconfirmed; the code-level lesson is privileges a deployer keeps after launch.
 - id: CEN-13
   name: Ownership handover or renounce flaw bricks or hijacks admin control
   severity: medium

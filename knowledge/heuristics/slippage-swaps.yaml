@@ -442,6 +442,9 @@ variants:
   - >-
     amountOut taken from the wrong signed delta, so the helper pays its pre-existing token inventory instead
     of the pool output
+  - >-
+    fee processing or swap settlement that books the output a helper or router returns without comparing
+    it to the pool's balance change
   questions:
   - >-
     Is the output computed as balanceAfter - balanceBefore of the recipient, with both snapshots bracketing
@@ -456,6 +459,9 @@ variants:
     delta rather than the positive input delta?
   - >-
     Can a mismatched delta cause the contract to pay out its own inventory rather than what the pool returned?
+  - >-
+    On every swap or fee-conversion path, does the contract measure what it actually received (balance
+    after minus balance before), or trust the amount a helper reports?
   invariant: >
     The amount credited or checked equals the recipient's balance increase in the output token caused
     by this swap alone.
@@ -466,6 +472,9 @@ variants:
   - >-
     The router is a known contract whose return value is exactly the delivered amount (e.g. canonical
     Uniswap router without fee).
+  - >-
+    Reserves and fee accruals are updated from measured balance deltas, and a mismatch with the reported
+    amount reverts.
   exploit_scenario: >
     swapOn1INCH checks balanceOf(assetOut) >= minOut. The contract already holds 500 tokenOut; the 1000-token
     swap is sandwiched to return 500, the check sees 1000 and passes, and the protocol loses half the
@@ -493,12 +502,19 @@ variants:
   - pashov:team/md/Radiant-security-review.md:0:1:C-02
   - defihacklabs:20260923:PancakeV3SwapHelper
   - sherlock:2022-09-notional-judging:0:0:H-1
+  - defillama:20261101:Sovryn Dex
   incidents:
   - uid: defihacklabs:20260923:PancakeV3SwapHelper
     note: >-
       Flash-borrow USDT, call the helper for USDT->WBNB; the helper mis-reads the positive USDT input
       delta as the WBNB amount and unwraps/pays 1.65 WBNB from its own inventory though the pool returned
       only ~0.002 WBNB; buy back the USDT and repay.
+  - uid: defillama:20261101:Sovryn Dex
+    note: >-
+      Sovryn DEX, 1 Nov 2026, about 539K USD: Sovryn's 10 Nov disclosure (as summarised by CD Security)
+      found that XUSD/WRBTC AMM fee processing accepted a reported swap output without verifying the tokens
+      arrived, which distorted reserves and allowed a large XUSD withdrawal. Separate from the 31 Oct
+      Sovryn lending incident.
 - id: SWP-07
   name: Missing, disabled or meaningless swap deadline
   severity: medium
