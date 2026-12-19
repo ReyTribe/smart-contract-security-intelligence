@@ -87,6 +87,12 @@ def apply(paths: list[Path], write: bool = True) -> ApplyResult:
                     require_question=True)
             _extend(variant.setdefault("false_positive_guards", []), entry.get("add_false_positive_guards"),
                     CAPS["false_positive_guards"])
+            refs = variant.get("references") or []
+            for url in entry.get("references") or []:
+                if isinstance(url, str) and url.startswith("http") and url not in refs:
+                    refs.append(url)
+            if refs:
+                variant["references"] = refs
             note = entry.get("note") or entry.get("attack_pattern")
             if note:
                 variant.setdefault("incidents", []).append({"uid": uid, "note": " ".join(str(note).split())})

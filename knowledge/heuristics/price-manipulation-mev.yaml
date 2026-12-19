@@ -2117,6 +2117,9 @@ variants:
   - poolManager.donate() of penalties to in-range liquidity
   - liquidation rewards redistributed to all active troves including ones opened this block
   - unassigned earnings claimable by the next depositor at maturity
+  - >-
+    Uniswap V4 hook that calls poolManager.donate() after a swap, so the fee goes only to liquidity active
+    at the final tick
   questions:
   - >-
     Is the distribution made at a moment the attacker can predict or trigger (flash loan, swap, liquidation,
@@ -2127,12 +2130,21 @@ variants:
   - >-
     Are new deposits excluded from the distribution happening in the same block (minimum age, checkpoint
     before deposit)?
+  - >-
+    When fees are donated to the pool after a trade, which liquidity receives them: the liquidity the
+    trade actually used, or whatever is in range at the final tick, which a JIT position can occupy?
+  - >-
+    Does the dynamic LP fee depend on how a trade is split, so one large swap and many small swaps pay
+    different total fees?
   invariant: >
     A participant's share of any distribution is proportional to the time-weighted capital they had at
     risk, not their balance at one instant.
   false_positive_guards:
   - Rewards stream over time (rewardRate x duration) and are checkpointed before balance changes.
   - Deposits are locked for at least one block/epoch, or a withdrawal fee exceeds the capturable amount.
+  - >-
+    Fees accrue through the pool's own fee-growth accounting along the swap path, not through a post-swap
+    donation.
   exploit_scenario: >
     An AMM pays the whole pair's flash-loan fee to the active bin's LPs. A searcher sees a large flashLoan
     in the mempool, adds liquidity to the active bin just before it, takes most of the fee, and withdraws
@@ -2161,6 +2173,16 @@ variants:
   - sherlock:2025-04-burve-judging:0:4:H-5
   - x23:x23:905:7:flashloans-can-siphon-liquidation-rewards-through-active-trove
   - sherlock:2024-04-interest-rate-model-judging:0:1:H-2
+  - sherlock:2024-08-flayer-judging:0:19:H-20
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
+  incidents:
+  - uid: sherlock:2024-08-flayer-judging:0:19:H-20
+    note: >-
+      PerpCity (Guardian v4): main H-04 a post-swap donate() misallocated LP fees to final-tick liquidity
+      (JIT capture); update L-07 the dynamic LP fee depended on swap partitioning; remediation-1 lows
+      shadow liquidity diluted fees; update infos a funding correction split by raw liquidity was captured
+      by out-of-range ranges.
 - id: MEV-12
   name: Flash-loan or same-block guard that can be bypassed or griefed
   severity: medium
@@ -2658,6 +2680,9 @@ variants:
   - >-
     buyToken(..., pair) on a bonding-curve token whose graduation addLiquidityETH targets a V2 pair anyone
     can pre-seed via transfer + mint
+  - >-
+    market creation that calls PoolManager.initialize for a Uniswap V4 PoolKey anyone can compute in advance
+    (fixed fee, tick spacing and hook)
   questions:
   - >-
     Can anyone create, initialise, donate to, or sync the target pool before the protocol's call, and
@@ -2678,6 +2703,10 @@ variants:
   - >-
     Does the launch/graduation path tolerate an already-seeded pair and use minimum amounts derived from
     the curve price?
+  - >-
+    Can anyone initialise the protocol's V4 pool first, at a price of their choosing, so market creation
+    reverts or starts at a manipulated price?
+  - If a dormant market reopens, does it resume from a stale slot0 price that someone can trade against?
   invariant: >
     Protocol pool seeding succeeds and lands at the intended price whatever state outsiders put the pool
     in beforehand.
@@ -2690,6 +2719,9 @@ variants:
     before graduation.
   - >-
     Migration checks slot0.sqrtPriceX96 equals the intended price (or swaps it back) and reverts otherwise.
+  - >-
+    The hook's beforeInitialize rejects any initialiser other than the factory, or the factory tolerates
+    an already initialised pool and resets its price safely.
   exploit_scenario: >
     A meme launchpad graduates at 16 ETH by calling addLiquidityETH with amountTokenMin == desired. Before
     graduation, an attacker sends 1 wei of WETH to the predicted pair and calls sync(). The router's quote
@@ -2727,6 +2759,7 @@ variants:
   - code4rena-reports:2025-08-gte-perps-and-launchpad:0:23:H-09
   - code4rena-reports:2025-08-gte-perps-and-launchpad:0:30:M-21
   - pashov:team/md/MoarCandy-security-review.md:0:2:C-03
+  - x23:x23:71:7:pool-initialization-is-unprotected
   incidents:
   - uid: defihacklabs:20250211:FourMeme
     note: >-
@@ -2737,6 +2770,12 @@ variants:
       Pump-style launch tokens (TAGAIFUN, GROK, PEPE, TEST) added liquidity with no minimums into a pair
       the attacker had pre-seeded with WBNB and LP-minted, then bought on the curve and sold into the
       mispriced pool (11.29 BNB).
+  - uid: x23:x23:71:7:pool-initialization-is-unprotected
+    note: >-
+      PerpCity (Guardian v4): main M-12 the predictable V4 pool could be pre-initialised to grief market
+      creation; remediation-2 M-04 a dormant market reopened at the stale slot0.
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
 - id: MEV-17
   name: Empty or near-empty AMM pool lets the first or sole LP set a manipulable ratio
   severity: medium

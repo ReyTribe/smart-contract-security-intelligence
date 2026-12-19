@@ -631,6 +631,12 @@ variants:
   - >-
     fee setters or pause guarded by an operational role (onlyAuthorizedMatcher, onlyKeeper, onlyOperator)
     while the NatSpec says "Only callable by contract owner"
+  - >-
+    timelock delay that defaults to 0, survives an ownership transfer, or lets anyone execute a queued
+    change with no expiry
+  - >-
+    parameter setter with no bound (liquidation fee up to 100%, zero price-impact bound, zero backstop
+    ratio)
   questions:
   - >-
     For each role, list every function it can reach (including inherited AccessControl/Ownable functions);
@@ -640,12 +646,20 @@ variants:
     Can a platform-level role modify configuration that the docs say belongs to an individual user/account
     owner?
   - Which role authorises upgrades, and is it the most trusted one?
+  - >-
+    For each risk parameter, what bounds does the setter enforce, and which values (0, 100%) would let
+    the operator take user margin or disable a protection?
+  - >-
+    Does the timelock start at a real delay, expire stale queued changes, and reset when ownership moves?
   invariant: 'The set of functions each role can execute equals the documented scope for that role.
 
     '
   false_positive_guards:
   - The extra power is documented for that role.
   - The inherited function is overridden to revert or routed through the intended flow.
+  - >-
+    Every risk setter enforces documented bounds and the timelock has a non-zero minimum delay and an
+    expiry.
   exploit_scenario: >
     A deposit-vault admin, documented only to manage payment tokens and minimums, can call pause() on
     the vault because pauseAdminRole() resolves to its role. It halts user deposits and redemptions, an
@@ -668,6 +682,16 @@ variants:
   - x23:x23:91:11:proposals-could-allow-timelock-admin-takeover
   - x23:x23:844:11:the-deployer-of-governancetimelock-gets-privileged-access-to-the-system
   - immunefi-boosts:plume-or-attackathon:0:266:#52649
+  - x23:x23:1678:18:the-risk-operator-can-improperly-trigger-liquidation
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
+  incidents:
+  - uid: x23:x23:1678:18:the-risk-operator-can-improperly-trigger-liquidation
+    note: >-
+      PerpCity (Guardian v4): main L-05 the timelock defaulted to 0; main L-06 the module registry was
+      not enforced; remediation-1 lows the timelock survived owner transfer; remediation-2 lows stale
+      timelocked migrations executable by anyone with no deadline, liquidation fee settable to 100%, zero
+      price-impact bound and zero backstop ratio.
 - id: CEN-11
   name: Privileged or registered contract can move tokens from any approving user
   severity: high

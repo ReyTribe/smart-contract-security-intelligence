@@ -61,6 +61,10 @@ variants:
   - >-
     seize implemented as balance[borrower] -= seizeTokens; balance[liquidator] += seizeTokens with values
     cached before the write, so borrower == liquidator double-credits
+  - >-
+    bad-debt amount computed from one leg of the position (the quote or margin leg) while the other leg's
+    residual value is ignored, so the insurance fund pays for a solvent position
+  - liquidation reward paid in full on an insolvent position, from the insurance fund or other users
   questions:
   - >-
     For a liquidation repaying D of debt, what collateral value does the liquidator receive, and is the
@@ -83,6 +87,13 @@ variants:
     What happens if liquidator == borrower: are collateral transfers from==to handled (no net change)
     or do cached locals credit the bonus twice?
   - Can a position opened in the same transaction be liquidated at all (is shortfall really > 0)?
+  - >-
+    Can the owner move the mark price in the same block, withdraw against the inflated value, then liquidate
+    the position from a second account and collect the reward while the shortfall lands on the insurance
+    fund?
+  - >-
+    Is bad debt computed from the full value of everything the position holds, or can a residual asset
+    that is never valued make a solvent position look insolvent?
   invariant: >
     For every liquidation, collateral value transferred to the liquidator is at most debt repaid times
     (1 + bonus) minus the protocol penalty, and a borrower liquidating himself never ends with more value
@@ -95,6 +106,9 @@ variants:
     from shared buffers.
   - The protocol explicitly allows self-liquidation and it is strictly worse than repaying.
   - The protocol forbids self-liquidation and the seize path re-reads balances after each write.
+  - >-
+    The liquidation reward is capped to the position's remaining equity, mark manipulation within a block
+    is bounded below the reward, and bad debt values every asset the position holds.
   exploit_scenario: >
     A CDP vault sells collateral to liquidators at a 5% discount and intends to charge a 10% penalty,
     but computes collateral from repayAmount before the penalty. A user deposits collateral, borrows to
@@ -124,6 +138,7 @@ variants:
   - defihacklabs:20260828:AjnaFinance
   - defihacklabs:20260310:AlkemiEarn
   - immunefi-boosts:plether:0:748:#99632
+  - x23:x23:1309:50:protocol-drain-via-unrealized-pnl-boosting-then-liquidation
   incidents:
   - uid: defihacklabs:20260828:AjnaFinance
     note: >-
@@ -134,6 +149,14 @@ variants:
     note: >-
       Liquidation did not forbid borrower == liquidator, and self-liquidation credited the incentive while
       the borrower kept its collateral, making open-then-self-liquidate profitable (43 ETH).
+  - uid: x23:x23:1309:50:protocol-drain-via-unrealized-pnl-boosting-then-liquidation
+    note: >-
+      PerpCity (Guardian v4): main H-07 bad debt ignored the residual amount0 so the insurance fund paid
+      for a solvent position (profitable self-liquidation); remediation-2 C-02 same-block mark manipulation,
+      withdrawal, then self-liquidation for the insolvent-fee reward; remediation-2 H-04 a low-fee configuration
+      allowed profitable atomic self-liquidation.
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
 - id: LIQ-02
   name: Seized collateral computed from the wrong base or proportion
   severity: high
@@ -470,6 +493,9 @@ variants:
   - 'unwrapWETH / payable(borrower).call{value: x}('''') with require(success)'
   - token.transferFrom(borrower, ...) or burnFrom(borrower, ...) in liquidate
   - refundWithCheck(borrower, ...) on USDC/USDT
+  - >-
+    liquidation that pushes leftover margin or the position NFT back to the owner in a token with a blocklist
+    (USDC, USDT)
   questions:
   - Which transfers or calls in the liquidation path have the borrower as recipient or source?
   - >-
@@ -477,6 +503,9 @@ variants:
     get blacklisted)?
   - Is the collateral held by the protocol so liquidation needs no borrower cooperation?
   - Are leftovers credited to a claimable balance instead of pushed?
+  - >-
+    Does any transfer to the position owner happen inside liquidation, and does it revert if the owner
+    is blocklisted by the token or is a contract that rejects the transfer?
   invariant: 'Liquidation succeeds regardless of the borrower''s code, approvals or token-level blacklist
     status.
 
@@ -486,6 +515,9 @@ variants:
     Leftovers are recorded as claimable and pulled later; NFTs use transferFrom (not safe) or are returned
     in a separate call.
   - Collateral is escrowed in a protocol contract and moved via internal accounting.
+  - >-
+    Leftover margin is credited to an internal balance the owner withdraws later, so liquidation never
+    transfers to the owner.
   exploit_scenario: >
     A lending protocol returns the Uniswap V3 LP NFT to the borrower with safeTransferFrom during liquidation.
     The borrower opened the loan from a contract whose onERC721Received reverts while it is unhealthy,
@@ -510,6 +542,12 @@ variants:
     x23:x23:2622:1:h-01-liquidationmanager_liquidateposition-liquidation-can-be-pushed-to-baddebt-by-using-eip-7702-griefing-attack
   - x23:x23:1107:8:liquidating-is-not-possible-if-the-borrower-do-not-approve-enough-tokens
   - x23:x23:794:4:c05-denial-of-service-vulnerability
+  - sherlock:2023-04-jojo-judging:0:4:M-4
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
+  incidents:
+  - uid: sherlock:2023-04-jojo-judging:0:4:M-4
+    note: 'PerpCity (Guardian v4): main M-11 a USDC-blacklisted owner blocked their own liquidation.'
 - id: LIQ-08
   name: Attacker-inflatable state makes liquidation run out of gas or fail a precondition
   severity: high
@@ -809,6 +847,10 @@ variants:
   - >-
     liquidator fee is seized with the collateral, then paid only if the victim's post-seizure balance
     still covers it, so the fee is stranded
+  - >-
+    liquidation fee computed at the post-liquidation price, or from a hypothetical fee base that is not
+    stored, so split liquidations recompute and overpay it
+  - liquidation fee charged in full when the position is already insolvent
   questions:
   - Can the liquidator influence the quantity from which the protocol fee is computed?
   - When the borrower cannot cover the full fee, is the remainder taken or the fee waived?
@@ -816,12 +858,21 @@ variants:
     Are total collateral removed from the borrower and total collateral distributed (liquidator + fee)
     equal?
   - Is the fee reachable by its intended recipient after collection?
+  - >-
+    If one position is liquidated in several parts, is the total fee the same as one full liquidation,
+    or is the residual or fee base charged again on each part?
+  - >-
+    On an insolvent position, does the liquidation fee come out of the shortfall (raising bad debt for
+    others), and at which price is it computed?
   invariant: >
     collateral removed from the borrower == collateral to liquidator + protocol fee, and the fee equals
     the configured rate applied to its documented base.
   false_positive_guards:
   - The fee is computed from the seized collateral before any liquidator-controlled swap.
   - Partial fee payment is intended and documented.
+  - >-
+    The fee base is fixed when the position first becomes liquidatable, partial liquidations take a pro-rata
+    share of it, and the fee is capped to the remaining equity.
   exploit_scenario: >
     A market sends the full collateral plus bonus to the liquidator's receiver for swapping and computes
     the protocol fee as the surplus he returns above the debt. The liquidator returns exactly the debt,
@@ -851,6 +902,16 @@ variants:
   - sherlock:2023-02-gmx-judging:0:46:M-26
   - code4rena-reports:2026-04-k2:0:53:M-36
   - immunefi-boosts:alchemix-v3:0:416:#58472
+  - audit-archive:reports/cantina/v3-poc_d9966172.pdf:0:6:3.3.4
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
+  incidents:
+  - uid: audit-archive:reports/cantina/v3-poc_d9966172.pdf:0:6:3.3.4
+    note: >-
+      PerpCity (Guardian v4): main M-16 the liquidation fee used the post-liquidation price; remediation-1
+      M-03 insolvent liquidations still paid the fee; remediation-2 M-08 split maker liquidations charged
+      the residual repeatedly; update L-06 a mark-priced hypothetical fee base was not stored, so split
+      liquidations overpaid.
 - id: LIQ-14
   name: Eligibility check inconsistent with the open/borrow check or mis-scaled
   severity: high
@@ -875,6 +936,9 @@ variants:
   - >-
     configurable health-factor threshold read in borrow/withdraw validation but a hardcoded WAD threshold
     in is_liquidatable
+  - >-
+    liquidation eligibility computed without the liquidation fee or the swap fees the close will pay,
+    while the close itself pays them
   questions:
   - >-
     Write the opening/borrow safety predicate and the liquidation predicate side by side; are they the
@@ -886,6 +950,12 @@ variants:
   - >-
     For every position the borrow path allows (same asset as collateral and debt, inactive or paused collateral),
     is there a liquidation path that accepts it once it is unhealthy?
+  - >-
+    Does the eligibility check include every cost the liquidation will actually incur (liquidation fee,
+    swap fees, price impact), so a position judged healthy can still be closed without creating bad debt?
+  - >-
+    Do the health views and the eligibility check use the same price and the same costs, or can one say
+    healthy while the other says closeable only at a loss?
   invariant: >
     A position accepted as safe by any open/modify path is not liquidatable at the same price, and every
     position below the threshold is liquidatable.
@@ -893,6 +963,9 @@ variants:
   - >-
     Both paths call the same isHealthy() with the same inputs and the borrow threshold is strictly below
     the liquidation threshold.
+  - >-
+    Eligibility and execution compute the margin net of the same fee schedule and price, and the buffer
+    between maintenance and zero equity exceeds the worst-case close cost.
   exploit_scenario: >
     A pool lets users borrow while debt <= collateral * spot, but liquidates when collateral * spot *
     liquidationThreshold < debt. A bot watches for new max-LTV borrows and liquidates them in the next
@@ -922,6 +995,15 @@ variants:
   - code4rena-reports:2026-04-k2:0:16:H-17
   - code4rena-reports:2026-04-k2:0:20:M-03
   - code4rena-reports:2026-04-k2:0:46:M-29
+  - sherlock:2024-08-velar-artha-judging:0:1:H-2
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
+  incidents:
+  - uid: sherlock:2024-08-velar-artha-judging:0:1:H-2
+    note: >-
+      PerpCity (Guardian v4): main M-08 the liquidation fee was excluded from the eligibility check; remediation-2
+      M-16 eligibility ignored swap fees; remediation-2 H-09 mark/AMM divergence hid executable insolvency;
+      update reviews noted rounding that made mark health overstate closeability.
 - id: LIQ-15
   name: Health evaluated on stale or incomplete position state at liquidation time
   severity: high
@@ -999,6 +1081,9 @@ variants:
   - totalValue computed before _multicall() in liquidateCreditAccount
   - liquidatePositionsPartyB(partyB, quoteIds[]) with caller-selected quotes
   - managerData external calls during submitTransfer before risk checks
+  - >-
+    liquidation or forced close executes a swap on an AMM with no price bound protecting the liquidated
+    owner
   questions:
   - >-
     What can the liquidator change on the account besides closing it, and is the order required to only
@@ -1007,12 +1092,21 @@ variants:
   - >-
     Can the liquidator choose a subset of positions such that intermediate state benefits a related account?
   - Can liquidation be started or completed re-entrantly during another account operation?
+  - >-
+    When a liquidation trades the victim's position on an AMM, what bounds the execution price, and can
+    the liquidator sandwich their own liquidation to take the difference?
+  - >-
+    Can a partial liquidation be placed in front of a pending backstop or bad-debt step so the attacker
+    captures value meant for the backstop?
   invariant: >
     During liquidation, the liquidated account's absolute position only decreases and all accounting is
     computed after liquidator actions.
   false_positive_guards:
   - The liquidation order is constructed by the protocol (full close) with no liquidator input.
   - External calls are disallowed in the liquidation multicall.
+  - >-
+    The liquidation swap is bounded against an independent reference price (index or TWAP) with a tight
+    tolerance, and the shortfall beyond it reverts.
   exploit_scenario: >
     A perps market lets the liquidator submit an order for a protected account and only checks that the
     closable amount is zero. An attacker liquidates an account whose close is already pending and submits
@@ -1041,6 +1135,16 @@ variants:
   - sherlock:2023-06-symmetrical-judging:0:1:H-2
   - >-
     x23:x23:1367:13:funds-can-be-drained-from-the-protocol-by-liquidating-an-account-during-an-asset-transfer
+  - x23:x23:1454:9:liquidator-controlled-minimum-swap-amount-in-liquidations-and-force-closures
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
+  incidents:
+  - uid: x23:x23:1454:9:liquidator-controlled-minimum-swap-amount-in-liquidations-and-force-closures
+    note: >-
+      PerpCity (Guardian v4): remediation-1 H-03 liquidation had no victim slippage bound (sandwich);
+      remediation-1 H-01 a spot-mark backstop let an attacker seize healthy NFTs after pushing the AMM;
+      remediation-2 M-07 no bad-debt slippage protection; remediation-2 M-18 a partial liquidation sandwiched
+      a pending backstop.
 - id: LIQ-17
   name: Liquidated position not fully cleared or still usable afterwards
   severity: high
@@ -1123,6 +1227,15 @@ variants:
   - >-
     IOC liquidation order sized to the full position, then margin written off as if the position closed,
     without checking the remaining position size after the fill
+  - >-
+    bad-debt socialisation that divides by a stored total (totalMargin, totalDeposits) not updated by
+    every path that changes it
+  - >-
+    bad debt booked only after a step that can revert, or left out of the base that claims are computed
+    on
+  - >-
+    losses recognised lazily (on the loser's next touch) while winners can close and withdraw at full
+    value in between
   questions:
   - >-
     When collateral reaches zero with debt outstanding, which function removes that debt from totalAssets,
@@ -1136,12 +1249,30 @@ variants:
   - >-
     Is the bad-debt branch also taken when the computed seizure exactly equals the remaining collateral
     (the == boundary), or only when it exceeds it?
+  - >-
+    Is the denominator used to socialise bad debt the live sum of what can absorb it, or a stored total
+    that some path leaves stale or inflated?
+  - >-
+    Do fee withdrawals, insurance spending or any other exit leave before socialisation is applied, so
+    the loss falls on fewer holders than it should?
+  - >-
+    Between the moment a position becomes insolvent and the moment its bad debt is socialised, can other
+    users see it coming and exit (close, withdraw, transfer) to avoid their share?
+  - >-
+    If maker or LP losses are realised lazily, can counterparties who are in profit exit first and leave
+    the realised loss to whoever remains?
   invariant: >
     Immediately after a liquidation, lender share price reflects all unrecoverable debt and the loss is
     borne pro rata.
   false_positive_guards:
   - The standard liquidation writes off residual debt atomically when collateral is exhausted.
   - An insurance fund covers bad debt and that coverage is itself correctly accounted.
+  - >-
+    Every path that changes the socialisation base updates the stored total in the same call, and every
+    exit applies the pending haircut first.
+  - >-
+    Pending bad debt is charged to every holder at exit through an index that is updated before any withdrawal,
+    so exit order does not change who pays.
   exploit_scenario: >
     A lending pair's liquidate() leaves dust collateral and unrecognised bad debt. A lender who notices
     redeems at the inflated share price before anyone calls the write-off function; the last lenders absorb
@@ -1172,6 +1303,22 @@ variants:
   - code4rena-reports:2026-04-k2:0:15:H-16
   - code4rena-reports:2025-08-gte-perps-and-launchpad:0:16:M-15
   - sherlock:2025-01-peapods-finance-judging:0:38:M-32
+  - audit-archive:reports/bailsec/bailsec-lista-dao-lista-lending-final-report_20991fab.pdf:0:1:Issue_02
+  - code4rena-reports:2025-12-panoptic-next-core:0:21:M-19
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
+  incidents:
+  - uid: audit-archive:reports/bailsec/bailsec-lista-dao-lista-lending-final-report_20991fab.pdf:0:1:Issue_02
+    note: >-
+      PerpCity (Guardian v4): main H-11 the socialisation denominator totalMargin was stale and inflated;
+      main M-07 fee withdrawals bypassed socialisation; remediation-1 H-02 insurance spending skewed solvency;
+      remediation-1 H-05 uninsured bad debt was omitted from the claim base; remediation-1 H-06 a full
+      maker liquidation reverted before bad debt was booked; remediation-1 M-05 and M-06 unchecked totalMargin
+      wraps.
+  - uid: code4rena-reports:2025-12-panoptic-next-core:0:21:M-19
+    note: >-
+      PerpCity (Guardian v4): main M-18 users front-ran pending bad debt to avoid socialised losses; remediation-1
+      M-01 lazy maker losses let winners exit first.
 - id: LIQ-19
   name: Borrower cannot defend the position while liquidation stays open
   severity: medium

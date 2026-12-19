@@ -809,6 +809,10 @@ variants:
   - int128(uint128(_amount)) followed by value - splitAmount on int128
   - uint128(int128 amountSpecified) for the negative branch
   - int256(-x) where x is uint
+  - >-
+    uint256(margin) or SafeCast.toUint256 on a signed margin or PnL that is negative for an underwater
+    position, inside close, liquidation or recapitalisation
+  - unchecked downcast of a growing accumulator to uint128 or uint80
   questions:
   - >-
     Which signed values on this path can be negative in realistic states (losses, bankruptcy, exact-output
@@ -820,6 +824,12 @@ variants:
     Can a user-supplied uint exceed the input bounds of the signed type it is cast to, or make a signed
     subtraction go negative (e.g., split more than locked)?
   - After the cast, is the value used in a comparison or transfer that a wrapped huge number would pass?
+  - >-
+    Which paths cast a signed margin, PnL or funding value to unsigned, and what happens on those paths
+    when the value is negative: does closing, liquidating or topping up an underwater position revert?
+  - >-
+    Does signed division round toward zero where the protocol needs rounding against the user, so losses
+    round down and profits round up?
   invariant: >
     Conversions between signed and unsigned never change the mathematical value; negative quantities are
     handled by explicit branches.
@@ -827,6 +837,9 @@ variants:
   - SafeCast.toUint256/toInt256 or explicit sign checks guard every conversion.
   - >-
     The signed value is provably non-negative (e.g., validated oracle answer > 0 earlier in the same function).
+  - >-
+    Negative values are branched on explicitly before any cast, and accumulators use widths proven large
+    enough for the protocol's lifetime.
   exploit_scenario: >
     A voting-escrow split takes _amount as uint, casts to int128 and sets the first NFT to locked - amount
     and the second to amount, without checking amount <= locked. Splitting a 1-token lock with amount
@@ -858,6 +871,15 @@ variants:
   - x23:x23:280:20:unsafe-casts-potentially-leading-to-overflows
   - sherlock-contests:1054:0:23:M-11
   - immunefi-boosts:folks-finance:0:33:#33675
+  - x23:x23:561:38:unsafe-int-to-uint-converting
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
+  incidents:
+  - uid: x23:x23:561:38:unsafe-int-to-uint-converting
+    note: >-
+      PerpCity (Guardian v4): main M-17 closing was blocked by a uint cast of negative margin; remediation-2
+      M-19 an unsigned margin cast blocked recapitalisation; main L-07 signed rounding went toward zero;
+      main L-12 and remediation-2 lows unchecked uint128 and uint80 downcasts.
 - id: MTH-12
   name: Broken abs / difference / sign-handling helper
   severity: medium

@@ -119,3 +119,7 @@ Lower-confidence mappings flagged by the distillers (PoC only, contract unverifi
 (ACL-01), BigBangSwap (MEV-18), Freedom (MEV-07). Their notes are hedged; revisit if a post-mortem appears.
 
 Batch 25 is the first fed by the live alert sources (Defimon via Telegram, DeFiLlama): Zenji, CoreVault, X100 and NEM have no PoC yet and were distilled from the Defimon write-ups; K3 Capital (EXT-02) from SlowMist's alert only. Revisit those notes when DeFiHackLabs reproduces them.
+
+## exploits-32 (2026-12-19, Guardian PerpCity consolidated review v4)
+
+- New candidate "Mark price blends a live AMM price the trader can move with averages that lag" became PRP-19 (derivatives-perps). No existing variant covered a blended mark read by margin, liquidation and fees in the same block: PRP-03 is about funding inputs, ORC-19 about how an internal average is computed, MEV-01 about spot price used directly as an oracle.

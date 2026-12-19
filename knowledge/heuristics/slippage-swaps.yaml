@@ -516,11 +516,15 @@ variants:
   - direct pool.swap without any expiry check
   - public swap/deposit/withdraw signature with minOut but no deadline argument
   - docs promise 'reverts if deadline passed' but no require(block.timestamp <= deadline)
+  - open, close or adjust position functions on a perp AMM with no user price bound and no deadline
   questions:
   - What deadline value reaches the router or the internal check, and who chooses it?
   - >-
     Is the min-out also absent or derived on-chain, which turns a stale execution into an unbounded loss?
   - Does any wrapper (order struct, signed intent) carry a deadline that is never checked?
+  - >-
+    Can a user bound the mark or execution price and set a deadline on every position action, including
+    margin adjustments that trade?
   invariant: 'A user''s trade cannot be executed after a time the user chose when signing it.
 
     '
@@ -530,6 +534,9 @@ variants:
     min-out is fresh; deadline adds nothing.
   - >-
     A user-supplied minOut is enforced and the finding only claims lost positive slippage (usually low/informational).
+  - >-
+    Every position action takes a user price limit and deadline that are checked against the executed
+    price.
   exploit_scenario: >
     A user submits a swap with 2% slippage and a low gas price. It sits in the mempool for days; the market
     moves 10% and a validator includes it when the min-out is barely met, or sandwiches it up to the 2%
@@ -555,6 +562,14 @@ variants:
   - code4rena:2022-12-backed-findings:0:4:M-01
   - pashov:solo/md/Bloom-security-review.md:0:2:M-01
   - pashov:team/md/Hyperhyper-security-review_2025-03-30.md:0:10:M-02
+  - x23:x23:655:22:QSP-3
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
+  incidents:
+  - uid: x23:x23:655:22:QSP-3
+    note: >-
+      PerpCity (Guardian v4): remediation-2 H-01 no mark-price bounds or deadline on user actions; remediation-2
+      M-17 a tightened price-impact bound blocked risk-reducing swaps.
 - id: SWP-08
   name: Liquidity add, remove, lock or rebalance without minimum amounts or minimum shares
   severity: high
@@ -2270,6 +2285,9 @@ variants:
   - >-
     position opened with feeGrowthInside0LastX128 copied from the position manager's stale storage instead
     of recomputed after poking the position
+  - >-
+    custom tick replay or crossing loop that starts at tick - 1 or skips the current boundary when rebuilding
+    fee growth
   questions:
   - >-
     Where the code reads per-tick outside values, does it handle an uninitialised tick the way the pool
@@ -2279,6 +2297,10 @@ variants:
     price lands exactly on an initialised tick?
   - Is every fee-growth subtraction allowed to wrap, as in the Uniswap reference?
   - Is the starting fee-growth snapshot of a new position or loan taken from fresh pool state?
+  - >-
+    When the code walks ticks to rebuild fee growth or liquidity, does it include the boundary at the
+    current tick in both directions, and what happens to fee-growth-inside when one boundary is skipped
+    (stale value, underflow)?
   invariant: >
     For any range and any sequence of swaps, the fees attributed to the range equal what the reference
     Uniswap V3 pool accrues to an identical position over the same interval.
@@ -2287,6 +2309,9 @@ variants:
     The protocol reads fees from the pool's own position (positions(key) and collect) instead of recomputing
     fee growth.
   - Ticks used for positions are always initialised by a mint before fee growth is read.
+  - >-
+    Tick traversal is delegated to the Uniswap reference library and the code reads fee growth only through
+    its getters.
   exploit_scenario: >
     A wrapper computes inside fees for a position whose lower tick is uninitialised; the outside value
     reads as zero, so the inside growth equals the pool's entire global growth since launch. The attacker
@@ -2319,3 +2344,12 @@ variants:
   - code4rena:2023-12-particle-findings:0:1:H-02
   - code4rena:2024-08-superposition-findings:0:5:H-06
   - movebit:reports/Cetus-Concentrated-Liquidity-Protocol-Aptos-Audit-Report.pdf:0:12:MB-13
+  - code4rena:2021-09-sushitrident-2-findings:0:8:H-09
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
+  incidents:
+  - uid: code4rena:2021-09-sushitrident-2-findings:0:8:H-09
+    note: >-
+      PerpCity (Guardian v4): remediation-1 C-01 a tick replay starting at tick - 1 skipped the current
+      boundary, leaving fee growth stale until it underflowed; remediation-1 lows tick spam raised gas
+      for every swap.

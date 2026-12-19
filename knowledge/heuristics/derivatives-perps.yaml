@@ -639,6 +639,10 @@ variants:
   - >-
     increaseLongPosition borrowing pool liquidity the attacker just supplied (pool.provide then pool.withdraw
     in the same tx)
+  - >-
+    margin adjustment that checks the liquidation (maintenance) ratio where opening or increasing exposure
+    should check the initial margin ratio
+  - margin tier chosen from the sign of marginDelta instead of whether the action increases exposure
   questions:
   - >-
     Is the health check evaluated on the post-action state, including the fees and price impact charged
@@ -656,12 +660,22 @@ variants:
   - >-
     Can the user choose when the protocol swaps his position so he can sandwich his own decrease and push
     the loss onto the lending pool?
+  - >-
+    For each action that can raise leverage (open, increase, remove margin, convert maker to taker), which
+    ratio does it check: initial or maintenance, and does a negative or zero margin delta skip the initial
+    check?
+  - >-
+    Does the initial margin check count unrealised mark-to-market PnL that a trader can create within
+    the same block, or fees and haircuts that are not yet charged?
   invariant: >
     After any non-liquidation action, the account satisfies initial margin computed from post-action collateral,
     fees and PnL.
   false_positive_guards:
   - The check is repeated at the end of the function on final storage state.
   - The ignored component is always non-negative for the user (only makes the check stricter).
+  - >-
+    Every exposure-increasing path checks the initial margin ratio on post-trade state net of fees, pending
+    bad-debt haircuts and unrealised profit.
   exploit_scenario: >
     A trader opens near max leverage. The open fee is charged after the margin check, so the position
     is below maintenance immediately; the trader self-liquidates from another account to collect the liquidation
@@ -689,11 +703,20 @@ variants:
   - x23:x23:1309:16:incorrect-after-trade-margin-requirements-due-to-wrong-markprice
   - defihacklabs:20251020:SharwaFinance
   - code4rena-reports:2025-08-gte-perps-and-launchpad:0:15:M-14
+  - x23:x23:1841:31:unrealised-profits-can-offset-losses-in-conservative-risk-calculations
   incidents:
   - uid: defihacklabs:20251020:SharwaFinance
     note: >-
       Decreasing a margin position swapped its assets with no slippage bound and no post-trade insolvency
       check, so a self-sandwiched decrease pushed the loss onto the lending pool (~$146k).
+  - uid: x23:x23:1841:31:unrealised-profits-can-offset-losses-in-conservative-risk-calculations
+    note: >-
+      PerpCity (Guardian v4): main H-06 adjustTaker checked the liquidation ratio instead of the initial
+      ratio (leverage bypass); remediation-2 C-01 chose the margin tier by the sign of marginDelta; remediation-2
+      H-07 counted transient mark PnL toward initial margin; remediation-1 M-02 health checks ignored
+      the bad-debt haircut; remediation-2 M-03 the taker limit excluded dynamic fees.
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
 - id: PRP-11
   name: Position increase computes wrong entry price, leverage or margin pulled
   severity: high
@@ -849,6 +872,12 @@ variants:
   - >-
     oracle-priced maker computes its spread or premium from its current position only, ignoring the size
     of the trade being priced, so a reverse trade first bypasses the spread
+  - >-
+    maker (LP) range position in a perp AMM whose residual taker exposure is not added to open interest,
+    margin requirement or liquidation checks
+  - >-
+    capacity or utilisation computed from liquidity that is out of range or cannot execute in the closing
+    direction
   questions:
   - >-
     Does the OI/skew cap check use the incremental size, and does it run after the global position is
@@ -860,12 +889,22 @@ variants:
   - >-
     Can a trader avoid impact/spread by splitting, by using an older trade version, or by self-sandwiching
     LP?
+  - >-
+    When the price moves through a maker's range, the maker holds residual long or short exposure: is
+    it counted in open interest, in that maker's margin requirement and in liquidation eligibility, including
+    for dust liquidity?
+  - >-
+    Does the capacity used to admit new positions count only liquidity that can actually fill a close
+    in the needed direction, or can remote ranges inflate it and earn utilisation fees?
   invariant: >
     After all positions close, tracked OI is zero; OI never exceeds the cap; price impact charged depends
     only on the traded delta and current skew.
   false_positive_guards:
   - OI is tracked in units (not USD) so price changes cannot desync it.
   - The double-counting only makes the check stricter and the protocol accepts that.
+  - >-
+    Makers' residual exposure is recomputed from their liquidity and the current tick on every check,
+    and capacity uses only in-range liquidity on the relevant side.
   exploit_scenario: >
     A position opened at collateral price $100 is increased at $110. OI is added with the current price
     each time but removed with the last stored price on close; after close, phantom OI remains and the
@@ -891,6 +930,16 @@ variants:
   - pashov:team/md/GainsNetwork-security-review-May.md:0:4:H-04
   - code4rena-reports:2025-08-gte-perps-and-launchpad:0:9:M-08
   - sherlock:2024-02-perpetual-judging:0:2:M-1
+  - sherlock:2024-02-perennial-v2-3-judging:0:4:M-2
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
+  incidents:
+  - uid: sherlock:2024-02-perennial-v2-3-judging:0:4:M-2
+    note: >-
+      PerpCity (Guardian v4): remediation-1 C-02 dust maker liquidity hid residual exposure from OI and
+      margin checks; remediation-1 H-04 an asymmetric remove/re-add ratchet on capacity; remediation-1
+      H-07 and remediation-2 H-06 capacity counted liquidity that could not execute in the close direction;
+      remediation-2 M-06 remote ranges earned utilisation rent.
 - id: PRP-14
   name: Maximum profit cap bypassed through position adjustments
   severity: high
@@ -1132,3 +1181,84 @@ variants:
   - code4rena:2024-04-panoptic-findings:0:9:M-08
   - sherlock:2023-04-gmx-judging:0:4:H-5
   - sherlock:2024-05-elfi-protocol-judging:0:37:M-5
+- id: PRP-19
+  name: >-
+    Mark price blends a live AMM price the trader can move with averages that lag, and margin, liquidation
+    and fees read it in the same block
+  severity: high
+  root_cause: >-
+    The perp's mark price is a weighted mix of the protocol's own AMM price (movable by any trader within
+    one transaction) and slower averages (EMA of AMM and index, or a pushed index). Margin, withdrawal,
+    liquidation and fee checks all read this mark. Because the averages lag or freeze within a block while
+    the live component moves instantly, a trader can push the AMM, act on the shifted mark (withdraw margin,
+    open with less collateral, trigger or dodge liquidation, be charged a mark-priced fee), and unwind.
+    Bounds anchored to the same averages ratchet with them instead of holding the mark near the external
+    index.
+  preconditions:
+  - Mark price includes the protocol AMM's live price or slot0 with a material weight.
+  - Health, withdrawal, liquidation or fee calculations read the mark directly.
+  - The AMM can be traded permissionlessly and atomically (flash liquidity, two accounts).
+  code_signals:
+  - >-
+    markPrice = w * ammPrice + (1 - w) * ema (or a median of AMM, EMA and index) read inside margin or
+    liquidation checks
+  - >-
+    price-impact or deviation bound measured against the protocol's own EMA rather than the external index
+  - mark price floor or cap at an extreme value (one wei, type max) instead of a band around the index
+  questions:
+  - >-
+    Which component of the mark can a trader move inside one transaction, and by how much does a given
+    amount of capital move the mark through it?
+  - >-
+    List every check that reads the mark: can a trader push the AMM, pass one of them (withdraw, open,
+    avoid liquidation, liquidate another account) and unwind in the same block for less than the value
+    extracted?
+  - >-
+    Are the bounds that limit the mark anchored to the external index, or to averages that the same trader
+    can walk away from the index over successive blocks?
+  - >-
+    Can the mark and the price a position could actually be closed at diverge enough to hide insolvency
+    or to let a healthy position be liquidated?
+  invariant: >-
+    No sequence of trades within one block changes any account's margin, withdrawable amount, liquidation
+    status or fee by more than the cost of those trades, and the mark stays within a fixed band of the
+    external index.
+  false_positive_guards:
+  - >-
+    The mark used for margin and liquidation excludes the live AMM price (index or time-weighted values
+    only), or the AMM component is bounded to a band around a fresh external index that one block cannot
+    move.
+  - >-
+    Margin withdrawals and liquidations use the less favourable of mark and executable price for the acting
+    party.
+  exploit_scenario: >-
+    In PerpCity (Guardian consolidated review v4, remediation-2 C-02) the mark gave the live AMM price
+    50% weight while EMAs froze for dt == 0. An attacker pushed the AMM in one block, withdrew margin
+    against the inflated mark, then self-liquidated from a second account and collected the insolvent-position
+    fee, leaving the shortfall to the insurance fund. Related findings in the same review: H-05 an EMA-anchored
+    price-impact bound ratcheted away from the beacon, H-08 a one-wei mark floor, H-09 mark/AMM divergence
+    hid executable insolvency.
+  poc_recipe:
+  - >-
+    Fork or deploy the real market with the protocol's AMM and an attacker holding flash liquidity and
+    two accounts.
+  - >-
+    Swap to move the AMM price, read the mark, withdraw margin or open a position at the shifted mark,
+    then swap back in the same block.
+  - >-
+    Assert the attacker's net gain (or the victim's loss) exceeds the swap fees paid, and that the mark
+    returned near the index.
+  fix: >-
+    Price margin, withdrawal and liquidation from the external index or a time-weighted value updated
+    before any trade in the block; bound any AMM component to a band around a fresh index; use the less
+    favourable price for the acting party.
+  protocol_types:
+  - perpetuals
+  - AMM-based derivatives
+  - Uniswap V4 hooks
+  examples:
+  - x23:x23:922:2:syn-11-reliance-on-dex-spot-reserves
+  - x23:x23:1309:50:protocol-drain-via-unrealized-pnl-boosting-then-liquidation
+  - x23:x23:2986:23:market-prices-bypass-ema-validation-on-single-source-failure
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts

@@ -301,6 +301,12 @@ variants:
   - >-
     Compound-fork price oracle that stores a per-asset price updated by a keeper or posted manually (getUnderlyingPrice
     returns a stored mapping value) with no updatedAt and no max-age check, for illiquid collateral
+  - >-
+    index or beacon value pushed by an off-chain reporter and read for funding, mark or liquidation with
+    no timestamp or no maximum age
+  - >-
+    setter that replaces the price source (setBeacon, setOracle) without first accruing funding or averages
+    under the old source
   questions:
   - >-
     On every path that consumes this price, which line compares the feed's timestamp to block.timestamp,
@@ -313,6 +319,12 @@ variants:
   - >-
     If the keeper stops updating a listed asset, which markets still accept it as collateral at the last
     stored price, and is there an age bound that pauses mint/borrow?
+  - >-
+    If the pushed index stops updating, which functions keep using it, and can a trader open, close or
+    liquidate against a value that is hours old?
+  - >-
+    When the price source is replaced, is accrued state (funding, EMA, fees) settled under the old source
+    before the new one takes effect?
   invariant: >
     No value-moving operation uses a price whose source timestamp is older than the configured maximum
     age for that feed.
@@ -325,6 +337,9 @@ variants:
   - >-
     Stored prices carry a timestamp and getUnderlyingPrice reverts (or collateral factor drops to 0) past
     a heartbeat.
+  - >-
+    Every read of the pushed value checks its timestamp against a bound that matches the reporter's heartbeat,
+    and source changes call the accrual function first.
   exploit_scenario: >
     A lending market prices collateral via latestRoundData() ignoring updatedAt. During a market crash
     the feed stops updating; the collateral is still valued at the old high price. An attacker buys the
@@ -356,11 +371,19 @@ variants:
   - defihacklabs:20240816:Zenterest
   - sherlock:2022-09-notional-judging:0:6:M-2
   - immunefi-boosts:zerolend:0:20:#29068
+  - immunefi-boosts:iop-paradex:0:1:#46611
   incidents:
   - uid: defihacklabs:20240816:Zenterest
     note: >-
       Zenterest valued MPH collateral at an out-of-date price far above market; the attacker supplied
       cheap MPH and borrowed the WHITE market's cash (~$21K).
+  - uid: immunefi-boosts:iop-paradex:0:1:#46611
+    note: >-
+      PerpCity (Guardian v4): main H-10 consumed a beacon index with no freshness check; main M-15 setBeacon
+      did not accrue before switching; remediation-2 M-12 a reverting beacon blocked migration and M-02a
+      an out-of-domain beacon index combined with a mark-priced fee drained the pool.
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
 - id: ORC-05
   name: Staleness threshold mismatched to feed heartbeat (global or hardcoded window)
   severity: medium
@@ -1384,6 +1407,12 @@ variants:
   - >-
     cumulativePrice / snapshot written before the deviation check, and the function returns false (no
     revert) when the check fails, so the rejected price stays in the accumulator
+  - >-
+    EMA or TWAP accumulator updated inside or after a swap, so the elapsed time since the last update
+    is weighted entirely by the post-swap price
+  - >-
+    EMA update that returns early or does nothing when dt == 0, while a live price read in the same block
+    still moves health, mark or fees
   questions:
   - >-
     List every function that changes the oracle's inputs (reserves, balances, rates); does each one update
@@ -1396,6 +1425,12 @@ variants:
   - >-
     When an oracle update is rejected by a sanity check, does the function revert, or does it return false
     after already writing the accumulator or snapshot?
+  - >-
+    When the average is updated after a trade, which price is applied to the idle interval since the last
+    update: the price that actually held during it, or the price the trader just produced?
+  - >-
+    Within one block (dt == 0) the average is frozen: which consumers still read a live, movable price
+    in that block, and can a trader move it, act on it and move it back before the average catches up?
   invariant: >
     The oracle's accumulated value after any sequence of state changes equals the time-weighted average
     of the true prices over the window.
@@ -1403,6 +1438,9 @@ variants:
   - All mutating functions route through a single internal function that updates the oracle first.
   - >-
     The unupdated path cannot change the oracle's inputs (e.g. sync is restricted or a no-op for reserves).
+  - >-
+    The accumulator is checkpointed with the pre-trade price before every state change, and every consumer
+    reads only the checkpointed average, never the live price.
   exploit_scenario: >
     A Well updates its TWAP pumps on swaps but not in shift() or sync(). An attacker transfers tokens
     in and calls shift() to move reserves within a block without recording the previous reserves, then
@@ -1433,6 +1471,16 @@ variants:
   - x23:x23:1314:12:funding-rate-update-calculations-drop-snapshots-and-do-not-compute-a-full-twap
   - code4rena-reports:2026-01-olas:0:10:H-11
   - code4rena-reports:2026-01-olas:0:15:M-05
+  - pashov:team/md/Napier-security-review_2025-09-30.md:0:0:M-01
+  references:
+  - https://github.com/StrobeLabs/perpcity-contracts
+  incidents:
+  - uid: pashov:team/md/Napier-security-review_2025-09-30.md:0:0:M-01
+    note: >-
+      PerpCity (Guardian v4): main H-03 recomputed the EMA with the post-swap price over the whole idle
+      dt; main M-13 and remediation-2 C-02 exploited dt == 0 freezing the EMAs while the live AMM price
+      kept 50% weight in the mark; remediation-1 M-12 let a zero-liquidity slot0 poison the EMA; remediation-2
+      H-02 let sandwiched beacon reports poison it.
 - id: ORC-20
   name: Share-price oracle for vault or receipt tokens ignores escrowed/pending state or donations
   severity: high
