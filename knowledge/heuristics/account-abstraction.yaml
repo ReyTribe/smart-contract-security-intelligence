@@ -1297,3 +1297,77 @@ variants:
   - >-
     x23:x23:1196:1:eip-1271-non-compliance-and-denial-of-service-risk-for-account-abstraction-wallets-in-council-safe
   - x23:x23:874:0:bundler-may-drop-userops-if-owner-violates-erc-4337-validation-in-isvalidsignature
+- id: AA-19
+  name: >-
+    Spending or sponsorship cap counts a different amount than the EntryPoint actually charges (gas paid
+    in validation or after postOp left out)
+  severity: medium
+  root_cause: >
+    Accounts and paymasters often enforce their own caps: a wallet's daily spending limit, a paymaster's
+    per-day budget. ERC-4337 moves ETH in places those caps do not see. The account pays missingAccountFunds
+    to the EntryPoint during validateUserOp, before any execution-time limit check runs, and the fee goes
+    to whoever is the bundler (beneficiary), with a gas price the signer chose. The EntryPoint charges a
+    paymaster for postOp's own gas and for the 10% penalty on unused execution and postOp gas (v0.7+)
+    AFTER postOp returns, so the actualGasCost passed to postOp is smaller than the final charge. A cap
+    that counts only payments made in execution, or replaces the validation-time reservation with
+    actualGasCost, undercounts. Anyone who controls signing (a thief with the owner keys, a leaked paymaster
+    signer) and bundles their own operations turns the gap into a transfer to themselves that the cap never
+    sees, and repeats it.
+  preconditions:
+  - >-
+    The account enforces a spending limit, or the paymaster enforces a budget, and the account or paymaster
+    pays gas through the EntryPoint.
+  - >-
+    The party being limited can set gas fields (maxFeePerGas, maxPriorityFeePerGas, postOpGasLimit) or
+    self-bundle with its own beneficiary.
+  code_signals:
+  - 'payable(msg.sender).call{value: missingAccountFunds}("") in validateUserOp of a wallet with a daily limit'
+  - spentToday = spentToday - counted + actualGasCost inside _postOp
+  - no upper bound on paymasterPostOpGasLimit or maxFeePerGas in validation
+  - daily limit counted only in execute/pay functions (spentNow, _use, _countSpend)
+  questions:
+  - >-
+    Is the ETH the account pays in validation (missingAccountFunds) counted in the same limit as its
+    transfers, and can the signer inflate it with a high priority fee while being the beneficiary?
+  - >-
+    In postOp, does the paymaster budget record actualGasCost (pre-postOp) and drop the validation-time
+    reservation? What does the EntryPoint version charge after postOp returns (postOp gas, unused-gas
+    penalty)?
+  - >-
+    Does validation cap the gas fields the cap depends on (postOpGasLimit, maxFeePerGas), or only the
+    total maxCost?
+  - Compare the deposit actually spent over N ops with the counter after N ops; what is the ratio at the worst allowed gas fields?
+  invariant: >
+    Every wei that leaves the account or the paymaster deposit for an operation is counted in the cap that
+    is supposed to bound it, so a capped party can never move more than the cap in a period.
+  false_positive_guards:
+  - >-
+    The limit is documented as covering only token transfers and the account holds no meaningful ETH
+    (still report as Low with the documented scope).
+  - >-
+    The paymaster keeps the validation-time maxCost as the counted amount (never lowers it in postOp) and
+    caps postOpGasLimit.
+  - The account refuses unsponsored operations, so missingAccountFunds is always zero.
+  exploit_scenario: >
+    A wallet with a $1,000 daily limit lets phone plus second key send unsponsored operations. A thief
+    with both keys sends a 1 USDC payment with maxPriorityFeePerGas set absurdly high and bundles it with
+    their own address as beneficiary: the wallet prefunds 0.6 ETH in validation, the beneficiary receives
+    it as fee, and the limit counts 1 USD. Separately, a leaked paymaster signer signs ops with a 10M
+    postOpGasLimit; the EntryPoint charges the unused-gas penalty after postOp, so the deposit falls 54x
+    faster than the daily counter.
+  poc_recipe:
+  - Deploy the real EntryPoint version the project targets (not a mock), the account or paymaster, and fund them.
+  - Send operations with the most extreme gas fields validation accepts, attacker address as beneficiary.
+  - Assert the ETH that left (deposit or account balance delta) exceeds the cap while the cap counter stays under it, and that the beneficiary received the difference.
+  - Control case - normal gas fields keep the counter within a few percent of the real spend.
+  fix: >
+    Count missingAccountFunds (or a bound on it) in the account's limit, or cap the fee fields on the
+    unsponsored path. In paymasters keep the validation-time maxCost as the counted amount (never lower it
+    in postOp) and cap postOpGasLimit; keep only a small deposit on a hot paymaster.
+  protocol_types:
+  - account-abstraction
+  - wallet
+  - paymaster
+  examples:
+  - audit-archive:reports/openzeppelin/eip-4337-ethereum-account-abstraction-audit_ffba35fc.html:0:1:H01
+  - audit-archive:reports/nethermind/nm0453-final-pimlico_bdd73c8f.pdf:0:2:6.3

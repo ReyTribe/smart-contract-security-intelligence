@@ -79,3 +79,22 @@ def test_poc_or_fuzz_results_count_as_compiled_when_recon_could_not_build(tmp_pa
     assert report._build_note(executed).startswith("compiled in the PoC workspace")
     assert "did not compile" not in "\n".join(report.limitations_section(tmp_path, [], executed))
     assert "did not compile" in "\n".join(report.limitations_section(tmp_path, [], {"compiled": False}))
+
+
+def test_claims_section_renders_the_client_claim_table(tmp_path):
+    import json
+    from scsi.audit.report import claims_section
+
+    assert claims_section(tmp_path) == []
+    (tmp_path / "claims.json").write_text(json.dumps([
+        {"claim": "Phone alone pays at most $100/day to unsaved addresses", "source": "README.md:12",
+         "result": "broken", "evidence": ["FZ-H1"], "note": "a pocket wallet lifts it"},
+        {"claim": "7-day upgrade | delay", "source": "docs", "result": "partly"},
+        {"claim": "", "result": "holds"},
+    ]))
+    lines = claims_section(tmp_path)
+    text = "\n".join(lines)
+    assert lines[0] == "## Client claim check"
+    assert "| Phone alone pays at most $100/day to unsaved addresses | README.md:12 | Does not hold. a pocket wallet lifts it | FZ-H1 |" in text
+    assert "7-day upgrade \\| delay" in text and "| Partly | - |" in text
+    assert text.count("\n| ") == 3  # header + two claims, the empty one dropped

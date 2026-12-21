@@ -265,6 +265,14 @@ Write `AUDIT/context.md` with:
 - **Specialists**: your final family list and why (see Phase 4). Always include centralization-admin
   when the docs give roles limits or name more than one privileged role.
 
+Also write `AUDIT/claims.json`: every security property the project states to users or the client
+(README, docs, the engagement brief: "the server can't move funds", "7-day upgrade delay", "$100/day
+phone-alone limit"), as `{"claim", "source" (file:line or brief quote), "result": "untested",
+"evidence": [], "note"}`. Give each claim to the hunters as a property to break. After Phase 8 set
+`result` (holds | partly | broken) with the finding ids, fuzz invariants or tests behind it; `audit report`
+prints it as the "Client claim check" table right after the summary. A claim with no evidence stays
+`untested`; never mark one `holds` on reading alone.
+
 And `AUDIT/invariants.json`: a JSON list of at least 10 protocol properties,
 merged from the docs, the mappers' per-function invariants and your reading:
 `{"id": "INV-01", "statement", "kind" (accounting|solvency|access|liveness|pricing|state-machine|other),
@@ -695,7 +703,11 @@ For each batch launch a skeptic with:
 > it from context.md, the program rules or the project's docs; one the hunter assumed is not a
 > refutation. Before calling a behaviour intended, check the git history and docs for a note that
 > says so (`AUDIT/history.md`, the gap-regression reply). If you cannot refute it with
-> specific code, say `needs-poc`, not `invalid`. Severity calibration
+> specific code, say `needs-poc`, not `invalid`. `invalid` means the code does NOT do what the
+> hypothesis says. When the code path works exactly as described but you judge the impact small or the
+> behaviour intended without a document you can quote, the verdict is `valid` with severity `low` or `info`
+> and the reason, never `invalid` (Rinero: a learning paired phone counted as paired and a plan change
+> charged twice were rejected as by design; an outside review reproduced both as Low). Severity calibration
 > (Sherlock/Code4rena norms): loss of user funds through a missing protection
 > (e.g. no min-out/slippage bound) is Medium even when an integrated protocol
 > behaves the same way. A routine, documented admin action performed in normal
@@ -840,7 +852,13 @@ a reason to drop or regrade it without the PoC or skeptic process.
 > Enter through public or external functions only. No `vm.store`, no `deal` into a protocol
 > contract, no prank of a keeper or admin to skip a step the claim depends on, no mocks of in-scope
 > contracts; name any unavoidable shortcut in a comment. Say in the notes whether the damage is
-> already-frozen state or a forward risk. Then apply the hypothesis's `recommendation` in a scratch
+> already-frozen state or a forward risk. For a freeze, lock, DoS or griefing claim, list every way the
+> victim can respond with the keys the scenario leaves them (each unfreeze or cancel path, rotating or
+> replacing the attacker's key or signer, removing a device, recovery) and run each one in the test; claim
+> a repeated or lasting effect only for the responses that fail, and say which ones end the attack (Rinero
+> CEN-H1 claimed an endless server freeze; the owner could rotate the server key with phone plus words).
+> When the hypothesis names a state ("a wallet with no recovery words"), build exactly that state and
+> assert it, rather than setting it up and ignoring part of it. Then apply the hypothesis's `recommendation` in a scratch
 > copy, rerun, and record in the notes whether the test then fails. A test that only reads state
 > and asserts no harm done is `failed` ("surface only"), never `confirmed`.
 > Run `forge test --root {AUDIT}/workspace --match-path test/scsi/{ID}.t.sol -vvv`

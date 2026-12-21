@@ -305,6 +305,29 @@ def limitations_section(audit_dir: Path, hypotheses: list[Hypothesis], info: dic
     return ["", "## Limitations", ""] + [f"- {item}" for item in items]
 
 
+def claims_section(audit_dir: Path) -> list[str]:
+    """
+    Client claim check (AUDIT/claims.json): each security property the project states, quoted with its
+    source, and what the audit found. A founder reads this first, so it sits right after the summary.
+    Entries: {"claim", "source", "result": holds|partly|broken|untested, "evidence": [ids or tests], "note"}.
+    """
+    claims = _json(audit_dir / "claims.json", [])
+    rows = [c for c in claims if isinstance(c, dict) and c.get("claim")] if isinstance(claims, list) else []
+    if not rows:
+        return []
+    word = {"holds": "Holds", "partly": "Partly", "broken": "Does not hold", "untested": "Not tested"}
+    cell = lambda text: str(text or "").replace("|", "\\|").replace("\n", " ")
+    lines = ["## Client claim check", "",
+             "Each security property the project states, and what the audit found.", "",
+             "| Claim | Source | Result | Evidence |", "|---|---|---|---|"]
+    for c in rows:
+        result = word.get(str(c.get("result", "untested")).lower(), "Not tested")
+        note = f"{result}. {c['note']}" if c.get("note") else result
+        evidence = ", ".join(str(e) for e in c.get("evidence") or []) or "-"
+        lines.append(f"| {cell(c['claim'])} | {cell(c.get('source'))} | {cell(note)} | {cell(evidence)} |")
+    return lines + [""]
+
+
 def full_report(audit_dir: Path, project: str) -> tuple[str, list[str], list[Hypothesis], dict]:
     from scsi.audit.impact import load as load_impact
 
@@ -315,7 +338,8 @@ def full_report(audit_dir: Path, project: str) -> tuple[str, list[str], list[Hyp
     from scsi.audit import recheck
 
     rows = recheck.classify(audit_dir, merged)
-    summary = executive_summary(merged) + [""] + recheck.render(rows).rstrip("\n").split("\n")
+    summary = (executive_summary(merged) + [""] + claims_section(audit_dir)
+               + recheck.render(rows).rstrip("\n").split("\n"))
     text = render_report(project, merged, load_impact(audit_dir), summary=summary,
                          lanes={row["id"]: row for row in rows})
     text += "\n".join(provenance_section(info) + research_section(audit_dir)
