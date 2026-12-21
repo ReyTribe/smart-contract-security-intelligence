@@ -173,6 +173,28 @@ def test_combiner_units_for_state_two_hunters_touch(tmp_path):
     assert "FEE-H1" in text and "liquidation/L1" in text and "withdrawFees" in text
 
 
+def test_combiner_uses_declared_state_over_mapper_prose(tmp_path):
+    """Mappers write prose ("all state touched by _effect"): with recon's declared variables only real
+    state names become units, found anywhere in the entry, and constants are skipped (Rinero run)."""
+    from scsi.audit import combine
+
+    (tmp_path / "audit-map.json").write_text(json.dumps({"contracts": [{"state_variables": [
+        "uint256 freezeGeneration", "mapping(bytes32 => Waiting) waiting", "uint8 MAX_WAITING"]}]}))
+    (tmp_path / "map").mkdir()
+    (tmp_path / "map" / "core.json").write_text(json.dumps([
+        {"function": "src/W.sol:freeze", "writes": ["every pending item dropped, ++freezeGeneration"]},
+        {"function": "src/W.sol:apply", "writes": ["all state touched by _effect", "MAX_WAITING slots"]}]))
+    (tmp_path / "hypotheses").mkdir()
+    (tmp_path / "hypotheses" / "a.json").write_text(json.dumps(
+        [_hyp("A-H1", "Every freeze bumps freezeGeneration", "src/W.sol:3", family="a")]))
+    (tmp_path / "hypotheses" / "b.json").write_text(json.dumps(
+        [_hyp("B-H1", "All MAX_WAITING slots: freezeGeneration voids every signed change", "src/W.sol:9",
+              family="b")]))
+    units = combine.plan(tmp_path)
+    assert [u["variable"] for u in units] == ["freezeGeneration"]
+    assert units[0]["writers"] == ["src/W.sol:freeze"]
+
+
 def test_miss_trace_finds_where_a_miss_was_lost(tmp_path):
     from scsi.audit.evaluate import trace_misses
 

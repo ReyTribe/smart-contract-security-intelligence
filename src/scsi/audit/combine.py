@@ -31,14 +31,42 @@ def _var_name(entry: str) -> str:
     return head.rsplit(".", 1)[-1].strip("`'\" ")
 
 
-def state_variables(notes: list[dict]) -> dict[str, list[str]]:
-    """Variable -> functions that write it, from the mappers' notes."""
+def declared_variables(audit_dir: Path) -> set[str]:
+    """State variable names recon read from the compiled sources (audit-map.json), or an empty set."""
+    path = audit_dir / "audit-map.json"
+    if not path.exists():
+        return set()
+    try:
+        contracts = json.loads(path.read_text()).get("contracts") or []
+    except (OSError, ValueError):
+        return set()
+    names = set()
+    for contract in contracts:
+        for declaration in contract.get("state_variables") or []:
+            # "mapping(address => uint256) balances", "uint256 public totalAssets" -> last word
+            name = str(declaration).strip().rsplit(" ", 1)[-1].strip(";")
+            # constants are never written at run time: they would only tie hunters together by keyword
+            if re.fullmatch(r"[A-Za-z_]\w*", name) and not re.fullmatch(r"[A-Z0-9_]+", name):
+                names.add(name)
+    return names
+
+
+def state_variables(notes: list[dict], declared: set[str] | None = None) -> dict[str, list[str]]:
+    """Variable -> functions that write it, from the mappers' notes.
+
+    Mappers often write prose ("all state touched by _effect", "everything X writes"). With `declared`
+    (the contract's real state variables) every declared name in an entry counts and nothing else, so
+    English words never become units; without it the first word of each entry is taken."""
     writers: dict[str, list[str]] = defaultdict(list)
     for note in notes:
         for entry in note.get("writes") or []:
-            name = _var_name(entry)
-            if len(name) >= 4 and name.lower() not in GENERIC and re.fullmatch(r"[A-Za-z_]\w*", name):
-                writers[name].append(note.get("function", ""))
+            if declared:
+                names = {token for token in re.findall(r"[A-Za-z_]\w*", str(entry)) if token in declared}
+            else:
+                names = {_var_name(entry)}
+            for name in names:
+                if len(name) >= 4 and name.lower() not in GENERIC and re.fullmatch(r"[A-Za-z_]\w*", name):
+                    writers[name].append(note.get("function", ""))
     return writers
 
 
@@ -67,7 +95,7 @@ def _items(audit_dir: Path) -> list[dict]:
 def plan(audit_dir: Path, max_units: int = 8, min_owners: int = 2) -> list[dict]:
     """Variables mentioned by at least `min_owners` different hunters -> combine/Cnn.md briefs."""
     notes, _ = load_notes(audit_dir)
-    writers = state_variables(notes)
+    writers = state_variables(notes, declared_variables(audit_dir))
     items = _items(audit_dir)
     units = []
     for name, functions in writers.items():
