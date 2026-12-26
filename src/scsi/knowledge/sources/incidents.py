@@ -50,6 +50,7 @@ class DeFiHackLabsSource:
     def parse(self, ref: DocRef, content: str) -> ParsedDocument:
         matches = list(ENTRY_RE.finditer(content))
         exploits = []
+        seen: set[str] = set()
 
         for index, match in enumerate(matches):
             end = matches[index + 1].start() if index + 1 < len(matches) else len(content)
@@ -59,9 +60,20 @@ class DeFiHackLabsSource:
             lost = LOST_RE.search(block)
             poc = POC_RE.search(block) or POC_LINK_RE.search(block)
             poc_path = poc.group(1) if poc else None
+            # Some 2022 entries write `./../src/test/...`; keep the repo-relative part.
+            if poc_path and "src/test/" in poc_path:
+                poc_path = poc_path[poc_path.index("src/test/"):]
+
+            # Two entries can share a date and name (SKP Token 2026-05-26, SetProtocol 2026-10-06);
+            # the later one keeps its own uid by adding its PoC file stem, so it is not overwritten.
+            uid = f"defihacklabs:{date}:{name.strip()}"
+            if uid in seen:
+                stem = poc_path.rsplit("/", 1)[-1].removesuffix(".sol") if poc_path else str(index)
+                uid = f"{uid}:{stem}"
+            seen.add(uid)
 
             exploits.append({
-                "uid": f"defihacklabs:{date}:{name.strip()}",
+                "uid": uid,
                 "incident_date": f"{date[:4]}-{date[4:6]}-{date[6:]}",
                 "name": name.strip(),
                 "root_cause": root_cause.strip() or None,

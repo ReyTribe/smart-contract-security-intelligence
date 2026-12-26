@@ -1,0 +1,98 @@
+{
+ "program": "Conflux Bug Bounty Program (self-hosted; GitHub private vulnerability reporting until 2026-12-31, bounty.conflux123.xyz from 2027-01-01)",
+ "applies_to": [
+  "github.com/Conflux-Chain/conflux-rust",
+  "github.com/Conflux-Chain/js-conflux-sdk",
+  "github.com/Conflux-Chain/python-conflux-sdk",
+  "github.com/Conflux-Chain/java-conflux-sdk",
+  "github.com/Conflux-Chain/go-conflux-sdk",
+  "github.com/Conflux-Chain/helios",
+  "github.com/Conflux-Chain/confura"
+ ],
+ "retrieved": "2026-12-25",
+ "sources": {
+  "BB": "https://github.com/Conflux-Chain/bug-bounty-program/blob/cc4c4166d8577d823559d5cd277dcd347bc73379/README.md",
+  "NODE": "https://github.com/Conflux-Chain/bug-bounty-program/blob/cc4c4166d8577d823559d5cd277dcd347bc73379/conflux-rust-note.md",
+  "POC": "https://github.com/Conflux-Chain/bug-bounty-program/blob/cc4c4166d8577d823559d5cd277dcd347bc73379/bug-poc.md"
+ },
+ "positions": [
+  "outsider",
+  "transaction_sender",
+  "rpc_client",
+  "peer_node",
+  "wallet_user",
+  "dapp_user"
+ ],
+ "caps": [],
+ "poc": {
+  "required_for": [
+   "critical",
+   "high",
+   "medium",
+   "low"
+  ],
+  "tagged_release": false,
+  "source": "BB",
+  "text": "Every report must include a PoC the reporter has run, the affected version or commit, and the actual impact; reports missing any of these may be closed. Web3 PoCs fork the official repository code (contracts: fork mainnet state, never local setups that diverge from chain), are executable with every dependency listed, print each attack step and the funds at risk, and never run on a public testnet or mainnet. Fabricated content or a PoC that does not work gets the report closed and repeat offenders blocked. AI tools are allowed but the result must be verified by the reporter."
+ },
+ "known_issues": [
+  {
+   "id": "CFX-KI-1",
+   "source": "NODE",
+   "class": "rust-unsafe-ub",
+   "summary": "conflux-rust contains substantial unsafe code; possible undefined behaviour counts only if real operation can feed the unsafe function inputs that break its required conditions and that causes unexpected behaviour now, not merely under a future Rust version."
+  }
+ ],
+ "out_of_scope": [
+  {
+   "source": "BB",
+   "rule": "Social engineering (phishing), attacks on third-party services, DoS/DDoS, spelling and documentation issues, product experience feedback."
+  },
+  {
+   "source": "BB",
+   "rule": "Informational findings (security or code suggestions without a security risk) submitted on or after 2026-12-22 are not rewarded."
+  },
+  {
+   "source": "BB",
+   "rule": "Theoretical low-severity issues are treated as informational."
+  },
+  {
+   "source": "BB",
+   "rule": "Duplicates: only the first valid report is rewarded; findings with the same root cause count as one issue. One issue per report."
+  },
+  {
+   "source": "BB",
+   "rule": "Employees, vendors (auditors), partners and contractors are ineligible."
+  },
+  {
+   "source": "POC",
+   "rule": "Destructive testing, testing on public testnets or mainnet, and incomplete or partial PoCs."
+  },
+  {
+   "source": "BB",
+   "rule": "Public issues or disclosure before the agreed date (target disclosure within 90 days of the report; node bugs only after major nodes upgrade)."
+  },
+  {
+   "source": "BB",
+   "rule": "Known Issue Assurance: Conflux discloses known issues publicly or privately; an undisclosed known issue reported validly is due 100% of the reward, so check advisories on each target repository before reporting."
+  }
+ ],
+ "priorities": [
+  {
+   "source": "BB",
+   "text": "Rewards (USD, paid in CFX): critical 4,000-20,000; high 1,000-4,000; medium 200-1,000; low 10-200 only with a reproducible real impact; informational 0 for reports on or after 2026-12-22."
+  },
+  {
+   "source": "BB",
+   "text": "Critical: unauthorized fund transfers, severe smart contract logic errors, vulnerabilities leading to large-scale fund losses. High: access control errors, user data leakage, privilege escalation."
+  },
+  {
+   "source": "BB",
+   "text": "Report routing: conflux-rust node to conflux-rust; SDKs to js-conflux-sdk; ConfluxScan and Confura to confura; Fluent Wallet to helios; ConfluxHub and anything else to bug-bounty-program. From 2027-01-01 every new report goes through bounty.conflux123.xyz; GitHub or email reports after that date are not processed."
+  },
+  {
+   "source": "BB",
+   "text": "Paid in CFX at the CoinMarketCap/CoinGecko average price at submission time, after the fix. Severity is set by Conflux's assessment of actual impact, not the reporter's."
+  }
+ ]
+}

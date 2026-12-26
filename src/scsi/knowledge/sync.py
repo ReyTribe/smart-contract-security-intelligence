@@ -336,18 +336,47 @@ def fetch_exploit_code(conn, http: Http, limit: int | None = None, workers: int 
     raw_dir.mkdir(parents=True, exist_ok=True)
 
     def fetch(row):
+        # A reparse clears poc_code; the raw cache already holds the file, so reuse it.
+        cached = raw_dir / row["poc_path"].replace("/", "__")
+        if cached.is_file():
+            return row, cached.read_text(encoding="utf-8")
         try:
             return row, http.text(f"{RAW}/SunWeb3Sec/DeFiHackLabs/main/{row['poc_path']}")
         except Exception:  # a missing or renamed PoC must not stop the batch
             return row, None
 
+    tree: list[str] | None = None
+
+    def renamed(poc_path: str) -> str | None:
+        """Upstream renames PoCs (bao_exp.sol -> Bao_exp.sol, LPMine.sol -> LPMine_exp.sol): same folder, same stem."""
+        nonlocal tree
+        if tree is None:
+            try:
+                tree = [item["path"] for item in http.github_tree("SunWeb3Sec/DeFiHackLabs", "main")]
+            except Exception:
+                tree = []
+        folder, _, name = poc_path.rpartition("/")
+        stem = name.lower().removesuffix(".sol").removesuffix("_exp").removesuffix(".exp").replace("_", "")
+        for path in tree:
+            other_folder, _, other = path.rpartition("/")
+            other_stem = other.lower().removesuffix(".sol").replace("_", "")
+            if other_folder == folder and other.endswith(".sol") and other_stem.startswith(stem):
+                return path
+        return None
+
     stored = missing = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for row, code in pool.map(fetch, rows):
+            if not code and (new_path := renamed(row["poc_path"])):
+                try:
+                    code = http.text(f"{RAW}/SunWeb3Sec/DeFiHackLabs/main/{new_path}")
+                except Exception:
+                    code = None
             if not code:
                 missing += 1
                 continue
-            (raw_dir / Path(row["poc_path"]).name).write_text(code, encoding="utf-8")
+            # Keyed by full path: file names repeat across months (GDC_exp.sol in 2026-09 and 2026-11).
+            (raw_dir / row["poc_path"].replace("/", "__")).write_text(code, encoding="utf-8")
             conn.execute("UPDATE exploits SET poc_code = ? WHERE id = ?", (code, row["id"]))
             stored += 1
             if stored % 50 == 0:
