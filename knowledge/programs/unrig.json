@@ -1,0 +1,851 @@
+{
+ "program": "Unrig Bug Bounty (self-hosted; reports by email to security@unrig.io with a Foundry PoC; v1.0.0 contracts on Ethereum mainnet deployed 14 December 2026)",
+ "applies_to": [
+  "github.com/UnrigProtocol/unrig-contracts"
+ ],
+ "retrieved": "2026-12-27",
+ "sources": {
+  "BB": "https://github.com/UnrigProtocol/unrig-contracts/blob/84d2070d86a4c3b4a79a397706d0637a45dd93de/docs/bug-bounty.md",
+  "KI": "https://github.com/UnrigProtocol/unrig-contracts/blob/84d2070d86a4c3b4a79a397706d0637a45dd93de/docs/known-issues.md",
+  "AUDIT": "https://github.com/UnrigProtocol/unrig-contracts/blob/84d2070d86a4c3b4a79a397706d0637a45dd93de/audits/measure-twice-2026-12.md",
+  "WP": "https://github.com/UnrigProtocol/unrig-contracts/blob/84d2070d86a4c3b4a79a397706d0637a45dd93de/docs/whitepaper/whitepaper.md"
+ },
+ "positions": [
+  "ordinary_user",
+  "market_creator",
+  "position_holder",
+  "reporter_challenger",
+  "voter_staker",
+  "promoter",
+  "flash_loan_user",
+  "token_owner",
+  "admin_owner",
+  "ecosystem_fund_operator",
+  "treasury_team",
+  "registered_minter"
+ ],
+ "caps": [
+  {
+   "positions": [
+    "token_owner",
+    "admin_owner",
+    "ecosystem_fund_operator",
+    "treasury_team",
+    "registered_minter"
+   ],
+   "max": "info",
+   "source": "BB",
+   "quote": "Actions of privileged roles within the powers that the known issues describe (section 1), and any issue that requires a privileged key to be compromised or misused. Exception: a PoC showing a privileged role causing an in-scope impact beyond those powers, or an ordinary user causing one after a privileged role acted within those powers in normal operation, is judged by that impact.",
+   "unless": [
+    "fund-loss",
+    "fund-freeze",
+    "data-integrity"
+   ]
+  }
+ ],
+ "poc": {
+  "required_for": [
+   "critical",
+   "high",
+   "medium",
+   "low"
+  ],
+  "tagged_release": true,
+  "source": "BB",
+  "text": "A Foundry test that runs in the repository at the main commit (tag v1.0.0 accepted while src/ and test/ are unchanged), adding files only under test/. Either fork Ethereum mainnet (--fork-url and --fork-block-number, stated) and call the deployed contracts at their addresses, or use test/base/DeploySplit.sol when the result does not depend on fixture differences (fixture UMA liveness 7,200 s vs 43,200 s deployed); a fork is required whenever an external system matters. Reach the impact through ordinary users' transactions; cheat codes only to warp time to timestamps congruent to 11 mod 12, fund ETH/DAI/USDC/WETH in amounts that exist on mainnet ($UNRIG only through transactions), impersonate non-contract accounts, and make external systems return results they can produce. Never write storage or code of a deployed contract, send as one, or mock a call to one. Prices must be moved with real transactions on a fork. Assert the impact; for Critical and High state the funds affected and how they were calculated."
+ },
+ "known_issues": [
+  {
+   "id": "UNRIG-KI-1.1",
+   "source": "KI",
+   "class": "The token owner can register any address as a minter; after 168 hours it can mint outside market settlement",
+   "summary": "Known issues section 1.1: The token owner can register any address as a minter; after 168 hours it can mint outside market settlement (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.2",
+   "source": "KI",
+   "class": "The owner can revoke the last minter registration that has not yet taken effect",
+   "summary": "Known issues section 1.2: The owner can revoke the last minter registration that has not yet taken effect (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.3",
+   "source": "KI",
+   "class": "The token owner, each version's Admin owner and the Ecosystem Fund operator cannot be changed",
+   "summary": "Known issues section 1.3: The token owner, each version's Admin owner and the Ecosystem Fund operator cannot be changed (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.4",
+   "source": "KI",
+   "class": "The new-market switch has no timelock and no expiry and can be toggled repeatedly",
+   "summary": "Known issues section 1.4: The new-market switch has no timelock and no expiry and can be toggled repeatedly (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.5",
+   "source": "KI",
+   "class": "All privileges assume multisigs; this is not enforced on-chain",
+   "summary": "Known issues section 1.5: All privileges assume multisigs; this is not enforced on-chain (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.6",
+   "source": "KI",
+   "class": "Treasury and team addresses are fixed, and their income is pushed at settlement",
+   "summary": "Known issues section 1.6: Treasury and team addresses are fixed, and their income is pushed at settlement (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.7",
+   "source": "KI",
+   "class": "Contract wiring is fixed at construction; a wrong address hands that role's power to the address given",
+   "summary": "Known issues section 1.7: Contract wiring is fixed at construction; a wrong address hands that role's power to the address given (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.8",
+   "source": "KI",
+   "class": "Deployment trust: 18 transactions, a restricted deployer, code comparison, an immediately effective genesis minter, and a stopped start",
+   "summary": "Known issues section 1.8: Deployment trust: 18 transactions, a restricted deployer, code comparison, an immediately effective genesis minter, and a stopped start (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.9",
+   "source": "KI",
+   "class": "At launch all $UNRIG is in the Ecosystem Fund; treasury and team receive a continuing share of minting; voting power may be concentrated",
+   "summary": "Known issues section 1.9: At launch all $UNRIG is in the Ecosystem Fund; treasury and team receive a continuing share of minting; voting power may be concentrated (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.10",
+   "source": "KI",
+   "class": "Early Rewards are accounted, unlocked and minted by the `EarlyRewards` contract, with no manual distribution",
+   "summary": "Known issues section 1.10: Early Rewards are accounted, unlocked and minted by the `EarlyRewards` contract, with no manual distribution (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.11",
+   "source": "KI",
+   "class": "The three $UNRIG allowances (42.5 / 5 / 2.5 billion) are counted separately and cannot be moved between each other",
+   "summary": "Known issues section 1.11: The three $UNRIG allowances (42.5 / 5 / 2.5 billion) are counted separately and cannot be moved between each other (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.12",
+   "source": "KI",
+   "class": "Swapping `Token`'s second and third constructor arguments (Ecosystem Fund, Early Rewards) does not revert and cannot be undone",
+   "summary": "Known issues section 1.12: Swapping `Token`'s second and third constructor arguments (Ecosystem Fund, Early Rewards) does not revert and cannot be undone (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.13",
+   "source": "KI",
+   "class": "The Early Rewards minting entry is fixed in the `Token` constructor",
+   "summary": "Known issues section 1.13: The Early Rewards minting entry is fixed in the `Token` constructor (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.14",
+   "source": "KI",
+   "class": "The Ecosystem Fund operator: powers and limits",
+   "summary": "Known issues section 1.14: The Ecosystem Fund operator: powers and limits (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.15",
+   "source": "KI",
+   "class": "Ecosystem Fund releases: 25 tranches; the release is a ceiling shared by withdrawals and stakes",
+   "summary": "Known issues section 1.15: Ecosystem Fund releases: 25 tranches; the release is a ceiling shared by withdrawals and stakes (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.16",
+   "source": "KI",
+   "class": "Surplus $UNRIG in the Ecosystem Fund leaves only through `sweep` and does not raise the allowance; dividend assets also leave only through `sweep`",
+   "summary": "Known issues section 1.16: Surplus $UNRIG in the Ecosystem Fund leaves only through `sweep` and does not raise the allowance; dividend assets also leave only through `sweep` (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-1.17",
+   "source": "KI",
+   "class": "A minter registration also grants Early Rewards accounting rights",
+   "summary": "Known issues section 1.17: A minter registration also grants Early Rewards accounting rights (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.1",
+   "source": "KI",
+   "class": "Local reporting relies on a fixed 100 bond and a 12-hour window; a result can lock at E+12h, before the UMA window opens",
+   "summary": "Known issues section 2.1: Local reporting relies on a fixed 100 bond and a 12-hour window; a result can lock at E+12h, before the UMA window opens (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.2",
+   "source": "KI",
+   "class": "The bond pool is split per share regardless of entry time; closing challenges can add shares without limit; if nobody backed the winner the pool goes to the tre",
+   "summary": "Known issues section 2.2: The bond pool is split per share regardless of entry time; closing challenges can add shares without limit; if nobody backed the winner the pool goes to the treasury (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.3",
+   "source": "KI",
+   "class": "One closing challenge of 100 prevents the local result from locking, and it is refunded on governance failure",
+   "summary": "Known issues section 2.3: One closing challenge of 100 prevents the local result from locking, and it is refunded on governance failure (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.4",
+   "source": "KI",
+   "class": "On governance failure the creator's 100 is forfeited even if the creator was honest, and all other bonds are refunded at face value",
+   "summary": "Known issues section 2.4: On governance failure the creator's 100 is forfeited even if the creator was honest, and all other bonds are refunded at face value (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.5",
+   "source": "KI",
+   "class": "The losing side's refund option: Void and governance failure turn a loss into a full refund",
+   "summary": "Known issues section 2.5: The losing side's refund option: Void and governance failure turn a loss into a full refund (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.6",
+   "source": "KI",
+   "class": "Community Sovereign Voting has no quorum: plurality wins, and zero votes or a tie is governance failure",
+   "summary": "Known issues section 2.6: Community Sovereign Voting has no quorum: plurality wins, and zero votes or a tie is governance failure (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.7",
+   "source": "KI",
+   "class": "Vote counts become public during reveal: commits from several addresses can be revealed selectively at the end, and exact ties can be arranged",
+   "summary": "Known issues section 2.7: Vote counts become public during reveal: commits from several addresses can be revealed selectively at the end, and exact ties can be arranged (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.8",
+   "source": "KI",
+   "class": "Voting penalties never slash principal: a wrong vote is locked for about 30 days without dividends",
+   "summary": "Known issues section 2.8: Voting penalties never slash principal: a wrong vote is locked for about 30 days without dividends (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.9",
+   "source": "KI",
+   "class": "Blind votes can be proven to others and revealed by them: vote buying is verifiable",
+   "summary": "Known issues section 2.9: Blind votes can be proven to others and revealed by them: vote buying is verifiable (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.10",
+   "source": "KI",
+   "class": "Commit salts are derived off-chain; a salt that cannot be recomputed means the vote counts as unrevealed, and a leaked signature can reveal a voter's choices",
+   "summary": "Known issues section 2.10: Commit salts are derived off-chain; a salt that cannot be recomputed means the vote counts as unrevealed, and a leaked signature can reveal a voter's choices (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.11",
+   "source": "KI",
+   "class": "Voting boosts: 1+99n stacking, same-day correct votes merge, and self-created cases can farm boosts",
+   "summary": "Known issues section 2.11: Voting boosts: 1+99n stacking, same-day correct votes merge, and self-created cases can farm boosts (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.12",
+   "source": "KI",
+   "class": "With zero opposing principal the exit penalty is zero, by the whitepaper's formula",
+   "summary": "Known issues section 2.12: With zero opposing principal the exit penalty is zero, by the whitepaper's formula (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.13",
+   "source": "KI",
+   "class": "When the majority is wrong, the cost of exiting approaches zero",
+   "summary": "Known issues section 2.13: When the majority is wrong, the cost of exiting approaches zero (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.14",
+   "source": "KI",
+   "class": "1-wei dust positions: occupying empty options, taking the promoter ratio, and controlling whether zero winner applies",
+   "summary": "Known issues section 2.14: 1-wei dust positions: occupying empty options, taking the promoter ratio, and controlling whether zero winner applies (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.15",
+   "source": "KI",
+   "class": "Self-dealing in one's own market mints $UNRIG and Early Rewards; promoter ids do not stop a second wallet",
+   "summary": "Known issues section 2.15: Self-dealing in one's own market mints $UNRIG and Early Rewards; promoter ids do not stop a second wallet (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.16",
+   "source": "KI",
+   "class": "Promoter economics: dust, exiting promoted positions first, and the self-promotion rule",
+   "summary": "Known issues section 2.16: Promoter economics: dust, exiting promoted positions first, and the self-promotion rule (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.17",
+   "source": "KI",
+   "class": "Zero winner: the total pool goes to the treasury after the fee",
+   "summary": "Known issues section 2.17: Zero winner: the total pool goes to the treasury after the fee (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.18",
+   "source": "KI",
+   "class": "Zero total winning weight: treated as zero winner; winners get only principal, profit goes to the treasury, nothing is minted",
+   "summary": "Known issues section 2.18: Zero total winning weight: treated as zero winner; winners get only principal, profit goes to the treasury, nothing is minted (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.19",
+   "source": "KI",
+   "class": "Void economics: the creator's address always loses its bond and the fee",
+   "summary": "Known issues section 2.19: Void economics: the creator's address always loses its bond and the fee (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.20",
+   "source": "KI",
+   "class": "Option names block only two ASCII spellings of Void; other spellings work as ordinary options",
+   "summary": "Known issues section 2.20: Option names block only two ASCII spellings of Void; other spellings work as ordinary options (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.21",
+   "source": "KI",
+   "class": "The Ecosystem Fund stakes and votes like any holder",
+   "summary": "Known issues section 2.21: The Ecosystem Fund stakes and votes like any holder (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.22",
+   "source": "KI",
+   "class": "Early Rewards: the early phase, who receives them, and how much",
+   "summary": "Known issues section 2.22: Early Rewards: the early phase, who receives them, and how much (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.23",
+   "source": "KI",
+   "class": "The 5 billion Early Rewards cap limits the accounted total; accounted and minted amounts may differ",
+   "summary": "Known issues section 2.23: The 5 billion Early Rewards cap limits the accounted total; accounted and minted amounts may differ (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.24",
+   "source": "KI",
+   "class": "Early Rewards are minted at unlock: 1/12 every 30 days after the phase ends; anyone can trigger a claim, which mints only to the user",
+   "summary": "Known issues section 2.24: Early Rewards are minted at unlock: 1/12 every 30 days after the phase ends; anyone can trigger a claim, which mints only to the user (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.25",
+   "source": "KI",
+   "class": "The early phase may never reach 1 billion, and then nothing ever unlocks; there is no time fallback",
+   "summary": "Known issues section 2.25: The early phase may never reach 1 billion, and then nothing ever unlocks; there is no time fallback (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.26",
+   "source": "KI",
+   "class": "The protocol fee is 15% of the profit pool; the team takes no share; Void and governance failure pay none",
+   "summary": "Known issues section 2.26: The protocol fee is 15% of the profit pool; the team takes no share; Void and governance failure pay none (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.27",
+   "source": "KI",
+   "class": "Market creation costs a 50 creation fee and a 100 bond; every bond is 100; both are constants",
+   "summary": "Known issues section 2.27: Market creation costs a 50 creation fee and a 100 bond; every bond is 100; both are constants (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-2.28",
+   "source": "KI",
+   "class": "Bond claims are two items: posted bonds (`BOND`) and the creator bond (`CREATOR_BOND`) are claimed separately",
+   "summary": "Known issues section 2.28: Bond claims are two items: posted bonds (`BOND`) and the creator bond (`CREATOR_BOND`) are claimed separately (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-3.1",
+   "source": "KI",
+   "class": "External addresses and parameters are fixed at deployment; a wrong value cannot be corrected, and a wrong Optimistic Oracle address is the most serious",
+   "summary": "Known issues section 3.1: External addresses and parameters are fixed at deployment; a wrong value cannot be corrected, and a wrong Optimistic Oracle address is the most serious (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-3.2",
+   "source": "KI",
+   "class": "A UMA result is final once delivered; a wrong result cannot be corrected within the version",
+   "summary": "Known issues section 3.2: A UMA result is final once delivered; a wrong result cannot be corrected within the version (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-3.3",
+   "source": "KI",
+   "class": "Each option can be sent to UMA only once; with DVM timing, about half a minimum bond can disable UMA for an option",
+   "summary": "Known issues section 3.3: Each option can be sent to UMA only once; with DVM timing, about half a minimum bond can disable UMA for an option (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-3.4",
+   "source": "KI",
+   "class": "UMA liveness is fixed; the deployed value is 43,200 seconds (12 hours). Too long makes every undisputed assertion late, too short leaves honest parties no time",
+   "summary": "Known issues section 3.4: UMA liveness is fixed; the deployed value is 43,200 seconds (12 hours). Too long makes every undisputed assertion late, too short leaves honest parties no time (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-3.5",
+   "source": "KI",
+   "class": "Changes to UMA governance parameters and OOv3 behavior apply to this version directly",
+   "summary": "Known issues section 3.5: Changes to UMA governance parameters and OOv3 behavior apply to this version directly (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-3.6",
+   "source": "KI",
+   "class": "UMA assertions include the full market text: request gas grows with text length",
+   "summary": "Known issues section 3.6: UMA assertions include the full market text: request gas grows with text length (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-3.7",
+   "source": "KI",
+   "class": "The ETH price takes the lower of two sources, and an unavailable source gives 0; sources and forwarded gas are fixed, so external changes can silently stop $UNR",
+   "summary": "Known issues section 3.7: The ETH price takes the lower of two sources, and an unavailable source gives 0; sources and forwarded gas are fixed, so external changes can silently stop $UNRIG reservations for ETH markets (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-3.8",
+   "source": "KI",
+   "class": "`PriceOracle`'s gas limits and error margin are compile-time constants",
+   "summary": "Known issues section 3.8: `PriceOracle`'s gas limits and error margin are compile-time constants (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-3.9",
+   "source": "KI",
+   "class": "\"USDC-denominated\" markets, and creation fees and bonds in all markets, are held and paid in DAI",
+   "summary": "Known issues section 3.9: \"USDC-denominated\" markets, and creation fees and bonds in all markets, are held and paid in DAI (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-3.10",
+   "source": "KI",
+   "class": "The USDC route depends on Maker's LitePSM and on Circle; the PSM address is fixed",
+   "summary": "Known issues section 3.10: The USDC route depends on Maker's LitePSM and on Circle; the PSM address is fixed (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-3.11",
+   "source": "KI",
+   "class": "ETH markets hold WETH internally; a payout to a recipient that rejects ETH reverts",
+   "summary": "Known issues section 3.11: ETH markets hold WETH internally; a payout to a recipient that rejects ETH reverts (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-3.12",
+   "source": "KI",
+   "class": "The fixed-point math library is an unmodified upstream file",
+   "summary": "Known issues section 3.12: The fixed-point math library is an unmodified upstream file (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-3.13",
+   "source": "KI",
+   "class": "Ethereum's Glamsterdam upgrade (mainnet date not set): deployment and state writes become more expensive; the 2^24 per-transaction execution gas limit stays",
+   "summary": "Known issues section 3.13: Ethereum's Glamsterdam upgrade (mainnet date not set): deployment and state writes become more expensive; the 2^24 per-transaction execution gas limit stays (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-3.14",
+   "source": "KI",
+   "class": "The `nativeWrap` deployment parameter must be `true`; the `false` branch in `PayoutLib` remains but must not be used",
+   "summary": "Known issues section 3.14: The `nativeWrap` deployment parameter must be `true`; the `false` branch in `PayoutLib` remains but must not be used (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-4.1",
+   "source": "KI",
+   "class": "All windows run on wall-clock time with no pause or extension; the protocol depends on Ethereum including transactions in time",
+   "summary": "Known issues section 4.1: All windows run on wall-clock time with no pause or extension; the protocol depends on Ethereum including transactions in time (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-4.2",
+   "source": "KI",
+   "class": "Local results lock automatically on time, while a UMA result needs a delivery transaction; at the boundary, block ordering decides",
+   "summary": "Known issues section 4.2: Local results lock automatically on time, while a UMA result needs a delivery transaction; at the boundary, block ordering decides (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-4.3",
+   "source": "KI",
+   "class": "Buy-ins and exits are priced at the moment they execute: same-block sandwiches, an optional minimum net payout, exit order within a block, and no deadline param",
+   "summary": "Known issues section 4.3: Buy-ins and exits are priced at the moment they execute: same-block sandwiches, an optional minimum net payout, exit order within a block, and no deadline parameter (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-4.4",
+   "source": "KI",
+   "class": "Local reporting is first come, first served: racing for the report at hour 12, colliding challenges and copied reports",
+   "summary": "Known issues section 4.4: Local reporting is first come, first served: racing for the report at hour 12, colliding challenges and copied reports (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-4.5",
+   "source": "KI",
+   "class": "Voting eligibility: the 3-day lookback point moves with every increase; after a new version takes effect there is an additional cap",
+   "summary": "Known issues section 4.5: Voting eligibility: the 3-day lookback point moves with every increase; after a new version takes effect there is an additional cap (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-4.6",
+   "source": "KI",
+   "class": "Staking dividends are injected when the first settlement transaction happens and released linearly over 30 days to whoever is staked during release",
+   "summary": "Known issues section 4.6: Staking dividends are injected when the first settlement transaction happens and released linearly over 30 days to whoever is staked during release (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-4.7",
+   "source": "KI",
+   "class": "Rewards, penalties, locks and dividend releases are aligned to 24-hour period boundaries",
+   "summary": "Known issues section 4.7: Rewards, penalties, locks and dividend releases are aligned to 24-hour period boundaries (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-4.8",
+   "source": "KI",
+   "class": "The creator sets `endTime` freely; the resolution timeline is not linked on-chain to when the event actually happens",
+   "summary": "Known issues section 4.8: The creator sets `endTime` freely; the resolution timeline is not linked on-chain to when the event actually happens (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-4.9",
+   "source": "KI",
+   "class": "All windows are half-open; an endpoint second belongs to the next phase or to the locked side",
+   "summary": "Known issues section 4.9: All windows are half-open; an endpoint second belongs to the next phase or to the locked side (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-4.10",
+   "source": "KI",
+   "class": "The early-phase 1 billion line is allocated in settlement order: markets settled first take the Early Rewards below the line",
+   "summary": "Known issues section 4.10: The early-phase 1 billion line is allocated in settlement order: markets settled first take the Early Rewards below the line (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.1",
+   "source": "KI",
+   "class": "Per-market principal cap of 2^124; narrow storage widths with explicit downcasts; no maximum duration and no minimum buy-in",
+   "summary": "Known issues section 5.1: Per-market principal cap of 2^124; narrow storage widths with explicit downcasts; no maximum duration and no minimum buy-in (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.2",
+   "source": "KI",
+   "class": "Rounding favors paying less; remainders and tokens sent by mistake stay in the contracts, except that DAI and WETH sent to the staking ledger become dividends a",
+   "summary": "Known issues section 5.2: Rounding favors paying less; remainders and tokens sent by mistake stay in the contracts, except that DAI and WETH sent to the staking ledger become dividends and tokens sent to the Ecosystem Fund can be swept (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.3",
+   "source": "KI",
+   "class": "$UNRIG reservations are a global, first-come resource held for the life of a market",
+   "summary": "Known issues section 5.3: $UNRIG reservations are a global, first-come resource held for the life of a market (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.4",
+   "source": "KI",
+   "class": "Promoter accounting requires finalizing each option (up to 254 transactions); claims are made per position key",
+   "summary": "Known issues section 5.4: Promoter accounting requires finalizing each option (up to 254 transactions); claims are made per position key (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.5",
+   "source": "KI",
+   "class": "Ballot classification on the staking side has a budget and stop points, and some operations revert until classification catches up; the worst-case classificatio",
+   "summary": "Known issues section 5.5: Ballot classification on the staking side has a budget and stop points, and some operations revert until classification catches up; the worst-case classification cost is not bounded (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.6",
+   "source": "KI",
+   "class": "Catch-up of the global staking ledger: boundary advancement and the release-schedule cursor",
+   "summary": "Known issues section 5.6: Catch-up of the global staking ledger: boundary advancement and the release-schedule cursor (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.7",
+   "source": "KI",
+   "class": "Some contracts read other contracts' storage at hard-coded slots, including on the voting write path",
+   "summary": "Known issues section 5.7: Some contracts read other contracts' storage at hard-coded slots, including on the voting write path (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.8",
+   "source": "KI",
+   "class": "Previews match claims field by field; some previews return their result by reverting; `LensStake` previews are not `view`",
+   "summary": "Known issues section 5.8: Previews match claims field by field; some previews return their result by reverting; `LensStake` previews are not `view` (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.9",
+   "source": "KI",
+   "class": "The \"views never revert\" rule: what it depends on, and its exceptions",
+   "summary": "Known issues section 5.9: The \"views never revert\" rule: what it depends on, and its exceptions (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.10",
+   "source": "KI",
+   "class": "Bounded loops and window widths",
+   "summary": "Known issues section 5.10: Bounded loops and window widths (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.11",
+   "source": "KI",
+   "class": "Release-schedule widths and silent truncation beyond them",
+   "summary": "Known issues section 5.11: Release-schedule widths and silent truncation beyond them (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.12",
+   "source": "KI",
+   "class": "Widths of other counters and amounts",
+   "summary": "Known issues section 5.12: Widths of other counters and amounts (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.13",
+   "source": "KI",
+   "class": "The period origin `U0` is checked only against an upper bound; a future value makes the staking side and the vote revert",
+   "summary": "Known issues section 5.13: The period origin `U0` is checked only against an upper bound; a future value makes the staking side and the vote revert (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.14",
+   "source": "KI",
+   "class": "USDC granularity and DAI remainders",
+   "summary": "Known issues section 5.14: USDC granularity and DAI remainders (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.15",
+   "source": "KI",
+   "class": "Position keys are not enumerable on-chain",
+   "summary": "Known issues section 5.15: Position keys are not enumerable on-chain (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.16",
+   "source": "KI",
+   "class": "Early Rewards booking and rounding: rounded down per claim, only the part below the line counts, truncated at the 5 billion cap",
+   "summary": "Known issues section 5.16: Early Rewards booking and rounding: rounded down per claim, only the part below the line counts, truncated at the 5 billion cap (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-5.17",
+   "source": "KI",
+   "class": "Some source comments and NatSpec describe the code imprecisely; the deployed code determines behavior",
+   "summary": "Known issues section 5.17: Some source comments and NatSpec describe the code imprecisely; the deployed code determines behavior (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-6.1",
+   "source": "KI",
+   "class": "No upgrades, no pause, no emergency settlement, no fund rescue",
+   "summary": "Known issues section 6.1: No upgrades, no pause, no emergency settlement, no fund rescue (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-6.2",
+   "source": "KI",
+   "class": "Version migration: a new version's code is not bound by the old one; versions share the minting allowance; old minting rights cannot be revoked",
+   "summary": "Known issues section 6.2: Version migration: a new version's code is not bound by the old one; versions share the minting allowance; old minting rights cannot be revoked (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-6.3",
+   "source": "KI",
+   "class": "Existing markets in an old version have no maximum lifetime, and its fixed external dependencies and payees stay with them",
+   "summary": "Known issues section 6.3: Existing markets in an old version have no maximum lifetime, and its fixed external dependencies and payees stay with them (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-6.4",
+   "source": "KI",
+   "class": "After a new minter takes effect, voting allowances in the old version's markets are capped",
+   "summary": "Known issues section 6.4: After a new minter takes effect, voting allowances in the old version's markets are capped (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-6.5",
+   "source": "KI",
+   "class": "Each version has its own staking pool; stake and incentives behind old versions' votes shrink over time",
+   "summary": "Known issues section 6.5: Each version has its own staking pool; stake and incentives behind old versions' votes shrink over time (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-6.6",
+   "source": "KI",
+   "class": "Old and new versions can both be open for market creation; stopping is manual and reversible, and has to be ordered against the new version's effective time",
+   "summary": "Known issues section 6.6: Old and new versions can both be open for market creation; stopping is manual and reversible, and has to be ordered against the new version's effective time (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-6.7",
+   "source": "KI",
+   "class": "Migrating requires repeating actions per version: approvals, claims, promoter registration and staking",
+   "summary": "Known issues section 6.7: Migrating requires repeating actions per version: approvals, claims, promoter registration and staking (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-7.1",
+   "source": "KI",
+   "class": "Runtime code at each address must equal the audited build, with `immutable` regions masked",
+   "summary": "Known issues section 7.1: Runtime code at each address must equal the audited build, with `immutable` regions masked (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-7.2",
+   "source": "KI",
+   "class": "`ethUsdValue(1e18)` must equal the lower of the two sources' own readings",
+   "summary": "Known issues section 7.2: `ethUsdValue(1e18)` must equal the lower of the two sources' own readings (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-7.3",
+   "source": "KI",
+   "class": "Behavior around a second version has been tested only with local fixtures",
+   "summary": "Known issues section 7.3: Behavior around a second version has been tested only with local fixtures (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-7.4",
+   "source": "KI",
+   "class": "A mainnet-fork rehearsal is required before opening",
+   "summary": "Known issues section 7.4: A mainnet-fork rehearsal is required before opening (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-7.5",
+   "source": "KI",
+   "class": "The release is 18 separate deployments; at nonce 0 `Token` mints 2.5 billion to the precomputed nonce-17 address",
+   "summary": "Known issues section 7.5: The release is 18 separate deployments; at nonce 0 `Token` mints 2.5 billion to the precomputed nonce-17 address (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-7.6",
+   "source": "KI",
+   "class": "The deployer must accept only its creator; nothing in the contracts prevents others from occupying precomputed addresses",
+   "summary": "Known issues section 7.6: The deployer must accept only its creator; nothing in the contracts prevents others from occupying precomputed addresses (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-7.7",
+   "source": "KI",
+   "class": "Compare runtime code and read back `immutable`s; \"has code\" is not enough",
+   "summary": "Known issues section 7.7: Compare runtime code and read back `immutable`s; \"has code\" is not enough (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-7.8",
+   "source": "KI",
+   "class": "`MarketsSplit` is deployed from the via-IR build and `Settlement` from the legacy build; only the tested artifact may be deployed",
+   "summary": "Known issues section 7.8: `MarketsSplit` is deployed from the via-IR build and `Settlement` from the legacy build; only the tested artifact may be deployed (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-7.9",
+   "source": "KI",
+   "class": "The Ecosystem Fund operator must differ from the token owner, the Admin owner, the treasury and the team; the contracts do not enforce it",
+   "summary": "Known issues section 7.9: The Ecosystem Fund operator must differ from the token owner, the Admin owner, the treasury and the team; the contracts do not enforce it (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-7.10",
+   "source": "KI",
+   "class": "The genesis minter's effective time follows the `Token` transaction and the fund's release start follows the fund transaction; check them separately",
+   "summary": "Known issues section 7.10: The genesis minter's effective time follows the `Token` transaction and the fund's release start follows the fund transaction; check them separately (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-7.11",
+   "source": "KI",
+   "class": "Before opening new markets",
+   "summary": "Known issues section 7.11: Before opening new markets (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-8.1",
+   "source": "KI",
+   "class": "Closing challenges require a result submitted before hour 108; the whitepaper does not state this precondition",
+   "summary": "Known issues section 8.1: Closing challenges require a result submitted before hour 108; the whitepaper does not state this precondition (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-8.2",
+   "source": "KI",
+   "class": "Two additional limits on the voting allowance: not above the current stake, and a lookback cap after the next minter takes effect",
+   "summary": "Known issues section 8.2: Two additional limits on the voting allowance: not above the current stake, and a lookback cap after the next minter takes effect (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-8.3",
+   "source": "KI",
+   "class": "Three differences between the UMA path and the whitepaper",
+   "summary": "Known issues section 8.3: Three differences between the UMA path and the whitepaper (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-8.4",
+   "source": "KI",
+   "class": "Exit penalty rounding and the whitepaper's \"path independence\"",
+   "summary": "Known issues section 8.4: Exit penalty rounding and the whitepaper's \"path independence\" (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-8.5",
+   "source": "KI",
+   "class": "The Ecosystem Fund's \"25-month release\" schedule",
+   "summary": "Known issues section 8.5: The Ecosystem Fund's \"25-month release\" schedule (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-8.6",
+   "source": "KI",
+   "class": "The Early Rewards \"12-month unlock\" schedule",
+   "summary": "Known issues section 8.6: The Early Rewards \"12-month unlock\" schedule (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-8.7",
+   "source": "KI",
+   "class": "`SovereignVoting`'s reentrancy lock slot preimage is still \"unrig.lock.court\"",
+   "summary": "Known issues section 8.7: `SovereignVoting`'s reentrancy lock slot preimage is still \"unrig.lock.court\" (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-8.8",
+   "source": "KI",
+   "class": "The creator's report can be challenged with Void within the first 12 hours",
+   "summary": "Known issues section 8.8: The creator's report can be challenged with Void within the first 12 hours (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-8.9",
+   "source": "KI",
+   "class": "Two correct votes active at once give 199x (1 + 99 + 99)",
+   "summary": "Known issues section 8.9: Two correct votes active at once give 199x (1 + 99 + 99) (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-MT-02",
+   "source": "KI",
+   "class": "The global staking ledger stops permanently if no staking-side transaction is sent for about five years",
+   "summary": "Known issues section MT-02: The global staking ledger stops permanently if no staking-side transaction is sent for about five years (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-MT-03",
+   "source": "KI",
+   "class": "Dust over-credit when a slow-path account is settled in the exact second a boost window ends",
+   "summary": "Known issues section MT-03: Dust over-credit when a slow-path account is settled in the exact second a boost window ends (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-MT-04",
+   "source": "KI",
+   "class": "`entitlementOf`, `claimBreakdown` and `referralItems` under-report; use `previewClaim`",
+   "summary": "Known issues section MT-04: `entitlementOf`, `claimBreakdown` and `referralItems` under-report; use `previewClaim` (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-MT-05",
+   "source": "KI",
+   "class": "Two display deviations in `LensStake`",
+   "summary": "Known issues section MT-05: Two display deviations in `LensStake` (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-KI-O-1",
+   "source": "KI",
+   "class": "The boost acts on stake minus mis-voted amount, and the clipped part is recycled at a time the account chooses",
+   "summary": "Known issues section O-1: The boost acts on stake minus mis-voted amount, and the clipped part is recycled at a time the account chooses (excluded with any report of the same root cause; read the section in docs/known-issues.md for its stated bounds, because an impact beyond a stated bound or one the section says cannot occur stays eligible)."
+  },
+  {
+   "id": "UNRIG-AUDIT-MT-01",
+   "source": "AUDIT",
+   "class": "Boost rewards not credited when an account is settled twice in the same second",
+   "summary": "Measure Twice December 2026 finding MT-01: Boost rewards not credited when an account is settled twice in the same second (excluded with any report of the same root cause)."
+  },
+  {
+   "id": "UNRIG-AUDIT-MT-02",
+   "source": "AUDIT",
+   "class": "Global staking ledger cannot catch up after years without any staking-side transaction",
+   "summary": "Measure Twice December 2026 finding MT-02: Global staking ledger cannot catch up after years without any staking-side transaction (excluded with any report of the same root cause)."
+  },
+  {
+   "id": "UNRIG-AUDIT-MT-03",
+   "source": "AUDIT",
+   "class": "Dust over-credit when a slow-path account is settled in the exact second its boost window ends",
+   "summary": "Measure Twice December 2026 finding MT-03: Dust over-credit when a slow-path account is settled in the exact second its boost window ends (excluded with any report of the same root cause)."
+  },
+  {
+   "id": "UNRIG-AUDIT-MT-04",
+   "source": "AUDIT",
+   "class": "\"Total entitlement\" views under-report",
+   "summary": "Measure Twice December 2026 finding MT-04: \"Total entitlement\" views under-report (excluded with any report of the same root cause)."
+  },
+  {
+   "id": "UNRIG-AUDIT-MT-05",
+   "source": "AUDIT",
+   "class": "Two display differences in the staking lens",
+   "summary": "Measure Twice December 2026 finding MT-05: Two display differences in the staking lens (excluded with any report of the same root cause)."
+  },
+  {
+   "id": "UNRIG-AUDIT-O-1",
+   "source": "AUDIT",
+   "class": "Clipped boost is re-injected at a time the account can choose",
+   "summary": "Measure Twice December 2026 finding O-1: Clipped boost is re-injected at a time the account can choose (excluded with any report of the same root cause)."
+  }
+ ],
+ "out_of_scope": [
+  {
+   "source": "BB",
+   "rule": "Contracts in src/ that are not deployed (Markets, Staking, Lens, StakingSplit, _BuildCheck), tests, scripts, mocks, configuration, other deployments and later versions."
+  },
+  {
+   "source": "BB",
+   "rule": "Behavior the whitepaper specifies; outcomes of following the rules as designed (strategies, incentives, game theory, plurality voting), unless the PoC shows code departing from the rules with an in-scope impact."
+  },
+  {
+   "source": "BB",
+   "rule": "Differences between code and documents, comments or NatSpec; wrong or reverting results of read-only functions (all Lens contracts, StakeVote.quotaOf, previews); missing or wrong events; unless a state-changing function causes an in-scope impact."
+  },
+  {
+   "source": "BB",
+   "rule": "A user's own choices affecting only that user (direct transfers, ETH-rejecting recipients while the amount stays claimable, lost salts, wrong votes, exit penalties, own batching)."
+  },
+  {
+   "source": "BB",
+   "rule": "Effects below USD 1 in total (50 UNRIG = USD 1 while unpriced), rounding within known-issue bounds (5.2, 5.16, 8.4), 1-wei dust used as the known issues describe, gas costs and limits (except unbounded gas growth or freezes caused by another address)."
+  },
+  {
+   "source": "BB",
+   "rule": "External systems' behavior (UMA OOv3/DVM results and governance, Chainlink, Uniswap, Maker LitePSM, DAI, USDC, WETH); Ethereum's own behavior (timestamps, builder ordering, censorship, reorgs) except an ordinary user's transaction placed before or after another's causing an in-scope impact."
+  },
+  {
+   "source": "BB",
+   "rule": "Incorrect third-party oracle data (manipulation of the Chainlink or Uniswap prices read and flash-loan attacks stay in scope); 51% or plain governance attacks; Sybil attacks unless several addresses obtain more than the rules allow; centralization risks; leaked keys; phishing; stablecoin depegs not caused by the code; front ends and off-chain software; theoretical reports whose state or impact the PoC does not reach."
+  },
+  {
+   "source": "BB",
+   "rule": "Prohibited: any testing on Ethereum mainnet or a public testnet, public disclosure, public issues or pull requests; local forks or local test chains only."
+  }
+ ],
+ "priorities": [
+  {
+   "source": "BB",
+   "text": "Critical (10% of funds directly affected, USD 50,000 to 200,000): direct theft of user or protocol funds other than unclaimed rewards; permanent freezing (no sequence of transactions by anyone but the attacker releases them); protocol insolvency; manipulation of a market's result beyond the rules; unauthorized minting of UNRIG or Early Rewards crediting."
+  },
+  {
+   "source": "BB",
+   "text": "High (USD 10,000 to 50,000): theft or permanent freezing of unclaimed rewards (staking dividends, Early Rewards, minting shares, creator and promoter fee shares); temporary freezing of at least 24 hours beyond what the rules allow, not endable by the user's own bounded permissionless transactions. Medium (2,000 to 10,000): griefing with loss larger than the attacker's cost; unbounded gas growth of another user's exit, claim, refund, settlement, vote or unstake past the block gas limit; theft of gas. Low (500 to 2,000): an amount the rules give an ordinary user is never deliverable by any route."
+  },
+  {
+   "source": "BB",
+   "text": "Rules are the whitepaper's mechanisms as the known issues qualify them, not what the code does; a finding must show code departing from those rules. Contracts are non-upgradeable and unpausable, so repeated executions count when each is profitable. Small-effect values assume the contracts may hold up to each asset's mainnet supply. Only the first valid report per root cause is paid; KYC is required."
+  }
+ ]
+}
