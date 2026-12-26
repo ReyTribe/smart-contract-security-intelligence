@@ -102,6 +102,13 @@ variants:
   - >-
     lending market exchange rate or interest index computed as a ratio over total supply or cash, with
     no minimum supply and no cap on how far the index can move in one update
+  - >-
+    Compound fork mint() that keeps the deposited underlying when the credited cTokens round to zero (no
+    require(mintTokens > 0)), so repeated sub unit mints raise the exchange rate without any donation
+    path
+  - >-
+    post redeem liquidity check that still values remaining cTokens at the rate cached before redeemUnderlying
+    rounded the burned cTokens down
   questions:
   - >-
     With totalSupply == 0, what does the first deposit mint, and can the depositor then redeem down to
@@ -167,6 +174,9 @@ variants:
   - >-
     Can collateral value rise by orders of magnitude in one update without a matching increase in assets
     the market can actually realise, and is a nearly empty or deprecated market still accepted as collateral?
+  - >-
+    Does mint revert when it would credit zero shares, or can repeated mints of growing size each leave
+    their full deposit behind and compound the exchange rate?
   invariant: >
     For any deposit of A assets into a vault with supply S > 0, convertToAssets(sharesMinted) >= A - epsilon,
     independent of donations made before the deposit; a deposit never mints zero shares.
@@ -203,6 +213,9 @@ variants:
   - >-
     The market keeps a permanent minimum supply (dead shares) and caps per-update index growth, and empty
     or deprecated markets are excluded from collateral.
+  - >-
+    mint and redeem revert on zero shares, redeemUnderlying rounds burned shares up, and every market
+    is seeded with permanently locked supply at listing.
   exploit_scenario: >
     Attacker front-runs the first deposit of 100e18 DAI by depositing 1 wei (receives 1 share) and transferring
     100e18 DAI directly to the vault. Victim's deposit mints 100e18 * 1 / (100e18 + 1) = 0 shares. Attacker
@@ -248,6 +261,7 @@ variants:
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:20:M-18
   - defihacklabs:20260317:dTRINITY dLEND
   - defillama:20261114:Kava Lend
+  - defihacklabs:20240102:ChannelsFinance02
   incidents:
   - uid: defihacklabs:20260420:ThetanutsVaultShareRounding
     note: >-
@@ -308,6 +322,12 @@ variants:
       collateral claims by about 243,000 times, and the attacker borrowed KAVA repeatedly. No full official
       post-mortem was available. The classic empty-market rounding attack applies to Go modules as much
       as to Compound forks.
+  - uid: defihacklabs:20240102:ChannelsFinance02
+    note: >-
+      Channels Finance (BNB Chain), 2 Jan 2024, about 250K USD: an attacker holding 2 cTokens of the ETH/BTCB
+      LP market made 109 mints that each credited zero cTokens, inflating the rate until 2 cTokens were
+      worth all the LP, borrowed the cash of 11 markets and redeemed with rounding that burned only 1
+      cToken; a second incident after the 30 Dec 2023 one on other markets.
 - id: VLT-02
   name: Inflation via repeated rounding (no donation needed) or broken bootstrap guard
   severity: high
@@ -1688,6 +1708,12 @@ variants:
   - >-
     strategy contract holding a stray want balance (direct transfers, unharvested earnings) that is excluded
     from wantLockedTotal until the next deposit folds it in
+  - >-
+    removeLiquidity pays amount = liquidity * token.balanceOf(this) / totalSupply and then subtracts that
+    payment from a stored reserve that excludes direct transfers
+  - >-
+    pricing or payout formula of the form in * reserveOther / (reserveSelf + in) with no guard against
+    reserveSelf reaching zero
   questions:
   - >-
     Which tokens held by this contract belong to other users/pools/fees, and does any transfer use the
@@ -1718,6 +1744,12 @@ variants:
   - >-
     Can a flash-funded deposit followed by an immediate withdraw capture the stray balance that the deposit
     folds into wantLockedTotal?
+  - >-
+    If tokens are sent straight to the pool before a withdrawal, can the amount subtracted from the stored
+    reserve exceed what that reserve tracked, driving it to zero or underflowing it?
+  - >-
+    What does every quote that divides by a stored reserve return when that reserve is zero while the
+    other side is still funded?
   invariant: >
     Operations move and check only the amounts attributable to the current action; unsolicited transfers
     or delegations cannot block them.
@@ -1731,6 +1763,9 @@ variants:
     _farm() stakes and records only the deposited amount (or stray balance is added to wantLockedTotal
     by a harvest that runs before share pricing), so a new depositor's shares are priced on the same total
     that backs them.
+  - >-
+    Withdrawals are computed from the stored reserves (or the pool syncs reserves to balances before computing),
+    and quotes revert when either reserve is zero.
   exploit_scenario: >
     A hook holds am-AMM bids and rents in pool tokens. The attacker creates a pool whose token is the
     victim pool's LP token and triggers a rebalance; the post-hook forwards the hook's whole balance of
@@ -1764,6 +1799,7 @@ variants:
   - defihacklabs:20240430:Yield
   - defimon:20260312:Goose Finance
   - oak:Zodiac Protocol/2024-03-18 Audit Report - Zodiac Protocol Periphery v1.0.pdf:0:4:5
+  - defihacklabs:20261221:Flashstake
   incidents:
   - uid: defihacklabs:20261009:BitBay
     note: >-
@@ -1793,6 +1829,12 @@ variants:
       StrategyGooseEgg held 3.69M EGG outside wantLockedTotal; deposit priced shares on the old total
       and _farm() then added the whole balance, so a flash-swapped deposit and immediate withdraw, run
       twice, took the stray EGG (~$8.4K).
+  - uid: defihacklabs:20261221:Flashstake
+    note: >-
+      Flashstake (Ethereum), 21 Dec 2026, about 2.35K USD across four pools: Pool.burn paid liquidity
+      providers from real balances, which included FLASH donated just before, and subtracted the payment
+      from reserveFlashAmount; with the donation sized to zero that reserve, getAPYStake paid the whole
+      paired reserve for a dust stake.
 - id: VLT-19
   name: >-
     Customised ERC4626 leaves an inherited entry point that mints or redeems without the customised payment

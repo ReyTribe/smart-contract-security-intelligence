@@ -134,6 +134,12 @@ variants:
   - >-
     permissionless streamReward() / notifyRewardAmount() accepting any amount (even 1 wei) that reopens
     the reward window without rebasing existing users' debt
+  - >-
+    inviter reward = rate * 10% * sum(invitees' current stake) * (now - inviter.lastClaim), with nothing
+    settled when an invitee deposits, binds or withdraws
+  - >-
+    bindInviter callable after a deposit, so stake that already exists is attached to an inviter whose
+    last claim lies days in the past
   questions:
   - >-
     For every function that changes balanceOf/stake/totalSupply (including token transfers, mint to a
@@ -208,6 +214,12 @@ variants:
   - >-
     Can anyone restart an expired reward period with a dust amount, and what does claim() pay a position
     whose debt was never initialised once the period restarts?
+  - >-
+    When an invitee's stake changes or an invitee binds, is the inviter's referral reward settled at the
+    old stake first, or does the next claim multiply the new stake by the whole period since the inviter's
+    last claim?
+  - >-
+    Can a flash-borrowed deposit be made, bound to an inviter, claimed against and withdrawn in one transaction?
   invariant: >
     The sum of all users' earned rewards for any interval equals the rewards emitted in that interval,
     and each user's share uses the balance they held during that interval.
@@ -242,6 +254,9 @@ variants:
   - >-
     rewardDebt is written unconditionally on every balance change, or accRewardPerShare is reset when
     a new reward period starts and rewards are computed only from that period's index.
+  - >-
+    Referral rewards use an accumulator checkpointed on every invitee stake change and on binding, or
+    deposits are locked for longer than one transaction.
   exploit_scenario: >
     A staking vault calls the gauge's userCheckpoint() in every function except transfer(), where it runs
     after balances are updated. Alice stakes once, waits, then transfers her vault tokens to a fresh address
@@ -295,6 +310,7 @@ variants:
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:1:H-02
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:7:M-05
   - defimon:20260303:Inugami
+  - defihacklabs:20261207:BAKStaking
   incidents:
   - uid: defihacklabs:20260609:NovaBox
     note: >-
@@ -377,6 +393,12 @@ variants:
       InugamiStaking skipped debt initialisation for stakes made while rewards were expired; after staking
       LP and restarting the stream with 1 wei, the attacker claimed pending rewards against the full historical
       accRewardPerShare and drained the ~13.9 WBNB reserve (~$8.75K).
+  - uid: defihacklabs:20261207:BAKStaking
+    note: >-
+      BAK staking (BNB Chain, unverified), 7 Dec 2026, about 3,584 DOT: the inviter's reward multiplied
+      its invitees' stake at claim time by the full time since its last claim; a 4M USDT flash deposit
+      bound to an inviter prepared 6.1 days earlier was paid as if it had been staked the whole time,
+      and the BAK was swapped for the contract's DOT at its fixed internal price.
 - id: RWD-02
   name: Per-user accrual state reset or overwritten without settlement (incl. by third parties)
   severity: medium
@@ -499,6 +521,16 @@ variants:
     token's permissionless swapManual()/distribute that pays accumulated fees to LP holders pro rata to
     their current pair balanceOf with only a per-address 'claimed this round' marker, so the same LP tokens
     moved to a fresh contract claim again
+  - >-
+    commission or reward weight read with balanceOfAt(account, snapshotBlock) / totalSupplyAt(snapshotBlock)
+    where snapshotBlock is set to block.number by a public phase-advance call
+  - >-
+    deposit mints referral or weight tokens to a caller-chosen referrer, and withdraw in the same transaction
+    burns them
+  - >-
+    fee token that, on every transfer into its pair, swaps accumulated fees into a reward asset, credits
+    it to a dividend tracker pro rata to current shares and immediately pays the sender's accrued dividend,
+    with shares mirrored from balances and no holding time
   questions:
   - >-
     When rewards enter the contract, are they released over a duration (rewardRate) or credited instantly
@@ -532,6 +564,15 @@ variants:
   - >-
     Are LP-holder dividends computed from a snapshot or a per-LP-token accumulator, or from live balances
     that can be transferred to new addresses and re-claimed in the same transaction?
+  - >-
+    Is the snapshot block strictly earlier than the block in which it is recorded, so a deposit in the
+    same block cannot count toward an already closed cycle?
+  - >-
+    Can a public call close the cycle and a flash-funded deposit and withdraw sit around the commission
+    redemption in one transaction?
+  - >-
+    Can a holder who bought in the same transaction trigger the distribution repeatedly (transfer to pair,
+    skim back) and collect a share of each distribution as if it had held all along?
   invariant: >
     Rewards attributable to period P are paid only to stake that was present during P, in proportion to
     stake x time.
@@ -554,6 +595,12 @@ variants:
   - >-
     Dividends use a reward-per-share accumulator checkpointed on LP transfer, or a balance snapshot taken
     before the distribution can be triggered.
+  - >-
+    Snapshots use block.number - 1 or a checkpoint taken before the phase change, and referral weight
+    requires a deposit held for a full cycle.
+  - >-
+    Dividend shares only count after a minimum holding period or snapshot, and the distribution cannot
+    be triggered by transfers that are immediately skimmed back.
   exploit_scenario: >
     The staking manager periodically calls rewardValidators(), crediting the reward to all current delegators
     pro rata. An attacker watches the mempool, stakes a large amount just before the call and immediately
@@ -596,6 +643,8 @@ variants:
   - defihacklabs:20210625:xWin Finance
   - defihacklabs:20240220:EGGX
   - defihacklabs:20240102:MIC
+  - defihacklabs:20261202:PeakDeFi
+  - defihacklabs:20240413:YZZ
   incidents:
   - uid: defihacklabs:20260617:LBP
     note: >-
@@ -631,6 +680,18 @@ variants:
       MIC distributed fees to LP holders by live LP balance; the attacker added liquidity with a flash
       loan, triggered the distribution, then passed the same LP tokens through ten fresh contracts that
       each claimed again (~$500K).
+  - uid: defihacklabs:20261202:PeakDeFi
+    note: >-
+      PeakDeFi fund (Ethereum), 2 Dec 2026, about 33.8K USDC of referral commission (about 15.2K USDC
+      plus 1.07 ETH kept): the cycle's referral snapshot block was set to the current block by public
+      nextPhase(), so a 50M USDC Morpho flash deposit naming an attacker referrer in that block took almost
+      all of the closed cycle's commission before being withdrawn.
+  - uid: defihacklabs:20240413:YZZ
+    note: >-
+      YZZ (BNB Chain), 13 Apr 2024, about 0.73 WBNB to the attacker: dividend shares mirrored current
+      balances with no holding time and each transfer into the pair triggered a distribution plus a payout
+      to the sender, so a flash loaned buyer cycled transfer and skim three times to collect dividends
+      before selling.
 - id: RWD-04
   name: Rewards emitted while total staked is zero are lost or stuck
   severity: medium
@@ -729,6 +790,9 @@ variants:
   - >-
     reward tokens transferred to the distributor before setTokensPerInterval is called, so the update
     first accrues the old rate over the new balance
+  - >-
+    public manualDeposit() on the token that calls the reward distributor's deposit(amount) with the token's
+    own balance figure but transfers nothing, so dividendsPerShare rises on every call
   questions:
   - >-
     If a period is active, does the new rate equal oldRate + newAmount/remaining (or (leftover + new)/duration)
@@ -739,6 +803,9 @@ variants:
   - >-
     Can the reward distributor or rebase be triggered repeatedly in one block or transaction, compounding
     minted rewards?
+  - >-
+    Does every call that raises dividendsPerShare (or rewardRate) receive or verify the matching reward
+    tokens, and can it be called repeatedly by anyone?
   invariant: >
     Adding rewards never decreases the instantaneous reward rate, and the total emitted over an interval
     does not depend on call frequency.
@@ -749,6 +816,9 @@ variants:
     The rate formula already adds leftover and new rewards over the remaining time without extending the
     period.
   - Distribution amount is a function of elapsed time since the last call and is zero on repeat calls.
+  - >-
+    deposit is restricted to the token contract's own fee flow and credits only the measured balance increase
+    of the distributor.
   exploit_scenario: >
     A staking contract lets anyone call notifyRewardAmount. Halfway through a 100 USDC/week period, an
     attacker adds 1 wei: the remaining 50 USDC are re-spread over a fresh week, halving the rate. Repeating
@@ -779,11 +849,17 @@ variants:
   - defihacklabs:20250525:Dumbo
   - code4rena-reports:2025-02-blend-v2-audit-certora-formal-verification:0:14:M-12
   - sherlock-contests:1154:0:7:H-8
+  - defihacklabs:20231019:ETF
   incidents:
   - uid: defihacklabs:20250525:Dumbo
     note: >-
       A public distributor minted rewards on every call; a flash-funded staker called it repeatedly, then
       unstaked and sold the inflated balance.
+  - uid: defihacklabs:20231019:ETF
+    note: >-
+      ETF (Ethereum), 19 Oct 2023, about 0.76 WETH: ETF.manualDeposit had no access control and raised
+      the distributor's dividendsPerShare without moving any LP, so the attacker bought ETF, called it
+      1,337 times and claimed the other holders' unpaid LP rewards.
 - id: RWD-06
   name: Reward liabilities not reserved or segregated from principal (insolvent reward promises)
   severity: high
@@ -913,6 +989,12 @@ variants:
   - >-
     getPerTokenReward() dividing reward by lpToken.balanceOf(address(this)) while a public withdrawTeam(token)
     can move that LP out
+  - >-
+    fee splitter getAmountDue = (totalReleased + token.balanceOf(this)) * shares[account] / totalShares
+    - released[account]
+  - >-
+    public fee entry point (sendFeesWithRoyalties) that grants shares to a caller-chosen beneficiary in
+    proportion to the amount paid
   questions:
   - >-
     Which deposits, refunds, pending requests or failed payouts change the balance that the reward/share
@@ -936,6 +1018,9 @@ variants:
   - >-
     Can the LP balance used as the reward denominator be reduced to dust by any caller, and can a donated
     token inflate totalStakeReward?
+  - >-
+    If tokens are transferred straight to the splitter, which existing or newly created shareholder can
+    claim them, and can a fresh account buy shares after the donation and withdraw more than it paid?
   invariant: >
     Reward income credited to stakers equals tokens actually received as rewards; deposits, pending requests
     and internal transfers never change accRewardPerShare or share price.
@@ -946,6 +1031,9 @@ variants:
   - Pool creation rejects stakingToken == rewardToken and the balance is otherwise exclusively rewards.
   - lpSupply is an internal counter updated from measured balance deltas.
   - Minter uses the amount parameter passed by the vault and sweeps residuals separately.
+  - >-
+    Entitlements are computed from amounts received through the fee functions only, and direct transfers
+    are swept to the treasury rather than distributed.
   exploit_scenario: >
     A giant pool computes rewards as balance + claimed - idleETH - seen. bringUnusedETHBackIntoGiantPool
     returns ETH from a staking pool without increasing idleETH, so the returned principal is treated as
@@ -985,6 +1073,7 @@ variants:
   - sherlock:2025-01-peapods-finance-judging:0:16:M-10
   - immunefi-boosts:alchemix:0:54:#31077
   - immunefi-boosts:yeet:0:13:#41365
+  - defihacklabs:20261219:NestedFinance
   incidents:
   - uid: defihacklabs:20261008:X7Finance
     note: >-
@@ -1004,6 +1093,12 @@ variants:
       sDAO divided rewards by the contract's live LP balance; the attacker staked, pushed reward tokens
       in, let withdrawTeam() send the LP away, donated a dust LP amount and claimed a near-infinite per-token
       reward.
+  - uid: defihacklabs:20261219:NestedFinance
+    note: >-
+      Nested Finance FeeSplitter (Polygon, BSC, Ethereum), 19 Dec 2026, about 20K USD over 13 transactions:
+      amounts due were computed from balanceOf, so a donation made every share worth more than it cost;
+      fresh accounts named as royalties targets bought shares and released more than they paid, draining
+      existing shareholders.
 - id: RWD-08
   name: Precision loss in the reward accumulator (increment rounds to zero while the cursor advances)
   severity: medium
@@ -1254,6 +1349,12 @@ variants:
     airdrop/claim entry point gated only by holding or approving an NFT (setApprovalForAll to the airdrop)
     that pays a fixed token amount per call with no per-tokenId or per-account claimed flag, so it can
     be called in a loop until the airdrop balance is empty
+  - >-
+    token dividend round paid as roundPerLp * lpToken.balanceOf(sender) inside the token's transfer hook,
+    with the claim recorded only as a per-address round index (userRound[sender])
+  - >-
+    dividend credit written straight into _balances with no reserved backing, and a zero-amount transfer
+    is enough to trigger the claim
   questions:
   - >-
     For each claim-like function, which storage write makes a second identical call pay zero, and is that
@@ -1275,6 +1376,12 @@ variants:
   - >-
     Is each airdrop claim recorded against the NFT id or account that earned it, and does a second call
     with the same NFT revert instead of paying again?
+  - >-
+    Is the dividend claim keyed by the LP units that earned it, or by the address, so that moving the
+    same LP to a fresh address claims the same round again?
+  - >-
+    Is the LP balance used for a closed round read at claim time, so LP minted after the round closed
+    is paid for that round?
   invariant: >
     For each (user/position, epoch or accrual interval), rewards are paid at most once and total paid
     never exceeds total accrued.
@@ -1286,6 +1393,9 @@ variants:
   - >-
     claimed[tokenId] (or claimed[account]) is set before the transfer and checked on entry, or the NFT
     is escrowed/burned as part of the claim.
+  - >-
+    Dividends are tracked with a per-share accumulator and a reward debt that the LP holder's balance
+    changes settle, or the token pays from a snapshot of LP balances taken when the round closed.
   exploit_scenario: >
     A front-end fee claim sets round.frontRewarded[msg.sender] = true but _viewFrontFee never checks it.
     The front-end owner calls withdrawFrontFee in a loop and drains every bettor's stake from the contract.
@@ -1322,6 +1432,7 @@ variants:
   - defihacklabs:20240215:Babyloogn
   - immunefi-boosts:zerolend:0:14:#29026
   - audit-archive:reports/nethermind/nm0443-final-royco-vaults_7efafe8c.pdf:0:0:6.1
+  - defihacklabs:20261214:ATR
   incidents:
   - uid: defihacklabs:20250104:SorStaking
     note: >-
@@ -1340,6 +1451,12 @@ variants:
       Babyloogn's airdrop paid a fixed token amount per call to any NFT approver without recording the
       claim, so the attacker looped the claim until the airdrop contract was empty and sold the tokens
       (~2 BNB).
+  - uid: defihacklabs:20261214:ATR
+    note: >-
+      ATR (BNB Chain), 14 Dec 2026, about 3.37K USDT: ATR paid LP holders a dividend round as round-per-LP
+      times the sender's current LP balance and recorded the claim per address; the attacker closed a
+      round at a small LP supply, added liquidity, passed the same LP through 85 fresh addresses that
+      each claimed, and sold the unbacked ATR into the pair.
 - id: RWD-12
   name: Epoch or Merkle distributor bookkeeping blocks or mis-scopes legitimate claims
   severity: medium

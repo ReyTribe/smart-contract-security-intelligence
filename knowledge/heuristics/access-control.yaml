@@ -760,6 +760,9 @@ variants:
   - >-
     external function that takes a funding growth or premium accumulator value (twPremiumX96) as an argument
     and writes it into a user's cached order state
+  - >-
+    underscore named swap helper (_swapOnUniswap(tokenIn, tokenOut, amountIn)) exposed as public, spending
+    the contract's own balance with no minimum output
   questions:
   - >-
     Which functions have a comment or naming convention implying a single intended caller, and does each
@@ -810,6 +813,9 @@ variants:
   - >-
     Is the cached funding growth bounded or recomputed from the authoritative global accumulator before
     it is used to settle PnL?
+  - >-
+    Can any caller make the contract swap its own holdings in either direction at a price the caller has
+    just moved, and repeat it in rounds?
   invariant: >
     State that is only meant to change as part of flow F changes only when F executes; direct calls by
     other addresses revert.
@@ -823,6 +829,9 @@ variants:
   - >-
     The function only reads state, or it recomputes the accumulators from global state and ignores caller-supplied
     growth values.
+  - >-
+    The helper is internal or restricted to the owner or keeper, and every swap enforces a minimum output
+    from an independent price.
   exploit_scenario: >
     A stability pool's receiveCollateral(tokens, amounts) is meant to be called by the active pool when
     collateral is sent, but has no caller check. An attacker calls it with large amounts, inflating the
@@ -864,6 +873,7 @@ variants:
   - defihacklabs:20240306:ALP
   - defihacklabs:20240202:ADC
   - defimon:20260716:perp.com
+  - defihacklabs:20240102:UnverifiedContr_0xd85d3c
   incidents:
   - uid: defihacklabs:20260716:PerpetualProtocol
     note: >-
@@ -917,6 +927,12 @@ variants:
       Perpetual Protocol's OrderBook left one funding-update function without the clearing-house guard,
       so an attacker wrote a fabricated funding growth into their own order's cache and settled an absurd
       funding payment as realised PnL, withdrawing ~$3K USDC from the vault.
+  - uid: defihacklabs:20240102:UnverifiedContr_0xd85d3c
+    note: >-
+      Unverified contract 0xd85d3c (BNB Chain), 2 Jan 2024, about 11.66 WBNB taken: a public _swapOnUniswap
+      swapped the contract's own WBNB and TIME with no minimum, so the attacker alternated pushing the
+      TIME/WBNB price and forcing the contract to trade at it over four flash loaned rounds. Behaviour
+      read from the trace; source unverified.
 - id: ACL-04
   name: Caller-chosen payer address spends other users' allowances
   severity: critical
@@ -1294,6 +1310,9 @@ variants:
   - >-
     writes the attacker-supplied seller into the order's privileged slot; abort(address) authorizes against
     that slot
+  - >-
+    transferFrom(holder, to, 0) accepted without an allowance and running the holder's dividend payout,
+    which swaps BNB to a reward token with amountOutMin 0
   questions:
   - >-
     For each function that takes an account parameter and is permissionless, list every state change applied
@@ -1311,6 +1330,9 @@ variants:
   - >-
     Does the created object grant the caller a privileged role (seller) that can then sweep the pulled
     funds?
+  - >-
+    Can a third party trigger another holder's payout or conversion at a moment of its choosing, and is
+    that conversion protected by a minimum output?
   invariant: >
     Actions taken for account A by a third party leave A at least as well off as before under A's own
     preferences, and never change A's delegation, vesting or queue position without A's consent.
@@ -1320,6 +1342,9 @@ variants:
     get).
   - >-
     The protocol documents and accepts third-party triggering and the side effect is independent of timing.
+  - >-
+    Zero-amount transfers do not trigger payouts, transferFrom checks allowance for every amount, and
+    payout swaps use an oracle-based minimum output.
   exploit_scenario: >
     A variable-claim airdrop pays only an unlock percentage if claimed before the end and forfeits the
     rest. Anyone can call claim(recipient, proof). An attacker claims for every recipient on day one,
@@ -1349,12 +1374,19 @@ variants:
   - immunefi-boosts:zerolend:0:29:#29123
   - oak:Mars/2023-01-13 Audit Report - Mars Outposts v1.0.pdf:0:0:1
   - oak:Starlay/2024-03-06 Audit Report - Starlay Protocol Wasm v1.0.pdf:0:1:2
+  - defihacklabs:20261216:TheCryptSpace
   incidents:
   - uid: defihacklabs:20260908:OrderFactory
     note: >-
       For each active buyer, call createOrderForBuyer(buyer, seller=attacker, ...): the factory pulls
       the buyer's full account balance into a new order and marks the attacker as seller; the attacker
       then calls the order's abort() to sweep that ETH to itself.
+  - uid: defihacklabs:20261216:TheCryptSpace
+    note: >-
+      TheCryptSpace (BSC), 16 Dec 2026, about 1.5 BNB of 60 holders' dividends: zero-amount transferFrom
+      from any holder needed no allowance and paid that holder's dividend through a zero-minimum swap,
+      so the attacker raised the reward token price and forced 60 payouts at the inflated price before
+      selling.
 - id: ACL-07
   name: On-behalf path skips or misattributes allowance/approval
   severity: high

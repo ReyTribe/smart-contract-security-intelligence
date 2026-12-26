@@ -231,6 +231,9 @@ variants:
   - >-
     public hourBurn() on a self-AMM ("314"-style) token that burns from the contract's own liquidity balance
     without updating the last-burn timestamp
+  - >-
+    periodic public pair burn guarded by if (block.timestamp >= lastTime + 1 days) { lastTime += 1 days;
+    ... pair.sync(); } so the marker advances one period per call, not to the current time
   questions:
   - >-
     Which storage write prevents the same period's emission from being minted twice, and is it executed
@@ -245,6 +248,9 @@ variants:
   - >-
     Can the hourly or daily burn be called repeatedly in one transaction, and does it shrink the reserve
     that prices sells?
+  - >-
+    If the periodic function has not been called for many periods, how many times can it fire in one transaction,
+    and what fraction of the pair's reserve does the backlog remove?
   invariant: >
     Total tokens minted in any period never exceed that period's scheduled emission or quota, and each
     period's emission remains mintable once.
@@ -256,6 +262,9 @@ variants:
   - >-
     The periodic action is keeper-only, or lastBurnTime is written before the burn and amount == 0 transfers
     return early.
+  - >-
+    The marker is set to block.timestamp (or the current period start) on each call, or the backlog is
+    capped to one execution per call and per block.
   exploit_scenario: >
     Minter.updatePeriod() mints weekly emissions when currentPeriod > lastMintedPeriod but never updates
     lastMintedPeriod. After the first week an attacker calls updatePeriod() in a loop, minting unlimited
@@ -281,6 +290,7 @@ variants:
   - code4rena:2023-10-nextgen-findings:0:3:H-04
   - defihacklabs:20250320:BBXToken
   - defihacklabs:20240412:FIL314
+  - defihacklabs:20261203:ORAC
   incidents:
   - uid: defihacklabs:20250320:BBXToken
     note: >-
@@ -291,6 +301,12 @@ variants:
     note: >-
       FIL314 (BSC, Apr 2024) let anyone call hourBurn() thousands of times in one transaction, deflating
       the token's built-in liquidity so a buyer sold back for ~14 BNB.
+  - uid: defihacklabs:20261203:ORAC
+    note: >-
+      ORAC (BNB Chain), 3 Dec 2026, about 2.27K USDT: the unrestricted recyclePair() burned 0.25% of the
+      pair's ORAC and synced once per day but advanced lastTime by one day per call; after 192 idle days
+      the attacker bought most of the pair's ORAC (through a staking contract that forwarded its whole
+      balance), called it 192 times to cut the ORAC reserve by 38%, and sold back.
 - id: TKN-05
   name: Self-transfer (from == to) inflates balance or shares
   severity: high
@@ -1026,6 +1042,9 @@ variants:
     privileged or fee-exempt status (e.g. 'premarket user') granted inside _transfer when the received
     amount equals another wallet's observable balance (team wallet), plus a swap-back path that mints
     tokens when the contract balance is short
+  - >-
+    token tax, profit tax or cost-basis checkpoint (purchase basis, entry checkpoint) derived from the
+    gap between the pair's booked reserves and its live balances inside _transfer
   questions:
   - Can a user become exempt themselves or route through an existing exempt contract?
   - >-
@@ -1041,12 +1060,18 @@ variants:
   - >-
     Can an ordinary buyer obtain an exemption or role inside the token's transfer logic just by matching
     an observable amount, and does any transfer-triggered path mint new supply?
+  - >-
+    Can direct donations to the pair followed by sync, mint or swap make the token classify a liquidity
+    removal or sell as an untaxed event and skip its profit tax and anti-dump burn?
   invariant: 'Every transfer that the tokenomics say is taxable pays the configured tax, regardless of
     routing.
 
     '
   false_positive_guards:
   - Wallet-to-wallet transfers are intentionally untaxed and documented so.
+  - >-
+    Buys and sells are classified by msg.sender and recipient against a fixed router or pair, not by comparing
+    pair balances with getReserves().
   exploit_scenario: >
     Fees are skipped when either party is excluded. An attacker pays once to exclude a forwarder contract;
     all users send tokens to the forwarder, which forwards them fee-free, and the protocol loses all transfer-fee
@@ -1071,6 +1096,7 @@ variants:
   - defihacklabs:20260605:DTXT
   - defihacklabs:20260529:YSDAO
   - defihacklabs:20240526:NORMIE
+  - defimon:20261207:MST
   incidents:
   - uid: defihacklabs:20260605:DTXT
     note: >-
@@ -1085,6 +1111,12 @@ variants:
       Per public post-mortems, NORMIE granted fee-exempt status to a buyer whose received amount matched
       the team wallet balance and its swap-back path minted supply, so a transfer-and-skim loop on the
       Sushi pair inflated NORMIE that was sold (~$490K).
+  - uid: defimon:20261207:MST
+    note: >-
+      MST (BNB Chain), 7 Dec 2026, about 1.37M USD: per Defimon (alert only, no PoC), repeated donations
+      into the MST/USDT pair with sync, mint and swap in tight succession desynced the booked and actual
+      reserves that MST's tax and cost-basis logic relies on, letting the attacker pull liquidity while
+      bypassing buy, sell, profit-tax and burn mechanisms. The exact defect is unverified.
 - id: TKN-13
   name: Tax swap-back inside transfer reverts or is sandwichable
   severity: medium
@@ -1129,6 +1161,9 @@ variants:
   - >-
     transfer to the pair triggers the token contract to swap its fee balance token->WBNB->USDT through
     the same pair, repeatable via transfer-then-skim
+  - >-
+    tax swap back inside _transfer sized by the triggering transfer amount (min(amount, contractBalance,
+    maxTaxSwap)), so the caller chooses both the moment and the size of the token's own sale
   questions:
   - Can the denominator of any distribution division be zero (fees set to 0, counters reset)?
   - If the internal swap reverts, does the user's transfer revert too?
@@ -1161,6 +1196,9 @@ variants:
   - >-
     Can transfer(pair) followed by skim() be looped to make the token's internal swap sell into the pair
     many times while the attacker's tokens are returned each time?
+  - >-
+    Can a caller push the pair price, then trigger the token's own tax sale with a transfer sized to sell
+    the maximum at the pushed price, and profit by unwinding afterwards?
   invariant: >
     A user transfer or sell never reverts due to the token's internal fee processing, and the fee swap
     receives a fair price.
@@ -1171,6 +1209,9 @@ variants:
     Swap-back is keeper-only with a TWAP-derived minimum, or the threshold amount is tiny relative to
     pool depth.
   - Farm address is checked against a registry and the approval is reset to zero after the deposit.
+  - >-
+    Swap back size is fixed or bounded independently of the triggering transfer, it runs only on sells
+    from noncontract callers above a cooldown, and it enforces a minimum output from a reference price.
   exploit_scenario: >
     The owner sets buy and sell fees to 0. tokensForDev + tokensForMarketing becomes 0 while the contract
     still holds tokens above the threshold; every sell triggers swapBack(), which divides by zero, freezing
@@ -1200,6 +1241,7 @@ variants:
   - defihacklabs:20221129:- MBC & ZZSH
   - defihacklabs:20240402:HoppyFrogERC
   - defihacklabs:20240401:ATM
+  - defihacklabs:20240512:PATTON
   incidents:
   - uid: defihacklabs:20240905:HANAToken
     note: >-
@@ -1244,6 +1286,12 @@ variants:
     note: >-
       ATM (BSC, Apr 2024) ran its fee swap on every transfer to the pair, so transfer-skim loops made
       the token repeatedly sell WBNB out of the pair, netting ~$182K.
+  - uid: defihacklabs:20240512:PATTON
+    note: >-
+      PATTON (Ethereum), 12 May 2024, about 0.94 ETH: the token sold its accumulated tax balance inside
+      any transfer into the pair once above a threshold, sized by the caller's transfer and with a zero
+      minimum, so the attacker sold into the pair first, triggered the token's sale at the depressed price
+      and bought back cheaply.
 - id: TKN-14
   name: totalSupply desynchronised from balances on mint/burn/fee paths
   severity: medium
@@ -1322,6 +1370,13 @@ variants:
   - >-
     transferable ERC4626 shares whose per-deposit lock or stake ledger is keyed by the original depositor
     and not updated on share transfer
+  - >-
+    transfer hook pays the next N addresses of an LP-holder list rewardAmount = pair.balanceOf(user) *
+    thisAmount / total, with no record of what each holder was already paid, triggered by a zero-amount
+    transfer to the pair
+  - >-
+    LP removal lock credited from the pair's quote-token balance minus its reserve, and a rescue function
+    callable by anyone for a small fee that moves reward reserves into the payout pool
   questions:
   - >-
     Which per-holder variables depend on balance, and is each updated in the hook every transfer, mint
@@ -1334,6 +1389,12 @@ variants:
   - >-
     When the side ledger snapshots LP balances during a transfer hook, can a holder add then remove liquidity
     within one transaction and keep the credited dividend share?
+  - >-
+    Can anyone run the token's distribution loop for free (zero-amount transfers) and does each payout
+    raise the recipient's share of the next one?
+  - >-
+    Is a holder's reward share tied to how long the LP was held, or only to its balance at the moment
+    the loop reaches it?
   invariant: >
     For every account, side-ledger state is consistent with its current balance after any transfer, mint
     or burn.
@@ -1342,6 +1403,9 @@ variants:
     The token is non-transferable (soulbound) and only mint/burn paths exist, all of which update the
     ledger.
   - hook updates the ledger by amounts[i] (zero leaves it unchanged)
+  - >-
+    LP rewards use an accumulator with per-holder reward debt, zero-amount transfers skip distribution,
+    and reward reserves can only be moved by an owner.
   exploit_scenario: >
     A staking wrapper token is used as Morpho collateral. Checkpoints only update on deposit/withdraw.
     After liquidation the liquidator holds the tokens but cannot redeem (checkpoint underflow), while
@@ -1368,6 +1432,7 @@ variants:
   - defihacklabs:20241214:JHY
   - code4rena-reports:2025-08-gte-perps-and-launchpad:0:34:M-25
   - immunefi-boosts:belong:0:81:#57635
+  - defihacklabs:20261203:BitCat
   incidents:
   - uid: defihacklabs:20260623:RoyalRoyalties
     note: >-
@@ -1377,6 +1442,13 @@ variants:
     note: >-
       The dividend contract set each address's share equal to its current LP balance from inside transfers;
       the attacker added liquidity, got credited, removed liquidity and repeated to drain dividends.
+  - uid: defihacklabs:20261203:BitCat
+    note: >-
+      BitCat (BNB Chain), 3 Dec 2026, about 4.3K USD and 854.76M of 925.34M reward LP: the token paid
+      listed LP holders by their live LP balance on every pair transfer with no paid record; the attacker
+      became a large LP holder, moved the NFT reward LP into the pool via an open rescueToken, ran 100
+      transactions of zero-amount transfers, bypassed the removal lock with USDT sent to the pair, and
+      sold.
 - id: TKN-16
   name: Mint/burn conversion uses supply or rate read after it was mutated
   severity: high
@@ -1657,6 +1729,25 @@ variants:
     _update on a sell first executes the burn accumulated by the previous sell (pendingBurnFromSell) from
     the pair and syncs, then records the current sell as the next pending burn, so repeated sells in one
     transaction compound the reserve drain
+  - >-
+    deferred removal state (pendingRemovalGross) accumulated by transfers to the pair and later moved
+    out of the pair with sync, capped by a bps limit that can be 10000
+  - >-
+    public sell helper that sells the caller's tokens into the pair and then calls a token burnFromPool
+    function for most of the amount just sold
+  - >-
+    reflection token burn or _burn that bounds the amount against the caller's r space balance (_rOwned)
+    but subtracts the same raw amount from the t space supply (_tTotal), mixing two unit scales
+  - >-
+    _getCurrentSupply style guard that switches the reflection rate formula when rSupply or tSupply crosses
+    a threshold, so a second tiny burn flips the rate back after a sync
+  - >-
+    sell path _burnFromPool that burns a percentage of balanceOf(pair) per sell (bounded only by a per-sell
+    cap, a cumulative target and a floor) and then calls pair.sync(), with no limit on the number of sells
+    per block or transaction
+  - >-
+    buy side guard (quota, anti flash check, buy tax) keyed on to == pair or from == pair classification,
+    while a swap whose recipient is the router or another intermediary is not classified as a buy
   questions:
   - >-
     Which code paths in the token can decrease balanceOf(pair) without the pair itself calling transfer,
@@ -1833,6 +1924,25 @@ variants:
     If one account sells N times in one transaction, does each sell shrink the token reserve by the previous
     sell's amount before its own swap, and what is the cumulative price impact compared with a single
     sell of the same total size?
+  - >-
+    Does a plain transfer to the pair, with no swap, count as a sale that increases the amount the token
+    will later burn from the pair's reserve?
+  - >-
+    After a sale, does any contract burn tokens from the pair so the token reserve returns close to its
+    previous level while the quote paid out stays gone?
+  - >-
+    In every burn, deliver or fee path of a reflection token, is each subtraction made in the same unit
+    (r space or t space) as the balance it was bounded against, and can a holder of dust pass an amount
+    close to _tTotal?
+  - >-
+    Can a public burn move the reflection rate so far that balanceOf(pair) collapses, and can the rate
+    then be moved back after pair.sync() so the pair's balance exceeds its stored reserve?
+  - >-
+    How far can repeated small sells in one transaction push the pair's token reserve down through the
+    sell side burn, and is the quote reserve ever reduced to match?
+  - >-
+    Do the anti flash and quota guards cover the sell side burn path, or only buys, and can a buy be routed
+    through an intermediary recipient so the token does not recognise it?
   invariant: >
     Outside the pair's own swap/mint/burn, no token code path may decrease the pair's token balance or
     its stored reserve without removing a proportional amount of the paired asset; reserve0 * reserve1
@@ -1895,6 +2005,19 @@ variants:
   - >-
     The pending burn is settled at most once per block (or only by a time-gated keeper), so it cannot
     be cycled within a single transaction.
+  - >-
+    The token never moves tokens out of the pair's balance; burns and rewards come from the seller's amount
+    or the contract's own balance.
+  - >-
+    No helper or token function can reduce the pair's token balance outside a swap, or such burns are
+    restricted to an owner and never follow a user sale.
+  - >-
+    burn converts the t space amount to r space with the current rate before debiting _rOwned, requires
+    the t space amount to be no more than the caller's t space balance, and the AMM pair is excluded from
+    reflections.
+  - >-
+    The token never debits the pair's balance (burns come from the seller's own amount), or the pair burn
+    is rate limited per block and cannot be triggered repeatedly within one transaction.
   exploit_scenario: >
     An attacker flash-borrows the quote asset and buys most of the token reserve. It then triggers the
     pair-debit path: a small sell whose hook burns the pair's remaining tokens and syncs (CrowdRingCircle,
@@ -2015,6 +2138,10 @@ variants:
   - defimon:20260708:BFB
   - defimon:20260310:Movie Token (MT)
   - defimon:20260223:STO Protocol
+  - defihacklabs:20261218:SKC
+  - defihacklabs:20261215:SOLAURUM
+  - defihacklabs:20261129:EOS
+  - defihacklabs:20261127:SVT
   incidents:
   - uid: defihacklabs:20260930:SKYDAO
     note: >-
@@ -2376,6 +2503,28 @@ variants:
       STO burned the previous sell's pending amount from its PancakeSwap pair and synced at the start
       of each new sell; a flash-funded loop of 45 sells compounded the reserve shrinkage and extracted
       ~26.6 BNB of excess WBNB (~$16.1K).
+  - uid: defihacklabs:20261218:SKC
+    note: >-
+      SKC (BSC), 18 Dec 2026, about 111 WBNB from the SKC/WBNB pair: transfers to the pair queued pending
+      removals, the next sale moved up to 100% of that amount out of the pair and synced, so the attacker
+      emptied the pair's SKC reserve and took all its WBNB with a small sale.
+  - uid: defihacklabs:20261215:SOLAURUM
+    note: >-
+      SOLAURUM (BSC), 15 Dec 2026, the pair's whole 486.88 SOL reserve: per the PoC analysis of an unverified
+      helper, sellTIP sold the caller's SOU and then burned about 94% of the sold amount from the pair,
+      so alternating buys and helper sells drained the SOL side.
+  - uid: defihacklabs:20261129:EOS
+    note: >-
+      EOS (EyeOnTheSky, BNB Chain), 29 Nov 2026, about 68.7K USD: the public burn checked the raw amount
+      against the caller's reflection scaled balance but subtracted it from the real total supply, so
+      a dust holder collapsed _tTotal, crushed the pair's computed balance, synced it, nudged the rate
+      back with a second small burn and swapped out the pair's whole WBNB.
+  - uid: defihacklabs:20261127:SVT
+    note: >-
+      SVT (SVTv2, BNB Chain), 27 Nov 2026, about 56.7K USD: every taxed sell burned up to 3% of the pair's
+      SVT and synced, so a flash loaned attacker bought SVT through a router recipient that escaped the
+      buy quota, ran 185 tiny sell and skim rounds collapsing the SVT reserve while WBNB stayed flat,
+      then dumped the stock for almost all of the pool's WBNB.
 - id: TKN-18
   name: >-
     Rebasing token's rebasing/non-rebasing mode switch (lazy code-detected migration, opt-out, supply
@@ -2543,3 +2692,81 @@ variants:
   - defimon:20260803:NEX (on PancakeSwap)
   - code4rena:2022-01-behodler-findings:0:2:H-03
   - x23:x23:2599:1:wai-update-double-accounting-bug-in-_update-when-paused
+- id: TKN-20
+  name: balanceOf view does not report the stored balance (vendored standard library silently modified)
+  severity: high
+  root_cause: >-
+    The token's balanceOf view returns something other than the stored balance (zero below a threshold,
+    a capped or virtual value), usually hidden in a local copy of a standard library that keeps the
+    upstream path and version in its name. Transfers move real balances, so any integration that settles
+    by balance difference (Uniswap v4 sync and settle, Balancer, vaults, routers measuring received
+    amounts) credits phantom amounts, and the pool or vault holding the token can be drained of its
+    paired asset.
+  preconditions:
+  - >-
+    The token is listed in a pool, vault or router that measures payment as balanceOf after minus
+    balanceOf before.
+  - >-
+    balanceOf is non-monotonic or discontinuous in the real balance, so a caller can move the holder's
+    real balance across the discontinuity within one transaction.
+  code_signals:
+  - >-
+    import path that looks like a pinned OpenZeppelin or Solmate file (for example
+    @openzeppelin/contracts@x.y.z/token/ERC20/ERC20.sol) whose content differs from the published
+    release
+  - >-
+    balanceOf with branches on the balance amount (if (_balances[a] >= THRESHOLD) return _balances[a];
+    else return 0), or returning a value other than _balances[a]
+  - >-
+    verified source flattened with library files that carry no upstream hash or package lock
+  questions:
+  - >-
+    Is every vendored standard library file byte-identical to the release it names, and if not, which
+    functions differ?
+  - >-
+    Does balanceOf(a) always equal the amount a can transfer, and is it monotonic in the stored balance?
+  - >-
+    Can a caller move a pool's or vault's real balance across a threshold inside one transaction (flash
+    take, borrow, swap) so a before and after balance read credits more than was paid?
+  - >-
+    Does the integrating protocol rely on balance differences for any token it does not allow-list, and
+    does it check settled amounts against the transfer amount?
+  invariant: >-
+    For every account, balanceOf returns exactly the balance that transfer and transferFrom debit, and
+    balance-difference settlement never credits more than the tokens actually transferred in.
+  false_positive_guards:
+  - >-
+    Vendored library files diff clean against the named release, or the deviation is documented and does
+    not affect balanceOf, totalSupply or transfer amounts.
+  - >-
+    The integration allow-lists tokens and settles by the transfer amount it initiated, not by balance
+    difference.
+  exploit_scenario: >-
+    A token's local copy of ERC20 returns zero from balanceOf for balances below a threshold. In a pool
+    manager that credits payments as balance after minus a synced snapshot, an attacker sells the pool's
+    token reserve, then temporarily takes enough tokens from the manager to drop its real balance below
+    the threshold, snapshots zero, returns the tokens and settles, which credits the whole balance as a
+    fresh payment. The token debt closes without any real payment and the attacker keeps the paired
+    asset.
+  poc_recipe:
+  - >-
+    Diff each vendored library file against the release it names and list modified functions.
+  - >-
+    On a local fork, record balanceOf and the stored balance for amounts on both sides of any
+    discontinuity.
+  - >-
+    In a test, move the integrating contract's real balance across the discontinuity between its
+    snapshot and settle reads and assert the credited amount exceeds the net tokens received.
+  fix: >-
+    Use unmodified, package-managed standard libraries and return the stored balance from balanceOf.
+    Integrations should allow-list tokens or settle against the amount they themselves transferred, and
+    treat tokens with non-standard balance views as unsupported.
+  protocol_types:
+  - token
+  - dex
+  - amm
+  - vault
+  examples:
+  - defihacklabs:20261210:PREDICT
+  - x23:x23:801:0:copy-of-well-known-contract
+  - x23:x23:64:2:clone-and-own

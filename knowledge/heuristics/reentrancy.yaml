@@ -86,6 +86,12 @@ variants:
   - >-
     NFT staking slot whose withdrawNft(index) returns the NFT with safeTransferFrom (triggering onERC721Received)
     and pays the deposited ERC20 before clearing the slot, with depositNft/withdrawNft not nonReentrant
+  - >-
+    staking withdraw pays pending = amount * accRewardPerShare - rewardDebt, then calls ERC-1155 or ERC-721
+    safeTransferFrom to the caller, and writes rewardDebt only after that call
+  - >-
+    reward pool updatePool() counts any increase in rewardToken.balanceOf(this) as new reward, so a direct
+    transfer raises accRewardPerShare
   questions:
   - >-
     Which storage write makes a second identical call fail, and does it happen before or after the first
@@ -129,6 +135,9 @@ variants:
   - >-
     Inside onERC721Received from a withdrawal, can the receiver redeposit the NFT into the same slot and
     withdraw again, collecting the slot's ERC20 twice?
+  - >-
+    Does an NFT safeTransferFrom (onERC1155Received or onERC721Received) to the withdrawer run before
+    rewardDebt and amountStaked are both final, and can it re-enter withdraw?
   invariant: >
     For each user and record, the total paid out across any nested call sequence is at most the entitlement
     that existed at the start of the outermost call.
@@ -146,6 +155,9 @@ variants:
   - >-
     The bid state is updated before the refund and makeBid is nonReentrant, or refunds are credited to
     a pull-withdraw balance.
+  - >-
+    withdraw is nonReentrant and settles rewardDebt before any NFT or token transfer, and rewards are
+    funded through an access-controlled notify function rather than raw balance deltas.
   exploit_scenario: >
     A lock keeper's cancelLock() transfers the locked amount to the recipient and then deletes the lock.
     The attacker's recipient contract calls cancelLock() again from receive(); the lock still exists so
@@ -193,6 +205,7 @@ variants:
   - defihacklabs:20240228:SMOOFSStaking
   - defihacklabs:20240211:Game
   - defihacklabs:20240125:NBLGAME
+  - defihacklabs:20261214:RootNFTStaking
   incidents:
   - uid: defihacklabs:20260527:Joe Agent
     note: >-
@@ -237,6 +250,12 @@ variants:
     note: >-
       NBL Game's NFT staking sent the NFT back with a safe transfer before clearing the slot, so in the
       receiver hook the attacker redeposited it and withdrew again, receiving the slot's NBL twice (~$180K).
+  - uid: defihacklabs:20261214:RootNFTStaking
+    note: >-
+      RootNFTStaking (BNB Chain), 14 Dec 2026, 7.355 WBNB: withdraw paid the pending reward and returned
+      the ERC-1155 before writing rewardDebt, so the receiver hook re-entered and was paid again for each
+      remaining NFT; the attacker first raised accRewardPerShare by sending WBNB in (RWD-07 shape) and
+      drained the contract's whole balance.
 - id: REE-02
   name: Mint receiver hook re-enters before supply or claim counters are updated
   severity: critical

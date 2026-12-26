@@ -1,7 +1,55 @@
 {
- "updated_at": "2026-12-18T13:40:47+00:00",
- "pending": 30,
+ "updated_at": "2026-12-26T16:23:29+00:00",
+ "pending": 45,
  "exploits": [
+  {
+   "uid": "defihacklabs:20261223:CHANGE",
+   "date": "2026-12-23",
+   "name": "CHANGE",
+   "loss": "2,011,912.57 CHANG'E from the invite reward pool, sold for 5,893.37 USDT of the CHANG'E/USDT pair (attacker kept 5,858.51 USDT)"
+  },
+  {
+   "uid": "defihacklabs:20261221:Flashstake",
+   "date": "2026-12-21",
+   "name": "Flashstake",
+   "loss": "1.362 WETH + 76.46 DAI + 305,331.55 AMP + 47,506.37 XIO (all the paired tokens of four pools) and 171,555.56 FLASH, ~2.35K USD"
+  },
+  {
+   "uid": "defihacklabs:20261221:LIBERO",
+   "date": "2026-12-21",
+   "name": "LIBERO",
+   "loss": "73.53M LIBERO from the referral bonus payer in this tx (attacker kept 1.2987 BNB); 567.34M LIBERO and 5.386 BNB over eight txs"
+  },
+  {
+   "uid": "defihacklabs:20261221:SynFutures",
+   "date": "2026-12-21",
+   "name": "SynFutures",
+   "loss": "~306K USDC drained from the SynFutures V3 pool (attacker net ~301K USDC; ~5K left in the Gate)"
+  },
+  {
+   "uid": "defihacklabs:20261219:NestedFinance",
+   "date": "2026-12-19",
+   "name": "NestedFinance",
+   "loss": "11,871.45 USDC.e in this tx (FeeSplitter 11,917.26 -> 45.82; attacker kept 11,291.83 USDC.e); 13 txs on Polygon, BSC and Ethereum, ~20K USD in total"
+  },
+  {
+   "uid": "defihacklabs:20261218:SKC",
+   "date": "2026-12-18",
+   "name": "SKC",
+   "loss": "~110.97 WBNB (~48.1K USD) from the SKC/WBNB pair (attacker netted 38.4977 WBNB)"
+  },
+  {
+   "uid": "defihacklabs:20261217:CosmicSignatureGame",
+   "date": "2026-12-17",
+   "name": "CosmicSignatureGame",
+   "loss": "~12.39 ETH (~46K USD)"
+  },
+  {
+   "uid": "defihacklabs:20261217:MemeNation",
+   "date": "2026-12-17",
+   "name": "MemeNation",
+   "loss": "0.5907 BNB of holders' dividends in this tx (attacker kept 0.3455 WBNB); 2.919 BNB over three txs the same day"
+  },
   {
    "uid": "defihacklabs:20261216:FCNY",
    "date": "2026-12-16",
@@ -13,6 +61,18 @@
    "date": "2026-12-16",
    "name": "Meshswap",
    "loss": "13.03 WETH lent against ~11.3 WETH of LP (1.43 WETH to the attacker)"
+  },
+  {
+   "uid": "defihacklabs:20261216:PositionExchange",
+   "date": "2026-12-16",
+   "name": "PositionExchange",
+   "loss": "779.79 BUSD (all the BUSD of the USDT/BUSD PairManager; attacker kept 701.59 BUSD + 4.83 USDT)"
+  },
+  {
+   "uid": "defihacklabs:20261216:TheCryptSpace",
+   "date": "2026-12-16",
+   "name": "TheCryptSpace",
+   "loss": "~1.5 BNB (60 holders' 1.6706 BNB of dividends bought 34,229 ALU instead of 347,815; attacker kept 0.8897 WBNB)"
   },
   {
    "uid": "defihacklabs:20261215:Lo0p",
@@ -147,6 +207,18 @@
    "loss": "~$56.7K USD reported (estimate); this PoC asserts the measured on-chain figures. Forking the bsc alias one block before the exploit tx (block 135822760) and inheriting the settled pool (75,085 SVT / 103.17 WBNB, phase 1 with the quota gate live), a fresh contract takes a real 112.499 WBNB Moolah flash loan, buys 39,100.000000000000007762 SVT by routing the swap recipient to the PancakeRouter so the token does not see a buy (no quota, no 3% tax, no anti-flash guard) and sweeping the router with a removeLiquidity call, runs 185 sell-and-skim rounds that drive the pool SVT reserve from 75,085 down to 128.497570260136666171 while the WBNB reserve holds, then dumps the stock to drain the pool's WBNB to 0.728440940897613394 and repays the loan. Measured profit kept 102.437715467240565497 WBNB, against the on-chain 102.436390926578912251 (a 0.0013 WBNB drift from the fresh LP seed), with the pool left holding 0.728 WBNB. Typed interface calls on the real verified contracts, no vm.mock, no vm.store, no vm.prank of a protocol identity, no opaque calldata replay, and no deal() of borrowed capital; the only deal() is a 1 SVT (about $0.0014) own-capital seed for the dust LP ticket that drives the router sweep, immaterial next to the ~102 WBNB taken and not a source of the drain. A negative control runs the identical buy and dump with no burn loop in between and the round trip returns 112.23 WBNB of the 112.50 put in, unable to repay a loan, isolating the sell-side reserve burn as the drain vector"
   },
   {
+   "uid": "defihacklabs:20261006:SetProtocol:SetProtocol_exp",
+   "date": "2026-10-06",
+   "name": "SetProtocol",
+   "loss": "5.083725683631735476 ETH to the attacker (reconstructed, 0.011% over the 5.083148662083682304 ETH taken on-chain) on Ethereum; the collateral backing Set Protocol's RebalancingSetTokenV3 was skimmed through the per-share rounding surplus, the ~25,044 ETH issue/redeem working capital borrowed and repaid in the same tx via Uniswap v4 zero-fee flash accounting"
+  },
+  {
+   "uid": "defihacklabs:20260526:SKP Token:SKP_exp2",
+   "date": "2026-05-26",
+   "name": "SKP Token",
+   "loss": null
+  },
+  {
    "uid": "defihacklabs:20251102:BTS",
    "date": "2025-11-02",
    "name": "BTS",
@@ -171,16 +243,34 @@
    "loss": "~24.2 BNB moved out of the MOON token (~0.69 WBNB to the attacker)"
   },
   {
+   "uid": "defihacklabs:20240226:BabyBurn",
+   "date": "2024-02-26",
+   "name": "BabyBurn",
+   "loss": "~19.8 BNB moved out of the BabyBurn token (~3.09 WBNB to the attacker)"
+  },
+  {
    "uid": "defihacklabs:20240102:ChannelsFinance02",
    "date": "2024-01-02",
    "name": "ChannelsFinance02",
    "loss": "~250K USD (BUSD 167,200, ETH 6.25, BTCB 0.78, BNB 92.18 and seven other tokens)"
   },
   {
+   "uid": "defihacklabs:20240102:UnverifiedContr_0xd85d3c",
+   "date": "2024-01-02",
+   "name": "UnverifiedContr_0xd85d3c",
+   "loss": "~11.66 WBNB taken from the victim contract (~8.55 WBNB to the attacker)"
+  },
+  {
    "uid": "defihacklabs:20231019:ETF",
    "date": "2023-10-19",
    "name": "ETF",
    "loss": "~0.76 WETH"
+  },
+  {
+   "uid": "defihacklabs:20230925:WAX",
+   "date": "2023-09-25",
+   "name": "WAX",
+   "loss": "~4.6 ETH paid out of the WAX contract for burns (~4.04 WETH to the attacker)"
   }
  ]
 }

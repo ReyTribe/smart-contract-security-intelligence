@@ -129,3 +129,16 @@ Batch 25 is the first fed by the live alert sources (Defimon via Telegram, DeFiL
 - exploits-26 and exploits-27 both proposed "Protocol liquidity can be forced to trade into a caller-chosen market that the caller created and controls" (Premia V3, lien.finance, Hook H-04). Merged into PRP-20 with the union of examples; exploits-27's pricing-model questions folded in.
 - exploits-27 "Custom transfer branch falls through to the default transfer" became TKN-19 (NEX, Behodler H-03, WAI): no TKN variant covered a double parent transfer.
 - exploits-30 "Accrued interest derived from a baseline that is not checkpointed when principal changes" became LND-25 (Planet.finance, GLIF M-15): LND-03 covers stale indexes at check time, not a baseline that principal changes leave behind.
+
+## exploits-34, 35, 36 (2026-12-27, the 45 queued DeFiHackLabs and Defimon incidents of Nov to Dec 2026, plus older backfill)
+
+| Batch | Sharpen | New | Skip |
+|---|---|---|---|
+| 34 | 15 | 0 | 0 |
+| 35 | 10 | 2 | 3 (PoolTogether, Hegic: admin key compromise; MaverickBinPool02: same root cause as MaverickBinPool) |
+| 36 | 10 | 0 | 5 (Eyeon: same incident as EOS; potsdefi: key compromise; SetProtocol_exp and SKP_exp2: resync duplicates of entries already cited or skipped; BabyBurn: same contract as MOON) |
+
+- New candidate "balanceOf view does not report the stored balance (vendored standard library silently modified)" became TKN-20 (PREDICT plus two clone-and-own findings). No TKN variant covered a non-standard balance view that breaks balance-difference settlement; EXT-style fee-on-transfer cards cover transfer amounts, not the view.
+- New candidate "Bin AMM swap pays out across several bins at one price but debits only some of them" became SWP-28 (both Maverick incidents, Metric M-5, an OtterSec bin finding). SWP-27 and the rounding cards cover single-bin math, not aggregated output against a partial per-bin debit.
+
+Lower-confidence mappings flagged by the distillers (PoC only or alert only, mechanism unverified): SynFutures (PRP-19), MST (TKN-12, Defimon alert without PoC). Their notes are hedged; revisit if a post-mortem appears.

@@ -1225,6 +1225,9 @@ variants:
   - >-
     price-impact or deviation bound measured against the protocol's own EMA rather than the external index
   - mark price floor or cap at an extreme value (one wei, type max) instead of a band around the index
+  - >-
+    trade entry points that accept a caller-chosen price-limit tick or fee-ratio bound that may be set
+    to the extreme value, so no execution bound applies
   questions:
   - >-
     Which component of the mark can a trader move inside one transaction, and by how much does a given
@@ -1239,6 +1242,9 @@ variants:
   - >-
     Can the mark and the price a position could actually be closed at diverge enough to hide insolvency
     or to let a healthy position be liquidated?
+  - >-
+    Can a trader with flash liquidity move the internal AMM mark, open and close identical positions from
+    many accounts against the moved mark, and withdraw settlement above the margin posted?
   invariant: >-
     No sequence of trades within one block changes any account's margin, withdrawable amount, liquidation
     status or fee by more than the cost of those trades, and the mark stays within a fixed band of the
@@ -1251,6 +1257,9 @@ variants:
   - >-
     Margin withdrawals and liquidations use the less favourable of mark and executable price for the acting
     party.
+  - >-
+    Settlement and withdrawal read a mark bounded to a band around an external index, and per-block mark
+    movement is capped.
   exploit_scenario: >-
     In PerpCity (Guardian consolidated review v4, remediation-2 C-02) the mark gave the live AMM price
     50% weight while EMAs froze for dt == 0. An attacker pushed the AMM in one block, withdrew margin
@@ -1280,8 +1289,16 @@ variants:
   - x23:x23:922:2:syn-11-reliance-on-dex-spot-reserves
   - x23:x23:1309:50:protocol-drain-via-unrealized-pnl-boosting-then-liquidation
   - x23:x23:2986:23:market-prices-bypass-ema-validation-on-single-source-failure
+  - defihacklabs:20261221:SynFutures
   references:
   - https://github.com/StrobeLabs/perpcity-contracts
+  incidents:
+  - uid: defihacklabs:20261221:SynFutures
+    note: >-
+      SynFutures V3 (Base), 21 Dec 2026, about 306K USDC in one transaction: the PoC decodes a flash-funded
+      burst of trades that pushed the pool's own AMM mark, then 18 accounts each settled a 25,000 USDC
+      margin position at about 46,190 USDC. The implementation is unverified and SynFutures described
+      the event as market manipulation, so the exact code defect is not established.
 - id: PRP-20
   name: >-
     Protocol liquidity can be forced to trade into a caller-chosen market that the caller created and

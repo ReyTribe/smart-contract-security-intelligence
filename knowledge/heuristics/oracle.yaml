@@ -461,6 +461,9 @@ variants:
     verifyReport(bytes) permissionless; forwards to the Chainlink Verifier (real DON signature check)
     then stores the price with no round/timestamp > stored check
   - any validly-signed-but-stale report overwrites the live price
+  - >-
+    leveraged LP position health check reading oracle prices stored by an updater that has not written
+    them for months, with no maximum age
   questions:
   - >-
     When the cached price is written, which timestamp is stored, the source's observation time or the
@@ -472,6 +475,9 @@ variants:
     After a signed oracle report passes signature verification, is its round id/timestamp required to
     be newer than the stored one before it overwrites the price?
   - Is the report-submission entry permissionless, so an attacker can replay an old DON-signed payload?
+  - >-
+    If the updater stops, how far can the stored prices drift from the market before any check rejects
+    them, and do collateral and debt drift by different factors?
   invariant: >
     The age of a cached price used by the protocol is measured from when the underlying price was observed,
     and operations revert or switch source when that age exceeds the limit.
@@ -480,6 +486,9 @@ variants:
   - >-
     The cached value is updated atomically in the same transaction as every consumer (no separate update
     step).
+  - >-
+    The stored price carries an observation timestamp and opening, borrowing and liquidation all revert
+    once it exceeds a maximum age.
   exploit_scenario: >
     A wrapped token converts shares at a pricePerShare that an off-chain bot updates. The bot stalls for
     two days while the underlying appreciates. An attacker mints wrapped tokens at the stale low price,
@@ -509,12 +518,19 @@ variants:
   - x23:x23:914:7:fastpricefeed-relies-on-centralized-updater
   - x23:x23:902:3:TOB-SALTY-12
   - defihacklabs:20260916:PrimeFinance
+  - defihacklabs:20261216:Meshswap
   incidents:
   - uid: defihacklabs:20260916:PrimeFinance
     note: >-
       Replay a captured, validly DON-signed but stale Data Streams report through the permissionless verifyReport
       to push a thin token's price ~52x, flash-loan and buy the token cheap, supply it as over-valued
       collateral and borrow out the lending reserve, repay the flash.
+  - uid: defihacklabs:20261216:Meshswap
+    note: >-
+      Meshswap (Polygon), 16 Dec 2026, 13.03 WETH lent against about 11.3 WETH of LP: per the PoC analysis
+      of unverified code, the health check used WMATIC and WETH prices last stored in July 2025, which
+      overvalued the LP collateral 2.4 times but the WETH debt only 1.77 times, so an underwater leveraged
+      position passed and was abandoned.
 - id: ORC-07
   name: Pull-oracle update data chosen by the caller (price selection and same-tx arbitrage)
   severity: high

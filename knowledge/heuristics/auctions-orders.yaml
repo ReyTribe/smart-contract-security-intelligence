@@ -306,6 +306,9 @@ variants:
   - >-
     downstream timeToEpochEnd() <= auctionWindow() checks or finalAuctionEnd = auctionWindow (a duration,
     not a timestamp)
+  - >-
+    deadline extension on bid written as deadline += increment with no rebase to block.timestamp, and
+    a claim gate that only checks block.timestamp >= deadline
   questions:
   - >-
     When a bid lands inside the buffer, what is the new end time exactly, and does it equal max(end, now
@@ -316,6 +319,12 @@ variants:
   - >-
     Which other contracts assume the auction ends at start + duration, and do they account for extensions?
   - Is a stored end value a timestamp or a duration where it is compared with block.timestamp?
+  - >-
+    If the round's deadline has already passed and nobody has claimed, does a new bid move the deadline
+    into the future, or can the new last bidder claim in the same transaction?
+  - >-
+    Is there a claim window after the deadline (or a rule that a stale round must be settled first) so
+    a late bidder cannot take the prize meant for the previous last bidder?
   invariant: >
     After a late bid the auction ends at max(previous end, now + buffer) (capped as specified, never reverting
     a valid bid), and every consumer uses that live end time.
@@ -324,6 +333,9 @@ variants:
     Extension is computed as endTime = max(endTime, block.timestamp + timeBuffer) and no other module
     depends on the end time.
   - Max-duration clamping is documented and clamps rather than reverting.
+  - >-
+    Each bid sets deadline = max(deadline, block.timestamp) + increment, or bidding reverts once the deadline
+    has passed.
   exploit_scenario: >
     A bid in the last 15 minutes extends the auction by the full original duration instead of 15 minutes,
     pushing settlement into the next vault epoch, where the vault has already paid withdrawers assuming
@@ -343,6 +355,13 @@ variants:
   - sherlock:2022-10-astaria-judging:0:61:M-25
   - sherlock:2022-10-astaria-judging:0:30:H-31
   - sherlock:2022-10-astaria-judging:0:33:H-34
+  - defihacklabs:20261217:CosmicSignatureGame
+  incidents:
+  - uid: defihacklabs:20261217:CosmicSignatureGame
+    note: >-
+      CosmicSignatureGame (Arbitrum), 17 Dec 2026, about 12.4 ETH: a round's deadline had lapsed unclaimed
+      by more than one increment; a single bid added the increment to the stale deadline, which stayed
+      in the past, so the new last bidder claimed the main prize immediately.
 - id: AUC-05
   name: Dutch-auction price curve wrong, reaches zero, or is used after the sale window
   severity: medium
@@ -672,6 +691,12 @@ variants:
   - >-
     delist / cancelListing that refunds the recorded bid or payment from the shared escrow balance whenever
     one is recorded, without checking that the listing was already settled
+  - >-
+    order book price-level bitmap cleared with a range helper (unsetBitsRange) that masks a single word,
+    used for ranges that can cross a 256-bit word boundary
+  - >-
+    price levels consumed whole by a taker are cleared in bulk without recording fills on their resting
+    orders, so cancel still sees the full size as pending
   questions:
   - >-
     For each completing function, which storage write makes a second call with the same id fail, and is
@@ -688,6 +713,10 @@ variants:
   - >-
     Can the same account be seller and buyer of a self-minted throwaway NFT, and if so what does a settle-then-cancel
     sequence pay out of other users' escrow?
+  - >-
+    When a taker consumes whole price levels, is each resting order marked filled, or does a later cancel
+    refund an order that was already paid out?
+  - Does the bitmap range clear work when the range runs across a word boundary in either direction?
   invariant: >
     Each order, listing, offer or bid moves to a terminal state at most once, and no escrow is released
     twice for the same record.
@@ -699,6 +728,9 @@ variants:
   - >-
     Settlement sets a terminal status and zeroes the recorded payment before any transfer, and every cancel
     or refund path requires an active, unsettled listing.
+  - >-
+    Fills are recorded per order and cancel refunds only the unfilled remainder; the bitmap helper is
+    tested across word boundaries in both directions.
   exploit_scenario: >
     A marketplace's acceptOffer pays the seller from escrow but on the path where the NFT amount is zero
     it skips deleting the offer. The attacker makes an offer to themselves and calls acceptOffer twice
@@ -731,6 +763,7 @@ variants:
   - defihacklabs:20260921:DoinGud
   - defimon:20260719:BSC NFT Auction Marketplace
   - hackenproof:audits/0xMarkets Final Report.pdf:0:2:ZEROMARK-872
+  - defihacklabs:20261216:PositionExchange
   incidents:
   - uid: defihacklabs:20260921:DoinGud
     note: >-
@@ -742,6 +775,11 @@ variants:
       An unverified BSC NFT auction marketplace let a listing be settled with buyNow/completeAuction and
       then delisted, which refunded the same ~2.2 BNB payment again from the shared escrow; with a self-minted
       NFT and a flash loan the attacker was both seller and buyer (~$8.3K).
+  - uid: defihacklabs:20261216:PositionExchange
+    note: >-
+      Position Exchange spot order book (BSC), 16 Dec 2026, 779.79 BUSD: a downward multi-pip fill across
+      a word boundary left one pip's bit set and recorded no fill on its order, so the attacker filled
+      its own buy with its own sell and then cancelled the buy for a second refund of the same BUSD.
 - id: AUC-11
   name: Cancellation, delisting or expiry does not stop the order from being filled
   severity: high

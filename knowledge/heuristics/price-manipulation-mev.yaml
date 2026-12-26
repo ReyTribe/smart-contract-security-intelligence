@@ -214,6 +214,16 @@ variants:
     claimInterest() style payout that sizes the reward from an order's notional valued at spot and funds
     it by removing the protocol's own LP position (removeLiquidity) and forwarding most of the proceeds
     to the caller
+  - >-
+    collateral value computed from a V3 pool's slot0 sqrtPriceX96 composed with a Chainlink feed, while
+    the debt side uses a TWAP
+  - >-
+    burn for reward helper that values the burned amount with router.getAmountsOut and instructs a separate
+    token contract to send that much native balance, so the payout source is refilled by the token's own
+    fee sales and can be drained again in the same transaction
+  - >-
+    burnForEth style payout bounded only per call by a fraction of the contract's balance, so many calls
+    at the same pushed spot price in one transaction drain it step by step
   questions:
   - >-
     For each price used in borrow, mint, redeem, liquidate or rebalance, which contract and function does
@@ -359,6 +369,15 @@ variants:
   - >-
     Is a single claim bounded by the interest actually accrued in the quote asset, or can it unwind the
     protocol's entire LP position?
+  - >-
+    Are collateral and debt priced with the same manipulation resistance, or is one leg a spot read that
+    a flash swap can move?
+  - >-
+    If the reward source is refilled by fee sales during the attacker's own sells, can the burn be repeated
+    within one transaction after each refill?
+  - >-
+    Is the payout cap per call, per block or global, and how much can a caller extract by repeating the
+    call inside one transaction while the price stays pushed?
   invariant: >
     No value the protocol releases or credits can be changed by trades the caller makes earlier in the
     same transaction.
@@ -392,6 +411,13 @@ variants:
   - >-
     Interest is denominated and accrued in the quote asset at the time of the order (or priced by a TWAP),
     and per-claim payouts are capped by recorded accruals rather than by a live valuation.
+  - >-
+    Both legs use a TWAP or an external feed with a deviation guard against spot, and collateral caps
+    bound the exposure to thin pools.
+  - Burn rewards are priced from a TWAP or independent feed and capped per block, not per call.
+  - >-
+    The cap is cumulative per block or per epoch across all callers, and the price comes from a source
+    a same-transaction swap cannot move.
   exploit_scenario: >
     A stablecoin rebalancer reads the DAI-USSD price from slot0. The attacker flash-borrows DAI, buys
     USSD to push its price above peg, calls rebalance(), which sells protocol collateral into the skewed
@@ -477,6 +503,9 @@ variants:
   - defihacklabs:20240205:BurnsDefi
   - defihacklabs:20240127:CitadelFinance
   - defimon:20260802:LpdFi
+  - defihacklabs:20261216:FCNY
+  - defihacklabs:20240327:MOON
+  - defihacklabs:20230925:WAX
   incidents:
   - uid: defihacklabs:20261015:KolanHook
     note: >-
@@ -689,6 +718,22 @@ variants:
       LpdFi priced LPD from the spot reserves of its PancakeSwap LPD/USDC pair; after a donate-and-sync
       skew, claimInterest() valued an order's interest far above its collateral and paid it by burning
       the protocol's own LP, handing ~693K USDC to the attacker in one transaction.
+  - uid: defihacklabs:20261216:FCNY
+    note: >-
+      FCNY (BSC), 16 Dec 2026, about 16.2K USDT realised: the vault priced FAIR collateral from the CAKE/FAIR
+      pool's live slot0; after a deposit delay the attacker pushed that spot price with a flash loan and
+      minted 628,740 FCNY against dust collateral, leaving bad debt.
+  - uid: defihacklabs:20240327:MOON
+    note: >-
+      MOON (BNB Chain), 27 Mar 2024, about 24.2 BNB left the MOON token: moonBuild.burnToHolder priced
+      burned MOON at the pair's spot quote, so a flash loaned buy inflated the payout, the attacker sold
+      in steps that refilled the token's BNB, burned again and claimed reflections (the same template
+      as BabyBurn, Feb 2024).
+  - uid: defihacklabs:20230925:WAX
+    note: >-
+      WAX (Ethereum), 25 Sep 2023, about 4.6 ETH paid out: Wax.burnForEth paid ETH at the Uniswap V2 pair's
+      getAmountsOut quote with only a per-call cap of a share of the contract balance, so a flash loaned
+      buyer burned 25 times at the inflated price.
 - id: MEV-02
   name: LP token or liquidity position valued from manipulable reserves or composition
   severity: high
@@ -1473,6 +1518,9 @@ variants:
     permissionless rebalance()/deleverage() that decides whether to act from a Curve pool's own metrics
     (get_virtual_price, calc_withdraw_one_coin, balances) and then unwinds through that same pool with
     a minOut also quoted from it
+  - >-
+    public trading proxy that, after the caller's swap, makes the opposite trade with a treasury Safe's
+    approved funds sized from the pair's current reserves
   questions:
   - >-
     Where does minOut (or the price limit) come from, and is it computed from the same pool in the same
@@ -1499,6 +1547,9 @@ variants:
   - >-
     Can anyone skew the pool that both triggers a rebalance and executes it, so the vault is forced to
     trade at the manipulated price with a minimum output that moved along with it?
+  - >-
+    Does any counter-trade made with protocol or treasury funds check a reference price outside the pair,
+    and is it rate limited per block and per caller?
   invariant: >
     The worst acceptable execution price for a protocol trade is fixed independently of the pool's state
     at execution time.
@@ -1510,6 +1561,7 @@ variants:
     The trade is executed through a private orderflow channel that the protocol enforces on-chain (rare;
     usually only a mitigation).
   - Rebalance checks the active bin against a TWAP or keeper-supplied bound and reverts on deviation.
+  - Treasury trades are bounded by an oracle or TWAP deviation check and a per-period volume cap.
   exploit_scenario: >
     A vault's tradeCRVtoWETH computes expected = get_dy(crvBal) and requires out >= expected * 99%. The
     attacker front-runs with a big CRV sell, so get_dy already reflects the depressed price and the 1%
@@ -1545,6 +1597,7 @@ variants:
   - defihacklabs:20230529:Jimbo
   - defihacklabs:20220409:GYMNetwork
   - defimon:20261108:Zenji (zensats.app)
+  - defihacklabs:20261215:YYDS
   incidents:
   - uid: defihacklabs:20260905:SecuredFi
     note: >-
@@ -1565,6 +1618,12 @@ variants:
     note: >-
       Zenji's leveraged LlamaLend vaults let anyone call rebalance() right after a flash-loan skew of
       the crvUSD/USDT pool; the vault deleveraged through the skewed pool with a self-quoted minOut (~$5K).
+  - uid: defihacklabs:20261215:YYDS
+    note: >-
+      YYDS trading proxy (BSC), 15 Dec 2026, about 69.1K USDT: per the PoC analysis of unverified code,
+      the proxy made a funding Safe sell YYDS on buys and buy YYDS on sells at the pair's current price;
+      the attacker had the Safe sell cheaply, pumped the pair directly, then had the Safe buy back at
+      the pumped price.
 - id: MEV-07
   name: Permissionless or predictable protocol swap that an attacker can trigger and sandwich
   severity: high
@@ -1652,6 +1711,15 @@ variants:
     token-sale/buyback contract with a permissionless buyToken(listingId, expectedPayment) that spends
     the contract's own BNB to buy the token on the AMM with no caller restriction or oracle-based minimum
     output
+  - >-
+    token _transfer hook that, on any transfer including amount 0, swaps pending holder dividends into
+    a reward token with amountOutMin 0
+  - >-
+    vault fallback or receive with empty calldata that executes a stored swap order for anyone, with a
+    minimum output of a few wei and the order not marked consumed
+  - >-
+    referral or dividend contract with a public swapTokensForX(uint256 amount) that converts any amount
+    up to its own balance into the dividend asset through the router with amountOutMin 0
   questions:
   - >-
     Who can call this function, and which of its swap parameters (fee tier, path, minOut, amount) does
@@ -1720,6 +1788,18 @@ variants:
   - >-
     Can anyone make the contract spend its native balance buying the token right after they pumped the
     price, so they can sell into the protocol's purchase?
+  - >-
+    Can anyone trigger the protocol's dividend or buyback swap as many times as they like in one transaction,
+    for example with zero-amount transfers?
+  - >-
+    Can any caller trigger the contract's stored order or swap through a fallback, and is the order consumed
+    or rate-limited so the same call cannot be repeated until the balance is gone?
+  - >-
+    Is the stored order's minimum output tied to an oracle or recent fair price, or a placeholder that
+    leaves every execution open to a sandwich?
+  - >-
+    Which functions that spend the contract's own balance on a swap are reachable by any caller, and is
+    the amount the caller passes bounded by anything other than the contract's balance?
   invariant: 'A third party cannot choose when, or with what bounds, the protocol''s own funds are traded.
 
     '
@@ -1736,6 +1816,15 @@ variants:
   - >-
     The buyback is keeper-only or uses an oracle/TWAP-derived minimum output, and holder counters ignore
     dust balances.
+  - >-
+    Zero-amount transfers skip the payout, the swap has an oracle-derived minimum output, and payouts
+    are rate limited per block.
+  - >-
+    Order execution is restricted to a keeper, consumes the order on fill, and enforces an oracle-derived
+    minimum output.
+  - >-
+    The conversion is internal or keeper only and enforces a minimum output derived from an independent
+    oracle or TWAP.
   exploit_scenario: >
     A treasury has a public veCRVlock() that swaps its holdings for CRV with no minimum. The attacker
     flash-borrows, buys CRV, calls veCRVlock() so the treasury buys CRV at the inflated price, then sells
@@ -1789,6 +1878,9 @@ variants:
   - defihacklabs:20240408:SQUID
   - defihacklabs:20240329:ETHFIN
   - defihacklabs:20240110:Freedom
+  - defihacklabs:20261217:MemeNation
+  - defihacklabs:20261210:SpaceDog
+  - defihacklabs:20251102:BTS
   incidents:
   - uid: defihacklabs:20251110:DRLVaultV3
     note: >-
@@ -1881,6 +1973,23 @@ variants:
     note: >-
       Freedom's FREEB contract let anyone trigger a purchase of FREE with the contract's BNB; the attacker
       bought FREE with a flash loan, triggered the contract's buy, then sold into it (~74 WBNB).
+  - uid: defihacklabs:20261217:MemeNation
+    note: >-
+      MemeNation (BSC), 17 Dec 2026, about 2.9 BNB of holders' dividends over three transactions: every
+      non-excluded transfer, even of 0 tokens, made the contract buy the reward token with five holders'
+      dividends at minimum output 0, so the attacker bought first, forced 49 payouts and sold back.
+  - uid: defihacklabs:20261210:SpaceDog
+    note: >-
+      SpaceDog vault (BNB Chain, unverified BeaconProxy), 10 Dec 2026, 52 SPCXB (about 6.5K USDT to the
+      attacker): an empty call made the vault swap 1 SPCXB along a multi-hop path for a stored order with
+      a 2 wei minimum that was read but never consumed; the attacker pushed the WBNB price with a flash
+      loan, triggered 52 swaps and sold back.
+  - uid: defihacklabs:20251102:BTS
+    note: >-
+      BTS (BNB Chain), 2 Nov 2025, about 1.86K USDT: the dividend contract's swapTokensForUSDT was public
+      with no access check and a zero minimum, so the attacker pushed the USDT/BTCB pair with a flash
+      loan, made the contract buy BTCB at the inflated price with its whole USDT balance and sold back
+      into the pair; a later implementation made the function private.
 - id: MEV-08
   name: Discrete price, rate or distribution update can be traded around (instant mint/redeem at stale
     rate)
@@ -2210,6 +2319,10 @@ variants:
   - >-
     guard returns false when pair.blockTimestampLast == block.timestamp, while anyone can call pair.sync()
     to set it in the victim's block
+  - >-
+    borrow priced from a Uniswap v4 getSlot0 spot price, protected only by block.number <= lastSwapBlock,
+    while liquidate checks a different per-block marker
+  - hook fee charged only when amountSpecified indicates exact input, so exact-output swaps pay no fee
   questions:
   - >-
     What exactly is the guard keyed on, and can the attacker move the protected asset to a different key
@@ -2225,6 +2338,9 @@ variants:
   - >-
     Does the guard stamp only the account that performed the price move, leaving fresh accounts able to
     act on the already-moved price in the same block?
+  - >-
+    Does the same-block guard stop a price moved in one block from being used in the next, and do all
+    sibling entry points (borrow, liquidate) check the same marker?
   invariant: >
     Value deposited in block N cannot be withdrawn, or used to move the protected price, until block N+k,
     whichever address ends up holding it. No outsider can extend another user's lock.
@@ -2235,6 +2351,9 @@ variants:
   - >-
     The guard can only be updated by the position owner, or by deposits of licensed assets that cost real
     value.
+  - >-
+    Collateral is priced from a TWAP over a window much longer than one block, and fees apply to both
+    exact-input and exact-output swaps.
   exploit_scenario: >
     An Omnipool blocks deposit and withdraw by the same address in one block. The attacker deposits from
     contract A, transfers the LP token to contract B, and withdraws from B in the same block, manipulating
@@ -2265,12 +2384,18 @@ variants:
   - code4rena:2024-04-dyad-findings:0:3:H-04
   - defihacklabs:20260912:SpiralHookV2
   - code4rena-reports:2026-01-olas:0:12:M-02
+  - defihacklabs:20261215:Lo0p
   incidents:
   - uid: defihacklabs:20260912:SpiralHookV2
     note: >-
       One EOA pumps the v4 pool spot with a large buy; six other EOAs each borrow against the pumped spot
       through the same attack contract, each carrying a fresh tx.origin that reads lastSwapBlockOf==0
       and clears the guard, draining ETH beyond the pump cost.
+  - uid: defihacklabs:20261215:Lo0p
+    note: >-
+      Lo0p (Ethereum), 15 Dec 2026, about 96 ETH gross and 19 ETH net: the lending hook valued LOOP at
+      the v4 spot price with only a same-block lockout; the attacker pumped the price, waited a block,
+      borrowed, crashed it with fee-free exact-output sells and self-liquidated in the same transaction.
 - id: MEV-13
   name: Flash-loan callback or flash action not bound to its initiator or owner
   severity: high
@@ -2924,6 +3049,10 @@ variants:
   - >-
     sellRewardToken(amount) that buys back the protocol token at a fixed or differently-rounded price
     from what it costs on the AMM
+  - >-
+    FX or DFX-style pool with separate exact-in (originSwap) and exact-out (targetSwap) entry points,
+    each priced from instant balances plus an oracle parity reference with no check that the two directions
+    agree
   questions:
   - >-
     If a user converts X to Y and immediately back, with no price move, do they get at most X minus fees
@@ -2980,6 +3109,9 @@ variants:
   - >-
     Is the protocol's buyback price for the reward token above what the same token costs on the open market,
     so buy-then-sell to the protocol is profitable per address?
+  - >-
+    On live pool state, does buying X with exact-out and then selling X with exact-in ever return more
+    of the quote asset than was paid (fuzz the round trip across pool imbalance)?
   invariant: >
     For every amount, sell(buy(x)) <= x and redeem(mint(x)) <= x; pool reserves never decrease from a
     round trip.
@@ -2993,6 +3125,9 @@ variants:
     of the caller's swaps.
   - Exchange prices come from a TWAP or fixed schedule and buy/sell cannot occur in the same block.
   - Price update is a pure function of supply so buy and sell traverse the same curve.
+  - >-
+    Exact-in and exact-out share one pricing function and rounding direction, and an invariant test shows
+    a round trip loses at least the fees.
   exploit_scenario: >
     A liquid staking program mints reward tokens as amount * liquid_amount / supply, inverted from the
     correct supply / liquid_amount. The attacker stakes, receives inflated reward tokens, unstakes through
@@ -3031,6 +3166,7 @@ variants:
   - defihacklabs:20211214:Nerve Bridge
   - defihacklabs:20240816:OMPx Contract
   - defihacklabs:20240410:BigBangSwap
+  - defihacklabs:20261207:Xave
   incidents:
   - uid: defihacklabs:20260625:OceanBPoolSideStaking
     note: >-
@@ -3095,6 +3231,11 @@ variants:
     note: >-
       BigBangSwap (BSC, Apr 2024) repurchased BGG through sellRewardToken at a price above the AMM cost,
       and 70 fresh contracts each looped buy-then-sell for ~$5K.
+  - uid: defihacklabs:20261207:Xave
+    note: >-
+      Xave Finance FXPools (Polygon), 7 Dec 2026, about 49.5K USDC across two pools: targetSwap and originSwap
+      were priced independently, so buying the non-USDC token exact-out cost about 92.9% of what selling
+      it back exact-in paid; the attacker looped the round trip on Balancer flash loans.
 - id: MEV-19
   name: Terms of a pending user action can be changed under it by a counterparty or admin
   severity: medium

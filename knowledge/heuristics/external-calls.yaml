@@ -1435,6 +1435,9 @@ variants:
   - >-
     OpenZeppelin onlyGovernance relies on the Governor's internal execution queue, which a timelock-only
     execution path on satellite chains never fills
+  - >-
+    integration books its position or the amount withdrawn from an ERC-4626 vault as deposited + interest
+    - vault.maxWithdraw(this), or otherwise reads maxWithdraw/maxRedeem as the value it owns
   questions:
   - >-
     Can the external protocol send ETH back (refunds, royalties, unwraps), and can this contract receive
@@ -1447,6 +1450,12 @@ variants:
   - >-
     Which optional inputs (extra accounts, hooks, refund addresses) does the external API require for
     some assets?
+  - >-
+    Does the code use maxWithdraw or maxRedeem (which a MetaMorpho or other liquidity-limited vault caps
+    by available liquidity) where it needs the value of its shares (convertToAssets of its share balance)?
+  - >-
+    Can a flash loan from the vault's underlying market drain available liquidity for one call, and what
+    does the integration record as withdrawn or as interest when liquidity returns?
   invariant: >
     For every supported external asset and state, the integration's flow completes and the internal accounting
     equals real balance changes.
@@ -1456,6 +1465,9 @@ variants:
     fee-exempt integration, no refunds).
   - >-
     The code measures balance deltas and handles refunds by forwarding address(this).balance to the user.
+  - >-
+    Position value is computed from the share balance with convertToAssets or previewRedeem, and maxWithdraw
+    is used only to bound how much can be pulled now.
   exploit_scenario: >
     A vault swaps through a router that, for native output, deducts a fee from the output but returns
     the pre-fee amount. The vault credits users the returned amount; over time the vault's accounted assets
@@ -1485,6 +1497,14 @@ variants:
   - sherlock-contests:1073:0:12:M-11
   - sherlock-contests:1176:0:3:M-4
   - immunefi-boosts:alchemix:0:94:#31335
+  - defihacklabs:20261214:Jarvis
+  incidents:
+  - uid: defihacklabs:20261214:Jarvis
+    note: >-
+      Jarvis jEUR multi-LP pool (Base), 14 Dec 2026, about 8.3K USDC of LP collateral: the MorphoModule
+      booked withdrawals as deposited plus interest minus steakUSDC.maxWithdraw(pool); with Morpho Blue's
+      USDC flash-borrowed, a dust redeem booked thousands of USDC as withdrawn, the LP fell under its
+      collateral requirement and was liquidated by the attacker.
 - id: EXT-17
   name: Dynamic cross-contract invocation whose arguments or return type do not match the callee
   severity: medium

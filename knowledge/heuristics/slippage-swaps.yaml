@@ -901,6 +901,12 @@ variants:
   - >-
     migrator refunds 'unused' amount0/amount1 of the real tokens to msg.sender after minting with other
     tokens
+  - >-
+    swap helper that takes the router address as a parameter, approves it and calls it, then treats the
+    growth of its own output token balance as the bought amount
+  - >-
+    buy reward, invite bonus or referral payout computed from that measured output and paid from a separate
+    reward pool
   questions:
   - >-
     For each opaque swap payload, which fields (tokenIn, tokenOut, amount, recipient, payer) are validated
@@ -921,6 +927,12 @@ variants:
     Does the migrator assert that the tokens of the destination position equal the tokens released by
     burning the source LP, and that the LP was pulled from msg.sender?
   - Where do the real tokens from the burned LP go when the new position consumes different tokens?
+  - >-
+    Is the router or pool the helper calls fixed or allow-listed, or can a caller name a contract that
+    performs no real swap and simply sends tokens in?
+  - >-
+    Can a reward that is paid on 'bought' amounts be earned by moving the caller's own tokens through
+    the helper, so each round returns the input plus the reward?
   invariant: >
     A swap executed on behalf of a user can only consume that user's input token and amount and can only
     deliver the expected output token to the expected recipient.
@@ -932,6 +944,9 @@ variants:
   - >-
     token0/token1 are read from the source pair, not supplied by the caller, and LP is transferred from
     msg.sender only.
+  - >-
+    The router is an immutable or allow-listed address and rewards are capped per address and period,
+    or are paid only from fees actually received.
   exploit_scenario: >
     A cross-chain gateway swaps with params.fromToken taken from the message but approves using the deposited
     amount. The attacker deposits a cheap token and sets fromToken to a valuable token the gateway holds;
@@ -967,6 +982,7 @@ variants:
   - defihacklabs:20231005:DePayRouter
   - defihacklabs:20230630:Biswap
   - sherlock:2023-10-notional-judging:0:16:M-8
+  - defihacklabs:20261223:CHANGE
   incidents:
   - uid: defihacklabs:20250815:SizeCredit
     note: >-
@@ -981,6 +997,12 @@ variants:
       Biswap's V3Migrator trusted caller-supplied token0/token1 for the new position, so the attacker
       burned LP of users who had approved the migrator, minted a V3 position in fake tokens, and received
       the real underlying tokens as the 'refund' (~$72k).
+  - uid: defihacklabs:20261223:CHANGE
+    note: >-
+      CHANGE (BSC), 23 Dec 2026, the whole invite reward pool (about 2.01M CHANG'E, sold for about 5.9K
+      USDT): per the PoC analysis of unverified code, safeSwapWithInvite called a caller-supplied router
+      and paid 25% invite and buyer rewards on the measured balance growth, so a fake router that returned
+      the caller's own tokens compounded rewards until the pool was empty.
 - id: SWP-13
   name: Swap or mint callback, pair or payer not authenticated
   severity: critical
@@ -2369,3 +2391,83 @@ variants:
       PerpCity (Guardian v4): remediation-1 C-01 a tick replay starting at tick - 1 skipped the current
       boundary, leaving fee growth stale until it underflowed; remediation-1 lows tick spam raised gas
       for every swap.
+- id: SWP-28
+  name: Bin AMM swap pays out across several bins at one price but debits only some of them
+  severity: critical
+  root_cause: >-
+    In a bin or liquidity-book AMM (Maverick, Trader Joe, DLMM, Metric style), several bins can sit at
+    the same tick or price (different kinds or modes). The swap computes the total output from the
+    liquidity at that price, but the per-bin debit is applied only to bins that hold the input side or a
+    non-zero balance of both tokens; bins left with zero of one token keep their full reserves. The pool
+    pays out more than the bins record as spent, so an attacker who owns those bins withdraws them in
+    full and the shortfall falls on other LPs, whose bins still record tokens the pool no longer holds.
+  preconditions:
+  - >-
+    The pool allows more than one bin per tick or price (bin kinds, modes or sub-bins) and anyone can
+    add liquidity to the active tick.
+  - >-
+    Swap output is aggregated across bins at a price while per-bin reserve updates are computed
+    separately, with rounding or zero-balance branches that can skip a bin.
+  - >-
+    The attacker can move the active tick to a price where only its own bins are live.
+  code_signals:
+  - >-
+    swap loop over bins at the active tick that computes the amount out from total tick liquidity and
+    then debits bins pro rata to their balance of the input token, which is zero for some bins
+  - >-
+    addLiquidity that accepts bins at the active tick sized so one token rounds to zero (deposits a few
+    wei smaller than the pool's balance)
+  - >-
+    no check after the swap that the sum of per-bin reserves of each token equals the pool's token
+    balance
+  questions:
+  - >-
+    After any swap, does the sum of all bins' recorded reserves of each token equal the pool's actual
+    balance minus fees owed?
+  - >-
+    When several bins share a tick and some hold zero of one token, which bins does an exact-output swap
+    debit, and can output be paid that no bin records as removed?
+  - >-
+    Can a liquidity provider create bins whose token balances round to zero at the active tick, and are
+    such bins excluded from swaps and from withdrawals of the other token?
+  - >-
+    Can a caller move the active tick to a range holding only its own bins with dust swaps, and what
+    stops an exact-output swap sized from the pool's whole balance?
+  invariant: >-
+    For each token, the sum of all bins' recorded reserves never exceeds the pool's token balance, and a
+    swap debits bins by exactly the amount paid out.
+  false_positive_guards:
+  - >-
+    The swap debits every bin at the price in proportion to the output token it holds, rounds against
+    the swapper, and asserts reserve conservation; bins with a zero balance of the output token are
+    skipped for output.
+  - >-
+    Only one bin can exist per tick, so aggregated output and per-bin debit are the same quantity.
+  exploit_scenario: >-
+    An attacker moves a bin pool's active tick to an empty price with a dust add, swap and remove, then
+    deposits four bins of different kinds at that tick, each holding as much of token A as the pool
+    holds, where three of them end with zero token B. An exact-output swap of twice the deposit is paid
+    in full but debited from only one bin, so withdrawing all four bins returns more token A than was
+    deposited and the other LPs' bins are left unbacked.
+  poc_recipe:
+  - >-
+    Fork the pool locally and record every bin's reserves and the pool's token balances.
+  - >-
+    Add several bins of different kinds at one tick, with one token sized to round to zero in some bins,
+    and swap exact output through that tick.
+  - >-
+    Assert that the sum of bin reserves of the output token minus the pool balance is zero; a positive
+    gap after withdrawing the bins shows the flaw.
+  fix: >-
+    Compute per-bin debits from each bin's own balance of the output token so their sum equals the
+    amount paid, reject or skip bins whose output balance is zero, round debits against the swapper, and
+    add a post-swap reserve conservation check.
+  protocol_types:
+  - dex
+  - amm
+  - concentrated-liquidity
+  examples:
+  - defihacklabs:20261204:MaverickBinPool
+  - defihacklabs:20261204:MaverickBinPool02
+  - sherlock-contests:1279:0:4:M-5
+  - audit-archive:reports/ottersec/view-pdf_41cf7976.pdf:0:0:OS-PCLMM-ADV-00
