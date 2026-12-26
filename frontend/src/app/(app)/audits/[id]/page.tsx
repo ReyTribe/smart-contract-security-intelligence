@@ -64,11 +64,14 @@ function Workspace() {
   // Cancelling or re-running throws away hours of agent work: both ask once more.
   const [confirming, setConfirming] = useState<"cancel" | "rerun" | null>(null);
 
-  const firstTarget = useApi<TargetDetail>(isTarget ? `/api/targets/${enc}` : null);
-  const defaultJob =
-    firstTarget.data?.jobs.find((j) => ACTIVE.includes(j.status))?.id ?? firstTarget.data?.jobs[0]?.id ?? null;
-  const jobId = startedJobId ?? defaultJob;
   const [lastJob, setLastJob] = useState<Job | undefined>(undefined);
+  // The job list is re-read every 15 s while the shown job is not active, so a job started elsewhere (the
+  // auto-resume loop after a usage-limit pause, another tab, the CLI) replaces the paused one on screen.
+  const watchJobs = !lastJob || !ACTIVE.includes(lastJob.status);
+  const firstTarget = useApi<TargetDetail>(isTarget ? `/api/targets/${enc}` : null, watchJobs ? 15000 : undefined);
+  const activeJob = firstTarget.data?.jobs.find((j) => ACTIVE.includes(j.status))?.id ?? null;
+  // An active job always wins; otherwise the one the user just started, else the latest.
+  const jobId = activeJob ?? startedJobId ?? firstTarget.data?.jobs[0]?.id ?? null;
   // Live updates over server-sent events; polling is only the fallback when the stream is down.
   const events = useRunEvents(id);
   const jobPolling = !events.live && !!jobId && (!lastJob || lastJob.id !== jobId || ACTIVE.includes(lastJob.status));
