@@ -15,6 +15,7 @@ from scsi.knowledge.sources.move_vuln_db import MoveVulnDbSource
 from scsi.knowledge.sources.movebit import MoveBitSource
 from scsi.knowledge.sources.oak import OakSource
 from scsi.knowledge.sources.osv import OsvSource
+from scsi.knowledge.sources.own_audits import OwnAuditsSource
 from scsi.knowledge.sources.trailofbits import TrailOfBitsSource
 from scsi.knowledge.sources.x23 import X23Source
 
@@ -46,4 +47,6 @@ SOURCES = {
     "bounty-writeups": BountyWriteupsSource,
     "defillama-hacks": DeFiLlamaHacksSource,
     "x23": X23Source,
+    # Our own confirmed findings, read from ~/.scsi/targets (local only, never fetched from the web).
+    "own-audits": OwnAuditsSource,
 }

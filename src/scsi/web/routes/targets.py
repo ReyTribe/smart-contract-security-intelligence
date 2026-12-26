@@ -288,6 +288,7 @@ def run_audit(target_id: str, request: AuditRequest | None = None) -> JSONRespon
         _headless_audit(job, f"/scsi-audit {target.root}{scope_note}", target)
         _require_report(target, started)
         _warn_if_unverified(job, target, started)
+        _learn_from_audit(job)
         return _audit_summary(target)
 
     params = request.model_dump() if request is not None else {}
@@ -311,6 +312,25 @@ def _warn_if_unverified(job: jobs.Job, target: ingest.Target, since: float) -> N
     if target.build_ok and not tried:
         job.log("WARNING: the report is TEXT-ONLY: the project builds, but this run produced no fuzz results and no "
                 "PoC attempts, so nothing could be Confirmed. Check context.md for the reason, fix it and re-run.")
+
+
+def _learn_from_audit(job: jobs.Job) -> None:
+    """Feed the finished audit's confirmed and skeptic-accepted findings into the knowledge bank (the own-audits
+    source), so later audits and hunters learn from them. Runs in the server, not the sandboxed auditor, which may
+    only write inside the target folder. Never fails the audit: a problem here is logged and skipped."""
+    try:
+        from scsi.knowledge.store import connect
+        from scsi.knowledge.sync import sync
+
+        conn = connect()
+        try:
+            stats = sync(conn, ["own-audits"])[0]
+        finally:
+            conn.close()
+        job.log(f"knowledge bank: {stats.findings} new or changed own findings indexed from {stats.parsed} updated audits"
+                + (f" ({len(stats.failed)} failed: {'; '.join(stats.failed[:3])})" if stats.failed else ""))
+    except Exception as exc:  # learning is a bonus, the report is the job
+        job.log(f"knowledge bank update skipped: {exc}")
 
 
 def _require_report(target: ingest.Target, since: float) -> None:
@@ -517,6 +537,7 @@ def reaudit(target_id: str, request: ReauditRequest) -> JSONResponse:
                        target)
         _require_report(target, started)
         _warn_if_unverified(job, target, started)
+        _learn_from_audit(job)
         return {"base": old, "head": new} | _audit_summary(target)
 
     job = jobs.start("audit", {"reaudit": True, "ref": ref}, work, target_id=target_id,
@@ -553,6 +574,7 @@ def recheck_findings(target_id: str) -> JSONResponse:
                              f"these findings only: {', '.join(ids)}. Do not re-run recon, mapping or hunting.",
                        target)
         _require_report(target, started)
+        _learn_from_audit(job)
         return {"rechecked": ids} | _audit_summary(target)
 
     job = jobs.start("audit", {"recheck": ids}, work, target_id=target_id, conflict=_target_busy(target_id, audit=True))
