@@ -843,8 +843,27 @@ def from_upload(zip_path: str | Path, name: str = "upload", target_id: str | Non
 
 # Preparing a buildable project ----------------------------------------
 
+NATIVE_MANIFESTS = ("Cargo.toml", "go.mod", "Move.toml", "Scarb.toml", "Anchor.toml")
+TEST_PARTS = {"test", "tests", "testdata", "test_contracts", "test-contracts", "integration_tests", "fixtures",
+              "examples", "mocks", "node_modules"}
+
+
+def native_with_test_solidity(src: Path) -> bool:
+    """A Rust, Go, Move or Cairo project at the repo root whose only Solidity build is a test fixture
+    (conflux-rust ships tests/test_contracts with a hardhat config, plus interface-only .sol files for its
+    built-in contracts): the project is the native code, not those contracts."""
+    if not any((src / name).exists() for name in NATIVE_MANIFESTS):
+        return False
+    markers = [p for name in ("foundry.toml", "hardhat.config.ts", "hardhat.config.js", "truffle-config.js")
+               for p in src.rglob(name) if "node_modules" not in p.parts]
+    return all(TEST_PARTS & set(p.relative_to(src).parts[:-1]) for p in markers)
+
+
 def find_project_root(src: Path) -> Path:
-    """The shallowest folder holding foundry.toml / hardhat config, else src."""
+    """The shallowest folder holding foundry.toml / hardhat config, else src. A native project whose only
+    Solidity is test fixtures keeps src as its root."""
+    if native_with_test_solidity(src):
+        return src
     markers = ("foundry.toml", "hardhat.config.ts", "hardhat.config.js", "truffle-config.js")
     candidates = [path.parent for marker in markers for path in src.rglob(marker)
                   if "node_modules" not in path.parts and "lib" not in path.relative_to(src).parts[:-1]]
@@ -902,7 +921,8 @@ def prepare(target: Target, install: bool = True) -> Target:
 
 def _prepare(target: Target, install: bool) -> Target:
     root = Path(target.root)
-    if not any(p for p in root.rglob("*.sol") if "node_modules" not in p.parts) and not any(root.rglob("*.vy")):
+    no_evm = not any(p for p in root.rglob("*.sol") if "node_modules" not in p.parts) and not any(root.rglob("*.vy"))
+    if no_evm or native_with_test_solidity(root):
         from scsi.audit.native import detect
 
         ecosystem, test_command = detect(root)
