@@ -653,6 +653,28 @@ def test_usage_limit_pauses_and_resumes_after_the_reset(client, tmp_path, monkey
     assert resumed == ["t1"]
 
 
+def test_a_paused_recheck_round_resumes_as_a_recheck_round(client, monkeypatch):
+    from datetime import datetime, timezone
+
+    from scsi.web.routes import targets as routes
+
+    def work(job):
+        raise jobs.Paused("Claude usage limit reached", "2026-11-05T19:50:00+00:00")
+
+    for target_id in ("t-settled", "t-recheck"):
+        _wait(client, jobs.start("audit", {"recheck": ["H-1"]}, work, target_id=target_id).id)
+
+    def recheck(target_id):
+        if target_id == "t-settled":
+            raise routes.HTTPException(400, "the recheck queue is empty: every finding's signals agree")
+        return api.JSONResponse({"job_id": "audit-recheck"})
+
+    monkeypatch.setattr(routes, "run_audit", lambda target_id: pytest.fail("a recheck must not resume as a full audit"))
+    monkeypatch.setattr(routes, "recheck_findings", recheck)
+    # the settled target (older, so tried first) is skipped instead of blocking the other one
+    assert routes.resume_paused(datetime(2026, 11, 5, 19, 55, tzinfo=timezone.utc)) == ["audit-recheck"]
+
+
 def test_dropped_connections_are_recognised_as_temporary():
     from scsi.web.routes import targets as routes
 

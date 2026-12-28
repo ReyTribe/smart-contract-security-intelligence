@@ -481,9 +481,16 @@ def resume_paused(now: datetime | None = None) -> list[str]:
         if job.status != "paused" or not resume_at or datetime.fromisoformat(resume_at) + RESUME_GRACE > now:
             continue
         try:
-            response = run_audit(target_id)  # no body: keeps the paused run's scope and focus
-        except (jobs.JobConflict, HTTPException):
+            if "recheck" in (job.params or {}):
+                response = recheck_findings(target_id)  # a paused recheck round resumes as a recheck round
+            else:
+                response = run_audit(target_id)  # no body: keeps the paused run's scope and focus
+        except jobs.JobConflict:
             break  # capacity taken (another audit runs): wait for the next tick
+        except HTTPException as exc:
+            if exc.status_code == 400 and "recheck" in (job.params or {}):
+                continue  # the paused round's findings were all settled before the pause: nothing to resume
+            break
         started.append(json.loads(response.body)["job_id"])
     return started
 
