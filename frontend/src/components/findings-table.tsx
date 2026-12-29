@@ -131,7 +131,7 @@ export function FindingsTable({
               <td className={TABLE.td}>
                 <div className="flex flex-wrap gap-1">
                   <TierBadge tier={f.tier} />
-                  {f.lane === "recheck" && <LaneBadge lane={f.lane} />}
+                  {(f.lane === "submit" || f.lane === "recheck") && <LaneBadge lane={f.lane} />}
                 </div>
               </td>
               <td className={TABLE.td}>

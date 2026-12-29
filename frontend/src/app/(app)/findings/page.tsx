@@ -7,14 +7,17 @@ import { SEVERITY_LABEL, SEVERITY_ORDER, TIER_LABEL, TIER_ORDER, VERIFICATION_ST
 import { FindingsTable, sortFindings, type SortKey } from "@/components/findings-table";
 import { EmptyState, Loadable, SkeletonRows } from "@/components/states";
 import { TRIAGE_LABEL } from "@/components/triage-panel";
-import type { FindingRow } from "@/lib/api";
+import { LANE_LABEL } from "@/components/recheck-panel";
+import type { FindingRow, Lane } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 
 const FIELD =
   "h-8 min-w-0 rounded-md border border-field bg-surface px-2 text-sm text-fg placeholder:text-faint focus-visible:border-accent";
 
-type FilterKey = "severity" | "tier" | "family" | "verification" | "run" | "poc" | "source" | "triage";
-const FILTER_KEYS: FilterKey[] = ["severity", "tier", "family", "verification", "run", "poc", "source", "triage"];
+const LANE_ORDER: Lane[] = ["submit", "recheck", "lead", "rejected"];
+
+type FilterKey = "severity" | "tier" | "lane" | "family" | "verification" | "run" | "poc" | "source" | "triage";
+const FILTER_KEYS: FilterKey[] = ["severity", "tier", "lane", "family", "verification", "run", "poc", "source", "triage"];
 const SOURCE_LABEL: Record<string, string> = { target: "Your audits", evaluation: "Evaluations" };
 
 function valueOf(f: FindingRow, key: FilterKey): string {
@@ -23,6 +26,8 @@ function valueOf(f: FindingRow, key: FilterKey): string {
       return normalizeSeverity(f.final_severity);
     case "tier":
       return f.tier;
+    case "lane":
+      return f.lane ?? "lead";
     case "family":
       return f.family;
     case "verification":
@@ -81,6 +86,7 @@ function FindingsExplorer() {
     return {
       severity: SEVERITY_ORDER.map((s) => ({ value: s, label: SEVERITY_LABEL[s] })),
       tier: TIER_ORDER.map((t) => ({ value: t, label: TIER_LABEL[t] })),
+      lane: LANE_ORDER.map((l) => ({ value: l, label: LANE_LABEL[l] })),
       family: uniq("family").map((v) => ({ value: v, label: v })),
       verification: uniq("verification").map((v) => ({ value: v, label: VERIFICATION_STATE_LABEL[v] ?? v })),
       run: [...runs].map(([value, label]) => ({ value, label })),
@@ -134,7 +140,7 @@ function FindingsExplorer() {
         <Loadable state={findings} skeleton={<SkeletonRows rows={10} />} errorTitle="Could not load findings">
           {() => (
             <>
-              <div className="grid grid-cols-2 gap-3 rounded-lg border border-line bg-surface p-3 sm:grid-cols-4 xl:grid-cols-[minmax(14rem,2fr)_repeat(8,minmax(0,1fr))_auto]">
+              <div className="grid grid-cols-2 gap-3 rounded-lg border border-line bg-surface p-3 sm:grid-cols-4 xl:grid-cols-[minmax(14rem,2fr)_repeat(9,minmax(0,1fr))_auto]">
                 <label className="col-span-2 flex min-w-0 flex-col gap-1 text-xs text-faint sm:col-span-4 xl:col-span-1">
                   Search
                   <input
@@ -148,6 +154,7 @@ function FindingsExplorer() {
                 {select("source", "Source")}
                 {select("severity", "Final severity")}
                 {select("tier", "Tier")}
+                {select("lane", "Review lane")}
                 {select("verification", "Verification")}
                 {select("poc", "PoC status")}
                 {select("family", "Family")}
