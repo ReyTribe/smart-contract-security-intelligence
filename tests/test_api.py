@@ -636,6 +636,11 @@ def test_usage_limit_pauses_and_resumes_after_the_reset(client, tmp_path, monkey
         == "2026-11-05T19:50:00+00:00"
     assert routes.reset_time("resets 7am (Africa/Lagos)", now) == "2026-11-06T06:00:00+00:00"  # already passed today
     assert routes.reset_time("limit reached", now) is None
+    # the weekly limit names a date; a year left out means the next such date
+    assert routes.reset_time("You've hit your weekly limit · resets Jan 3, 2027 at 6pm (Africa/Lagos)", now) \
+        == "2027-01-03T17:00:00+00:00"
+    assert routes.reset_time("resets Jan 3 at 6pm (Africa/Lagos)", now) == "2027-01-03T17:00:00+00:00"
+    assert routes.reset_time("resets Nov 5 at 6am (Africa/Lagos)", now) == "2027-11-05T05:00:00+00:00"
 
     def work(job):
         raise jobs.Paused("Claude usage limit reached (resets 8:50pm (Africa/Lagos))", "2026-11-05T19:50:00+00:00")

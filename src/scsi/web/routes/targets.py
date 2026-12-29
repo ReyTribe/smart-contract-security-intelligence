@@ -445,16 +445,31 @@ LIMIT_RE = re.compile(r"session limit|usage limit|hit your [\w-]+ limit|limit\W+
 
 
 def reset_time(message: str, now: datetime | None = None) -> str | None:
-    """"... resets 8:50pm (Africa/Lagos) ..." -> the next such moment, as ISO UTC (None if unparseable)."""
-    match = re.search(r"resets (\d{1,2})(?::(\d{2}))?\s*([ap]m)(?:\s*\(([\w/+-]+)\))?", message, re.IGNORECASE)
+    """"... resets 8:50pm (Africa/Lagos) ..." -> the next such moment, as ISO UTC (None if unparseable).
+    The weekly limit names a date as well: "resets Jan 3, 2027 at 6pm (Africa/Lagos)" (the year may be left out)."""
+    match = re.search(r"resets (?:([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:,\s*(\d{4}))?\s+at\s+)?"
+                      r"(\d{1,2})(?::(\d{2}))?\s*([ap]m)(?:\s*\(([\w/+-]+)\))?", message, re.IGNORECASE)
     if not match:
         return None
-    hour, minute = int(match.group(1)) % 12 + (12 if match.group(3).lower() == "pm" else 0), int(match.group(2) or 0)
+    month_name, day, year, hour_text, minute_text, meridiem, zone_name = match.groups()
+    hour, minute = int(hour_text) % 12 + (12 if meridiem.lower() == "pm" else 0), int(minute_text or 0)
     try:
-        zone = ZoneInfo(match.group(4)) if match.group(4) else datetime.now().astimezone().tzinfo
+        zone = ZoneInfo(zone_name) if zone_name else datetime.now().astimezone().tzinfo
     except (ZoneInfoNotFoundError, ValueError):
         zone = datetime.now().astimezone().tzinfo
     now = (now or datetime.now(timezone.utc)).astimezone(zone)
+    if month_name:
+        months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+        if month_name.lower() not in months:
+            return None
+        try:
+            moment = datetime(int(year or now.year), months.index(month_name.lower()) + 1, int(day), hour, minute,
+                              tzinfo=zone)
+        except ValueError:
+            return None
+        if not year and moment <= now:
+            moment = moment.replace(year=moment.year + 1)
+        return moment.astimezone(timezone.utc).isoformat()
     moment = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if moment <= now:
         moment += timedelta(days=1)
