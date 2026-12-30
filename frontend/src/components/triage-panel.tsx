@@ -7,6 +7,8 @@ import { apiErrorMessage } from "@/lib/use-job";
 
 export const TRIAGE_LABEL: Record<Triage["status"], string> = {
   open: "Open",
+  submitted: "Submitted",
+  "not-submitting": "Not submitting",
   acknowledged: "Acknowledged",
   fixed: "Fixed",
   "accepted-risk": "Accepted risk",

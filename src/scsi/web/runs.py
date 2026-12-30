@@ -256,7 +256,7 @@ def _verification_state(h: Hypothesis) -> str:
 
 
 _TRIAGE_LOCK = threading.Lock()
-TRIAGE_STATUSES = ("open", "acknowledged", "fixed", "accepted-risk", "false-positive")
+TRIAGE_STATUSES = ("open", "submitted", "not-submitting", "acknowledged", "fixed", "accepted-risk", "false-positive")
 
 
 def load_triage(run: Run) -> dict[str, dict]:

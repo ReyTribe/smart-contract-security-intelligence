@@ -166,7 +166,7 @@ export type Assurance = {
 
 /** Human triage of a finding (POST /api/runs/{id}/findings/{fid}/triage). */
 export type Triage = {
-  status: "open" | "acknowledged" | "fixed" | "accepted-risk" | "false-positive";
+  status: "open" | "submitted" | "not-submitting" | "acknowledged" | "fixed" | "accepted-risk" | "false-positive";
   note: string;
   updated_at: string | null;
   history: { status: Triage["status"]; note: string; at: string }[];

@@ -155,7 +155,15 @@ export function FindingsTable({
               <td className={TABLE.td}>
                 <PocBadge status={f.poc_status} />
                 {f.triage && f.triage.status !== "open" && (
-                  <span className="mt-1 block text-xs text-muted" title={f.triage.note || undefined}>
+                  <span
+                    className={`mt-1 block text-xs ${
+                      f.triage.status === "submitted"
+                        ? "font-medium text-emerald-600 dark:text-emerald-400"
+                        : "text-muted"
+                    }`}
+                    title={f.triage.note || undefined}
+                  >
+                    {f.triage.status === "submitted" ? "✓ " : ""}
                     {TRIAGE_LABEL[f.triage.status]}
                   </span>
                 )}
