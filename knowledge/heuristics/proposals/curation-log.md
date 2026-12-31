@@ -142,3 +142,10 @@ Batch 25 is the first fed by the live alert sources (Defimon via Telegram, DeFiL
 - New candidate "Bin AMM swap pays out across several bins at one price but debits only some of them" became SWP-28 (both Maverick incidents, Metric M-5, an OtterSec bin finding). SWP-27 and the rounding cards cover single-bin math, not aggregated output against a partial per-bin debit.
 
 Lower-confidence mappings flagged by the distillers (PoC only or alert only, mechanism unverified): SynFutures (PRP-19), MST (TKN-12, Defimon alert without PoC). Their notes are hedged; revisit if a post-mortem appears.
+
+## exploits-37 (2026-12-31) — BNB stabilizer / spot-mint cluster
+- MEV-01 sharpened with FCNY (defihacklabs:20261216:FCNY): added asymmetric-valuation signal (collateral on instant AMM spot vs minted asset on TWAP) + public mint-against-flash-pumped-spot signal, 2 questions, 1 FP guard, incident note.
+- MEV-01 sharpened with YYDS (defihacklabs:20261215:YYDS): added treasury/Safe-backed proxy-trader-sized-from-spot + buyback-at-current-pool-price signals, 2 questions, 1 FP guard, incident note.
+- Notes cross-reference the late-2026 BNB-Chain algo-stablecoin/stabilizer epidemic (Reflecto USD, stBNB, POTS Money, Balance Coin) as the same root-cause family. Those four are web-researched incidents (not in the KB with PoCs), referenced as notes only.
+- Skipped SWERVE-swUSD (held out for evaluation).
+- Decision: all sharpen (no new variant) — MEV-01 already covers "instantaneous AMM spot used as valuation oracle"; the exploits are instances, with the asymmetric collateral-spot/debt-TWAP angle as the sharpest new signal.

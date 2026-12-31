@@ -224,6 +224,13 @@ variants:
   - >-
     burnForEth style payout bounded only per call by a fraction of the contract's balance, so many calls
     at the same pushed spot price in one transaction drain it step by step
+  - >-
+    Treasury/Safe-backed trading proxy whose buy and sell functions size the trade from the live pool
+    reserves (getReserves/spot) with no independent reference price, paying out of a privileged wallet's
+    balance
+  - >-
+    A buyback/stabilize function that spends protocol-held funds at the current pool price and is callable
+    in the same transaction as a flash-loaned swap that moved that price
   questions:
   - >-
     For each price used in borrow, mint, redeem, liquidate or rebalance, which contract and function does
@@ -378,6 +385,12 @@ variants:
   - >-
     Is the payout cap per call, per block or global, and how much can a caller extract by repeating the
     call inside one transaction while the price stays pushed?
+  - >-
+    Does any function that pays out of a treasury/Safe size the amount from the current pool price, and
+    can a flash loan move that price within the same transaction before the payout?
+  - >-
+    Is there an independent reference price or deviation bound between the pool spot and the amount the
+    proxy pays, or does the proxy trust the pool state it just read?
   invariant: >
     No value the protocol releases or credits can be changed by trades the caller makes earlier in the
     same transaction.
@@ -418,6 +431,9 @@ variants:
   - >-
     The cap is cumulative per block or per epoch across all callers, and the price comes from a source
     a same-transaction swap cannot move.
+  - >-
+    The proxy prices trades against a TWAP or external feed and bounds the deviation, or caps per-block/per-tx
+    throughput so a single manipulated block cannot drain the treasury.
   exploit_scenario: >
     A stablecoin rebalancer reads the DAI-USSD price from slot0. The attacker flash-borrows DAI, buys
     USSD to push its price above peg, calls rebalance(), which sells protocol collateral into the skewed
@@ -506,6 +522,7 @@ variants:
   - defihacklabs:20261216:FCNY
   - defihacklabs:20240327:MOON
   - defihacklabs:20230925:WAX
+  - defihacklabs:20261215:YYDS
   incidents:
   - uid: defihacklabs:20261015:KolanHook
     note: >-
@@ -734,6 +751,12 @@ variants:
       WAX (Ethereum), 25 Sep 2023, about 4.6 ETH paid out: Wax.burnForEth paid ETH at the Uniswap V2 pair's
       getAmountsOut quote with only a per-call cap of a share of the contract balance, so a flash loaned
       buyer burned 25 times at the inflated price.
+  - uid: defihacklabs:20261215:YYDS
+    note: >-
+      YYDS (BNB Chain, 2026-12-15): a treasury-backed trading proxy using an authorized Gnosis Safe's
+      assets sized trades from the current YYDS/USDT pool reserves with no independent price; a flash
+      loan moved the spot, then proxy trades executed at distorted values for ~69.1K USDT. Same root cause
+      family as the late-2026 BNB stabilizer cluster.
 - id: MEV-02
   name: LP token or liquidity position valued from manipulable reserves or composition
   severity: high
